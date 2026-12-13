@@ -297,7 +297,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/TelemetryConfirmDialog.tsx","sha256":"3e673c168549d8300b14a250c0898097bb0d098621d7cbf4f0b61a2cef1fda72"},
     {"file":"src/renderer/features/settings/TelemetrySettingsSection.tsx","sha256":"1f02cd30b6b673a44c17744490f0b1f4b6a666b37e4a6301117bae1bd08959ea"},
     {"file":"src/renderer/features/settings/UpdateSettingsView.tsx","sha256":"c7278d5cb5032ca623c827bb96a62720b635dbfffef48f1b02a3891aea52c904"},
-    {"file":"src/renderer/features/settings/UsagePlanLimits.tsx","sha256":"ebda278f294b91a0c3727ffee4b559dcb54f227e77a22fe1c8ea87b185f07cf1"},
+    {"file":"src/renderer/features/settings/UsagePlanLimits.tsx","sha256":"85cd2a966adb8d367581650b6e3205a79b6ed6ba3a374165d107f6bda65e88d0"},
     {"file":"src/renderer/features/settings/UsageSettingsView.tsx","sha256":"2c8ac37dafb215edb74547bc088f69759a39424b335a4641286b3e86cda4f205"},
     {"file":"src/renderer/features/settings/VoiceKeySection.tsx","sha256":"bacb39fb941258c6e2f87ca6d240a9be03026ecde3f43acc1772996862e095e0"},
     {"file":"src/renderer/features/settings/WhatsNewSettingsView.tsx","sha256":"76b9a054ac0cf82282c9cc3b048110cdc6e380b71407f6f03112899874b8853f"},

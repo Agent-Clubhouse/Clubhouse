@@ -58,32 +58,38 @@ function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now:
   );
 }
 
-// A shared duration can put the host's bucket name in the label too. Keep
-// the original keys for grouping and projections, and render only public names.
-function remoteGroupBar(bar: ShownBar, group: string): ShownBar {
-  switch (bar.limitName) {
-    case 'weekly limit': return { ...bar, group, label: 'Weekly' };
-    case '5-hour limit': return { ...bar, group, label: '5-hour' };
-    case 'daily limit': return { ...bar, group, label: 'Daily' };
-    default: return { ...bar, group, label: 'Other limit', limitName: 'other limit' };
-  }
+// Even ungrouped bars can carry host bucket, window or model names. Keep the
+// original keys for grouping and projections, and render only public names.
+function remotePlanBars(bars: ShownBar[], group?: string): ShownBar[] {
+  let model = 0;
+  return bars.map((bar) => {
+    if (bar.key.startsWith('model:')) {
+      const name = `Model ${++model}`;
+      return { ...bar, group, label: `Weekly, ${name}`, limitName: `${name} weekly limit` };
+    }
+    switch (bar.limitName) {
+      case 'weekly limit': return { ...bar, group, label: 'Weekly' };
+      case '5-hour limit': return { ...bar, group, label: '5-hour' };
+      case 'daily limit': return { ...bar, group, label: 'Daily' };
+      default: return { ...bar, group, label: 'Other limit', limitName: 'other limit' };
+    }
+  });
 }
 
 function PlanBars({ provider, shown, now, remote }: { provider: string; shown: ShownQuota; now: number; remote: boolean }) {
   const { ungrouped, groups } = groupPlanBars(shown.bars, now);
+  const renderBars = (bars: ShownBar[], group?: string) => (remote ? remotePlanBars(bars, group) : bars).map((bar) => (
+    <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
+  ));
   return (
     <>
-      {ungrouped.map((bar) => (
-        <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
-      ))}
+      {renderBars(ungrouped)}
       {groups.map(({ group, bars }, index) => {
         const name = remote ? remoteQuotaGroupName(group, index) : group;
         return (
           <div key={group}>
             <div className="mt-2 text-ctp-subtext0">{name}</div>
-            {bars.map((bar) => (
-              <PlanBar key={bar.key} provider={provider} bar={remote ? remoteGroupBar(bar, name) : bar} now={now} />
-            ))}
+            {renderBars(bars, name)}
           </div>
         );
       })}

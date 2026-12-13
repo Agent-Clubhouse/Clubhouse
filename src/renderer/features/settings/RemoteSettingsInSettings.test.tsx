@@ -1461,6 +1461,10 @@ describe('remote plan limits (#4674)', () => {
 
   it('keeps paired groups distinct without exposing private names in headings, bucket labels or meters', async () => {
     const data = summary();
+    data.providers[0].quota!.modelWindows = [
+      { name: 'PRIVATE_MODEL_A', usedPercent: 15, resetsAt: null },
+      { name: 'PRIVATE_MODEL_B', usedPercent: 45, resetsAt: null },
+    ];
     data.providers.push({ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: {
       state: 'known', source: 'cli_query', asOf: new Date().toISOString(),
       buckets: [
@@ -1468,6 +1472,9 @@ describe('remote plan limits (#4674)', () => {
         { group: 'PRIVATE_MODEL', bucket: 'PRIVATE_A', window: 'weekly', usedPercent: 25, resetsAt: null },
         { group: 'PRIVATE_MODEL', bucket: 'PRIVATE_B', window: 'weekly', usedPercent: 40, resetsAt: null },
         { group: 'PRIVATE_MODEL_2', bucket: 'PRIVATE_A', window: 'weekly', usedPercent: 70, resetsAt: null },
+        { group: '', bucket: 'PRIVATE_A', window: 'weekly', usedPercent: 10, resetsAt: null },
+        { group: '', bucket: 'PRIVATE_B', window: 'weekly', usedPercent: 20, resetsAt: null },
+        { group: '', bucket: 'PRIVATE_C', window: 'PRIVATE_WINDOW', usedPercent: 35, resetsAt: null },
       ],
     } });
     window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => data);
@@ -1479,7 +1486,13 @@ describe('remote plan limits (#4674)', () => {
     const meters = within(agy).getAllByRole('meter', { name: /Model group 2 weekly limit/ });
     expect(meters.map(m => m.getAttribute('aria-valuenow'))).toEqual(['75', '60']);
     expect(within(agy).getByRole('meter', { name: /Model group 3 weekly limit/ })).toHaveAttribute('aria-valuenow', '30');
+    const ungrouped = within(agy).getAllByRole('meter', { name: 'Antigravity CLI weekly limit' });
+    expect(ungrouped.map(m => m.getAttribute('aria-valuenow'))).toEqual(['90', '80']);
+    expect(within(agy).getByRole('meter', { name: 'Antigravity CLI other limit' })).toHaveAttribute('aria-valuenow', '65');
     expect(agy.innerHTML).not.toContain('PRIVATE');
+    expect(within(row()).getByRole('meter', { name: 'Codex Model 1 weekly limit' })).toHaveAttribute('aria-valuenow', '85');
+    expect(within(row()).getByRole('meter', { name: 'Codex Model 2 weekly limit' })).toHaveAttribute('aria-valuenow', '55');
+    expect(row().innerHTML).not.toContain('PRIVATE');
   });
 
   it('keeps dated visible bars after unknown and rejected refreshes, then replaces them on recovery', async () => {
