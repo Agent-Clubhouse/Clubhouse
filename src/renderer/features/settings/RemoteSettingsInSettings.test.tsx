@@ -550,6 +550,15 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       return appUpdate;
     }
 
+    function dropMiniReceipt() {
+      // session:paused retains the snapshot and connection generation until a fresh receipt arrives.
+      act(() => useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === 'mini' ? { ...sat, snapshotReceipt: undefined } : sat),
+      })));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+    }
+
     let listener: (event: { satelliteId: string; type: string; payload: unknown }) => void;
     beforeEach(() => {
       window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
@@ -758,17 +767,24 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     });
 
     it.each([
-      ['cancelled', 'before'], ['cancelled', 'after'], ['failed', 'before'], ['failed', 'after'],
-    ] as const)('keeps a new refusal when the old %s request is republished %s the reply', async (state, order) => {
+      ['cancelled', 'before', 'event'], ['cancelled', 'after', 'event'],
+      ['failed', 'before', 'event'], ['failed', 'after', 'event'],
+      ['cancelled', 'before', 'resume'], ['cancelled', 'after', 'resume'],
+      ['failed', 'before', 'resume'], ['failed', 'after', 'resume'],
+    ] as const)('keeps a new refusal when the old %s request is republished %s the reply on %s', async (state, order, source) => {
       const previous = publish('mini', [], state);
       let refuse!: (error: Error) => void;
       vi.mocked(remoteCommand).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
       render(<MainContentView />);
       fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
-      const repeat = () => listener({
-        satelliteId: 'mini', type: 'app_update:changed',
-        payload: { ...structuredClone(previous), state: 'downloading' },
-      });
+      if (source === 'resume') dropMiniReceipt();
+      const repeat = () => {
+        if (source === 'resume') publish('mini', [], state);
+        else listener({
+          satelliteId: 'mini', type: 'app_update:changed',
+          payload: { ...structuredClone(previous), state: 'downloading' },
+        });
+      };
       if (order === 'before') act(repeat);
       const reason = 'Wait until the update is ready to install.';
       await act(async () => { refuse(Object.assign(new Error(reason), { status: 'rejected', code: 'update_not_ready' })); });
@@ -797,13 +813,20 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
     });
 
-    it.each([null, 'The installer changed.'])('reports a cleared request and retains the host reason (%s)', async (reason) => {
+    it.each([
+      ['direct', null], ['direct', 'The installer changed.'],
+      ['resume', null], ['resume', 'The installer changed.'],
+    ] as const)('reports a cleared request on %s and retains the host reason (%s)', async (source, reason) => {
       const pending = publish('mini', [grant]);
       vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: false, value: pending });
       render(<MainContentView />);
       fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled());
       expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      if (source === 'resume') {
+        dropMiniReceipt();
+        expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      }
       act(() => { publish('mini', [], null, reason); });
       const alert = screen.getByTestId('remote-update-error');
       expect(alert).toHaveTextContent('The update request was cleared.');

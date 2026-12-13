@@ -96,6 +96,7 @@ function ConnectedUpdates({ satelliteId, fingerprint, hostName, satellite }: Rem
   const [update, setUpdate] = useState<AppUpdateStatus | null>(() => liveUpdate(satellite));
   const statusRevision = useRef(0);
   const latest = useRef(update);
+  const lastConfirmedRequest = useRef(update?.request);
   const requestRevision = useRef(0);
   const [answeredId, setAnsweredId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,13 +114,16 @@ function ConnectedUpdates({ satelliteId, fingerprint, hostName, satellite }: Rem
   const [pending, setPending] = useState(false);
 
   const acceptStatus = useCallback((value: AppUpdateStatus | null) => {
-    const before = latest.current?.request;
-    const after = value?.request;
     latest.current = value;
     setUpdate(value);
+    // A pause drops the receipt on the same connection. Hide the review, but keep the
+    // last confirmed request for comparison until the host sends another status.
+    if (!value) return;
+    const before = lastConfirmedRequest.current;
+    const after = value.request;
+    lastConfirmedRequest.current = after;
     // The host retains the previous failed or cancelled request across unrelated status changes.
     // Only a new request or a transition of the existing one supersedes a send failure.
-    if (!value) return;
     const changed = after && (!before || after.requestId !== before.requestId || after.state !== before.state || after.version !== before.version);
     const cleared = !after && (before?.state === 'pending_approval' || before?.state === 'waiting_for_idle');
     if (!changed && !cleared) return;
