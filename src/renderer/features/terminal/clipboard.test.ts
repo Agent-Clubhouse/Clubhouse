@@ -582,16 +582,14 @@ describe('pasteIntoTerminal', () => {
   it('reads clipboard and calls writeToPty', async () => {
     const term = createMockTerminal();
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).toHaveBeenCalledWith('paste me');
   });
 
   it('wraps in bracketed paste when mode is active', async () => {
     const term = createMockTerminal({ bracketedPasteMode: true });
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).toHaveBeenCalledWith('\x1b[200~paste me\x1b[201~');
   });
 
@@ -600,8 +598,7 @@ describe('pasteIntoTerminal', () => {
     mockReadClipboardText.mockResolvedValue('');
     const term = createMockTerminal();
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).not.toHaveBeenCalled();
   });
 
@@ -615,7 +612,6 @@ describe('pasteIntoTerminal', () => {
     const writeToPty = vi.fn();
     const onImagePaste = vi.fn();
     await pasteIntoTerminal(term as any, writeToPty, onImagePaste);
-    await flush();
 
     expect(writeToPty).not.toHaveBeenCalled();
     expect(onImagePaste).toHaveBeenCalledTimes(1);
@@ -629,7 +625,6 @@ describe('pasteIntoTerminal', () => {
     const writeToPty = vi.fn();
     const onImagePaste = vi.fn();
     await pasteIntoTerminal(term as any, writeToPty, onImagePaste);
-    await flush();
 
     expect(writeToPty).toHaveBeenCalledWith('some text');
     expect(onImagePaste).not.toHaveBeenCalled();

@@ -74,7 +74,7 @@ import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
-import { publishChatEvent } from './chat-event-bus';
+import { captureInstallationOutput, publishChatEvent } from './chat-event-bus';
 import * as permissionQueue from '../annex-permission-queue';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -120,6 +120,8 @@ export interface ChatAgentRuntimeOptions {
   provider: string;
   driverId: ChatDriverId;
   cwd: string;
+  /** Synchronous ownership and lease check for the original installation channel. */
+  installationOwnsOutput?: () => boolean;
   /** Whether rich chat content (inline images) is on; read per event. Off when absent. */
   richMedia?: () => boolean;
   /**
@@ -621,7 +623,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
-          await this.emit(draft);
+          await this.emit(draft, session);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           await this.afterEvent(draft, publication?.release);
@@ -2944,7 +2946,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  private emit(draft: ChatEventDraft): Promise<void> {
+  private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
+    const owns = origin && this.opts.installationOwnsOutput;
+    const generation = this.generation;
+    const stale = owns && (() => !this.isSameLiveSession(origin) || generation !== this.generation || owns() !== true);
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
@@ -2953,17 +2958,22 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (draft.data.content.length > 0 && content.length === 0) return this.emitChain;
       if (content.length !== draft.data.content.length) draft = { ...draft, data: { ...draft.data, content } };
     }
-    this.noteActivity(this.now());
+    if (!stale) this.noteActivity(this.now());
     // Plumbing between agents that share an identity (#3036): never in the transcript, a window or a phone.
     if (draft.type === 'tool_call' && isConcealedTool(this.agentId, draft.data.toolName)) {
       this.concealedToolCalls.add(draft.data.toolCallId);
       return this.emitChain;
     }
     if (draft.type === 'tool_call_update' && this.concealedToolCalls.has(draft.data.toolCallId)) return this.emitChain;
+    const deliveries = stale && !stale() ? captureInstallationOutput(Object.freeze({
+      agentId: this.agentId, sessionId: this.sessionId, generation, stale,
+      isRuntime: (candidate: unknown) => candidate === this,
+    })) : undefined;
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
     const next = this.emitChain.then(async () => {
+      if (stale?.()) return;
       const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
@@ -2973,6 +2983,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!prepared) return;
       draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
         ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
+      if (stale?.()) return;
       const event = {
         v: CHAT_CONTRACT_VERSION,
         agentId: this.agentId,
@@ -2983,15 +2994,23 @@ export class ChatAgentRuntime implements AgentRuntime {
         type: draft.type,
         data: draft.data,
       } as ChatEvent;
-      this.noteActivity(event.ts);
+      if (!stale) this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
-      this.noteControlEvent(event);
+      if (!stale) this.noteControlEvent(event);
+      // History commits to the append at this synchronous handoff. Retirement before it drops
+      // the event. Retirement later fences live publication but cannot undo a persisted append.
+      if (stale?.()) return;
       try {
         await appendChatEvent(event);
       } catch (err) {
         appLog('core:chat', 'error', 'Transcript append failed', {
           meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
         });
+      }
+      if (stale?.()) return;
+      if (stale) {
+        this.noteActivity(this.now());
+        this.noteControlEvent(event);
       }
       stampChatTrace(event, traceContext);
       // A separate bounded allowlist observes committed normalized events; no
@@ -3000,10 +3019,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
       } catch { /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
-      publishChatEvent(event);
+      if (!stale) publishChatEvent(event);
       for (const listener of this.eventListeners) {
+        if (stale?.()) return;
         try { listener(event); } catch { /* consumers must not break the runtime */ }
       }
+      if (stale && !stale()) publishChatEvent(event, stale, deliveries);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;

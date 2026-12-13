@@ -1585,6 +1585,8 @@ export interface UpdateManifest {
 }
 
 export interface UpdateStatus {
+  /** This launch suppresses automatic checks independently of the saved preference. */
+  autoUpdatesDisabledForLaunch?: boolean;
   /** Fixed-message category for remote diagnostics; error retains the local detail. */
   errorCategory?: import('./app-update').AppUpdateFailureCategory;
   state: UpdateState;

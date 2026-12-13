@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { QuotaView } from '../../../shared/helper-routing';
 import type { UsageSummary, UsageSummaryProvider } from '../../../shared/usage-summary';
 import { USAGE_QUOTA_CACHE_KEY } from './usage-quota-cache';
@@ -235,7 +235,29 @@ describe('UsageSettingsView', () => {
       expect(screen.queryByRole('button', { name: /other model group/i })).toBeNull();
     });
 
-    it('shows only the limiting model group by default and reveals other groups on click', async () => {
+    // A positive remaining_fraction of 0.004 rounds to 100% used without a reached flag.
+    it.each([0, 100])('shows both groups without marking Antigravity full when Gemini reads %i%% used', async (usedPercent) => {
+      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: usedPercent === 100 ? 'near_limit' : 'known', source: 'cli_query', asOf: iso(0), buckets: [
+        { group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: iso(86_400_000) },
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent, resetsAt: iso(86_400_000) },
+        { group: 'Gemini Models', bucket: '5-hour', window: '5h', usedPercent: 0, resetsAt: iso(3_600_000) },
+      ] } }] }));
+      const agy = screen.getByTestId('usage-quota-antigravity-cli');
+      const plan = within(agy);
+      const weekly = await plan.findByRole('meter', { name: 'Antigravity CLI Gemini Models weekly limit' });
+      expect(weekly).toBeVisible();
+      expect(weekly).toHaveAttribute('aria-valuetext', `${100 - usedPercent}% remaining`);
+      expect(plan.getByText('Gemini Models')).toBeVisible();
+      expect(plan.getAllByText('100% remaining')).toHaveLength(usedPercent === 0 ? 2 : 1);
+      expect(plan.getByRole('meter', { name: 'Antigravity CLI Gemini Models 5-hour limit' })).toHaveAttribute('aria-valuetext', '100% remaining');
+      expect(plan.getByText('Antigravity CLI')).not.toHaveTextContent(/full|exhausted|limit reached/i);
+      expect(agy).not.toHaveTextContent(/\b(full|exhausted)\b/i);
+      expect(plan.getByText('Claude and GPT models')).toBeVisible();
+      expect(agy.textContent).toMatch(/Gemini ModelsWeekly.*Claude and GPT modelsWeeklyLimit reached.*Resets /);
+      expect(plan.queryByRole('button')).toBeNull();
+    });
+
+    it('shows every group and all four windows by default when three groups have quota', async () => {
       mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
         { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: iso(86_400_000) },
         { group: 'Claude Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 70, resetsAt: iso(86_400_000) },
@@ -245,14 +267,9 @@ describe('UsageSettingsView', () => {
       await screen.findByText('30% remaining');
       const agy = screen.getByTestId('usage-quota-antigravity-cli');
       expect(agy.textContent).toContain('Claude Models');
-      expect(agy.textContent).not.toContain('Gemini Models');
-      expect(agy.textContent).not.toContain('Flash Models');
-
-      const toggle = screen.getByRole('button', { name: 'Show 2 other model groups' });
-      expect(toggle).toHaveAttribute('aria-expanded', 'false');
-      fireEvent.click(toggle);
-      expect(toggle).toHaveAttribute('aria-expanded', 'true');
-      expect(toggle).toHaveTextContent('Hide 2 other model groups');
+      expect(within(agy).queryByRole('button')).toBeNull();
+      expect(within(agy).getAllByRole('meter')).toHaveLength(4);
+      expect(agy.textContent).toContain('80% remaining');
       expect(agy.textContent).toContain('Gemini Models');
       expect(agy.textContent).toContain('96% remaining');
       expect(agy.textContent).toContain('Flash Models');

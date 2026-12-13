@@ -10,19 +10,48 @@ export type ChatEventListener = (event: ChatEvent) => void;
 
 const listeners = new Set<ChatEventListener>();
 
-export function publishChatEvent(event: ChatEvent): void {
-  for (const listener of listeners) {
+// Main-only. The stale predicate closes over the original installation and driver session.
+export interface InstallationOutput {
+  readonly agentId: string;
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly isRuntime: (candidate: unknown) => boolean;
+  readonly stale: () => boolean;
+}
+
+type Capture = (origin: InstallationOutput) => ChatEventListener | undefined;
+const captures = new WeakMap<ChatEventListener, Capture>();
+
+/** Freeze eligible subscriptions before the runtime queues any work. No event data participates. */
+export function captureInstallationOutput(origin: InstallationOutput): ReadonlyMap<ChatEventListener, ChatEventListener> {
+  const deliveries = new Map<ChatEventListener, ChatEventListener>();
+  for (const listener of [...listeners]) {
     try {
-      listener(event);
+      const deliver = captures.get(listener)?.(origin);
+      if (deliver) deliveries.set(listener, deliver);
+    } catch { /* telemetry-exempt: private capture failure excludes only this consumer. */ }
+  }
+  return deliveries;
+}
+
+export function publishChatEvent(event: ChatEvent, stale?: () => boolean, deliveries?: ReadonlyMap<ChatEventListener, ChatEventListener>): void {
+  for (const listener of listeners) {
+    if (stale?.()) return;
+    try {
+      if (stale && captures.has(listener)) deliveries?.get(listener)?.(event);
+      else listener(event);
     } catch {
       // A failing consumer must not break the runtime or other consumers.
     }
   }
 }
 
-export function onChatEvent(listener: ChatEventListener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+export function onChatEvent(listener: ChatEventListener, capture?: Capture): () => void {
+  // Even a re-subscription with the same callback gets a distinct lifetime.
+  const entry = capture ? (event: ChatEvent) => listener(event) : listener;
+  if (capture) captures.set(entry, capture);
+  listeners.add(entry);
+  return () => { listeners.delete(entry); };
 }
 
 /** For tests. */

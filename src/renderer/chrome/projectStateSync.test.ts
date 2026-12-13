@@ -4,43 +4,149 @@ import { CHROME_STORAGE_KEY, connectProjectStateSync, useChromeStore } from './c
 import { DEFAULT_PROJECT_STATE, type ProjectState, type ProjectStateChange, type ProjectStateOp } from '../../shared/project-state';
 
 /** A fake main: hydrate and op calls resolve when the test says, broadcasts are pushed by hand. */
-function fakeMain() {
+function fakeMain(owner?: SyncCase) {
   let onChange: ((change: ProjectStateChange) => void) | null = null;
   const hydrates: Array<{ legacy: ProjectState; resolve: (s: ProjectState) => void; reject: (e: unknown) => void }> = [];
   const ops: Array<{ clientId: string; seq: number; op: ProjectStateOp; resolve: () => void; reject: (e: unknown) => void }> = [];
   const api: ProjectStateApi = {
-    hydrateState: vi.fn((legacy) => new Promise<ProjectState>((resolve, reject) => { hydrates.push({ legacy, resolve, reject }); })),
-    applyStateOp: vi.fn((clientId, seq, op) => new Promise<void>((resolve, reject) => { ops.push({ clientId, seq, op, resolve, reject }); })),
+    hydrateState: vi.fn((legacy) => {
+      let release!: () => void;
+      const promise = new Promise<ProjectState>((resolve, reject) => {
+        release = () => resolve(state());
+        hydrates.push({ legacy, resolve: (value) => { owner?.check(); resolve(value); }, reject: (error) => { owner?.check(); reject(error); } });
+      });
+      owner?.track(promise, release);
+      return promise;
+    }),
+    applyStateOp: vi.fn((clientId, seq, op) => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve, reject) => {
+        release = resolve;
+        ops.push({ clientId, seq, op, resolve: () => { owner?.check(); resolve(); }, reject: (error) => { owner?.check(); reject(error); } });
+      });
+      owner?.track(promise, release);
+      return promise;
+    }),
     onStateChanged: vi.fn((cb) => { onChange = cb; return () => { onChange = null; }; }),
   };
-  return { api, hydrates, ops, broadcast: (change: ProjectStateChange) => onChange?.(change), subscribed: () => onChange !== null };
+  owner?.stops.push(() => { onChange = null; });
+  return { api, hydrates, ops, broadcast: (change: ProjectStateChange) => { owner?.check(); onChange?.(change); }, subscribed: () => onChange !== null };
 }
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const state = (s: Partial<ProjectState> = {}): ProjectState => ({ ...DEFAULT_PROJECT_STATE, ...s });
 
+// The direct-sync cases own only fake-main work, not chromeStore or its timers.
+class SyncCase {
+  closing = false;
+  finished = false;
+  body?: Promise<void>;
+  primary?: { error: unknown };
+  private finishing?: Promise<void>;
+  stops: Array<() => void> = [];
+  work: Array<{ promise: Promise<unknown>; release: () => void }> = [];
+
+  constructor(readonly signal: AbortSignal) {}
+
+  check() {
+    if (this.signal.aborted) throw this.signal.reason;
+    if (this.closing) throw new Error('Project-state sync case is closing.');
+  }
+
+  track(promise: Promise<unknown>, release: () => void) {
+    this.work.push({ promise, release });
+  }
+
+  start(api: ProjectStateApi, target: Parameters<typeof startProjectStateSync>[1]) {
+    this.check();
+    const sync = startProjectStateSync(api, target);
+    this.stops.push(sync.stop);
+    return { send: (op: ProjectStateOp) => { this.check(); sync.send(op); } };
+  }
+
+  async until(assertion: () => void) {
+    await vi.waitFor(() => { this.check(); assertion(); });
+    this.check();
+  }
+
+  finish(): Promise<void> {
+    this.finishing ??= this.drain();
+    return this.finishing;
+  }
+
+  private async drain() {
+    this.closing = true;
+    if (this.signal.aborted) this.primary ??= { error: this.signal.reason };
+    // A timed-out body's polling must finish before another case can start.
+    if (this.body) await Promise.allSettled([this.body]);
+    let failure: { error: unknown } | undefined;
+    const attempt = (run: () => void) => {
+      try { run(); } catch (error) { failure ??= { error }; }
+    };
+    for (const stop of this.stops) attempt(stop);
+    // Stop before releasing unacknowledged work, so cleanup cannot publish state.
+    // Actual consumer .then handlers were registered before this allSettled;
+    // they are synchronous, so joining these promises also joins their reactions.
+    let joined = 0;
+    while (joined < this.work.length) {
+      const batch = this.work.slice(joined);
+      joined = this.work.length;
+      for (const operation of batch) attempt(operation.release);
+      await Promise.allSettled(batch.map((operation) => operation.promise));
+    }
+    this.finished = true;
+    if (!this.primary && failure) throw failure.error;
+  }
+}
+
+let directCase: SyncCase | undefined;
+function owned(body: (owner: SyncCase) => Promise<void>) {
+  return async () => {
+    const owner = directCase!;
+    const continuation = Promise.resolve().then(() => { owner.check(); return body(owner); });
+    owner.body = continuation;
+    try { await continuation; } catch (error) { owner.primary ??= { error }; throw error; }
+  };
+}
+
+function expectReplacement(replace: ReturnType<typeof vi.fn<(value: ProjectState) => void>>, index: number, expected: ProjectState) {
+  expect(replace.mock.calls.length).toBeGreaterThan(index);
+  expect(replace.mock.calls[index][0]).toEqual(expected);
+  expect(replace.mock.results[index]).toMatchObject({ type: 'return', value: undefined });
+}
+
 describe('startProjectStateSync (#2458)', () => {
-  it('holds ops until main answers the hydrate, then sends them in order on top of main\'s state', async () => {
-    const main = fakeMain();
-    const replace = vi.fn();
-    const sync = startProjectStateSync(main.api, { legacy: () => state({ pinnedProjectIds: ['old'] }), replace });
+  beforeEach(({ signal }) => {
+    if (directCase && !directCase.finished) throw new Error('Previous project-state sync case has not drained.');
+    directCase = new SyncCase(signal);
+  });
+  afterEach(() => directCase!.finish());
+
+  it('holds ops until main answers the hydrate, then sends them in order on top of main\'s state', owned(async (owner) => {
+    const main = fakeMain(owner);
+    const appliedAtReplacement: Array<Array<[number, string]>> = [];
+    const replace = vi.fn((_value: ProjectState) => { appliedAtReplacement.push(main.ops.map((op): [number, string] => [op.seq, op.op.type])); });
+    const sync = owner.start(main.api, { legacy: () => state({ pinnedProjectIds: ['old'] }), replace });
     expect(main.hydrates[0].legacy.pinnedProjectIds).toEqual(['old']);
 
     sync.send({ type: 'setPinned', projectId: 'a', pinned: true });
     sync.send({ type: 'setIdleDays', days: 3 });
     expect(main.api.applyStateOp).not.toHaveBeenCalled();
 
+    const hydrationIndex = replace.mock.calls.length;
     main.hydrates[0].resolve(state({ pinnedProjectIds: ['main'] }));
-    await flush();
+    await owner.until(() => expectReplacement(replace, hydrationIndex, state({ pinnedProjectIds: ['main', 'a'], idleDays: 3 })));
+    expect(appliedAtReplacement[hydrationIndex]).toEqual([[1, 'setPinned'], [2, 'setIdleDays']]);
     expect(main.ops.map((o) => [o.seq, o.op.type])).toEqual([[1, 'setPinned'], [2, 'setIdleDays']]);
     expect(replace).toHaveBeenLastCalledWith(state({ pinnedProjectIds: ['main', 'a'], idleDays: 3 }));
-  });
+  }));
 
-  it('keeps unacknowledged ops on top of a phone\'s change, and drops them once acknowledged', async () => {
-    const main = fakeMain();
-    const replace = vi.fn();
-    const sync = startProjectStateSync(main.api, { legacy: () => state(), replace });
+  it('keeps unacknowledged ops on top of a phone\'s change, and drops them once acknowledged', owned(async (owner) => {
+    const main = fakeMain(owner);
+    const replace = vi.fn<(value: ProjectState) => void>();
+    const sync = owner.start(main.api, { legacy: () => state(), replace });
+    const hydrationIndex = replace.mock.calls.length;
     main.hydrates[0].resolve(state());
-    await flush();
+    await owner.until(() => expectReplacement(replace, hydrationIndex, state()));
     sync.send({ type: 'setPinned', projectId: 'mine', pinned: true });
     const clientId = main.ops[0].clientId;
 
@@ -52,32 +158,42 @@ describe('startProjectStateSync (#2458)', () => {
     main.broadcast({ state: state({ pinnedProjectIds: ['phone', 'mine'] }), acked: { [clientId]: 1 } });
     main.broadcast({ state: state({ pinnedProjectIds: ['mine'] }), acked: { [clientId]: 1 } });
     expect(replace).toHaveBeenLastCalledWith(state({ pinnedProjectIds: ['mine'] }));
-  });
+  }));
 
-  it('drops an op main refused, and reports it', async () => {
-    const main = fakeMain();
-    const replace = vi.fn();
-    const onError = vi.fn();
-    const sync = startProjectStateSync(main.api, { legacy: () => state(), replace, onError });
+  it('drops an op main refused, and reports it', owned(async (owner) => {
+    const main = fakeMain(owner);
+    const replace = vi.fn<(value: ProjectState) => void>();
+    const replacementsAtError: number[] = [];
+    const onError = vi.fn((_error: unknown) => { replacementsAtError.push(replace.mock.calls.length); });
+    const sync = owner.start(main.api, { legacy: () => state(), replace, onError });
+    const hydrationIndex = replace.mock.calls.length;
     main.hydrates[0].resolve(state());
-    await flush();
+    await owner.until(() => expectReplacement(replace, hydrationIndex, state()));
     sync.send({ type: 'setPinned', projectId: 'a', pinned: true });
-    main.ops[0].reject(new Error('no'));
-    await flush();
+    const refused = new Error('no');
+    const rollbackIndex = replace.mock.calls.length;
+    main.ops[0].reject(refused);
+    await owner.until(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0][0]).toBe(refused);
+    expect(replacementsAtError[0]).toBe(rollbackIndex + 1);
+    expectReplacement(replace, rollbackIndex, state());
     expect(replace).toHaveBeenLastCalledWith(state());
     expect(onError).toHaveBeenCalled();
-  });
+  }));
 
-  it('stays local when main has no project state', async () => {
-    const main = fakeMain();
+  it('stays local when main has no project state', owned(async (owner) => {
+    const main = fakeMain(owner);
     const replace = vi.fn();
-    const sync = startProjectStateSync(main.api, { legacy: () => state(), replace, onError: vi.fn() });
-    main.hydrates[0].reject(new Error('no handler'));
-    await flush();
+    const onError = vi.fn<(error: unknown) => void>();
+    const sync = owner.start(main.api, { legacy: () => state(), replace, onError });
+    const unavailable = new Error('no handler');
+    main.hydrates[0].reject(unavailable);
+    await owner.until(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0][0]).toBe(unavailable);
     sync.send({ type: 'setPinned', projectId: 'a', pinned: true });
     expect(main.api.applyStateOp).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
-  });
+  }));
 });
 
 describe('chromeStore with the main-process sync (#2458)', () => {

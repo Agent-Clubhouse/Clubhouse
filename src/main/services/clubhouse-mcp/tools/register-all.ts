@@ -28,6 +28,7 @@ import { registerSettingsReadTools } from './settings-read-tools';
 import { registerDispatcherControlTools } from './dispatcher-control-tools';
 import { registerDispatcherPresenceTools } from './dispatcher-presence-tools';
 import { registerManagedTools } from './managed-tools';
+import { registerMcpInstallationTools } from './mcp-installation-tools';
 import { registerHelperQuestionTools } from './helper-question-tools';
 import { registerConnectionTools } from './connection-tools';
 import { registerActionTools } from './action-tools';
@@ -77,6 +78,7 @@ export function registerClubhouseMcpTools(): void {
   registerDispatcherControlTools();
   registerDispatcherPresenceTools();
   registerManagedTools();
+  registerMcpInstallationTools();
   registerHelperQuestionTools();
   registerConnectionTools();
   registerActionTools();

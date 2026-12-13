@@ -28,7 +28,7 @@ describe('plan limit text', () => {
     expect(resetText(past, NOW)).toBe('Reset since this reading');
   });
 
-  it('picks the lowest-remaining model group as limiting and keeps the rest in others', () => {
+  it('keeps every model group together and moves only current reached limits to the end', () => {
     const grouped = [
       bar({ key: 'a-w', group: 'Gemini Models', usedPercent: 10 }),
       bar({ key: 'a-5h', group: 'Gemini Models', label: '5-hour', usedPercent: 5 }),
@@ -38,15 +38,17 @@ describe('plan limit text', () => {
     ];
     const result = groupPlanBars(grouped, NOW);
     expect(result.ungrouped).toEqual([]);
-    expect(result.limiting?.group).toBe('Claude Models');
-    expect(result.limiting?.bars.map((b) => b.key)).toEqual(['b-w', 'b-5h']);
-    expect(result.others.map((g) => g.group)).toEqual(['Gemini Models', 'Flash Models']);
+    expect(result.groups.map((g) => g.group)).toEqual(['Gemini Models', 'Claude Models', 'Flash Models']);
+    expect(result.groups[1].bars.map((b) => b.key)).toEqual(['b-w', 'b-5h']);
 
     const reached = groupPlanBars([
-      bar({ key: 'a-w', group: 'Gemini Models', usedPercent: 90 }),
-      bar({ key: 'b-w', group: 'Claude Models', usedPercent: 10, limitReached: true }),
+      bar({ key: 'b-w', group: 'Claude Models', usedPercent: 10 }),
+      bar({ key: 'b-5h', group: 'Claude Models', usedPercent: 100, limitReached: true }),
+      bar({ key: 'a-w', group: 'Gemini Models', usedPercent: 100 }),
+      bar({ key: 'c-w', group: 'Flash Models', limitReached: true, resetsAt: new Date(NOW - 1).toISOString() }),
     ], NOW);
-    expect(reached.limiting?.group).toBe('Claude Models');
+    expect(reached.groups.map((g) => g.group)).toEqual(['Gemini Models', 'Flash Models', 'Claude Models']);
+    expect(reached.groups[2].bars.map((b) => b.key)).toEqual(['b-w', 'b-5h']);
   });
 
   it('names the reset’s day and time, and the date when it is more than a week off', () => {

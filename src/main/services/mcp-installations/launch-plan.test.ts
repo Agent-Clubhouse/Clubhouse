@@ -51,6 +51,31 @@ function fixture() {
 }
 
 describe('per-agent MCP installation plans', () => {
+  it('requires the original live launch and current channel evidence for output', () => {
+    const f = fixture();
+    const plan = f.prepare();
+    f.state.admitted = true;
+    expect(plan.ownsOutput()).toBe(false);
+    plan.open(sdk, prompt(), binary);
+    expect(plan.ownsOutput()).toBe(true);
+    f.state.admitted = false;
+    expect(plan.ownsOutput()).toBe(false);
+    f.state.admitted = true;
+    vi.spyOn(f.host, 'admitted').mockImplementationOnce(() => { throw new Error('unavailable'); });
+    expect(plan.ownsOutput()).toBe(false);
+    expect(plan.ownsOutput()).toBe(true);
+    expect(f.retire).not.toHaveBeenCalled();
+    plan.close();
+    expect(plan.ownsOutput()).toBe(false);
+    f.receipt.launch = 'next';
+    f.receipt.session = 'next-session';
+    const next = f.prepare();
+    next.open(sdk, prompt(), binary);
+    expect(plan.ownsOutput()).toBe(false);
+    expect(next.ownsOutput()).toBe(true);
+    next.close();
+  });
+
   it.each(['absent', 'expired', 'login', 'binary', 'identity', 'receipt', 'failed', 'unreadable'])(
     'refuses %s handshake evidence without spawning', reason => {
       const f = fixture();

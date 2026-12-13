@@ -637,13 +637,20 @@ describe('Orchestration card following config changes', () => {
   });
 
   it('follows an agent-level change arriving as a config change for its project only', async () => {
-    let onConfigs: (projectPath: string) => void = () => undefined;
-    window.clubhouse.agent.onConfigsChanged = vi.fn((cb: (projectPath: string) => void) => { onConfigs = cb; return () => undefined; }) as never;
+    let onConfigs!: (projectPath: string) => void;
+    const onConfigsEntered = vi.fn();
+    window.clubhouse.agent.onConfigsChanged = vi.fn((cb: (projectPath: string) => void) => {
+      onConfigs = (projectPath) => { onConfigsEntered(projectPath); cb(projectPath); };
+      return () => undefined;
+    }) as never;
     const toggle = await renderCard();
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+    expect(window.clubhouse.agent.onConfigsChanged).toHaveBeenCalledTimes(1);
     const reads = vi.mocked(window.clubhouse.agent.getOrchestrationPolicy).mock.calls.length;
     await act(async () => { onConfigs(path.join('/work', 'other')); });
-    await new Promise((r) => setTimeout(r, 0));
+    expect(onConfigsEntered).toHaveBeenCalledTimes(1);
+    expect(onConfigsEntered).toHaveBeenCalledWith(path.join('/work', 'other'));
+    // act flushes any nonce update, its policy effect and promise-scheduled read.
     expect(vi.mocked(window.clubhouse.agent.getOrchestrationPolicy).mock.calls.length).toBe(reads);
     window.clubhouse.agent.getOrchestrationPolicy = vi.fn(async () => resolved({ ...stored, orchestrate: true }));
     await act(async () => { onConfigs(PROJECT); });
@@ -655,10 +662,17 @@ describe('Sleeping view', () => {
   beforeEach(() => { window.clubhouse.agent.listHelpers = vi.fn(async () => []) as never; });
 
   it('stays out of the way for an agent that never orchestrated', async () => {
-    window.clubhouse.agent.getOrchestrationPolicy = vi.fn(async () => resolved({ ...stored, orchestrate: false, connectToDispatcher: false }));
+    const policy = resolved({ ...stored, orchestrate: false, connectToDispatcher: false });
+    const policyConsumed = vi.fn(() => false);
+    // Only the consumer reads this field; constructing/returning the fixture does not.
+    Object.defineProperty(policy, 'orchestrate', { enumerable: true, get: policyConsumed });
+    window.clubhouse.agent.getOrchestrationPolicy = vi.fn(async () => policy);
+    expect(policyConsumed).not.toHaveBeenCalled();
     await renderSettled(<SleepingOrchestration agent={lead} projectPath={PROJECT} />);
     await waitFor(() => expect(window.clubhouse.agent.getOrchestrationPolicy).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 0));
+    expect(window.clubhouse.agent.getOrchestrationPolicy).toHaveBeenCalledWith(PROJECT, 'lead');
+    // useOrchestrationCards must render with the actual returned policy, not null.
+    expect(policyConsumed).toHaveBeenCalled();
     expect(screen.queryByTestId('sleeping-orchestration')).not.toBeInTheDocument();
   });
 });

@@ -651,6 +651,15 @@ it('watchSessionQuota preserves Antigravity bucket readings when a chat session 
 });
 
 describe('Antigravity quota failures and samples (#4769)', () => {
+  it('names the limited group and reset on explicit starts without declaring the provider exhausted', async () => {
+    vi.setSystemTime(AGY_QUOTA_AS_OF);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+    const warning = await providerStartWarning('antigravity-cli');
+    expect(warning?.message).toMatch(/Limit reached for Claude and GPT models\. Resets .+Other models/);
+    expect(warning?.message).not.toContain('antigravity-cli reports its plan limit reached');
+  });
+
   it.each<[unknown, string]>([
     [new Error('RESOURCE_EXHAUSTED: quota exceeded for 5-hour window'), 'quota'],
     [new Error('HTTP 429 Too Many Requests'), 'quota'],

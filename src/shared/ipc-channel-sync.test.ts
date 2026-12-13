@@ -89,6 +89,7 @@ function buildChannelMap(): Map<string, string> {
  * subscribes via ipcRenderer.on(). No ipcMain handler is needed.
  */
 const MAIN_TO_RENDERER_ONLY_CHANNELS = new Set([
+  'IPC.MCP_INSTALL.CHANGED',
   'IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED',
   'IPC.PTY.DATA',
   'IPC.PROJECT.STATE_CHANGED',

@@ -197,8 +197,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await control('/fixture', { projects: 3 });
     await control('/reset-seq');
     const mark = await reconnectNow();
-    await until(() => eventsSince(mark).length > 0);
-    await new Promise((r) => setTimeout(r, 500));
+    await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'));
     expect(sat().snapshot!.projects).toHaveLength(3);
   }, 60_000);
 });

@@ -12,6 +12,7 @@ import { agentRegistry } from './agent-registry';
 import { isHeadless } from './headless-manager';
 import { getAgentRuntime } from './agent-runtime';
 import { peekProviderQuota } from './provider-quota';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { holdsGrant } from './clubhouse-mcp/grant-check';
 import { HandoffCapacityService, sampleHandoffCapacity, withCapacityDeadline } from './handoff-capacity';
 
@@ -23,7 +24,10 @@ export function acceptingRemoteHandoffs(): boolean {
 /** Quota evidence already in memory only: no CLI, login or model request. */
 export function capacityProviders(): Record<CapacityProvider, ProviderCapacity> {
   return Object.fromEntries(CAPACITY_PROVIDERS.map((provider) => {
-    const { state } = peekProviderQuota(provider);
+    // With no target model, only some handoffs can use a mixed provider.
+    const raw = peekProviderQuota(provider);
+    if (mixedPoolSummary(provider, raw, Date.now())) return [provider, 'limited'];
+    const { state } = raw;
     return [provider, state === 'exhausted' ? 'unavailable' : state === 'near_limit' || state === 'low' ? 'limited'
       : state === 'known' ? 'available' : 'unknown'];
   })) as Record<CapacityProvider, ProviderCapacity>;
