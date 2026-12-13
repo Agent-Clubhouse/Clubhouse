@@ -165,3 +165,22 @@ describe('Dispatcher usage telemetry (#3052)', () => {
     expect(getDispatcherUsageSplit().conversations.turns).toBe(1);
   });
 });
+
+it('clears model context through the Dispatcher bus and telemetry recorder', async () => {
+  const capture = captureEvents();
+  try {
+    emit(WORK, 'session_started', { provider: 'codex-cli', model: 'gpt-6-luna' });
+    emit(WORK, 'turn_started', {}, 't-model');
+    emit(WORK, 'usage', { scope: 'turn', context: { used: 1200, size: 200000 } }, 't-model');
+    emit(WORK, 'session_info', { model: 'gpt-6.1-sol', effort: 'high', contextLimits: { effectiveTokens: 100000 } });
+    emit(WORK, 'turn_ended', { stopReason: 'end_turn' }, 't-model');
+    const [record] = capture.named('clubhouse.dispatcher.turn');
+    expect(record.attrs['clubhouse.model.exact']).toBe('gpt-6.1-sol');
+    expect(record.attrs['clubhouse.turn.effort']).toBe('high');
+    expect(record.attrs['clubhouse.turn.context_tokens']).toBeUndefined();
+    expect(record.attrs['clubhouse.turn.context_limit']).toBe(100000);
+    await _flushDispatcherUsageForTesting();
+  } finally {
+    capture.stop();
+  }
+});

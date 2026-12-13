@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAttributeSpec, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEvent, ChatEventType } from '../../shared/chat/events';
 import { HELPER_TELEMETRY_LIMITS, type DecisionCandidate, type HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
-import type { QuotaView } from '../../shared/helper-routing';
+import { classifyQuota, type QuotaView } from '../../shared/helper-routing';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { broadcastAgentExit } from '../services/agent-exit-broadcast';
 import { abortPending, setLocalSink, setRuntime } from './facade';
 import { passThroughSink } from './__test-utils__/producing-runtime';
@@ -818,6 +819,22 @@ describe('plan-limit samples', () => {
       'clubhouse.helper_quota.five_hour_used_bp': 1500,
       'clubhouse.helper_quota.five_hour_delta_bp': 500,
     });
+  });
+
+  it.each([false, true])('samples healthy and exhausted groups independently (reversed: %s, #5760)', (reversed) => {
+    now = AGY_QUOTA_AS_OF;
+    const windows = reversed ? [...AGY_GROUP_QUOTA_WINDOWS].reverse() : AGY_GROUP_QUOTA_WINDOWS;
+    recordQuotaSample('antigravity-cli', { ...classifyQuota(windows, now), source: 'cli_query' });
+    const samples = events('clubhouse.helper_quota.sample');
+    expect(samples).toHaveLength(2);
+    const healthy = samples.find((s) => s.attrs['clubhouse.helper_quota.weekly_used_bp'] === 0)!;
+    expect(healthy.attrs).toMatchObject({
+      'clubhouse.helper_quota.state': 'known',
+      'clubhouse.helper_quota.five_hour_used_bp': 0,
+      'clubhouse.helper_quota.limiting_window': 'weekly',
+    });
+    const exhausted = samples.find((s) => s.attrs['clubhouse.helper_quota.weekly_used_bp'] === 10000)!;
+    expect(exhausted.attrs['clubhouse.helper_quota.state']).toBe('exhausted');
   });
 });
 

@@ -15,6 +15,7 @@
  * event (#3052). A Dispatcher running in a
  * terminal publishes no chat events, so it counts nothing.
  */
+import { TurnModel } from '../../telemetry/turn-model';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
@@ -54,6 +55,7 @@ let deps: Deps | null = null;
 let days = new Map<string, DispatcherUsageSplit>();
 let loaded = false;
 const pendingBackground = new Map<string, number>();
+const models = new Map<string, TurnModel>();
 const openTurns = new Map<string, OpenTurn>();
 /** Saves run one after another; a turn that ends while one is going is in the next. */
 let saving: Promise<void> = Promise.resolve();
@@ -161,9 +163,13 @@ export function clearDispatcherBackgroundWork(agentId: string): void {
 
 /** Count one chat event. Exported for tests; startDispatcherUsage feeds it. */
 export function countDispatcherChatEvent(event: ChatEvent): void {
-  if (event.type !== 'turn_started' && event.type !== 'usage' && event.type !== 'turn_ended') return;
   const controllerHelper = isControllerHelper(event.agentId);
   if (!isDispatcherAgent(event.agentId) && !controllerHelper) return;
+  if (event.type === 'session_started') models.set(event.sessionId, new TurnModel());
+  const model = models.get(event.sessionId);
+  model?.fold(event);
+  if (event.type === 'session_ended') models.delete(event.sessionId);
+  if (event.type !== 'turn_started' && event.type !== 'usage' && event.type !== 'turn_ended') return;
   const key = `${event.agentId}:${event.turnId ?? ''}`;
   if (event.type === 'turn_started') {
     if (controllerHelper) {
@@ -197,7 +203,7 @@ export function countDispatcherChatEvent(event: ChatEvent): void {
   add(split[turn.kind], turn);
   days.set(day, split);
   scheduleSave();
-  recordDispatcherTurn(turn.kind, turn);
+  recordDispatcherTurn(turn.kind, turn, model?.attributes());
 }
 
 /**
@@ -247,5 +253,6 @@ export function _resetDispatcherUsageForTesting(): void {
   loaded = false;
   pendingBackground.clear();
   openTurns.clear();
+  models.clear();
   deps = null;
 }

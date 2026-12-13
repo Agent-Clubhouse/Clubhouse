@@ -102,6 +102,8 @@ vi.mock('./agent-config', () => {
     reorderDurable: vi.fn(async () => []),
     updateDurableConfig: vi.fn(),
     peekDurableConfigsChecked: vi.fn(),
+    // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+    peekDurableConfigsComplete: vi.fn(async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined)),
     onAgentConfigChanged: vi.fn(() => () => {}),
     agentConfigGeneration: vi.fn(() => 0),
     getDurableConfig: vi.fn(),
@@ -287,6 +289,21 @@ describe('annex-server', () => {
       expect(await spawn(ws, { projectId: 'p' })).toMatchObject({ payload: { message: 'invalid_session_id', op: 'pty:spawn-shell' } });
       expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
       expect(annexServer._testing.shellOwners.size).toBe(0);
+    });
+
+    it('refuses a shell id that is an agent\'s or a known Dispatcher helper\'s (#5685)', async () => {
+      agentRegistry.register('quick-1', { projectPath: '/project', cwd: '/project', orchestrator: 'claude-code', runtime: 'pty' });
+      const helpers = await import('./mobile-dispatcher-helpers');
+      const known = vi.spyOn(helpers, 'isKnownHelperId').mockImplementation((id: string) => id === 'helper_x');
+      try {
+        await startAndPair();
+        const ws = await connect();
+        for (const sessionId of ['quick-1', 'helper_x']) {
+          expect(await spawn(ws, { sessionId, projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId } });
+        }
+        expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+      } finally { known.mockRestore(); }
     });
 
     it('opens a shell in an unowned confined worktree by opaque worktreeId and rejects invalid, conflicting, or revoked requests (#4669)', async () => {

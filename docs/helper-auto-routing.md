@@ -270,7 +270,7 @@ Closed allowlists in `src/shared/telemetry/attributes.ts`, with no prompts, secr
 
 Stage 2 lists only `explicit` and `preset`, its three reasons and its fallbacks. The rest come with their stages.
 
-- `clubhouse.helper.routed`: reuses `orchestrator` (resolved), `modelFamily` (never the raw id) and `outcome`. Adds requested CLI, difficulty, mode, effort, preset (`builtin`, `custom`, `none`), config source, reason, fallback, load bucket, quota state (the five above), limiting window, staleness bucket, `quotaBasis`, failure class and `policyVersion`.
+- `clubhouse.helper.routed`: reuses `orchestrator` (resolved), `modelFamily` and the schema 2 bounded canonical `clubhouse.model.exact` enum (unknown/custom ids become `other`, never raw config) and `outcome`. Adds requested CLI, difficulty, mode, effort, preset (`builtin`, `custom`, `none`), config source, reason, fallback, load bucket, quota state (the five above), limiting window, staleness bucket, `quotaBasis`, failure class and `policyVersion`.
 - `clubhouse.helper_routing.changed`: action (`set`, `toggle`, `reset_cell`, `reset_provider`, `reset_all`), surface and outcome.
 - Add `orchestration` to `SETTINGS_KEYS`. `SAVE_ORCHESTRATION_SETTINGS` emits nothing today.
 

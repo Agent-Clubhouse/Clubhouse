@@ -4,6 +4,7 @@
  * Renderer-side events (settings pages, command palette, help)
  * belong to the chrome refresh (§9.1).
  */
+import { exactModel } from '../../shared/telemetry/model-values';
 import { ATTR, BUILTIN_THEME_IDS, SETTINGS_KEYS, countBucket } from '../../shared/telemetry/attributes';
 import { tel } from './facade';
 import type { HelperRouting, AutoLevel } from '../../shared/helper-routing';
@@ -46,7 +47,7 @@ function knownCli(cli: string | null): ProviderTelemetryCode | 'other' {
 
 const EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
-/** A start's decision: closed codes and a model family, never the raw model id. */
+/** A start's decision: closed codes, model family and bounded canonical model enum; never arbitrary ids. */
 export function helperRouted(routing: HelperRouting): void {
   const { requested, resolved, source } = routing;
   const chosen = resolved.provider;
@@ -56,6 +57,7 @@ export function helperRouted(routing: HelperRouting): void {
     ATTR.helperRoutingMode(routing.mode),
     ATTR.orchestrator(knownCli(resolved.provider)),
     ATTR.modelFamily(modelFamily(resolved.model ?? undefined)),
+    ATTR.modelExact(exactModel(resolved.model)),
     ATTR.helperRoutingEffort(!resolved.effort ? 'none' : EFFORT_LEVELS.has(resolved.effort) ? resolved.effort as 'low' : 'other'),
     ATTR.helperRoutingPreset(source.model === 'custom_mapping' ? 'custom' : source.model === 'builtin_mapping' ? 'builtin' : 'none'),
     ATTR.helperRoutingConfigSource(source.model),

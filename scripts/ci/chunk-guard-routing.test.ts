@@ -1,6 +1,6 @@
 // Validate runs the Claude SDK, telemetry and voice chunk guards in one Linux job per
-// run: the unit shards, or the Copilot SDK chunk leg (#4725), which checks the
-// main bundle Build app made (#5453).
+// run in the Main bundle chunk guards leg, using Build app facts (#5453) or
+// one shared production main preparation on unit-only routes (#5452).
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
@@ -50,9 +50,9 @@ describe('chunk guard delegation in the Plan step', () => {
     ['push', source, 'true'],
     ['workflow_dispatch', 'e2e=true', 'true'],
     ['schedule', 'e2e=true', 'true'],
-    ['pull_request', unitOnly, 'false'],
-    ['push', unitOnly, 'false'],
-    ['push', '', 'false'],
+    ['pull_request', unitOnly, 'true'],
+    ['push', unitOnly, 'true'],
+    ['push', '', 'true'],
   ])('%s with "%s" delegates: %s', async (event, planned, delegated) => {
     expect(begin).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(begin);
@@ -91,25 +91,75 @@ describe('chunk guard wiring in Validate', () => {
 
   it('runs all three files in the Linux chunk leg on the same output, with JUnit evidence', () => {
     const job = workflowJob('copilot-sdk-chunk');
-    expect(job).toContain("needs.changes.outputs.e2e == 'true' }}");
-    expect(job).toContain('os: ${{ fromJSON(needs.changes.outputs.os_build) }}');
+    expect(job).toContain("(needs.changes.outputs.e2e == 'true' || needs.changes.outputs.chunk_guards_delegated == 'true') }}");
+    expect(job).toContain(`os: \${{ fromJSON(needs.changes.outputs.e2e == 'true' && needs.changes.outputs.os_build || '["ubuntu-latest"]') }}`);
     expect(job).toContain('- id: install\n        run: npm ci --foreground-scripts\n');
-    expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}\n        env:\n          ${FACTS_FROM_BUILD}\n        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n`);
+    expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}`);
+    expect(job).toContain('CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts/main-bundle-facts.json');
+    expect(job).toContain("PREPARE_MAIN_BUNDLE: ${{ needs.build.result != 'success' }}");
+    expect(job).toContain('if ! node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then');
+    expect(job).toContain('npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n');
+    expect(job.match(/node scripts\/main-bundle-facts.js --write/g)).toHaveLength(1);
+    expect(job.match(/npm test -- scripts\/check-claude-sdk-chunk.test.ts/g)).toHaveLength(1);
     expect(job.indexOf('- id: chunk-guards')).toBeGreaterThan(job.indexOf('check-copilot-sdk-chunk.mjs --static-only'));
     expect(job).toContain("if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}");
     expect(job).toContain('name: test-results-${{ matrix.os }}-chunk-guards\n          path: test-results.xml');
     expect(job).not.toContain('continue-on-error');
+    expect(job).toContain('name: Main bundle chunk guards (${{ matrix.os }})');
   });
 
   it('checks the bundle Build app made, and still runs when a build leg failed', () => {
     const job = workflowJob('copilot-sdk-chunk');
     expect(job).toContain('needs: [changes, build]\n    if: ${{ !cancelled() && ');
     expect(job).not.toContain("needs.build.result == 'success' && needs.changes");
-    // The download runs wherever the Claude and telemetry step does, a failed
-    // koffi check included, and only a successful one sets the variable.
+    // A successful Build app supplies the facts. A failed download remains a
+    // failure and the three Linux guards require that path, without rebuilding.
     expect(job).toContain("id: facts\n        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.build.result == 'success' }}\n        uses: actions/download-artifact@v8\n        with:\n          name: main-bundle-facts-${{ matrix.os }}\n          path: ${{ runner.temp }}/main-bundle-facts\n");
-    expect(job).toContain(`- run: node scripts/check-copilot-sdk-chunk.mjs --static-only\n        env:\n`);
-    expect(job.split(FACTS_FROM_BUILD)).toHaveLength(3);
+    expect(job).toContain(`- run: node scripts/check-copilot-sdk-chunk.mjs --static-only\n        if: \${{ needs.changes.outputs.e2e == 'true' }}\n        env:\n`);
+    expect(job).toContain(`- name: Check koffi used its prebuilt binary\n        if: \${{ needs.changes.outputs.e2e == 'true' }}`);
+    // Copilot retains its old download/fallback semantics. The three Linux
+    // guards always require the shared path, even after preparation failed.
+    expect(job.split(FACTS_FROM_BUILD)).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    ['unit-only', true, '', 'success', 0, ['build', 'guards']],
+    ['Build app facts', false, '{"ready":true}', 'success', 0, ['guards']],
+    ['missing download', false, '', 'success', 1, ['guards']],
+    ['malformed download', false, 'broken', 'success', 1, ['guards']],
+    ['failed preparation', true, '{"ready":true}', 'failure', 1, ['build', 'guards']],
+    ['preparation deadline', true, '', 'timeout', 1, ['build', 'guards']],
+    ['preparation failure with stale facts', true, '{"ready":true}', 'stale', 1, ['build', 'guards']],
+  ] as const)('executes the actual %s guard step with one preparation and no silent fallback', async (_route, prepare, seed, outcome, status, calls) => {
+    const job = workflowJob('copilot-sdk-chunk');
+    const step = job.slice(job.indexOf('      - id: chunk-guards'));
+    const script = / {8}run: \|\n([\s\S]*?)\n {6}# Named/.exec(step)?.[1];
+    expect(script).toBeDefined();
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'shared-main-route-'));
+    try {
+      const facts = path.join(dir, 'facts.json');
+      const log = path.join(dir, 'calls');
+      if (seed) writeFileSync(facts, seed);
+      const shim = (name: string, body: string) => writeFileSync(path.join(dir, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+      shim('node', `echo build >> "$CALLS"
+[ "$*" = "scripts/main-bundle-facts.js --write $CLUBHOUSE_MAIN_BUNDLE_FACTS" ]
+if [ "$BUILD_OUTCOME" = stale ]; then exit 1; fi
+rm -f "$CLUBHOUSE_MAIN_BUNDLE_FACTS"
+if [ "$BUILD_OUTCOME" = failure ]; then exit 1; fi
+if [ "$BUILD_OUTCOME" = timeout ]; then exit 124; fi
+printf '%s' '{"ready":true}' > "$CLUBHOUSE_MAIN_BUNDLE_FACTS"`);
+      shim('npm', `echo guards >> "$CALLS"
+[ "$*" = 'test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml' ]
+[ -f "$CLUBHOUSE_MAIN_BUNDLE_FACTS" ] && [ "$(cat "$CLUBHOUSE_MAIN_BUNDLE_FACTS")" = '{"ready":true}' ]`);
+      const result = spawnSync('bash', ['-c', `set -euo pipefail\n${script?.split('\n').map(line => line.slice(10)).join('\n')}`], {
+        encoding: 'utf8', cwd: ROOT,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PREPARE_MAIN_BUNDLE: String(prepare), CLUBHOUSE_MAIN_BUNDLE_FACTS: facts, BUILD_OUTCOME: String(outcome), CALLS: log },
+      });
+      expect(result.status, result.stderr).toBe(status);
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(calls);
+    } finally {
+      await removeTestTempDir(dir);
+    }
   });
 
   it('has Build app write the facts outside .webpack and upload them', () => {

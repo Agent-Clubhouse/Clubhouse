@@ -179,6 +179,8 @@ vi.mock('../agent-config', () => {
   updateDurableConfig: vi.fn(),
   setClubhouseFeatures: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
+  // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+  peekDurableConfigsComplete: vi.fn(async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined)),
   onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),

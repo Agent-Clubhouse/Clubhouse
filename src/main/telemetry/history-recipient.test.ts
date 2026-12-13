@@ -26,12 +26,13 @@ const state = vi.hoisted(() => ({
   beforeMetadata: undefined as (() => void) | undefined,
   beforeRename: undefined as (() => void) | undefined,
 }));
+const SECRET_FILE = vi.hoisted(() => '/secret-sentinel/telemetry-secret.bin');
 const T0 = Date.parse('2026-11-08T10:00:00.000Z');
 const FILE = '/history-sentinel/telemetry-2026-11-08T10-00-00.000.jsonl';
 const lines = () => [
   JSON.stringify({ t: 'session', v: 4, ts: new Date(T0).toISOString(), scope: 'clubhouse', temporality: 'delta' }),
   ...Array.from({ length: 300 }, (_, i) => JSON.stringify({
-    t: 'event', ts: new Date(T0 + i + 1).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {},
+    t: 'event', ts: new Date(T0 + i + 1).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {}, exportPolicy: 'exportable',
   })),
 ];
 
@@ -67,6 +68,7 @@ vi.mock('./settings', async (original) => ({
   recordExportOptIn: async () => {},
 }));
 vi.mock('./secret-store', () => ({
+  getSecretPath: () => SECRET_FILE,
   readSecrets: async () => state.secrets,
   getSecureStorageState: async () => 'available',
   updateSecrets: async (fn: (s: TelemetrySecrets) => TelemetrySecrets) => {
@@ -76,6 +78,12 @@ vi.mock('./secret-store', () => ({
     return state.secrets;
   },
 }));
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, existsSync: (file: Parameters<typeof actual.existsSync>[0]) => file === SECRET_FILE
+    ? !!state.secrets.connectionString || Object.keys(state.secrets.otlpHeaders ?? {}).length > 0
+    : actual.existsSync(file) };
+});
 vi.mock('fs/promises', async (original) => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual,
@@ -168,7 +176,7 @@ async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: bool
     expect((await control.setEnabled(kind, true, { consent: true, host: kind === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com' })).ok).toBe(true);
   } else expect(await bootstrap.enableTelemetry()).toBe(true);
   if (kind === 'azure') expect((await bootstrap.sendTestEvent(kind)).ok).toBe(true);
-  backfill.noteDestinationEnabled(kind, kind, T0 + 10_000);
+  if (!options.enableInControl) backfill.noteDestinationEnabled(kind, kind, T0 + 10_000);
 }
 async function replace(kind: 'otlp' | 'azure', sameHost = false): Promise<void> {
   const result = kind === 'otlp'
@@ -206,6 +214,28 @@ afterEach(async () => {
 });
 
 describe('telemetry history recipient binding', () => {
+  it.each(['restart', 'filter', 'advanced'] as const)('refuses Start for an unstarted offer after a %s restart', async (change) => {
+    await setup('otlp', { enableInControl: true });
+    expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
+    const runtime = getRuntime();
+    if (change === 'restart') expect(await bootstrap.restartTelemetry()).toBe(true);
+    else if (change === 'filter') expect((await control.setFilter('otlp', 'standard', 'all')).ok).toBe(true);
+    else expect((await control.setAdvanced({ otlpTemporality: 'delta' })).ok).toBe(true);
+    expect(getRuntime()).not.toBe(runtime);
+    expect(await backfill.startBackfill('otlp', 'all')).toEqual({ ok: false, reason: 'no_offer' });
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
+    expect(total()).toBe(0);
+  });
+
+  it('hides an unstarted offer when its runtime is retired', async () => {
+    await setup('otlp', { enableInControl: true });
+    expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
+    expect(await bootstrap.restartTelemetry()).toBe(true);
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
+    expect(backfill.getBackfillStatus('otlp')).toBeNull();
+    expect(total()).toBe(0);
+  });
+
   it('sends existing local history on first enable after adopting the local identity', async () => {
     await setup('otlp', { identity: false, enableInControl: true });
     expect(state.settings).toMatchObject({ installId: '22222222-3333-4444-8555-666666666666', hashSalt: Buffer.alloc(32, 1).toString('base64'), hashSaltSince: 0 });

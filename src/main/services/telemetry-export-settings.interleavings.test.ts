@@ -128,7 +128,7 @@ async function historyFixture() {
   const file = path.join(dir, `telemetry-${new Date(start).toISOString().replace(/:/g, '-').replace(/Z$/, '')}.jsonl`);
   fs.writeFileSync(file, [
     { t: 'session', v: 4, ts: new Date(start).toISOString(), scope: 'clubhouse', temporality: 'delta' },
-    { t: 'event', ts: new Date(start + 1000).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {} },
+    { t: 'event', ts: new Date(start + 1000).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {}, exportPolicy: 'exportable' },
   ].map(line => JSON.stringify(line)).join('\n') + '\n');
   return start;
 }

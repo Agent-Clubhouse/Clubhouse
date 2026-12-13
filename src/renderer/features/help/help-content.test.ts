@@ -9,6 +9,8 @@ describe('help-content', () => {
       const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
       expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
       expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
+      expect(article).toContain('Recorded history is sent only for events recorded as exportable.');
+      expect(article).toContain('Each history send stays tied to its approved destination.');
       expect(article).toContain('Changing or turning off a destination stops any history send to it.');
       expect(article).toContain('Continuing requires a new **Send**.');
     }
