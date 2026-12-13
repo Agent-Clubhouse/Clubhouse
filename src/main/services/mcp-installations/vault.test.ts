@@ -1,0 +1,349 @@
+import { createSecretKey } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { describe, expect, it } from 'vitest';
+import type { InstallationDenial, InstallationId, InstallationRef } from '../../../shared/mcp-installation';
+import { slotDigest, type VaultHead, type VaultVersion, type VaultWriter } from './rollback';
+import { InstallationVault, type VaultBackend, type VaultHost } from './vault';
+
+const first = 'first' as InstallationId;
+const second = 'second' as InstallationId;
+const connect = { kind: 'connect', family: 'one' as InstallationRef<'family'> } as const;
+const rotate = { kind: 'rotate', family: 'two' as InstallationRef<'family'> } as const;
+const unavailable = 'vault unavailable';
+
+function material(n: number) {
+  return { credential: Buffer.from(`example-credential-${n}`), refresh: Buffer.from(`example-refresh-${n}`) };
+}
+
+function denial(version: VaultVersion, kind: InstallationDenial['kind'] = 'disconnect'): InstallationDenial {
+  return { ...version, kind, transactionId: 'request' as InstallationRef<'transaction'> };
+}
+
+// The independent ledger and OS key survive restoration of the local slots.
+// Share a synthetic key across fixtures to exercise authenticated context binding.
+const key = createSecretKey(Buffer.alloc(32, 1));
+function fixture(id = first) {
+  const initial: VaultHead = {
+    hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'agent', partId: 'part',
+    installationId: id, partRevision: 1, revision: 1, generation: 1, sequence: 1,
+    vaultVersion: 0, family: null, digest: null, attempt: null, denial: null, journal: 'clean', spent: [],
+  };
+  const disk = {
+    head: initial, slots: null as string | null, witness: true, owner: 0, clean: true,
+    state: 'strong' as ReturnType<VaultBackend['state']>,
+  };
+  let epoch = 0;
+  const events: string[] = [];
+  const hooks = { step: (_name: string) => {} };
+  function step(name: string) {
+    events.push(name);
+    hooks.step(name);
+    return true;
+  }
+  const host: VaultHost = {
+    acquire(target): VaultWriter {
+      if (target !== id || disk.owner) throw new Error('busy');
+      const token = disk.owner = ++epoch;
+      const cleanStart = disk.clean;
+      disk.clean = false;
+      const current = () => disk.owner === token;
+      return {
+        cleanStart, current,
+        readWitness: () => disk.witness ? disk.head : null,
+        advance(before, after) {
+          if (!current() || !disk.witness || !isDeepStrictEqual(disk.head, before)) return false;
+          disk.head = after;
+          return step(after.attempt ? 'reserved' : after.journal);
+        },
+        readSlots() { step('read'); return disk.slots; },
+        replaceSlots(slots) {
+          if (!current()) return false;
+          disk.slots = slots;
+          return step(slots === null ? 'cleared' : 'written');
+        },
+        release(clean) {
+          if (current()) {
+            disk.owner = 0;
+            disk.clean = clean;
+          }
+        },
+      };
+    },
+    backend: {
+      state() { step('state'); return disk.state; },
+      withKey(_id, use) { step('key'); use(key); },
+    },
+    reset: () => step('reset'), verify: () => step('verify'), replay: () => step('replay'),
+    reconcileRemoval: () => step('inspect'),
+    restoreFences: () => step('fences'), reconcile: () => step('reconcile'),
+    invalidate: () => step('invalidate'), acknowledge: () => step('acknowledge'), remove: () => step('remove'),
+    authorize: () => step('authorize'), use: () => step('use'), refresh: () => step('refresh'),
+  };
+  const create = () => new InstallationVault(id, host);
+  const vault = create();
+  function provision() { return vault.replace(vault.open(), connect, material(1)); }
+  return { disk, host, create, vault, provision, events, hooks };
+}
+
+describe('installation vault', () => {
+  it('stores only sealed slots and hands a short-lived buffer to the fixed broker', () => {
+    const { vault, disk, host, provision } = fixture();
+    const version = provision();
+    expect(disk.slots).toBeTruthy();
+    expect(JSON.stringify([disk, version, vault])).not.toContain('example-');
+    let retained: Uint8Array | undefined;
+    host.use = (target, bytes) => {
+      expect(target).toEqual(version);
+      expect(bytes).toEqual(material(1).credential);
+      retained = bytes;
+      return true;
+    };
+    expect(vault.use(version)).toBeUndefined();
+    expect(retained).toEqual(Buffer.alloc(material(1).credential.length));
+  });
+
+  it.each(['locked', 'basic_text', 'weak', 'unknown', 'unavailable'] as const)(
+    'refuses %s at boot, write and use, while allowing durable local denial', state => {
+      const boot = fixture();
+      boot.disk.state = state;
+      expect(() => boot.vault.open()).toThrow(unavailable);
+      const write = fixture();
+      const base = write.vault.open();
+      write.disk.state = state;
+      expect(() => write.vault.replace(base, connect, material(1))).toThrow(unavailable);
+      expect(write.disk.slots).toBeNull();
+      const { disk, vault, provision, events } = fixture();
+      const version = provision();
+      events.length = 0;
+      disk.state = state;
+      expect(() => vault.use(version)).toThrow(unavailable);
+      vault.deny(denial(version));
+      expect(events).not.toContain('key');
+      expect(disk.head.journal).toBe('complete');
+      expect(disk.slots).toBeNull();
+    },
+  );
+
+  it('scrubs provider errors and rejects deferred key access', () => {
+    const { vault, host, provision, events } = fixture();
+    const version = provision();
+    let deferred: Parameters<VaultBackend['withKey']>[1];
+    host.backend.withKey = (_id, callback) => {
+      deferred = callback;
+      throw new Error('example-credential-1');
+    };
+    expect(() => vault.use(version)).toThrow(/^vault unavailable$/);
+    expect(() => deferred(key)).toThrow(unavailable);
+    expect(events).not.toContain('use');
+  });
+
+  it('refuses a concurrent writer and synchronous broker reentry', () => {
+    const { vault, create, host, provision } = fixture();
+    const version = provision();
+    expect(() => create().open()).toThrow(unavailable);
+    host.use = () => {
+      expect(() => vault.beginRefresh(version)).toThrow(unavailable);
+      return true;
+    };
+    vault.use(version);
+    vault.close();
+    expect(create().open()).toEqual(version);
+  });
+
+  it('allows denial after failed recovery without reopening admission', () => {
+    const { host, disk, vault } = fixture();
+    host.verify = () => false;
+    expect(() => vault.open()).toThrow(unavailable);
+    const denied = vault.deny(denial(disk.head));
+    expect(disk.head.journal).toBe('complete');
+    expect(() => vault.replace(denied, connect, material(1))).toThrow(unavailable);
+    expect(vault.quarantined).toBe(true);
+  });
+
+  it('rejects another installation’s reference without touching the key', () => {
+    const { vault, provision, events } = fixture();
+    const version = provision();
+    events.length = 0;
+    expect(() => vault.use({ ...version, installationId: second })).toThrow(unavailable);
+    expect(events).toEqual([]);
+    vault.use(version);
+  });
+
+  it.each(['writer', 'backend', 'witness'] as const)('fences %s loss during key access', loss => {
+    const { vault, provision, hooks, disk, events } = fixture();
+    const version = provision();
+    hooks.step = name => {
+      if (name !== 'key') return;
+      if (loss === 'writer') disk.owner = 0;
+      if (loss === 'backend') disk.state = 'locked';
+      if (loss === 'witness') disk.witness = false;
+    };
+    expect(() => vault.use(version)).toThrow(unavailable);
+    expect(vault.quarantined).toBe(true);
+    expect(events).not.toContain('use');
+  });
+
+  it.each(['purpose', 'installation', 'generation'] as const)(
+    'authenticates the %s independently of the outer snapshot digest', swap => {
+      const { vault, provision, disk, create, events } = fixture();
+      const original = provision();
+      const previous = JSON.parse(disk.slots!);
+      if (swap === 'purpose') previous.credential = previous.refresh;
+      if (swap === 'installation') {
+        const other = fixture(second);
+        other.provision();
+        previous.credential = JSON.parse(other.disk.slots!).credential;
+      }
+      if (swap === 'generation') vault.replace(original, rotate, material(2));
+      vault.close();
+      disk.slots = JSON.stringify(previous);
+      disk.head = { ...disk.head, digest: slotDigest(disk.slots) };
+      const reopened = create();
+      const version = reopened.open();
+      expect(() => reopened.use(version)).toThrow(unavailable);
+      expect(events).not.toContain('use');
+    },
+  );
+
+  it('quarantines a restored valid ciphertext before accessing the OS key', () => {
+    const { vault, disk, provision, create, events } = fixture();
+    const original = provision();
+    const old = disk.slots;
+    const next = vault.replace(original, rotate, material(2));
+    expect(next.generation).toBe(original.generation + 1);
+    vault.close();
+    disk.slots = old;
+    events.length = 0;
+    const restored = create();
+    expect(() => restored.open()).toThrow(unavailable);
+    expect(restored.quarantined).toBe(true);
+    expect(events).not.toContain('key');
+  });
+
+  it('rejects reuse across generations, purposes and a restart', () => {
+    const { vault, provision, create } = fixture();
+    const current = provision();
+    vault.replace(current, rotate, material(2));
+    vault.close();
+    const fresh = create();
+    const version = fresh.open();
+    expect(() => fresh.replace(version, { ...rotate, family: connect.family },
+      { ...material(3), credential: material(1).refresh })).toThrow(unavailable);
+  });
+
+  it('refuses to publish after backend lock loss at the slot barrier', () => {
+    const { vault, provision, disk, hooks, create } = fixture();
+    const current = provision();
+    const before = disk.head;
+    hooks.step = name => {
+      if (name === 'written') disk.state = 'locked';
+    };
+    expect(() => vault.replace(current, rotate, material(2))).toThrow(unavailable);
+    expect(disk.head).toBe(before);
+    expect(vault.quarantined).toBe(true);
+    vault.close();
+    disk.clean = true;
+    disk.state = 'strong';
+    expect(() => create().open()).toThrow(unavailable);
+  });
+
+  it('blocks a spent refresh on boot even with an otherwise clean snapshot', () => {
+    const { vault, provision, disk, create, events } = fixture();
+    vault.beginRefresh(provision());
+    vault.close();
+    disk.clean = true;
+    events.length = 0;
+    expect(() => create().open()).toThrow(unavailable);
+    expect(events).toEqual(['reset', 'verify', 'fences', 'reconcile']);
+  });
+
+  it('reserves before refresh dispatch and commits a single same-family successor', () => {
+    const { vault, provision, host, events, disk } = fixture();
+    const current = provision();
+    let sends = 0;
+    host.refresh = (version, attempt, bytes) => {
+      sends++;
+      expect(disk.head.attempt).toBe(attempt);
+      expect(version).toEqual(current);
+      expect(bytes).toEqual(material(1).refresh);
+      return true;
+    };
+    const attempt = vault.beginRefresh(current);
+    expect(vault.beginRefresh(current)).toBe(attempt);
+    expect(sends).toBe(1);
+    expect(() => vault.use(current)).toThrow(unavailable);
+    const next = vault.replace(current, { kind: 'refresh', attempt }, material(2));
+    expect(next).toEqual({ ...current, vaultVersion: current.vaultVersion + 1 });
+    expect(disk.head.attempt).toBeNull();
+    vault.use(next);
+    expect(events).toContain('use');
+    expect(() => vault.replace(current, { kind: 'refresh', attempt }, material(3))).toThrow(unavailable);
+  });
+
+  it('keeps the other installation usable while a disconnected refresh returns late', () => {
+    const a = fixture();
+    const b = fixture(second);
+    const av = a.provision();
+    const bv = b.provision();
+    const attempt = a.vault.beginRefresh(av);
+    const disconnected = a.vault.deny(denial(av));
+    const next = a.vault.replace(disconnected, { kind: 'connect', family: rotate.family }, material(2));
+    expect(next.generation).toBe(av.generation + 2);
+    expect(() => a.vault.replace(av, { kind: 'refresh', attempt }, material(3))).toThrow(unavailable);
+    expect(a.disk.head.family).toBe(next.family);
+    a.vault.use(next);
+    b.vault.use(bv);
+    expect(b.events).toContain('use');
+  });
+
+  it('replays a retirement even after the old slots are restored', () => {
+    const { vault, disk, provision, create, events } = fixture();
+    const version = provision();
+    const old = disk.slots;
+    vault.deny(denial(version, 'retire'));
+    vault.close();
+    disk.slots = old;
+    events.length = 0;
+    expect(() => create().open()).toThrow(unavailable);
+    expect(events).toEqual(['reset', 'verify', 'replay', 'fences', 'reconcile', 'read']);
+  });
+
+  for (const operation of ['disconnect', 'retire', 'rotate', 'refresh'] as const) {
+    it(`fails closed after interruption at every ${operation} boundary`, () => {
+      function run(cut?: number) {
+        const f = fixture();
+        const version = f.provision();
+        f.events.length = 0;
+        f.hooks.step = () => {
+          if (cut === f.events.length) throw new Error('interrupted');
+        };
+        function act() {
+          if (operation === 'rotate') f.vault.replace(version, rotate, material(2));
+          else if (operation === 'refresh') {
+            const attempt = f.vault.beginRefresh(version);
+            f.vault.replace(version, { kind: 'refresh', attempt }, material(2));
+          } else f.vault.deny(denial(version, operation));
+        }
+        if (cut === undefined) {
+          act();
+          return f.events.length;
+        }
+        expect(act).toThrow(unavailable);
+        f.disk.owner = 0;
+        f.hooks.step = () => {};
+        f.events.length = 0;
+        const boot = f.create();
+        expect(() => boot.open()).toThrow(unavailable);
+        expect(boot.quarantined).toBe(true);
+        expect(f.events).not.toContain('key');
+        expect(f.events).not.toContain('remove');
+        if (f.disk.head.denial) {
+          expect(f.events).toContain('replay');
+          expect(f.disk.head.journal).not.toBe('intent');
+        }
+      }
+      const steps = run();
+      for (let cut = 1; cut <= steps; cut++) run(cut);
+    });
+  }
+});
