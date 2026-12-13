@@ -3797,24 +3797,25 @@ function liveChatSessionId(agentId: string): string | null {
 
 /**
  * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
- * Terminal reads check the device's access again before that response.
+ * Check the device's access again before that response. Only terminal reads
+ * (null target) can use the fallback when ownership is unreadable.
  * Helper identity comes from main-side ownership, never the request, and is
  * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
  */
 async function refusedAsDispatcherHelper(
-  res: http.ServerResponse, agentId: string, sessionId?: string | null, terminalCtx?: AnnexRouteContext,
+  res: http.ServerResponse, agentId: string, target: { sessionId?: string } | null, ctx: AnnexRouteContext,
 ): Promise<boolean> {
   let helper: boolean;
   try {
     const identity = await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId);
-    helper = identity.ids.has(agentId) || (!!sessionId && identity.sessionIds.has(sessionId));
+    helper = identity.ids.has(agentId) || (!!target?.sessionId && identity.sessionIds.has(target.sessionId));
   } catch (err) {
     // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
     appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
     // A terminal route still answers for an id that is provably not a helper.
-    helper = !(terminalCtx && await knownNonHelperTerminal(agentId).catch(() => false));
+    helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
   }
-  if (helper && terminalCtx && refuseIfTerminalReadRevoked(terminalCtx)) return true;
+  if (helper && refuseIfTerminalReadRevoked(ctx)) return true;
   if (helper) sendJson(res, 404, { error: 'agent_not_found' });
   return helper;
 }
@@ -5371,25 +5372,33 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
 async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   const limit = parseInt(url.searchParams.get('limit') || '100', 10);
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, paginateEvents(events, offset, limit));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_transcript_failed' });
   }
 }
@@ -5397,23 +5406,31 @@ async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegEx
 async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd, { maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES });
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, buildSessionSummary(events, provider.id));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'get_summary_failed' });
   }
 }
@@ -5426,7 +5443,8 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
-  if (await refusedAsDispatcherHelper(ctx.res, agentId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
