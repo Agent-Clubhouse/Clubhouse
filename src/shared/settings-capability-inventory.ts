@@ -287,7 +287,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"1f80a2a8c87c213792269513cdce4db4e745dd7ff97217d460ab54a59e2a06f1"},
     {"file":"src/renderer/features/settings/RemoteSmartRoutingSettingsView.tsx","sha256":"8613958d75dd574cab46ef14c42da7179cf129853c155ace104e6fe336d1a5aa"},
     {"file":"src/renderer/features/settings/RemoteStartupStatusPanel.tsx","sha256":"45c902dfaf1fa95851e7ad27a5e0cfb745d57d14f7ddd5ace891b57b87a006cf"},
-    {"file":"src/renderer/features/settings/RemoteUpdatesSettingsView.tsx","sha256":"426f337b2a6df1383775c30f85bd37519b599d7cdf239ed174136202ecf95df4"},
+    {"file":"src/renderer/features/settings/RemoteUpdatesSettingsView.tsx","sha256":"f90299d7c9523f43a668bfe9c2b2d8abdf27dc40a8546587420bb57528c5f177"},
     {"file":"src/renderer/features/settings/RepositoryImportsSettingsView.tsx","sha256":"a2e0a3d891b3c0334dd3040a8a3084c6ba484789ccb812eae18dd65a294f2e54"},
     {"file":"src/renderer/features/settings/ResetProjectDialog.tsx","sha256":"a9a8f2a3c9c5179ff76c5b2946bafdead24e15c682a10ce635c9e724aacfc2f2"},
     {"file":"src/renderer/features/settings/SettingsHostBar.tsx","sha256":"2903b702be59d8c6635188c3c96c12d1751f9aa8b1df8d56998db282ad264df7"},

@@ -26,6 +26,14 @@ describe('remote command receipts', () => {
     await expect(remoteCommand('host', { type: 'agent.update' })).rejects.toThrow('Disconnected');
     await expect(remoteCommand('host', { type: 'agent.update' })).rejects.toThrow('did not confirm');
   });
+  it('preserves the refusal code independently of the message and recognizes legacy unconfirmed replies', async () => {
+    vi.mocked(window.clubhouse.annexClient.chatCommand)
+      .mockResolvedValueOnce({ status: 'rejected', error: { code: 'invalid_command', message: 'Unknown action' } })
+      .mockResolvedValueOnce({ error: 'command_outcome_unknown' });
+    const request = () => remoteCommand('host', { type: 'app.update.request' });
+    await expect(request()).rejects.toMatchObject({ status: 'rejected', code: 'invalid_command', message: 'Unknown action' });
+    await expect(request()).rejects.toMatchObject({ status: 'unconfirmed', code: 'command_outcome_unknown' });
+  });
   it('delegates fixed reads and propagates read failures', async () => {
     window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValueOnce({ settings: {} }).mockRejectedValueOnce(new Error('Host unavailable'));
     await expect(remoteRead('host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });

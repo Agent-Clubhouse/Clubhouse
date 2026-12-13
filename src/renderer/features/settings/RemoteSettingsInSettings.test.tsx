@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
+import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
+import { grantRequestAllowEffect } from '../../../shared/grant-requests';
+import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { RemoteUsageSettingsView } from './RemoteSettingsPages';
 import type { UsageSummary } from '../../../shared/usage-summary';
@@ -524,6 +527,419 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     useSettingsHostStore.getState().setHostId('mini');
   });
 
+  describe('inline remote update approval (#5790)', () => {
+    const version = '0.43.0-beta.19';
+    const update = { version, workingAgents: [{ agentId: 'build', name: 'Builder' }] };
+    const grant: MobileGrantRequest = {
+      requestId: 'gr_update', kind: 'call', projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' },
+      update, actions: ['app.update'], actionLabels: ['Update Clubhouse'], where: 'the app', toolName: 'request_app_update',
+      target: null, summary: 'Requests an update.', detail: null, arguments: JSON.stringify({ version }), reason: null,
+      allowEffect: grantRequestAllowEffect({ kind: 'call', update }), answers: ['allow_once', 'decline'],
+      requestedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    let receipt = 0;
+    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] | null = 'pending_approval', reason: string | null = null) {
+      const appUpdate: AppUpdateStatus = {
+        state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason, downloadProgress: 100,
+        request: state && { requestId: grant.requestId, version, state, error: null, expiresAt: grant.expiresAt },
+      };
+      useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === id
+          ? { ...sat, snapshotReceipt: `receipt-${++receipt}`, snapshot: { ...sat.snapshot!, appUpdate, grantRequests } } : sat),
+      }));
+      return appUpdate;
+    }
+
+    function dropMiniReceipt() {
+      // session:paused retains the snapshot and connection generation until a fresh receipt arrives.
+      act(() => useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === 'mini' ? { ...sat, snapshotReceipt: undefined } : sat),
+      })));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+    }
+
+    let listener: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+    beforeEach(() => {
+      window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
+      vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation((callback) => {
+        listener = callback;
+        return () => {};
+      });
+    });
+
+    it.each(['pending_approval', 'waiting_for_idle'] as const)('withholds a retained review until a fresh %s snapshot on reconnect', async (state) => {
+      publish('mini', [grant]);
+      render(<MainContentView />);
+      await screen.findByRole('button', { name: 'Restart now' });
+      const reconnect = (connection: 'disconnected' | 'connected') => useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === 'mini'
+          ? { ...sat, state: connection, snapshotReceipt: undefined, connectionGeneration: 2 } : sat),
+      }));
+      act(() => reconnect('disconnected'));
+      act(() => reconnect('connected'));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      act(() => { publish('mini', state === 'pending_approval' ? [grant] : [], state); });
+      if (state === 'pending_approval') {
+        expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      } else {
+        expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+        expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      }
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Restart when idle', 'when_idle', 'waiting_for_idle'],
+      ['Restart now', 'now', 'restarting'],
+    ] as const)('reviews only the selected computer and sends %s through the human approval IPC', async (label, mode, state) => {
+      publish('studio', [{ ...grant, update: { version, workingAgents: [{ agentId: 'other', name: 'Studio agent' }] } }]);
+      publish('mini', [grant]);
+      render(<MainContentView />);
+      const card = await screen.findByTestId('dispatcher-remote-approval');
+      expect(card).toHaveTextContent(`Update Clubhouse to ${version} on Mac Mini.`);
+      expect(card).toHaveTextContent('Working agents: Builder');
+      expect(card).toHaveTextContent('Restart now interrupts the listed working agents');
+      expect(card).not.toHaveTextContent('Studio agent');
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+      fireEvent.click(within(card).getByRole('button', { name: label }));
+      await waitFor(() => expect(card).not.toBeInTheDocument());
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('fp-mini', grant.requestId, 'allow_once', undefined, mode);
+      expect(remoteCommand).not.toHaveBeenCalled();
+      // The receipt can arrive before the host's status. Keep the old card gone in the meantime.
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      act(() => { publish('mini', [], state); });
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByText(mode === 'when_idle' ? 'Waiting for idle agents' : 'Restarting')).toBeInTheDocument();
+      if (mode === 'when_idle') {
+        vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: grant.requestId, state: 'cancelled', version });
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel update request' }));
+        await screen.findByText('Cancelled');
+        expect(remoteCommand).toHaveBeenCalledWith('mini', { type: 'app.update.cancel', requestId: grant.requestId });
+      }
+    });
+
+    it('ignores another machine, version, request, owner and unoffered answers until the matching row arrives', async () => {
+      publish('studio', [grant]);
+      publish('mini', [
+        { ...grant, update: { ...update, version: '0.43.0-beta.20' } },
+        { ...grant, requestId: 'gr_other' },
+        { ...grant, agent: { agentId: 'agent', name: 'Agent' } },
+        { ...grant, projectId: 'project' },
+        { ...grant, answers: ['decline'] },
+      ]);
+      render(<MainContentView />);
+      expect(await screen.findByTestId('remote-update-error')).toHaveTextContent('No matching approval');
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      act(() => { publish('mini', [grant]); });
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
+
+    // Exercise the real receipt decoder, with only the Annex IPC stubbed.
+    async function requestWithReply(reply: unknown) {
+      publish('mini', [], null);
+      const commands = await vi.importActual<typeof import('../../services/remote-commands')>('../../services/remote-commands');
+      vi.mocked(remoteCommand).mockImplementationOnce(commands.remoteCommand);
+      window.clubhouse.annexClient.chatCommand = vi.fn(async () => {
+        if (reply instanceof Error) throw reply;
+        return reply;
+      });
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      const alert = await screen.findByTestId('remote-update-error');
+      expect(window.clubhouse.annexClient.chatCommand).toHaveBeenCalledWith('mini', { type: 'app.update.request' });
+      expect(alert).toHaveAttribute('role', 'alert');
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+      return alert;
+    }
+
+    it.each([
+      ['update_unsupported', 'This is a development build. Update it from the desktop.'],
+      ['update_unsupported', 'Updates are disabled for this build.'],
+      ['update_unsupported', 'This build cannot update itself. Install a release build from the desktop.'],
+      ['update_unsupported', 'This installation is not an updatable Mac app.'],
+      ['update_unsupported', 'This installation has no updater. Reinstall Clubhouse from the desktop.'],
+      ['update_unsupported', 'This installation needs a manual update from the desktop.'],
+      ['update_request_active', 'An update request is already in progress.'],
+      ['update_not_ready', 'Wait until the update is ready to install.'],
+      ['update_not_ready', 'The update is not ready to install.'],
+      ['update_not_ready', 'The available update changed. Request it again to review the new version.'],
+      ['update_not_ready', 'The available installer changed. Request the update again to review it.'],
+      ['update_not_ready', 'The installer is missing or out of date. Download the update again from the desktop.'],
+      ['update_approval_capacity', 'There are too many working agents to review in one approval. Update Clubhouse from the desktop.'],
+      ['update_approval_capacity', 'Too many update approvals are waiting. Answer one first.'],
+    ])('explains %s inline with the host reason “%s”', async (code, message) => {
+      const alert = await requestWithReply({ status: 'rejected', error: { code, message } });
+      expect(alert).toHaveTextContent(`Mac Mini refused the update request. ${message}`);
+    });
+
+    it.each([
+      [new Error("Error invoking remote method 'annex': Error: Disconnected"), 'Couldn’t send the update request to Mac Mini. Disconnected'],
+      [{ status: 'rejected', error: { code: 'command_capacity' } }, 'Mac Mini is busy'],
+      [{ status: 'rejected', error: { code: 'epoch_mismatch' } }, 'Mac Mini restarted'],
+      [{ status: 'failed', error: { code: 'command_failed' } }, 'Mac Mini couldn’t prepare the update approval'],
+      [{ status: 'failed', error: { message: 'Host offline' } }, 'The update request failed on Mac Mini. Host offline'],
+      [{ status: 'completed', result: { state: 'failed', error: 'The update approval expired.' } }, 'The update approval expired.'],
+      [{ status: 'completed', result: { requestId: 'other', state: 'pending_approval', version: '1' } }, 'The update on Mac Mini changed'],
+    ] as const)('reports a failed request (%j) as %s', async (reply, reason) => {
+      expect(await requestWithReply(reply)).toHaveTextContent(reason);
+    });
+
+    it.each([
+      null, { error: 'command_outcome_unknown' }, { status: 'rejected', error: { code: 'command_conflict' } },
+      { status: 'pending' }, { status: 'completed' },
+      { status: 'completed', result: null }, { status: 'completed', result: { state: 'cancelled' } },
+      { status: 'completed', result: { requestId: '', version, state: 'pending_approval' } },
+      { status: 'completed', result: { requestId: grant.requestId, state: 'pending_approval' } },
+    ])('treats a missing or incomplete reply as unconfirmed (%j)', async (reply) => {
+      expect(await requestWithReply(reply)).toHaveTextContent('Mac Mini didn’t confirm an update approval');
+    });
+
+    it.each(['authorization_changed', 'authorization_revoked', 'client_certificate_required', 'command_scope_changed', 'forbidden', 'unauthorized'])('explains loss of access (%s)', async (code) => {
+      const reply = code === 'authorization_changed' ? { error: code } : { status: 'rejected', error: { code } };
+      expect(await requestWithReply(reply)).toHaveTextContent('Access to Mac Mini changed');
+    });
+
+    it.each([
+      [{ status: 'rejected', error: { code: 'invalid_command', message: 'invalid_command' } }, 'Mac Mini couldn’t read the update request'],
+      [{ status: 'rejected', error: { code: 'invalid_command', message: 'Unsupported' } }, 'Mac Mini refused the update request. Unsupported'],
+      [new Error('unsupported_version'), 'Couldn’t send the update request to Mac Mini. unsupported_version'],
+      [{ status: 'rejected', error: { message: 'unknown_command' } }, 'Mac Mini refused the update request. unknown_command'],
+    ] as const)('keeps beta.18 retryable for an ambiguous error (%j)', async (reply, description) => {
+      expect(await requestWithReply(reply)).toHaveTextContent(description);
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each(['unknown_command', 'unsupported_command', 'unsupported_version'])('disables requests after %s from an older host', async (code) => {
+      const alert = await requestWithReply({ status: 'rejected', error: { code, message: 'Unsupported' } });
+      expect(alert).toHaveTextContent('Update Mac Mini from that computer. It’s on an older version');
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeDisabled();
+      act(() => {
+        useAnnexClientStore.setState((s) => ({ satellites: s.satellites.map((sat) => ({ ...sat, connectionGeneration: 2 })) }));
+        publish('mini', [], null);
+      });
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it('disables requests for an older computer only once a live snapshot lacks appUpdate', async () => {
+      render(<MainContentView />);
+      expect(await screen.findByRole('button', { name: 'Check for update' })).toBeEnabled();
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      act(() => useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => ({ ...sat, snapshotReceipt: 'live-old' })),
+      })));
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent('Update Mac Mini from that computer. It’s on an older version');
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeDisabled();
+      expect(remoteCommand).not.toHaveBeenCalled();
+    });
+
+    it('replaces an unconfirmed result with a matching live approval', async () => {
+      await requestWithReply({ status: 'completed', result: { requestId: grant.requestId, state: 'pending_approval', version } });
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent(`No matching approval for v${version}`);
+      act(() => { publish('mini', [grant]); });
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+    });
+
+    it.each(['completed', 'refused'] as const)('explains a late %s reply when a newer status has no request on the same connection', async (outcome) => {
+      const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => {
+        if (outcome === 'refused') throw new Error('Wait until the update is ready to install.');
+        return { requestId: grant.requestId, state: 'pending_approval', version };
+      }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      act(() => listener({ satelliteId: 'mini', type: 'app_update:changed', payload: { ...ready, state: 'downloading' } }));
+      await act(async () => { finish(); });
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent(outcome === 'refused'
+        ? 'Wait until the update is ready to install.' : 'Mac Mini didn’t confirm an update approval');
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+    });
+
+    it.each([
+      ['cancelled', 'before', 'event'], ['cancelled', 'after', 'event'],
+      ['failed', 'before', 'event'], ['failed', 'after', 'event'],
+      ['cancelled', 'before', 'resume'], ['cancelled', 'after', 'resume'],
+      ['failed', 'before', 'resume'], ['failed', 'after', 'resume'],
+    ] as const)('keeps a new refusal when the old %s request is republished %s the reply on %s', async (state, order, source) => {
+      const previous = publish('mini', [], state);
+      let refuse!: (error: Error) => void;
+      vi.mocked(remoteCommand).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      if (source === 'resume') dropMiniReceipt();
+      const repeat = () => {
+        if (source === 'resume') publish('mini', [], state);
+        else listener({
+          satelliteId: 'mini', type: 'app_update:changed',
+          payload: { ...structuredClone(previous), state: 'downloading' },
+        });
+      };
+      if (order === 'before') act(repeat);
+      const reason = 'Wait until the update is ready to install.';
+      await act(async () => { refuse(Object.assign(new Error(reason), { status: 'rejected', code: 'update_not_ready' })); });
+      if (order === 'after') act(repeat);
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent(`Mac Mini refused the update request. ${reason}`);
+    });
+
+    it.each(['completed', 'refused'] as const)('ignores a late %s reply from a previous connection to the same Mini', async (outcome) => {
+      publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => {
+        if (outcome === 'refused') throw new Error('Stale refusal');
+        return { requestId: 'old', version, state: 'pending_approval', expiresAt: grant.expiresAt, error: null };
+      }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      act(() => {
+        useAnnexClientStore.setState((s) => ({ satellites: s.satellites.map((sat) => ({ ...sat, connectionGeneration: 2, snapshotReceipt: undefined })) }));
+        publish('mini', [], null);
+      });
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+      await act(async () => { finish(); });
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each([
+      ['direct', null], ['direct', 'The installer changed.'],
+      ['resume', null], ['resume', 'The installer changed.'],
+    ] as const)('reports a cleared request on %s and retains the host reason (%s)', async (source, reason) => {
+      const pending = publish('mini', [grant]);
+      vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: false, value: pending });
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled());
+      expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      if (source === 'resume') {
+        dropMiniReceipt();
+        expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      }
+      act(() => { publish('mini', [], null, reason); });
+      const alert = screen.getByTestId('remote-update-error');
+      expect(alert).toHaveTextContent('The update request was cleared.');
+      if (reason) expect(alert).toHaveTextContent(reason);
+      expect(screen.queryByTestId('remote-update-result')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each(['request', 'grant'])('expires a live approval at the earlier %s deadline without a host push', async (first) => {
+      vi.useFakeTimers();
+      try {
+        const requestDeadline = Date.parse(grant.expiresAt);
+        const grantDeadline = requestDeadline + (first === 'grant' ? -5_000 : 5_000);
+        vi.setSystemTime(Math.min(requestDeadline, grantDeadline) - 1_000);
+        publish('mini', [{ ...grant, expiresAt: new Date(grantDeadline).toISOString() }]);
+        await act(async () => { render(<MainContentView />); });
+        act(() => { vi.advanceTimersByTime(999); });
+        expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(screen.getByTestId('remote-update-error')).toHaveTextContent('The update approval expired.');
+        expect(screen.queryByText('Waiting for approval')).toBeNull();
+        expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Restart when idle' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('replaces a pending review with the host’s expiry reason', async () => {
+      const status = publish('mini', [grant]);
+      render(<MainContentView />);
+      await screen.findByRole('button', { name: 'Restart now' });
+      const error = 'The update approval expired. Request the update again.';
+      act(() => listener({
+        satelliteId: 'mini', type: 'app_update:changed',
+        payload: { ...status, request: { ...status.request, state: 'failed', error } },
+      }));
+      expect(screen.getByText(/The update approval expired/)).toHaveAttribute('role', 'alert');
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it('keeps an answer from another device when a cached snapshot is republished with the same receipt', async () => {
+      const status = publish('mini', [grant]);
+      render(<MainContentView />);
+      await screen.findByRole('button', { name: 'Restart when idle' });
+      act(() => listener({
+        satelliteId: 'mini', type: 'app_update:changed',
+        payload: { ...status, request: { ...status.request, state: 'waiting_for_idle' } },
+      }));
+      act(() => useAnnexClientStore.setState((s) => ({ satellites: structuredClone(s.satellites) })));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel update request' })).toBeEnabled();
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
+
+    it.each(['event', 'snapshot'] as const)('keeps waiting for idle when an earlier check returns pending approval after a newer %s', async (source) => {
+      const pending = publish('mini', [grant]);
+      let finish!: (value: { pending: false; value: AppUpdateStatus }) => void;
+      vi.mocked(remoteCommandOrPending).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      act(() => {
+        if (source === 'snapshot') publish('mini', [], 'waiting_for_idle');
+        else listener({
+          satelliteId: 'mini', type: 'app_update:changed',
+          payload: { ...pending, request: { ...pending.request, state: 'waiting_for_idle' } },
+        });
+      });
+      await act(async () => { finish({ pending: false, value: pending }); });
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel update request' })).toBeEnabled();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+    });
+
+    it.each(['check', 'create'] as const)('does not replace a newer pending request with a late %s reply', async (command) => {
+      const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      if (command === 'check') {
+        vi.mocked(remoteCommandOrPending).mockReturnValueOnce(deferred.then(() => ({ pending: false as const, value: ready })));
+      } else {
+        vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => ({
+          requestId: 'older', version, state: 'pending_approval', error: null, expiresAt: grant.expiresAt,
+        })));
+      }
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: command === 'check' ? 'Check for update' : 'Request update' }));
+      act(() => { publish('mini', [grant]); });
+      await act(async () => { finish(); });
+      expect(screen.getByRole('button', { name: 'Restart when idle' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+    });
+
+    it('keeps a check in flight across a fresh snapshot with unchanged update status', async () => {
+      const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommandOrPending).mockReturnValueOnce(deferred.then(() => ({
+        pending: false as const, value: { ...ready, request: { requestId: grant.requestId, version, state: 'waiting_for_idle' } },
+      })));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      act(() => { publish('mini', [], null); });
+      expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+      await act(async () => { finish(); });
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+    });
+  });
+
   it('renders Updates with catalog toggles plus check/request/cancel commands without grant.answer', async () => {
     const autoRow: RemoteAppSetting = { key: 'update.autoUpdate', revision: rev('c'), stored: false, effective: false, source: 'saved', writable: true };
     vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue(appSettings([autoRow]));
@@ -551,7 +967,8 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
 
     vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: 'u-1', state: 'pending_approval', version: '2' });
     fireEvent.click(requestBtn);
-    await screen.findByText('Waiting for approval');
+    expect(await screen.findByTestId('remote-update-error')).toHaveTextContent('No matching approval for v2');
+    expect(screen.queryByText('Waiting for approval')).toBeNull();
 
     vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: 'u-1', state: 'cancelled', version: '2' });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel update request' }));
