@@ -6,6 +6,7 @@ import {
   foldChatEvents,
   initChatEventListener,
   reduceChatEvent,
+  remoteTranscriptRevision,
   settleDeadSession,
   liveChatAgent,
   totalOf,
@@ -17,6 +18,9 @@ import {
   type ToolCallItem,
   type UserMessageItem,
 } from './chatStore';
+import { initAnnexClientListener, useAnnexClientStore } from './annexClientStore';
+import { useRemoteProjectStore } from './remoteProjectStore';
+import { usePendingPermissionStore } from './pendingPermissionStore';
 import queuedBurstsFixture from '../../../test/fixtures/annex-mobile/queued-bursts.json';
 
 const queuedBursts = queuedBurstsFixture as unknown as {
@@ -1706,67 +1710,158 @@ it('retires prior-run Context request and numeric limit on a new SDK open', () =
 });
 
 describe('remote 404 eviction (#4722)', () => {
-  it('evicts a remote agent from snapshot refetch tracking when chatPage returns HTTP 404, but keeps retrying transient errors', async () => {
-    const { remoteTranscriptRevision } = await import('./chatStore');
+  it('evicts a remote agent from snapshot refetch tracking when chatPage returns HTTP 404, but keeps retrying transient errors', async ({ signal, onTestFinished }) => {
     const deletedNsId = 'remote||sat-4722||deleted-agent';
     const transientNsId = 'remote||sat-4722||transient-agent';
-
-    const chatPage = vi.fn()
-      .mockRejectedValueOnce(new Error("Error invoking remote method 'annex-client:chat-page': Error: HTTP 404"))
-      .mockRejectedValueOnce(new Error('HTTP 503'));
-    const prevAnnex = (window as any).clubhouse?.annexClient;
-    (window as any).clubhouse = {
-      ...(window as any).clubhouse,
-      annexClient: { ...(prevAnnex ?? {}), chatPage },
+    const originalChat = useChatStore.getState();
+    const originalAnnex = useAnnexClientStore.getState();
+    const originalRemote = useRemoteProjectStore.getState();
+    const originalPermissions = usePendingPermissionStore.getState();
+    const originalBridge = window.clubhouse;
+    const bridge = { ...originalBridge };
+    let closing = false;
+    let body: Promise<void> | undefined;
+    let primary: { error: unknown } | undefined;
+    let finishing: Promise<void> | undefined;
+    const stops: Array<() => void> = [];
+    const work: Array<{ promise: Promise<unknown>; refusal?: { reason: unknown } }> = [];
+    const loads: Array<{ agentId: string; promise: Promise<void> }> = [];
+    const check = () => {
+      if (signal.aborted) throw signal.reason;
+      if (closing) throw new Error('Snapshot-refetch case is closing.');
     };
+    const track = <T,>(promise: Promise<T>, refusal?: { reason: unknown }) => {
+      work.push({ promise, refusal });
+      return promise;
+    };
+    // Consumer promises and raw bridge promises are distinct entries. A raw
+    // read settling is not proof that its real store consumer has completed.
+    const joinStarted = async () => {
+      let failure: { error: unknown } | undefined;
+      let joined = 0;
+      while (joined < work.length) {
+        const batch = work.slice(joined);
+        joined = work.length;
+        const results = await Promise.allSettled(batch.map((operation) => operation.promise));
+        for (const [index, result] of results.entries()) {
+          if (result.status !== 'rejected') continue;
+          const refusal = batch[index].refusal;
+          if (refusal && Object.is(refusal.reason, result.reason)) continue;
+          failure ??= { error: result.reason };
+        }
+      }
+      if (failure) throw failure.error;
+    };
+    const loadTranscript: typeof originalChat.loadTranscript = (agentId, tail) => {
+      check();
+      const promise = track(originalChat.loadTranscript(agentId, tail));
+      loads.push({ agentId, promise });
+      return promise;
+    };
+    const finish = (): Promise<void> => {
+      finishing ??= (async () => {
+        closing = true;
+        if (signal.aborted) primary ??= { error: signal.reason };
+        let failure: { error: unknown } | undefined;
+        const attempt = (run: () => void) => {
+          try { run(); } catch (error) { failure ??= { error }; }
+        };
+        // Unsubscribe independently, even if a sibling cleanup fails. The real
+        // loads already started remain joined; unsubscribe is not their join.
+        for (const stop of stops) attempt(stop);
+        if (body) {
+          const [result] = await Promise.allSettled([body]);
+          if (result.status === 'rejected') primary ??= { error: result.reason };
+        }
+        try { await joinStarted(); } catch (error) { failure ??= { error }; }
+        attempt(() => useChatStore.getState().reset(deletedNsId));
+        attempt(() => useChatStore.getState().reset(transientNsId));
+        attempt(() => useChatStore.setState(originalChat, true));
+        attempt(() => useAnnexClientStore.setState(originalAnnex, true));
+        attempt(() => useRemoteProjectStore.setState(originalRemote, true));
+        attempt(() => usePendingPermissionStore.setState(originalPermissions, true));
+        attempt(() => { window.clubhouse = originalBridge; });
+        if (!primary && failure) throw failure.error;
+      })();
+      return finishing;
+    };
+    onTestFinished(finish);
 
-    try {
+    body = Promise.resolve().then(async () => {
+      check();
+      useChatStore.setState({ loadTranscript });
+      // Also retain real public discovery/catalog consumers if one is started;
+      // their raw bridge promises alone do not cover the post-await store set.
+      useAnnexClientStore.setState({
+        loadSatellites: () => { check(); return track(originalAnnex.loadSatellites()); },
+        loadDiscovered: () => { check(); return track(originalAnnex.loadDiscovered()); },
+      });
+      const notFound = new Error("Error invoking remote method 'annex-client:chat-page': Error: HTTP 404");
+      const unavailable = new Error('HTTP 503');
+      const chatPage = vi.fn<typeof originalBridge.annexClient.chatPage>()
+        .mockImplementationOnce(() => track(Promise.reject(notFound), { reason: notFound }))
+        .mockImplementationOnce(() => track(Promise.reject(unavailable), { reason: unavailable }));
+      bridge.annexClient = { ...originalBridge.annexClient, chatPage };
+      window.clubhouse = bridge;
       useChatStore.getState().reset(deletedNsId);
       useChatStore.getState().reset(transientNsId);
 
       // Simulate an already-tracked remote agent (previously loaded or refreshed).
       await useChatStore.getState().loadTranscript(deletedNsId);
+      check();
       // After a 404, it must be evicted from remoteTranscriptRevisions (revision returns 0 and snapshot does not refetch).
       expect(chatPage).toHaveBeenCalledTimes(1);
 
       // Verify a snapshot does NOT refetch the 404'd agent, while a transient 503 stays tracked.
       await useChatStore.getState().loadTranscript(transientNsId);
+      check();
       expect(chatPage).toHaveBeenCalledTimes(2);
 
-      const { initAnnexClientListener, useAnnexClientStore } = await import('./annexClientStore');
-      let emitEvent: ((ev: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
-      (window as any).clubhouse.annexClient = {
-        ...(window as any).clubhouse.annexClient,
-        getSatellites: vi.fn(async () => []),
-        getDiscovered: vi.fn(async () => []),
+      let emitEvent: ((event: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
+      const getSatellites = vi.fn(() => { check(); return track(Promise.resolve([])); });
+      const getDiscovered = vi.fn(() => { check(); return track(Promise.resolve([])); });
+      bridge.annexClient = {
+        ...bridge.annexClient,
+        getSatellites,
+        getDiscovered,
         onSatellitesChanged: vi.fn(() => () => {}),
         onDiscoveredChanged: vi.fn(() => () => {}),
-        onSatelliteEvent: vi.fn((cb: any) => { emitEvent = cb; return () => {}; }),
+        onSatelliteEvent: vi.fn<typeof originalBridge.annexClient.onSatelliteEvent>((callback) => { emitEvent = callback; return () => { emitEvent = undefined; }; }),
       };
-      (window as any).clubhouse.chat = {
-        ...(window as any).clubhouse.chat,
-        onEvent: vi.fn(() => () => {}),
-      };
+      bridge.chat = { ...originalBridge.chat, onEvent: vi.fn(() => () => {}) };
       useAnnexClientStore.setState({
         satellites: [{ id: 'sat-4722', alias: 'Studio', state: 'connected', fingerprint: 'sat-4722' } as any],
       });
-      const stopAnnex = initAnnexClientListener();
-      const stopChat = initChatEventListener();
-      try {
-        chatPage.mockResolvedValue({ events: [], state: 'idle', readOnly: false });
-        emitEvent?.({ satelliteId: 'sat-4722', type: 'snapshot', payload: { projects: [], agents: {} } });
-        await new Promise((r) => setTimeout(r, 0));
-        // Only transientNsId should have been refetched, NOT deletedNsId!
-        const refetchedAgents = chatPage.mock.calls.slice(2).map((c) => c[1]);
-        expect(refetchedAgents).toEqual(['transient-agent']);
-        expect(remoteTranscriptRevision(deletedNsId)).toBe(0);
-      } finally {
-        stopChat();
-        stopAnnex();
-      }
-    } finally {
-      if (prevAnnex) (window as any).clubhouse.annexClient = prevAnnex;
-    }
+      stops.push(initAnnexClientListener());
+      // No await/dispatch between installing startupRead and adopting it. This
+      // must share the current initial read, not initiate another catalog read.
+      expect(getSatellites).toHaveBeenCalledTimes(1);
+      const startup = useAnnexClientStore.getState().loadSatellites();
+      expect(getSatellites).toHaveBeenCalledTimes(1);
+      stops.push(initChatEventListener());
+      chatPage.mockImplementation(() => { check(); return track(Promise.resolve({ events: [], state: 'idle', readOnly: false })); });
+      expect(emitEvent).toBeTypeOf('function');
+      const snapshotIndex = loads.length;
+      emitEvent!({ satelliteId: 'sat-4722', type: 'snapshot', payload: { projects: [], agents: {} } });
+      // The actual registered callback synchronously finishes enumerating the
+      // tracked revisions before returning; no deleted-agent load can be hidden
+      // behind waiting for the positive transient read to settle.
+      expect(loads.slice(snapshotIndex).map((load) => load.agentId)).toEqual([transientNsId]);
+      await startup;
+      check();
+      await joinStarted();
+      check();
+      // Only transientNsId should have been refetched, NOT deletedNsId!
+      const refetchedAgents = chatPage.mock.calls.slice(2).map((call) => call[1]);
+      expect(refetchedAgents).toEqual(['transient-agent']);
+      expect(remoteTranscriptRevision(deletedNsId)).toBe(0);
+      expect(useChatStore.getState().loaded[transientNsId]).toBe(true);
+      expect(useChatStore.getState().loading[transientNsId]).toBeUndefined();
+      expect(useChatStore.getState().remoteReadReceipts[transientNsId]).toMatchObject({ revision: 1 });
+      expect(getDiscovered).not.toHaveBeenCalled();
+    });
+    try { await body; } catch (error) { primary ??= { error }; throw error; }
+    finally { await finish(); }
   });
 });
 

@@ -85,7 +85,6 @@
     "src/renderer/plugins/builtin/terminal/remote-terminal-target.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-main.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-restart.test.tsx": 2,
-    "src/renderer/stores/chatStore.test.ts": 1,
     "test/annex-v2/annex-client-against-server.test.ts": 2,
     "test/annex-v2/annex-harness.test.ts": 2,
     "test/annex-v2/annex-session.test.ts": 7,
