@@ -78,7 +78,6 @@
     "src/renderer/features/agents/AgentSettingsView.drafts.test.tsx": 1,
     "src/renderer/features/agents/AgentSettingsView.reads.test.tsx": 1,
     "src/renderer/features/agents/AgentSettingsView.saves.test.tsx": 1,
-    "src/renderer/features/agents/AgentSettingsView.worktree-shell.test.tsx": 1,
     "src/renderer/features/agents/SleepingAgent.test.tsx": 3,
     "src/renderer/features/agents/chat/AgentRuntimePane.test.tsx": 1,
     "src/renderer/features/agents/chat/ChatView.test.tsx": 1,
