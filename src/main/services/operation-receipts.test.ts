@@ -36,22 +36,70 @@ describe('Git/delete operation ledger (mock effects only)', () => {
     expect(ledger.lookup('pair', claim.epoch, ID, 'delete-agent-original')).toMatchObject({ body: { response: reply } });
     expect(effect).toHaveBeenCalledOnce();
   });
-  it('keeps expired live/tombstone claims unknown and rotates only after all effects settle', async () => {
-    let now = 0, finish!: (value: typeof reply) => void;
+  it('keeps expired live/tombstone claims unknown and rotates only after all effects settle', async ({ signal, onTestFinished }) => {
+    let now = 0, release!: (value: typeof reply) => void;
     const ledger = new OperationReceipts(() => now, limits), epoch = ledger.epoch;
-    const effect = vi.fn(() => new Promise<typeof reply>(resolve => { finish = resolve; }));
+    const held = new Promise<typeof reply>(resolve => { release = resolve; });
+    const effect = vi.fn(() => held);
     const claim = { version: 1, epoch, intentId: ID };
-    await ledger.execute('pair', claim, 'hash', effect);
-    now = 1001;
-    expect(ledger.capabilities().epoch).toBe(epoch);
-    expect(ledger.lookup('pair', epoch, ID, 'hash')).toMatchObject({ body: { state: 'unknown' } });
-    await ledger.execute('pair', claim, 'hash', effect);
-    expect(effect).toHaveBeenCalledOnce();
-    finish(reply); await new Promise(resolve => setTimeout(resolve, 0));
-    const next = ledger.capabilities().epoch;
-    expect(next).not.toBe(epoch);
-    expect(await ledger.execute('pair', claim, 'hash', effect)).toMatchObject({ status: 409 });
-    expect(ledger.lookup('pair', epoch, ID, 'hash')).toMatchObject({ status: 404 });
+    const admitted: Promise<void>[] = [];
+    const requests: Array<ReturnType<typeof ledger.execute>> = [];
+    let work: Promise<void> | undefined;
+    let finishing: Promise<void> | undefined;
+    let failure: { error: unknown } | undefined;
+    let closing = false;
+    const check = () => {
+      if (signal.aborted) throw signal.reason;
+      if (closing) throw new Error('Operation-receipt case is closing.');
+    };
+    const execute = () => {
+      check();
+      const request = ledger.execute('pair', claim, 'hash', effect, finished => { admitted.push(finished); });
+      requests.push(request);
+      return request;
+    };
+    const finish = () => {
+      finishing ??= (async () => {
+        closing = true;
+        if (signal.aborted) failure ??= { error: signal.reason };
+        // Release even if startup or the held-state assertions failed. Joining
+        // first would deadlock on the deliberately outstanding mocked effect.
+        try { release(reply); } catch (error) { failure ??= { error }; }
+        if (work) {
+          const [body] = await Promise.allSettled([work]);
+          if (body.status === 'rejected') failure ??= { error: body.reason };
+        }
+        const joined = await Promise.allSettled([...requests, ...admitted]);
+        for (const result of joined) if (result.status === 'rejected') failure ??= { error: result.reason };
+      })();
+      return finishing;
+    };
+    onTestFinished(finish);
+    work = (async () => {
+      await execute();
+      check();
+      expect(admitted).toHaveLength(1);
+      now = 1001;
+      expect(ledger.capabilities().epoch).toBe(epoch);
+      expect(ledger.lookup('pair', epoch, ID, 'hash')).toMatchObject({ body: { state: 'unknown' } });
+      await execute();
+      check();
+      expect(effect).toHaveBeenCalledOnce();
+      expect(admitted).toHaveLength(1);
+      release(reply);
+      // The tracked chain includes the ledger's finally marking it settled.
+      await admitted[0];
+      check();
+      const next = ledger.capabilities().epoch;
+      expect(next).not.toBe(epoch);
+      const stale = await execute();
+      check();
+      expect(stale).toMatchObject({ status: 409 });
+      expect(ledger.lookup('pair', epoch, ID, 'hash')).toMatchObject({ status: 404 });
+    })();
+    try { await work; } catch (error) { failure ??= { error }; }
+    await finish();
+    if (failure) throw failure.error;
   });
   it('does not call a synchronous throwing or oversized outcome failed/successful, and does not replay', async () => {
     const ledger = new OperationReceipts(Date.now, { ...limits, maxPending: 2 });
