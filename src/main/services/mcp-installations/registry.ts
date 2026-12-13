@@ -37,17 +37,24 @@ function targetKey(target: InstallationTarget): string {
   return JSON.stringify([target.hostInstance, target.projectRegistration, target.agentIncarnation, target.partId]);
 }
 
+function identityOf({ hostInstance, projectRegistration, agentIncarnation, partId }: InstallationTarget) {
+  return Object.freeze({ hostInstance, projectRegistration, agentIncarnation, partId });
+}
+
 function copyChoice(choice: StdioChoice): StdioChoice {
   const { optionId, kind } = choice;
   if (Number.isSafeInteger(optionId) && optionId >= 0) {
-    if (kind === 'flag' && typeof choice.enabled === 'boolean') {
-      return Object.freeze({ optionId, kind, enabled: choice.enabled });
+    if (kind === 'flag') {
+      const { enabled } = choice;
+      if (typeof enabled === 'boolean') return Object.freeze({ optionId, kind, enabled });
     }
-    if (kind === 'choice' && Number.isSafeInteger(choice.index) && choice.index >= 0) {
-      return Object.freeze({ optionId, kind, index: choice.index });
+    if (kind === 'choice') {
+      const { index } = choice;
+      if (Number.isSafeInteger(index) && index >= 0) return Object.freeze({ optionId, kind, index });
     }
-    if (kind === 'port' && Number.isSafeInteger(choice.port) && choice.port >= 1 && choice.port <= 65535) {
-      return Object.freeze({ optionId, kind, port: choice.port });
+    if (kind === 'port') {
+      const { port } = choice;
+      if (Number.isSafeInteger(port) && port >= 1 && port <= 65535) return Object.freeze({ optionId, kind, port });
     }
   }
   throw new InstallationError('settings');
@@ -55,7 +62,7 @@ function copyChoice(choice: StdioChoice): StdioChoice {
 
 function snapshotSettings(settings: InstallationSettings): InstallationSettings {
   const { profile, profileRevision, overrides } = settings;
-  const stdio = settings.stdio.map(copyChoice);
+  const stdio = Array.from(settings.stdio, copyChoice);
   if (!Number.isSafeInteger(profileRevision) || profileRevision < 1
     || new Set(stdio.map(choice => choice.optionId)).size !== stdio.length) {
     throw new InstallationError('settings');
@@ -78,7 +85,20 @@ export class InstallationRegistry {
   private readonly disposed = new Set<string>();
   private readonly unregistered = new Set<string>();
 
+  private writing = false;
+
   constructor(private readonly inputs: RegistryInputs) {}
+
+  /** Synchronous callbacks and property getters can reenter even without an await. */
+  private withWriter<T>(operation: () => T): T {
+    if (this.writing) throw new InstallationError('conflict');
+    this.writing = true;
+    try {
+      return operation();
+    } finally {
+      this.writing = false;
+    }
+  }
 
   /** Resolve against both the current catalog and rows still pinned to earlier revisions. */
   private resolve(target: InstallationTarget) {
@@ -87,10 +107,8 @@ export class InstallationRegistry {
     }
     const pinned = [...this.rows.values()].filter(row => sameOwner(row, target));
     const part = resolveAssignment(target, this.inputs.owners(), pinned);
-    const { hostInstance, projectRegistration, agentIncarnation, partId } = target;
-    const identity = Object.freeze({ hostInstance, projectRegistration, agentIncarnation, partId });
-    const policyEpoch = requireOptIn(this.inputs.optIn(identity), this.inputs.readerVersion);
-    const key = targetKey(identity);
+    const policyEpoch = requireOptIn(this.inputs.optIn(target), this.inputs.readerVersion);
+    const key = targetKey(target);
     const row = this.rows.get(key);
     const { lifecycleEpoch } = part;
     if (lifecycleEpoch <= (this.retiredThrough.get(key) ?? 0)) throw new InstallationError('conflict');
@@ -98,68 +116,82 @@ export class InstallationRegistry {
       || row.partRevision !== part.revision || row.alias !== part.alias)) {
       throw new InstallationError('conflict');
     }
-    return { row, key, identity, partRevision: part.revision, alias: part.alias, policyEpoch, lifecycleEpoch };
+    return { row, key, partRevision: part.revision, alias: part.alias, policyEpoch, lifecycleEpoch };
   }
 
   lookup(target: InstallationTarget): RegistryRow | undefined {
-    return this.resolve(target).row;
+    return this.withWriter(() => this.resolve(identityOf(target)).row);
   }
 
   reserve(target: InstallationTarget, requestId: RegistryRow['requestId'], settings: InstallationSettings): RegistryRow {
-    const { row, key, identity, partRevision, alias, policyEpoch, lifecycleEpoch } = this.resolve(target);
-    const snapshot = snapshotSettings(settings);
-    if (row) {
-      if (row.state === 'reserved' && row.requestId === requestId
-        && JSON.stringify(row.settings) === JSON.stringify(snapshot)) return row;
-      throw new InstallationError('conflict');
-    }
-    if (this.requests.has(requestId)) throw new InstallationError('conflict');
+    return this.withWriter(() => {
+      const identity = identityOf(target);
+      const snapshot = snapshotSettings(settings);
+      const initial = this.resolve(identity);
+      const { row } = initial;
+      if (row) {
+        if (row.state === 'reserved' && row.requestId === requestId
+          && JSON.stringify(row.settings) === JSON.stringify(snapshot)) return row;
+        throw new InstallationError('conflict');
+      }
+      if (this.requests.has(requestId)) throw new InstallationError('conflict');
 
-    const installationId = (this.inputs.newId ?? randomUUID)() as InstallationId;
-    if (this.issued.has(installationId)) throw new InstallationError('id-collision');
-    const reserved: RegistryRow = Object.freeze({
-      ...identity, partRevision, alias, policyEpoch, lifecycleEpoch, installationId, requestId,
-      state: 'reserved', revision: 0, generation: 0,
-      settings: snapshot, binding: null, approval: null,
+      const installationId = (this.inputs.newId ?? randomUUID)() as InstallationId;
+      // ID allocation may have changed the injected inventory or ledger.
+      const { row: existing, key, partRevision, alias, policyEpoch, lifecycleEpoch } = this.resolve(identity);
+      if (existing || initial.partRevision !== partRevision || initial.alias !== alias
+        || initial.policyEpoch !== policyEpoch || initial.lifecycleEpoch !== lifecycleEpoch) {
+        throw new InstallationError('conflict');
+      }
+      if (this.issued.has(installationId)) throw new InstallationError('id-collision');
+      const reserved: RegistryRow = Object.freeze({
+        ...identity, partRevision, alias, policyEpoch, lifecycleEpoch, installationId, requestId,
+        state: 'reserved', revision: 0, generation: 0,
+        settings: snapshot, binding: null, approval: null,
+      });
+      this.issued.add(installationId);
+      this.requests.add(requestId);
+      this.rows.set(key, reserved);
+      return reserved;
     });
-    this.issued.add(installationId);
-    this.requests.add(requestId);
-    this.rows.set(key, reserved);
-    return reserved;
   }
 
   create(expected: RegistryRow): RegistryRow {
-    const row = this.checkVersion(expected);
-    if (row.state !== 'reserved') throw new InstallationError('conflict');
-    return this.publish({ ...row, state: 'created', revision: 1, generation: 1 });
+    return this.withWriter(() => {
+      const row = this.checkVersion(expected);
+      if (row.state !== 'reserved') throw new InstallationError('conflict');
+      return this.publish({ ...row, state: 'created', revision: 1, generation: 1 });
+    });
   }
 
-  /** Model an already reviewed local change. No resolution or use of the handles here. */
+  /** Read all proposed fields before the final owner, policy and version checks. */
   compareAndSwap(expected: RegistryRow, next: LocalInstallationState & Pick<RegistryRow, 'installationId'>): RegistryRow {
-    const row = this.checkVersion(expected);
-    const { binding, approval } = next;
-    if (row.state !== 'created' || next.installationId !== row.installationId
-      || (binding !== null && this.bindings.has(binding)) || (approval !== null && this.approvals.has(approval))) {
-      throw new InstallationError('conflict');
-    }
-    const settings = snapshotSettings(next.settings);
-    // Each new generation needs fresh local handles, even after the original row is retired.
-    if (binding !== null) this.bindings.add(binding);
-    if (approval !== null) this.approvals.add(approval);
-    return this.publish({
-      ...row, settings, binding, approval,
-      revision: row.revision + 1, generation: row.generation + 1,
+    return this.withWriter(() => {
+      const { installationId, binding, approval } = next;
+      const settings = snapshotSettings(next.settings);
+      const row = this.checkVersion(expected);
+      if (row.state !== 'created' || installationId !== row.installationId
+        || (binding !== null && this.bindings.has(binding)) || (approval !== null && this.approvals.has(approval))) {
+        throw new InstallationError('conflict');
+      }
+      // Each new generation needs fresh local handles, even after the original row is retired.
+      if (binding !== null) this.bindings.add(binding);
+      if (approval !== null) this.approvals.add(approval);
+      return this.publish({
+        ...row, settings, binding, approval,
+        revision: row.revision + 1, generation: row.generation + 1,
+      });
     });
   }
 
   private checkVersion(expected: RegistryRow): RegistryRow {
-    const current = this.lookup(expected);
-    if (!current || current.installationId !== expected.installationId || current.revision !== expected.revision
-      || current.generation !== expected.generation || current.policyEpoch !== expected.policyEpoch
-      || current.partRevision !== expected.partRevision || current.lifecycleEpoch !== expected.lifecycleEpoch) {
+    const { installationId, revision, generation, policyEpoch, partRevision, lifecycleEpoch } = expected;
+    const { row } = this.resolve(identityOf(expected));
+    if (!row || row.installationId !== installationId || row.revision !== revision || row.generation !== generation
+      || row.policyEpoch !== policyEpoch || row.partRevision !== partRevision || row.lifecycleEpoch !== lifecycleEpoch) {
       throw new InstallationError('conflict');
     }
-    return current;
+    return row;
   }
 
   private publish(row: RegistryRow): RegistryRow {
@@ -169,35 +201,45 @@ export class InstallationRegistry {
 
   /** Fence the assignment before external removal, even if the catalog is unavailable. */
   retire(expected: RegistryRow): void {
-    const key = targetKey(expected);
-    const current = this.rows.get(key);
-    if (!current || current.installationId !== expected.installationId || current.revision !== expected.revision) {
-      throw new InstallationError('conflict');
-    }
-    this.retiredThrough.set(key, current.lifecycleEpoch);
-    this.rows.delete(key);
-    // Retain issued IDs and request IDs for the lifetime of the store.
+    this.withWriter(() => {
+      const { installationId, revision } = expected;
+      const key = targetKey(expected);
+      const current = this.rows.get(key);
+      if (!current || current.installationId !== installationId || current.revision !== revision) {
+        throw new InstallationError('conflict');
+      }
+      this.retiredThrough.set(key, current.lifecycleEpoch);
+      this.rows.delete(key);
+      // Retain issued IDs and request IDs for the lifetime of the store.
+    });
   }
 
   /** Abandon only the request and its ID. The assignment itself remains valid. */
   abandonReservations(): void {
-    for (const [key, row] of this.rows) {
-      if (row.state === 'reserved') this.rows.delete(key);
-    }
+    this.withWriter(() => {
+      for (const [key, row] of this.rows) {
+        if (row.state === 'reserved') this.rows.delete(key);
+      }
+    });
   }
 
   dispose(owner: InstallationOwner): void {
-    this.disposed.add(ownerKey(owner));
-    for (const row of this.rows.values()) {
-      if (sameOwner(row, owner)) this.retire(row);
-    }
+    this.withWriter(() => {
+      const key = ownerKey(owner);
+      this.disposed.add(key);
+      for (const [id, row] of this.rows) {
+        if (ownerKey(row) === key) this.rows.delete(id);
+      }
+    });
   }
 
   unregister(registration: Registration): void {
-    const key = registrationKey(registration);
-    this.unregistered.add(key);
-    for (const row of this.rows.values()) {
-      if (registrationKey(row) === key) this.retire(row);
-    }
+    this.withWriter(() => {
+      const key = registrationKey(registration);
+      this.unregistered.add(key);
+      for (const [id, row] of this.rows) {
+        if (registrationKey(row) === key) this.rows.delete(id);
+      }
+    });
   }
 }

@@ -45,6 +45,58 @@ function rejects(action: () => unknown, code: InstallationError['code']) {
 }
 
 describe('installation reservations', () => {
+  it('rejects synchronous reservation reentry from the ID allocator', () => {
+    let calls = 0;
+    const { registry, reserve } = fixture(() => {
+      const id = String(++calls);
+      if (calls === 1) reserve();
+      return id;
+    });
+    rejects(() => reserve(), 'conflict');
+    expect(calls).toBe(1);
+    expect(registry.lookup(target)).toBeUndefined();
+    const pending = reserve();
+    expect(reserve()).toBe(pending);
+    expect(calls).toBe(2);
+  });
+
+  it('rejects synchronous retirement from a settings getter during CAS', () => {
+    const { registry, reserve } = fixture();
+    const base = registry.create(reserve());
+    const change = localChange(base);
+    rejects(() => registry.compareAndSwap(base, {
+      ...change,
+      get settings() {
+        registry.retire(base);
+        return change.settings;
+      },
+    }), 'conflict');
+    expect(registry.lookup(target)).toBe(base);
+    registry.retire(base);
+    rejects(() => registry.compareAndSwap(base, change), 'conflict');
+  });
+
+  it('rechecks lifecycle and policy after allocation and input getters', () => {
+    let drift = true;
+    const { registry, reserve, store } = fixture(() => {
+      if (drift) store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 2 }] }];
+      return 'id';
+    });
+    rejects(() => reserve(), 'conflict');
+    drift = false;
+    const base = registry.create(reserve());
+    const change = localChange(base);
+    rejects(() => registry.compareAndSwap(base, {
+      ...change,
+      get settings() {
+        store.evidence = { kind: 'missing' };
+        return change.settings;
+      },
+    }), 'opt-in');
+    store.evidence = optedIn;
+    expect(registry.lookup(target)).toBe(base);
+  });
+
   it('shares identical pending retries and commits exactly one concurrent create', async () => {
     const { registry, reserve } = fixture();
     const reservations = await Promise.all(Array.from({ length: 10 }, () => Promise.resolve().then(() => reserve())));

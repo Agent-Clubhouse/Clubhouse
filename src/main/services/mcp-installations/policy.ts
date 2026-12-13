@@ -52,7 +52,9 @@ export function resolveAssignment(
     || ![target.hostInstance, target.projectRegistration, target.agentIncarnation].every(id => id.trim())) {
     throw new InstallationError('owner');
   }
-  const { parts, otherAliases } = matches[0];
+  const parts = Array.from(matches[0].parts, ({ partId, alias, revision, lifecycleEpoch }) =>
+    ({ partId, alias, revision, lifecycleEpoch }));
+  const otherAliases = [...matches[0].otherAliases];
   const ids = new Set<string>();
   for (const part of parts) {
     if (!part.partId.trim() || ids.has(part.partId) || !Number.isSafeInteger(part.revision) || part.revision < 1
@@ -81,14 +83,14 @@ export function resolveAssignment(
 
 /** Independent host evidence is required even after local records have been removed. */
 export function requireOptIn(evidence: OptInEvidence, readerVersion: number): number {
-  if (evidence?.kind !== 'opted-in' || !Number.isSafeInteger(evidence.policyEpoch) || evidence.policyEpoch < 1) {
-    throw new InstallationError('opt-in');
-  }
-  if (!Number.isSafeInteger(evidence.minimumReader) || evidence.minimumReader < 1
-    || !Number.isSafeInteger(readerVersion) || readerVersion < evidence.minimumReader) {
+  if (evidence?.kind !== 'opted-in') throw new InstallationError('opt-in');
+  const { policyEpoch, minimumReader } = evidence;
+  if (!Number.isSafeInteger(policyEpoch) || policyEpoch < 1) throw new InstallationError('opt-in');
+  if (!Number.isSafeInteger(minimumReader) || minimumReader < 1
+    || !Number.isSafeInteger(readerVersion) || readerVersion < minimumReader) {
     throw new InstallationError('reader');
   }
-  return evidence.policyEpoch;
+  return policyEpoch;
 }
 
 /** Project explicitly so that even a richer source object cannot transfer local fields. */
