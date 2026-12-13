@@ -79,6 +79,8 @@ describe('admission for per-agent MCP installations', () => {
   it.each([
     'Bearer 0123456789abcdef', 'Authorization: bEaReR abcdefghij_-1234', 'DPoP abc.def.ghi',
     'DPoP: abc.def.ghi', 'proof=0123456789abcdef', 'token=synthetic', 'x\u0000y', 'x\ud800y',
+    ...Array.from('\u{E0000}\u{E0061}\u{E007F}\u200B\uFEFF\u200E\u200F\u061C\u180E', char => 'x' + char + 'y'),
+    ...Array.from('\u2060\u2061\u2062\u2063\u2064\uFFF9\uFFFA\uFFFB', char => 'x' + char + 'y'),
     ...Array.from('\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069', char => 'x' + char + 'y'),
   ])('rejects credential echoes and unsafe controls in both directions %#', text => {
     const channel = setup().open();
