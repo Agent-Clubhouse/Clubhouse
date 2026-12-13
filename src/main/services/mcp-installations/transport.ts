@@ -13,14 +13,17 @@ export interface ServiceRequest {
 }
 
 /** Preparation verifies the actual peer without disclosing authorization.
- * write must synchronously hand off once, with no queue, redirect or retry.
  * close must confirm release. Uncertain release blocks another connection.
  */
 export interface PreparedCall {
   readonly recipient: PinnedInstallation['recipient'];
   readonly resource: PinnedInstallation['resource'];
   readonly registration: PinnedInstallation['registration'];
-  write(request: ServiceRequest, access: Uint8Array, signal: AbortSignal): AsyncIterable<unknown>;
+  /** Consume access synchronously. For async signing keep only its digest,
+   * reacquire matching access and re-enter guard for each synchronous handoff.
+   * No redirects or retries except one verified unprocessed nonce challenge.
+   */
+  write(request: ServiceRequest, access: Uint8Array, signal: AbortSignal, guard: Guard): AsyncIterable<unknown>;
   close(): Promise<void>;
 }
 
@@ -35,7 +38,7 @@ export interface BrokerPorts {
   readonly authority: AuthorityPort;
 }
 
-type Guard = (effect?: () => void) => void;
+export type Guard = (effect?: () => void) => void;
 
 /** Only accept a bounded sequence of matched acknowledgements. Never forward
  * free-form data, remote diagnostics or progress to the SDK.
@@ -104,7 +107,13 @@ export async function exchange(
           if (!accepting || spent || !access.byteLength) refuse();
           spent = true;
           verifyPeer();
-          guard(() => { stream = write(request, access, signal); });
+          guard(() => {
+            stream = write(request, access, signal, effect => {
+              if (release) refuse();
+              verifyPeer();
+              guard(effect);
+            });
+          });
         } finally {
           access.fill(0);
         }
