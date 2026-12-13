@@ -3,7 +3,7 @@ import type {
   InstallationRef, InstallationSettings, InstallationTarget,
 } from '../../../shared/mcp-installation';
 import {
-  INSTALLATION_ROUTES_ENABLED, InstallationError, selectionForCopy, type OptInEvidence, type OwnerSnapshot,
+  INSTALLATION_ROUTES, InstallationError, selectionForCopy, type OptInEvidence, type OwnerSnapshot,
 } from './policy';
 import { InstallationRegistry, type RegistryRow } from './registry';
 
@@ -269,10 +269,14 @@ describe('local ownership and lifecycle', () => {
 });
 
 describe('installation policy', () => {
-  it('keeps all launch routes disabled even after explicit opt-in', () => {
+  it('keeps every registered launch route disabled or unsupported after opt-in', () => {
     const { registry, reserve } = fixture();
     registry.create(reserve());
-    expect(INSTALLATION_ROUTES_ENABLED).toBe(false);
+    const routes = Object.entries(INSTALLATION_ROUTES);
+    expect(routes).toHaveLength(17);
+    for (const [route, status] of routes) {
+      expect(['DISABLED', 'Unsupported'], route).toContain(status);
+    }
   });
 
   it.each(['never', 'missing', 'corrupt', 'rolled-back'] as const)('refuses %s opt-in evidence', kind => {
