@@ -2,7 +2,7 @@
  * Every settings row that saves on its own writes, reads the config back and,
  * when that doesn't confirm it, shows the last confirmed value and a line (#4352).
  */
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, DurableConfigUpdates } from '../../../shared/types';
 import { claudeContextWindowOptions } from '../../../shared/context-window';
@@ -13,6 +13,22 @@ import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { AgentSettingsView } from './AgentSettingsView';
 import { applyUpdates } from './details/useDurableConfig';
 import { SAVE_REFUSED, SAVE_UNCONFIRMED } from './settings/useConfirmedSave';
+
+const saveCommits = vi.hoisted(() => [] as Array<{ owner: string; fields: Record<string, { pending: boolean } | undefined> }>);
+vi.mock('./settings/useConfirmedSave', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./settings/useConfirmedSave')>();
+  const { useLayoutEffect } = await import('react');
+  return { ...real, useConfirmedSave: (...args: Parameters<typeof real.useConfirmedSave>) => {
+    const saves = real.useConfirmedSave(...args);
+    useLayoutEffect(() => {
+      saveCommits.push({ owner: `${args[0] ?? ''}\n${args[1]}`, fields: Object.fromEntries(
+        ['model', 'mcpIds', 'mcpConfigs', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
+          .map((field) => [field, saves.status(field)]),
+      ) });
+    });
+    return saves;
+  } };
+});
 
 vi.mock('./helpers/AgentHelpersSettings', () => ({ AgentHelpersSettings: () => null }));
 vi.mock('./AgentGrantsSettings', () => ({ AgentGrantsSettings: () => null }));
@@ -70,15 +86,52 @@ function Panel() {
   return <AgentSettingsView agent={current} />;
 }
 
-async function settle() {
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const pendingWork: Array<{ promise: Promise<unknown>; expectedRejection: () => boolean }> = [];
+const releases: Array<() => void> = [];
+function heldOperation() {
+  let release!: () => void;
+  let refuse!: (error: Error) => void;
+  let rejected = false;
+  const gate = new Promise<void>((resolve, reject) => { release = resolve; refuse = reject; });
+  releases.push(release);
+  return {
+    start<T>(work: () => T) {
+      const promise = gate.then(work);
+      pendingWork.push({ promise, expectedRejection: () => rejected });
+      return promise;
+    },
+    resolve: release,
+    reject: () => { rejected = true; refuse(new Error('synthetic refusal')); },
+  };
 }
+
+const fieldOf = (row: string) => ({
+  model: 'model', 'custom model': 'model', 'MCP toggle': 'mcpIds', 'MCP parameter': 'mcpConfigs',
+  view: 'runtimeMode', 'execution policy': 'executionPolicy', access: 'access', context: 'contextWindow',
+  name: 'name', color: 'color', emoji: 'icon', 'emoji removal': 'icon', image: 'icon', 'image removal': 'icon',
+}[row]!);
+const saveSettled = (field: string, after: number) => waitFor(() => {
+  const current = stored();
+  const project = useProjectStore.getState().projects.find((p) => p.id === current.projectId);
+  expect(saveCommits.slice(after).some((commit) => commit.owner === `${project?.path ?? ''}\n${current.id}`
+    && commit.fields[field]?.pending === false)).toBe(true);
+});
 
 async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
   saved = { ...initial, ...config };
   useAgentStore.setState({ agents: { [agent.id]: { ...agent, ...shown } }, agentSettingsOpenFor: agent.id, agentIcons: shown.icon ? { [agent.id]: 'data:old' } : {} });
   const view = await renderSettled(<Panel />);
-  await settle();
+  await waitFor(() => {
+    expect(within(model()).getByRole('option', { name: 'Opus' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toHaveValue(shown.name ?? agent.name);
+    expect(screen.getByLabelText('View')).toBeInTheDocument();
+    if (useProjectStore.getState().projects.some((p) => p.id === (shown.projectId ?? agent.projectId))) {
+      expect(checkbox('Filesystem')).toBeChecked();
+      expect(screen.getByLabelText('View')).toHaveValue(saved.runtimeMode);
+      expect(context()).toHaveValue(saved.contextWindow);
+      expect(screen.getByLabelText('Approval policy')).toHaveValue(saved.approvalPolicy);
+    }
+  });
   return view;
 }
 
@@ -100,6 +153,9 @@ const click = async (name: string) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  saveCommits.length = 0;
+  pendingWork.length = 0;
+  releases.length = 0;
   managedChanged = [];
   saved = { ...initial };
   useChromeFlagStore.setState({ enabled: false });
@@ -136,11 +192,29 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-
-  cleanup();
-  vi.restoreAllMocks();
-  useChromeFlagStore.setState({ enabled: true });
+afterEach(async () => {
+  const failures: unknown[] = [];
+  let joined = 0;
+  let released = 0;
+  while (joined < pendingWork.length || released < releases.length) {
+    const batch = pendingWork.slice(joined);
+    joined += batch.length;
+    const unblock = releases.slice(released);
+    released += unblock.length;
+    try {
+      await act(async () => {
+        unblock.forEach((release) => release());
+        const results = await Promise.allSettled(batch.map((work) => work.promise));
+        results.forEach((result, index) => {
+          if (result.status === 'rejected' && !batch[index].expectedRejection()) failures.push(result.reason);
+        });
+      });
+    } catch (error) { failures.push(error); }
+  }
+  for (const finish of [cleanup, () => vi.restoreAllMocks(), () => useChromeFlagStore.setState({ enabled: true })]) {
+    try { finish(); } catch (error) { failures.push(error); }
+  }
+  if (failures.length > 0) throw failures[0];
 });
 
 interface Row {
@@ -203,20 +277,22 @@ const rows: Row[] = [
 ];
 
 describe('a settings save that doesn’t go through (#4352)', () => {
-  it.each(rows)('$row: a refused write leaves the saved value and says so', async ({ config, shown, choose, confirmed, refused = SAVE_REFUSED }) => {
+  it.each(rows)('$row: a refused write leaves the saved value and says so', async ({ row, config, shown, choose, confirmed, refused = SAVE_REFUSED }) => {
     await open(config, shown);
     breakWrites('refused');
+    const mark = saveCommits.length;
     await choose();
-    await settle();
+    await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(refused)).toBeInTheDocument();
   });
 
-  it.each(rows)('$row: a write the read-back doesn’t show leaves the saved value and says so', async ({ config, shown, choose, confirmed }) => {
+  it.each(rows)('$row: a write the read-back doesn’t show leaves the saved value and says so', async ({ row, config, shown, choose, confirmed }) => {
     await open(config, shown);
     breakWrites('unconfirmed');
+    const mark = saveCommits.length;
     await choose();
-    await settle();
+    await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
   });
@@ -224,18 +300,20 @@ describe('a settings save that doesn’t go through (#4352)', () => {
   it('says so when the read-back itself fails', async () => {
     await open();
     window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('read failed'));
+    const mark = saveCommits.length;
     await act(async () => { fireEvent.click(checkbox('Database')); });
-    await settle();
+    await saveSettled('mcpIds', mark);
     expect(checkbox('Database')).not.toBeChecked();
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
   });
 });
 
 describe('a settings save that goes through (#4352)', () => {
-  it.each(rows)('$row: no line', async ({ config, shown, choose }) => {
+  it.each(rows)('$row: no line', async ({ row, config, shown, choose }) => {
     await open(config, shown);
+    const mark = saveCommits.length;
     await choose();
-    await settle();
+    await saveSettled(fieldOf(row), mark);
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
     expect(screen.queryByText(SAVE_UNCONFIRMED)).not.toBeInTheDocument();
     expect(Object.values(writes()).some((write) => write.mock.calls.length > 0)).toBe(true);
@@ -256,11 +334,12 @@ describe('a settings save that goes through (#4352)', () => {
 describe('an agent whose project isn’t in the store (#4352)', () => {
   const unplaced = rows.filter((row) => ['model', 'custom model', 'access', 'name', 'color'].includes(row.row));
 
-  it.each(unplaced)('$row: says the choice wasn’t saved', async ({ choose, confirmed }) => {
+  it.each(unplaced)('$row: says the choice wasn’t saved', async ({ row, choose, confirmed }) => {
     await act(async () => { useProjectStore.setState({ projects: [{ id: 'proj-2', name: 'other', path: '/other' }], activeProjectId: 'proj-2' }); });
     await open({}, { access: 'ask' });
+    const mark = saveCommits.length;
     await choose();
-    await settle();
+    await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(SAVE_REFUSED)).toBeInTheDocument();
     expect(Object.values(writes()).every((write) => write.mock.calls.length === 0)).toBe(true);
@@ -270,11 +349,8 @@ describe('an agent whose project isn’t in the store (#4352)', () => {
 describe('choices made while one is saving (#4352)', () => {
   /** Holds the next write until it's let through or refused. */
   function holdNextWrite() {
-    const held = { resolve: () => {}, reject: () => {} };
-    vi.mocked(window.clubhouse.agent.updateDurableConfig).mockImplementationOnce((_path, _id, updates) => new Promise<void>((resolve, reject) => {
-      held.resolve = () => { apply(updates); resolve(); };
-      held.reject = () => reject(new Error('synthetic refusal'));
-    }));
+    const held = heldOperation();
+    vi.mocked(window.clubhouse.agent.updateDurableConfig).mockImplementationOnce((_path, _id, updates) => held.start(() => { apply(updates); }));
     return held;
   }
 
@@ -285,8 +361,9 @@ describe('choices made while one is saving (#4352)', () => {
     for (const text of ['/b', '/bc', '/bcd']) (await change(parameter(), text));
     expect(parameter()).toHaveValue('/bcd');
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
+    const mark = saveCommits.length;
     await act(async () => held.resolve());
-    await settle();
+    await saveSettled('mcpConfigs', mark);
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(2);
     expect(saved.mcpConfigs).toEqual({ fs: { '--root': '/bcd' } });
     expect(parameter()).toHaveValue('/bcd');
@@ -298,8 +375,9 @@ describe('choices made while one is saving (#4352)', () => {
     const held = holdNextWrite();
     await act(async () => { fireEvent.click(checkbox('Database')); });
     await act(async () => { fireEvent.click(checkbox('Filesystem')); });
+    const mark = saveCommits.length;
     await act(async () => held.reject());
-    await settle();
+    await saveSettled('mcpIds', mark);
     expect(saved.mcpIds).toEqual(['db']);
     expect(checkbox('Filesystem')).not.toBeChecked();
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
@@ -311,8 +389,9 @@ describe('choices made while one is saving (#4352)', () => {
     (await change(model(), 'opus'));
     (await change(model(), 'default'));
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
+    const mark = saveCommits.length;
     await act(async () => held.resolve());
-    await settle();
+    await saveSettled('model', mark);
     expect(model()).toHaveValue('opus');
     expect(stored().model).toBe('opus');
     expect(screen.getByText(SAVE_REFUSED)).toBeInTheDocument();
@@ -322,11 +401,15 @@ describe('choices made while one is saving (#4352)', () => {
     await open();
     const held = holdNextWrite();
     await act(async () => { fireEvent.click(checkbox('Database')); });
+    const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
     await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
-    await settle();
+    await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
+    const reread = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.slice(readsBefore);
+    await act(async () => { await Promise.all(reread.map((result) => result.value)); });
     expect(checkbox('Database')).toBeChecked();
+    const mark = saveCommits.length;
     await act(async () => held.resolve());
-    await settle();
+    await saveSettled('mcpIds', mark);
     expect(checkbox('Database')).toBeChecked();
   });
 
@@ -334,53 +417,62 @@ describe('choices made while one is saving (#4352)', () => {
     await open();
     const held = holdNextWrite();
     (await change(access(), 'auto'));
-    let answer!: () => void;
+    const lateRead = heldOperation();
     const before = { ...saved };
-    vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(before as never); }));
+    vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementationOnce(() => lateRead.start(() => before as never));
+    const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
     act(() => managedChanged.forEach((listener) => listener()));
+    await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
+    const mark = saveCommits.length;
     await act(async () => held.resolve());
-    await settle();
-    await act(async () => answer());
-    await settle();
+    await saveSettled('access', mark);
+    await act(async () => { lateRead.resolve(); await Promise.allSettled(pendingWork.map((work) => work.promise)); });
     expect(access()).toHaveValue('auto');
   });
 
   it('keeps the latest name in the input while an earlier one lands', async () => {
     await open();
     const held: Array<() => void> = [];
-    vi.mocked(window.clubhouse.agent.updateDurable).mockImplementation((_path, _id, updates) => new Promise<void>((resolve) => {
-      held.push(() => { apply(updates); resolve(); });
-    }));
+    vi.mocked(window.clubhouse.agent.updateDurable).mockImplementation((_path, _id, updates) => {
+      const gate = heldOperation();
+      held.push(gate.resolve);
+      return gate.start(() => { apply(updates); });
+    });
     const input = screen.getByLabelText('Name');
     for (const name of ['second-name', 'third-name']) { (await change(input, name)); await act(async () => { fireEvent.blur(input); }); }
+    await waitFor(() => expect(held).toHaveLength(1));
     await act(async () => held[0]());
-    await settle();
+    await waitFor(() => {
+      expect(held).toHaveLength(2);
+      expect(stored().name).toBe('second-name');
+    });
     expect(held).toHaveLength(2);
     expect(stored().name).toBe('second-name');
     expect(input).toHaveValue('third-name');
+    const mark = saveCommits.length;
     await act(async () => held[1]());
-    await settle();
+    await saveSettled('name', mark);
     expect(stored().name).toBe('third-name');
     expect(input).toHaveValue('third-name');
   });
 
   it('doesn’t let a slow read for one agent land in another’s MCP servers', async () => {
     const other = { ...agent, id: 'agent-2', name: 'quiet-otter' };
-    let answer!: () => void;
-    const slow = new Promise<void>((resolve) => { answer = resolve; });
-    window.clubhouse.agent.getDurableConfig = vi.fn(async (_path: string, id: string) => {
-      if (id === other.id) return { id, mcpIds: ['db'] } as never;
-      await slow;
-      return { ...initial, mcpIds: ['fs'] } as never;
+    const slow = heldOperation();
+    window.clubhouse.agent.getDurableConfig = vi.fn((_path: string, id: string) => {
+      if (id === other.id) return Promise.resolve({ id, mcpIds: ['db'] } as never);
+      return slow.start(() => ({ ...initial, mcpIds: ['fs'] }) as never);
     });
     await act(async () => { useAgentStore.setState({ agents: { [agent.id]: agent }, agentSettingsOpenFor: agent.id, agentIcons: {} }); });
     await renderSettled(<Panel />);
-    await settle();
+    await waitFor(() => expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', agent.id));
     act(() => useAgentStore.setState({ agents: { [agent.id]: other as Agent } }));
-    await settle();
+    await waitFor(() => {
+      expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', other.id);
+      expect(checkbox('Database')).toBeChecked();
+    });
     expect(checkbox('Database')).toBeChecked();
-    await act(async () => answer());
-    await settle();
+    await act(async () => { slow.resolve(); await Promise.allSettled(pendingWork.map((work) => work.promise)); });
     expect(checkbox('Database')).toBeChecked();
     expect(checkbox('Filesystem')).not.toBeChecked();
   });
@@ -393,12 +485,16 @@ describe('choices made while one is saving (#4352)', () => {
     const read = window.clubhouse.agent.getDurableConfig;
     window.clubhouse.agent.getDurableConfig = vi.fn(async (path: string, id: string) => (id === other.id ? { id, runtimeMode: undefined } as never : read(path, id)));
     act(() => useAgentStore.setState({ agents: { [agent.id]: other as Agent } }));
-    await settle();
+    await waitFor(() => {
+      expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', other.id);
+      expect(screen.getByLabelText('View')).toHaveValue('');
+    });
     expect(screen.getByLabelText('View')).toHaveValue('');
     act(() => useAgentStore.setState({ agents: { [agent.id]: agent } }));
-    await settle();
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(agent.name));
+    const mark = saveCommits.length;
     await act(async () => held.resolve());
-    await settle();
+    await saveSettled('runtimeMode', mark);
     expect(screen.getByLabelText('View')).toHaveValue('chat');
   });
 });
