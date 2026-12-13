@@ -1,9 +1,10 @@
 # Per-agent MCP installations through Codex chat
 
 **Keep disabled.** Two fresh ephemeral threads in one app-server process
-used separate host callbacks successfully. Both attempts to call the
-ordinary bridge failed. The trial exercised the installed CLI directly.
-The chat driver does not provide this callback route today.
+used separate host callbacks successfully in the first trial. In the
+second trial the ordinary bridge failed at startup in both threads.
+Concurrent invocation remains unknown. The trials exercised the CLI
+directly. The chat driver still needs dynamic tool registration and dispatch.
 
 ## Static evidence
 
@@ -28,7 +29,7 @@ pins 0.174.0 (`codex-protocol/generated-meta.ts:4–7`).
 | Does interrupt or close revoke in-flight work? | **UNKNOWN** from the schema. `v2/TurnInterruptParams.json:3–15` selects thread and turn. `v2/TurnInterruptResponse.json:1–4` gives no drain guarantee. `v2/TurnCompletedNotification.json:2395–2402` describes turn status and `v2/ThreadClosedNotification.json:3–11` gives a thread ID. The driver's bounded process shutdown (`codex-chat-driver.ts:727–736`) cannot substitute for revocation. |
 | Can definitions and credentials stay off argv and environment? | **SUPPORTED** for this design. `codex-chat-driver.ts:297–307` constructs launch arguments before the thread request. The client sends JSON over stdio (`codex-app-server-client.ts:70–76,219–235`). Send only public definitions. Keep the credential in the host closure (`codex-pair.ts:29–49,164–190,297–312`). The shell's effective descriptors and environment remain **UNKNOWN**. |
 
-## One observed pair
+## First pair with immediate bridge calls
 
 The standalone harness at `3637440a7` used an isolated home, one real
 app server and a deterministic Responses endpoint bound to 127.0.0.1.
@@ -47,14 +48,34 @@ These results concern this ephemeral protocol trial only.
 | 4. Revocation | **SUPPORTED for host fencing on interrupt** | The host fenced A with one callback pending. A second callback arrived after the fence. Both were refused after the interrupt reply. A ended interrupted. B's held call and next unique call succeeded and B completed. Runtime-only cancellation, close without interrupt and rollback of already committed effects remain **UNKNOWN**. |
 | 5. Credential containment | **SUPPORTED for inspected inputs and sinks** | Neither random marker appeared in constructed launch inputs, config, RPC lines, captured stderr or inspected fixture headers and request bodies. The ordinary relay's required nonce field used a public dummy constant. No process inspection, shell execution or scan of provider storage took place. |
 
+## Second pair with a readiness check
+
+At `092e4f9da`, each thread configured the ordinary relay with a distinct
+synthetic fallback identity and a shared loopback fixture. The harness
+matched startup notifications to the thread ID, then requested the named
+server's inventory for that thread. It required a ready connection and
+the expected tool before starting either turn (`codex-pair.ts:361–364,389–433`).
+
+### Gate 2 diagnosis from captured fields
+
+**REFUTED for startup as configured. Concurrent invocation is UNKNOWN.**
+Both scoped notifications changed from `starting` to `failed`. Both inventory
+entries reported `runtimeStatus: failed`. The harness stopped before either
+turn or tool probe. No `-32603` response occurred in this pair.
+The capture retained no startup error text or inventory error detail.
+These fields locate the failure before dispatch. They cannot distinguish
+fixture wiring from a CLI limitation or explain the first pair's errors.
+
 ## Reproduction under a separate trial grant
 
 Use macOS, Node 24, the pinned CLI and an approved scratch directory.
 Start from the repository root. The harness checks load before launch,
 disables model retries and binds the provider to one loopback port.
-Configuration and the outbound filter are in `codex-pair.ts:158–183`.
-Each invocation creates at most one pair. The exit code describes harness
-completion. Evaluate each gate separately, including both bridge results.
+Configuration and the outbound filter are in `codex-pair.ts:205–230`.
+The current harness implements the second trial. After readiness it would
+hold both initial dynamic callbacks open for direct bridge calls, then
+request a bridge call through each model turn. A missing bridge result
+or incomplete pair gives a nonzero exit. Evaluate each gate separately.
 
 ```sh
 set -eu
@@ -73,10 +94,7 @@ trap 'rm -r -- "$trial"' EXIT
 )
 ```
 
-Before a further trial, wait for a thread-specific bridge ready event and
-confirm inventory with `mcpServerStatus/list` before the bridge probe.
-Record only a bounded startup result and compare it with a direct call
-during each active turn. Require both successful bridge results alongside
-the dynamic callbacks. Durable sessions, resume, pool reuse across launches,
-other platforms, the production driver and integrated authorization still
-need separate evidence.
+Any further investigation should capture a bounded startup error category
+and inventory failure category for each registration before attempting
+calls. Durable sessions, resume, pool reuse across launches, other platforms,
+the production driver and integrated authorization need separate evidence.
