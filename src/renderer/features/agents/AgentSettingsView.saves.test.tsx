@@ -368,10 +368,14 @@ async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
     expect(screen.getByLabelText('Name')).toHaveValue(shown.name ?? agent.name);
     expect(screen.getByLabelText('View')).toBeInTheDocument();
     if (useProjectStore.getState().projects.some((p) => p.id === (shown.projectId ?? agent.projectId))) {
+      const { runtimeMode, contextWindow, approvalPolicy } = saved;
+      if (typeof runtimeMode !== 'string' || typeof contextWindow !== 'string' || typeof approvalPolicy !== 'string') {
+        throw new Error('Expected saved view, context and approval fixture values to be strings.');
+      }
       expect(checkbox('Filesystem')).toBeChecked();
-      expect(screen.getByLabelText('View')).toHaveValue(saved.runtimeMode);
-      expect(context()).toHaveValue(saved.contextWindow);
-      expect(screen.getByLabelText('Approval policy')).toHaveValue(saved.approvalPolicy);
+      expect(screen.getByLabelText('View')).toHaveValue(runtimeMode);
+      expect(context()).toHaveValue(contextWindow);
+      expect(screen.getByLabelText('Approval policy')).toHaveValue(approvalPolicy);
     }
   });
   return view;
@@ -436,7 +440,7 @@ beforeEach(({ signal }) => {
   observeBridge(current, window.clubhouse.project, 'readMcpCatalog');
   for (const method of ['getExperimentalSettings', 'getDefaultAccess']) observeBridge(current, window.clubhouse.app, method);
   vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation((callback) => {
-    const listener = () => callback({} as never);
+    const listener = () => callback();
     managedChanged.push(listener);
     return () => { managedChanged = managedChanged.filter((l) => l !== listener); };
   });
