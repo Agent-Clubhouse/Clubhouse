@@ -279,6 +279,8 @@ describe('a save-bar save (#4352)', () => {
 
   it('keeps an edit made while a save is out', async () => {
     const held = heldReadsOrWrites();
+    let failed = false;
+    let settlementChecked = false;
     try {
       writes.permissions().mockImplementationOnce((_path, written) => held.start(() => { rules = written; }));
       await open();
@@ -286,12 +288,28 @@ describe('a save-bar save (#4352)', () => {
       await press('Save', held.entered);
       change(allow(), 'Write(**)');
       await held.releaseAndJoin();
+      settlementChecked = true;
       await saveSettled();
       expect(allow()).toHaveValue('Write(**)');
       expect(bar()).toHaveTextContent('permissions');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      await press('Discard');
+      expect(allow()).toHaveValue('Edit(**)');
+      expect(bar()).not.toBeInTheDocument();
+    } catch (error) {
+      // A separate flag preserves even `throw undefined` if cleanup also fails.
+      failed = true;
+      throw error;
     } finally {
-      await held.releaseAndJoin();
-      await saveSettled();
+      try {
+        await held.releaseAndJoin();
+        if (!settlementChecked) {
+          settlementChecked = true;
+          await saveSettled();
+        }
+      } catch (cleanupError) {
+        if (!failed) throw cleanupError;
+      }
     }
   });
 });
