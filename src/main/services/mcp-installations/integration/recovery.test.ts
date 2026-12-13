@@ -69,7 +69,11 @@ describe('vault and service recovery', () => {
     const { a, service } = await fixture();
     const prior = a.state;
     service.challengeRefresh = true;
-    expect(await a.refresh()).toBe('updated');
+    const reuse: (boolean | number)[] = [];
+    expect(await a.refresh(true, retry => {
+      reuse.push(service.refreshRequests, retry.consume(), service.refreshRequests);
+    })).toBe('updated');
+    expect(reuse).toEqual([2, false, 2]);
     expect(service.refreshRequests).toBe(2);
     expect(a.retryChecks).toBe(1);
     expect(a.state).toEqual({ ...prior, vaultVersion: prior.vaultVersion + 1 });
@@ -114,21 +118,41 @@ describe('vault and service recovery', () => {
 
   it.each([1, 2])('bounds attestation retries after %i explicit service outages', async failures => {
     const { a, service, stores } = await fixture();
+    const posts = service.attestPosts;
     const probes = service.probes.length;
     service.attestFailures = failures;
     expect(await a.refresh()).toBe(failures === 1 ? 'updated' : 'failed');
     expect(service.probes.length - probes).toBe(2);
+    expect(service.attestPosts - posts).toBe(4);
     expect(new Set(service.probes.slice(probes)).size).toBe(2);
     expect(service.refreshRequests).toBe(1);
     expect(stores.get(a).hasPending()).toBe(false);
     expect(a.ready).toBe(failures === 1);
   });
 
+  it('sends no second probe if a 503 arrives at the original deadline', async () => {
+    const { a, service } = await fixture();
+    const posts = service.attestPosts;
+    service.attestFailures = 1;
+    const hold = service.attestHold = pause();
+    const pending = a.refresh();
+    await hold.entered;
+    service.time += 15;
+    hold.resume();
+    expect(await pending).toBe('failed');
+    expect(service.attestPosts - posts).toBe(2);
+    expect(service.refreshRequests).toBe(1);
+    expect(a.ready).toBe(false);
+  });
+
   it('withholds fresh credentials until a signed binding matches the intended installation', async () => {
     const { a, b, service, start } = await fixture();
     const before = a.state;
+    const posts = service.attestPosts;
     service.swapAgent = b.target.agentRef;
     expect(await a.refresh()).toBe('failed');
+    expect(service.attestPosts - posts).toBe(2);
+    expect(service.refreshRequests).toBe(1);
     expect(a.state).toEqual(before);
     expect(() => start(a)).toThrow();
   });
@@ -192,6 +216,17 @@ it.skipIf(process.platform !== 'darwin')('reopens the file-backed installation a
     expect(a.status).toBe('blocked');
     denyAndReopen(b);
     expect((await b.revoke()).revocation).toBe('unconfirmed');
+    expect(await b.connect()).toBe('connected');
+    const hold = pair.service.attestHold = pause();
+    const pending = b.refresh();
+    await hold.entered;
+    expect(stores.get(b).hasPending()).toBe(true);
+    expect(() => b.restartWithPendingFile()).toThrow();
+    expect(stores.get(b).hasPending()).toBe(true);
+    expect(b.status).toBe('blocked');
+    hold.resume();
+    expect(await pending).toBe('failed');
+    expect(() => start(b)).toThrow();
   } finally {
     pair?.a.close();
     pair?.b.close();

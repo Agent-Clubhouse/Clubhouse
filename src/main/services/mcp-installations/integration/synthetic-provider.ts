@@ -6,6 +6,7 @@ import { ServiceVerifier } from '../attestation';
 import { InstallationBroker } from '../broker';
 import { startInstallationQuery } from '../claude-query-adapter';
 import { randomId, snapshotTarget, type Binding, type Target } from '../host-entry';
+import { InstallationDelivery } from '../launch-plan';
 import { InstallationIdentity } from '../identity';
 import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type RefreshNonceRetry, type Transport } from '../oauth';
 import { revoke, type RevocationJob, type RevocationRecord } from '../revocation';
@@ -171,7 +172,7 @@ export class ProofInstallation {
       restoreFences: () => { fences = true; this.events.push('fences'); return true; },
       reconcileRemoval: () => false,
       reconcile: state => {
-        if (!fences || !isDeepStrictEqual(restored, state.denial)
+        if (storage.hasPending() || !fences || !isDeepStrictEqual(restored, state.denial)
           || (restored && state.generation <= restored.generation)) return false;
         this.reconciledDenial = restored;
         this.events.push('reconcile');
@@ -206,6 +207,15 @@ export class ProofInstallation {
     if (this.reconciledDenial && !this.version.family) {
       this.job = this.jobs.get(this.reconciledDenial.transactionId);
     }
+  }
+
+  restartWithPendingFile() {
+    if (!this.env.storage.hasPending()) refuse();
+    this.fence();
+    this.staged = undefined;
+    this.key = undefined;
+    this.vault.close();
+    this.boot();
   }
 
   restart(restore?: string | null) {
@@ -289,7 +299,7 @@ export class ProofInstallation {
     try { this.vault.use(this.version); } finally { this.access = undefined; }
   }
 
-  async refresh(allowNonceRetry = true) {
+  async refresh(allowNonceRetry = true, checkReuse?: (retry: RefreshNonceRetry) => void) {
     if (!this.ready) refuse();
     const prior = this.version;
     let reservation: string | undefined;
@@ -316,6 +326,7 @@ export class ProofInstallation {
             if (!this.attempt || !retry) refuse();
             this.retry = allowNonceRetry ? retry : undefined;
             this.vault.retryRefreshNonce(prior, this.attempt);
+            checkReuse?.(retry);
           }
         } finally {
           this.retry = undefined;
@@ -384,8 +395,8 @@ type Hook = (input: object) => Promise<{ decision?: string }>;
 type ToolResult = { isError: boolean; content: { type: string; text: string }[] };
 type Handler = (args: object, extra: object) => Promise<ToolResult>;
 
-function simulate(broker: InstallationBroker, approval: HostApproval, service: SyntheticService) {
-  const { launch, session } = approval.receipt;
+function simulate(broker: InstallationBroker, approval: HostApproval, service: SyntheticService, collision: boolean) {
+  const { session } = approval.receipt;
   const { sinks } = service;
   const opened = latch();
   const late = latch();
@@ -396,6 +407,7 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
   const controller = new AbortController();
   let handler: Handler;
   let hook: Hook;
+  let peer: object;
   const sdk = {
     tool(name: string, description: string, schema: object, invoke: Handler) {
       handler = invoke;
@@ -410,7 +422,7 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
       sinks.record('query', input);
       sinks.record('environment', input.options.env);
       hook = input.options.hooks.PreToolUse[0].hooks[0];
-      return {
+      return peer = {
         close() { late.release(); },
         async *[Symbol.asyncIterator]() {
           yield { type: 'system', subtype: 'init', session_id: session,
@@ -424,17 +436,46 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
       };
     },
   };
-  const run = startInstallationQuery(sdk as unknown as Parameters<typeof startInstallationQuery>[0], broker, {
-    launch, signal: controller.signal, binary: 'fixture', cwd: '.', prompt: 'run', model: 'fixture', env: {},
-    bridge: { command: 'fixture', args: ['bridge'] },
-    publish(message) {
-      published.push(message);
-      sinks.record('transcript', message);
-      if (message.type === 'user') opened.release();
+  const delivery = new InstallationDelivery();
+  const agent = approval.receipt.plan.entries[0].agentIncarnation;
+  let run: ReturnType<typeof startInstallationQuery>;
+  const provider = sdk as unknown as Parameters<typeof startInstallationQuery>[0];
+  delivery.connect({
+    read: () => ({
+      kind: 'applied', receipt: approval.receipt, alias: approval.alias, tools: ['lookup'],
+      inventory: { native: [], project: [], agent: [], global: [], plugin: [], file: [], wrapper: [],
+        sdk: collision ? [{ alias: approval.alias, access: 'independent' }] : [] },
+    }),
+    enabled: () => approval.routeApproved,
+    owns: (id, project) => id === agent && project === 'project',
+    binaryIdentity: () => 'fixture',
+    evidence: receipt => ({ receipt, binaryPath: 'fixture', identity: 'fixture', expiresAt: performance.now() + 10000,
+      result: { handshakeOk: true, cliVersion: 'fixture' } }),
+    admitted: receipt => !!peer && !!published.length && !controller.signal.aborted && receipt.session === session,
+    retire: () => controller.abort(),
+    open(receipt, source, prompt, options) {
+      if (source !== provider || receipt.session !== options.sessionId || !options.strictMcpConfig
+        || options.persistSession !== false || options.settingSources?.length !== 0) refuse();
+      sinks.record('launch options', options);
+      run = startInstallationQuery(provider, broker, {
+        launch: receipt.launch, signal: controller.signal, binary: options.pathToClaudeCodeExecutable,
+        cwd: '.', prompt, model: 'fixture', env: {}, bridge: { command: 'fixture', args: ['bridge'] },
+        publish(message) {
+          published.push(message);
+          sinks.record('transcript', message);
+          if (message.type === 'user') opened.release();
+        },
+      });
+      return peer as ReturnType<typeof provider.query>;
     },
   });
+  const plan = delivery.plan(agent, () => ({ provider: 'claude-code', driver: 'claude_agent_sdk', mode: 'chat',
+    projectPath: 'project', managed: true, kind: 'durable' })) ?? refuse();
+  plan.probe('fixture');
+  plan.open(provider, (async function* () { /* Simulated prompt. */ })(), { pathToClaudeCodeExecutable: 'fixture' });
+  void run.done.then(plan.close);
   return {
-    ...run, session, frame, attempts, results, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
+    inventory: plan.inventory, ...run, session, frame, attempts, results, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
     async invoke(id: number, sessionId: string = session) {
       const input = { hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_input: {},
         mcp_server: { source: 'sdk', name: approval.alias }, session_id: sessionId, tool_use_id: 'tool-' + id };
@@ -538,7 +579,7 @@ export async function fixture(separateResources = false, createStore = memorySto
     },
   });
 
-  function start(instance: ProofInstallation, routeApproved = true) {
+  function start(instance: ProofInstallation, routeApproved = true, collision = false) {
     const { installationId, hostInstance, projectRegistration, agentIncarnation, partId, partRevision, revision, generation }
       = instance.state;
     const launch = ref<'launch'>();
@@ -555,7 +596,7 @@ export async function fixture(separateResources = false, createStore = memorySto
       tools: [{ name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true }],
     };
     rows.set(launch, { approval, instance });
-    return simulate(broker, approval, service);
+    return simulate(broker, approval, service, collision);
   }
 
   return {

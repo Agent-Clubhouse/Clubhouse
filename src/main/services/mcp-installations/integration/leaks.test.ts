@@ -22,12 +22,20 @@ describe('controlled output captures', () => {
     const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(method =>
       vi.spyOn(console, method).mockImplementation((...args) => sinks.record('console', args)));
     try {
-      const { a, b, start, stores } = await fixture(false, memoryStore, service);
+      const { a, b, start, stores } = await fixture(false, head => {
+        const store = memoryStore(head);
+        return { ...store, savePending(value) {
+          store.savePending(value);
+          if (value && store.hasPending()) sinks.record('pending', value);
+        } };
+      }, service);
       const first = start(a);
       const second = start(b);
       await Promise.all([first.opened, second.opened]);
       expect(await first.invoke(1)).toBe(true);
       expect(await second.invoke(2)).toBe(true);
+      expect(await a.refresh()).toBe('updated');
+      expect(stores.get(a).hasPending()).toBe(false);
       service.fault = fault;
       expect(await second.invoke(3)).toBe(false);
       expect(service.injections).toEqual([fault]);
@@ -44,7 +52,7 @@ describe('controlled output captures', () => {
       spies.forEach(spy => spy.mockRestore());
     }
     expect(sinks.observed).toEqual(expect.arrayContaining([
-      'tool', 'server', 'query', 'environment', 'hook', 'decision', 'result', 'transcript', 'second session', 'status', 'slots', 'revocation',
+      'pending', 'launch options', 'tool', 'server', 'query', 'environment', 'hook', 'decision', 'result', 'transcript', 'second session', 'status', 'slots', 'revocation',
     ]));
     expect(sinks.leaks()).toEqual([]);
   });

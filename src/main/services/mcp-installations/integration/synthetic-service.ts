@@ -104,6 +104,7 @@ export class SyntheticService implements Transport {
   refreshRequests = 0;
   revokePosts = 0;
   attestFailures = 0;
+  attestPosts = 0;
   attestHold?: ReturnType<typeof pause>;
   readonly probes: unknown[] = [];
   omitDescendants = false;
@@ -153,6 +154,7 @@ export class SyntheticService implements Transport {
   }
 
   async post(request: ServiceRequest): Promise<Response> {
+    if (request.endpoint === pins.attest) this.attestPosts++;
     if (request.endpoint === pins.revoke) this.revokePosts++;
     const { endpoint, authorization, dpop, body } = request;
     const { claims, jwk, jkt } = unpack(dpop, 'dpop+jwt');

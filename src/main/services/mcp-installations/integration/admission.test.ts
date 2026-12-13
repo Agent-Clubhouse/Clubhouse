@@ -8,6 +8,20 @@ describe('host fences with a simulated provider', () => {
     expect(service.sinks.observed).toEqual([]);
   });
 
+  it('rejects an alias collision and filters inventory to the admitted launch', async () => {
+    const { a, start, service } = await fixture();
+    expect(() => start(a, true, true)).toThrow();
+    expect(service.sinks.observed).toEqual([]);
+    const query = start(a);
+    await query.opened;
+    const names = ['mcp__example__lookup', 'mcp__example__unreviewed'];
+    expect(query.inventory(query.session, names)).toEqual([names[0]]);
+    expect(query.inventory('wrong', names)).toEqual([]);
+    query.close();
+    await query.done;
+    expect(() => query.inventory(query.session, names)).toThrow();
+  });
+
   it('rejects a delayed dispatch when refresh changed only the sealed credential', async () => {
     const { a, service, start, hold } = await fixture();
     const query = start(a);
