@@ -1,5 +1,4 @@
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { InstallationId, InstallationVersion } from '../../../shared/mcp-installation';
 import {
@@ -7,6 +6,8 @@ import {
 } from './rollback';
 import { storage, VaultSlotStore } from './vault-slot-store';
 import { VaultWriterLock } from './vault-writer-lock';
+
+type DatabaseSync = import('node:sqlite').DatabaseSync;
 
 function tagBytes(tag: string): Buffer {
   const bytes = Buffer.from(tag, 'base64url');

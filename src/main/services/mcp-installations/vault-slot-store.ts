@@ -40,10 +40,17 @@ export function ownedFile(name: string): fs.Stats | undefined {
   return entry;
 }
 
+// On macOS fsyncSync uses libuv's F_FULLFSYNC path where supported. Node
+// exposes no way to require it or detect fallback. If only the witness survives
+// a power loss, the slot digest mismatch quarantines the installation at boot.
+function flush(fd: number): void {
+  fs.fsyncSync(fd);
+}
+
 function barrier(name: string): void {
   const fd = fs.openSync(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   try {
-    fs.fsyncSync(fd);
+    flush(fd);
   } finally {
     fs.closeSync(fd);
   }
@@ -129,7 +136,7 @@ export class VaultSlotStore {
           try {
             created = fs.fstatSync(fd);
             fs.writeFileSync(fd, value, 'utf8');
-            fs.fsyncSync(fd);
+            flush(fd);
           } finally {
             fs.closeSync(fd);
           }

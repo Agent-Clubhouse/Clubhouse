@@ -20,8 +20,10 @@ let root: string;
 let profile: string;
 let independent: string;
 let witness: VaultWitness;
+const platform = process.platform;
 
 function fixture() {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
   let wrapped = '';
   const backend = new VaultOSKey(profile, {
     isEncryptionAvailable: () => true,
@@ -44,8 +46,7 @@ function fixture() {
   return { vault, version, host };
 }
 
-// POSIX modes are required until equivalent ACL validation is available.
-describe.skipIf(process.platform === 'win32')('independent installation witness', () => {
+describe.skipIf(platform === 'win32')('independent installation witness (requires POSIX permissions)', () => {
   beforeEach(() => {
     root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-witness-')));
     profile = path.join(root, 'profile');
@@ -53,7 +54,10 @@ describe.skipIf(process.platform === 'win32')('independent installation witness'
     for (const dir of [profile, independent]) fs.mkdirSync(dir, { mode: 0o700 });
     witness = new VaultWitness(profile, independent);
   });
-  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   it('requires an independent root and explicit one-time creation', () => {
     expect(() => new VaultWitness(profile, profile)).toThrow();

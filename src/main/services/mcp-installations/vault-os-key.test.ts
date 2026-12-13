@@ -30,10 +30,24 @@ function fixture() {
   return { provider, create, backend: create(), wrapped };
 }
 
-// The storage adapter refuses systems without POSIX ownership checks.
-describe.skipIf(process.platform === 'win32')('wrapped installation keys', () => {
-  beforeEach(() => { root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-key-'))); });
-  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+const platform = process.platform;
+describe.skipIf(platform === 'win32')('wrapped installation keys (requires POSIX ownership checks)', () => {
+  beforeEach(() => {
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-key-')));
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('rejects a Keychain claim on a non-macOS host', () => {
+    const { backend } = fixture();
+    expect(backend.state()).toBe('strong');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    expect(backend.state()).toBe('unknown');
+    expect(() => backend.provision(a)).toThrow('vault unavailable');
+  });
 
   it('never provisions on read and retains a distinct stable key per installation', () => {
     const { backend, create, wrapped } = fixture();
