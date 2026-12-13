@@ -21,6 +21,9 @@ import { ChatAgentRuntime, registerChatRuntime, clearChatRuntimes } from './agen
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { captureInstallationOutput, onChatEvent, publishChatEvent, removeAllChatEventListeners } from './agent-runtime/chat-event-bus';
 import { appendChatEvent } from './agent-runtime/chat-transcript';
+import * as chatBus from './agent-runtime/chat-event-bus';
+import { createStatusBridge } from './agent-runtime/chat-status-bridge';
+import * as annexEvents from './annex-event-bus';
 import { appLog } from './log-service';
 
 // No listeners are bound. The real server registers its bus and WebSocket handlers in process.
@@ -188,28 +191,128 @@ describe('runtime-generated installation events', () => {
     expect(JSON.stringify(replay.getEventsSince(0))).not.toContain(text);
   });
 
-  it('fences the runtime error produced by a failed driver stream', async () => {
+  function observeLifecycle() {
+    const plain: ChatEvent[] = [];
+    const terminal = vi.spyOn(chatBus, 'publishInstallationTerminal');
+    const bridge = createStatusBridge(vi.mocked(annexEvents.onHookEvent).mock.lastCall![0]);
+    onChatEvent(event => { plain.push(event); bridge(event); });
     const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
     const exited = new Promise<void>(resolve => runtime.onExit(() => resolve()));
-    // Fulfill the pending iterator read first so the next read rejects.
-    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
-    driver.last.queue.fail(new Error(text));
+    const shared = async () => {
+      vi.mocked(projectStore.list).mockResolvedValue([]);
+      return JSON.stringify([plain, denied.frames, replay.getEventsSince(0), [..._testing.detailedStatusCache],
+        await _testing.buildSnapshot(), vi.mocked(appLog).mock.calls]);
+    };
+    return { plain, terminal, allowed, exited, shared };
+  }
+
+  it.each(['stream', 'reported', 'handoff', 'clear'])('keeps installation diagnostics content-free (%s)', async source => {
+    const { plain, terminal, allowed, exited, shared } = observeLifecycle();
+    if (source === 'stream') {
+      // Fulfill the pending iterator read first so the next read rejects.
+      driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+      driver.last.queue.fail(new Error(text));
+    } else if (source === 'reported') {
+      owned = false;
+      driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+      driver.last.exit();
+    } else if (source === 'handoff') {
+      await (runtime as unknown as { failAfterHandOff(session: unknown, error: unknown): Promise<void> })
+        .failAfterHandOff(driver.last, new Error(text));
+    } else {
+      vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error(text));
+      await expect(runtime.clearContext()).rejects.toThrow(text);
+    }
     await exited;
-    expect(allowed.results().map(frame => JSON.parse(frame).payload.event.type)).toEqual(['error']);
-    expect(denied.frames).toEqual([]);
-    expect(JSON.stringify(replay.getEventsSince(0))).not.toContain(text);
+    await runtime.stop();
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ agentId, sessionId: runtime.getSessionId(),
+      generation: runtime.getRuntimeGeneration() }), 'error');
+    expect(terminal.mock.calls[0][0]?.isRuntime(runtime)).toBe(true);
+    expect(terminal.mock.calls[0][0]?.isRuntime({})).toBe(false);
+    expect(plain).toEqual([]);
+    expect(history.at(-2)).toMatchObject({ type: 'session_ended', data: { reason: 'error' } });
+    expect(history.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
+    expect(JSON.stringify([bus, history, allowed.frames, await runtime.readTranscript(), terminal.mock.calls])).not.toContain(text);
+    expect(await shared()).not.toContain(text);
+    if (source === 'stream') {
+      expect(allowed.frames.map(frame => JSON.parse(frame).payload.event.type)).toEqual(['error']);
+      expect(bus).toMatchObject([{ type: 'error', data: { code: 'driver_stream_failed', fatal: true } }]);
+    }
   });
 
-  it('keeps the exit diagnostic in history without publishing after detachment', async () => {
-    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
-    const exited = new Promise<void>(resolve => runtime.onExit(() => resolve()));
-    driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+  it('scopes live turns and tool status and reports retirement locally once', async () => {
+    const { plain, terminal, allowed, exited, shared } = observeLifecycle();
+    driver.last.emit({ type: 'turn_started', turnId: 'turn', data: { trigger: 'prompt', nativeTurnId: text } });
+    driver.last.emit({ type: 'tool_call', data: { toolCallId: text, title: text, toolName: text, kind: 'other', status: 'in_progress' } });
+    driver.last.emit({ type: 'tool_call_update', data: { toolCallId: text, status: 'failed', error: text } });
+    driver.last.emit({ type: 'turn_ended', turnId: 'turn', data: { stopReason: 'end_turn' } });
     driver.last.exit();
     await exited;
-    expect(history.at(-2)).toMatchObject({ type: 'session_ended', data: { message: text } });
-    expect(history.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
-    expect([...allowed.frames, ...denied.frames]).toEqual([]);
-    expect(replay.size()).toBe(0);
+    expect(allowed.results().length).toBeGreaterThan(0);
+    const states = allowed.frames.map(frame => JSON.parse(frame).payload.event)
+      .filter(event => event?.type === 'session_state').map(event => event.data.state);
+    expect(states).toEqual(['running', 'idle']);
+    expect(plain).toEqual([]);
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal.mock.calls[0][1]).toBe('sleeping');
+    expect(await shared()).not.toContain(text);
+  });
+
+  it.each(['revoke', 'generation', 'replace', 'stop'])('retires a captured failure before delivery (%s)', async change => {
+    const { plain, allowed, shared, exited } = observeLifecycle();
+    const entered = gate(), held = gate();
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { history.push(event); entered.release(); await held.wait; });
+    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+    driver.last.queue.fail(new Error(text));
+    await entered.wait;
+    if (change === 'revoke') owned = false;
+    if (change === 'generation') (runtime as unknown as { generation: number }).generation++;
+    const operation = change === 'replace' ? runtime.clearContext() : change === 'stop' ? runtime.stop() : exited;
+    held.release();
+    await operation;
+    await runtime.readTranscript();
+    expect(allowed.frames.some(frame => JSON.parse(frame).payload.event?.type === 'error')).toBe(false);
+    expect(plain).toEqual([]);
+    expect(await shared()).not.toContain(text);
+  });
+
+  it('keeps late driver output quiet after abandonment', async () => {
+    const { terminal, plain, shared } = observeLifecycle();
+    const session = driver.last;
+    vi.spyOn(session, 'close').mockResolvedValue(undefined);
+    await runtime.abandon();
+    session.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+    session.queue.fail(new Error(text));
+    await runtime.stop();
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal.mock.calls[0][1]).toBe('ended');
+    expect(plain).toEqual([]);
+    expect(await shared()).not.toContain(text);
+  });
+
+  it.each(['stream', 'reported'])('preserves ordinary failure details (%s)', async source => {
+    const { terminal, plain, allowed } = observeLifecycle();
+    const ordinary = new ChatAgentRuntime({
+      agentId: 'ordinary', provider: driver.provider, driverId: driver.id, cwd: projectPath, level: 'ask', idleTimeoutMs: 0,
+      startSession: () => driver.start({ agentId: 'ordinary', provider: driver.provider, cwd: projectPath, binaryPath: 'fixture', level: 'ask' }),
+    });
+    await ordinary.start();
+    const exited = new Promise<void>(resolve => ordinary.onExit(() => resolve()));
+    if (source === 'stream') {
+      driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+      driver.last.queue.fail(new Error(text));
+    } else {
+      driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+      driver.last.exit();
+    }
+    await exited;
+    expect(terminal).not.toHaveBeenCalled();
+    expect(plain).toContainEqual(expect.objectContaining({ type: source === 'stream' ? 'error' : 'session_ended',
+      data: expect.objectContaining({ message: text }) }));
+    expect(plain.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
+    expect(JSON.stringify(history)).toContain(text);
+    expect(allowed.results().length).toBeGreaterThan(0);
   });
 });
 
