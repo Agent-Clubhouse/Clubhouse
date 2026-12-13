@@ -262,6 +262,32 @@ describe('installation policy', () => {
     rejects(() => reserve(), 'alias');
   });
 
+  it('rejects overlapping tool prefixes across current and external aliases in either order', () => {
+    const { reserve, store } = fixture();
+    for (const [alias, other] of [['a', 'a__b'], ['a__b', 'a'], ['A', 'a..b']]) {
+      const first = { ...part, alias };
+      store.owners = [{ ...owner, parts: [first, { ...part, partId: 'second', alias: other }] }];
+      rejects(() => reserve(), 'alias');
+      store.owners = [{ ...owner, parts: [first], otherAliases: [other] }];
+      rejects(() => reserve(), 'alias');
+    }
+    store.owners = [{ ...owner, parts: [{ ...part, alias: 'a' }], otherAliases: ['ab'] }];
+    expect(reserve().alias).toBe('a');
+  });
+
+  it('blocks unrelated resolution when a pinned alias conflicts with an external entry', () => {
+    const { registry, reserve, store } = fixture();
+    const pinned = registry.create(reserve());
+    const unrelated = { ...target, partId: 'unrelated' };
+    const parts = [{ ...part, alias: 'changed' }, { ...part, partId: unrelated.partId, alias: 'other' }];
+    for (const alias of [part.alias, `${part.alias}__nested`]) {
+      store.owners = [{ ...owner, parts, otherAliases: [alias] }];
+      rejects(() => reserve('new', unrelated), 'alias');
+    }
+    registry.retire(pinned);
+    expect(reserve('new', unrelated).alias).toBe('other');
+  });
+
   it('keeps a pinned alias reserved when the catalog changes', () => {
     const { registry, reserve, store } = fixture();
     const pending = reserve();

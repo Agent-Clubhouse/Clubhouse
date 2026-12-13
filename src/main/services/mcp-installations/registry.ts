@@ -4,7 +4,7 @@ import type {
   InstallationVersion, LocalInstallationState, StdioChoice,
 } from '../../../shared/mcp-installation';
 import {
-  aliasKey, InstallationError, requireOptIn, resolveAssignment, sameOwner, type OptInEvidence, type OwnerSnapshot,
+  InstallationError, requireOptIn, resolveAssignment, sameOwner, type OptInEvidence, type OwnerSnapshot,
 } from './policy';
 
 /** Trusted synthetic inputs. The ledger lives outside setup and the installation rows. */
@@ -85,12 +85,8 @@ export class InstallationRegistry {
     if (this.unregistered.has(registrationKey(target)) || this.disposed.has(ownerKey(target))) {
       throw new InstallationError('owner');
     }
-    const part = resolveAssignment(target, this.inputs.owners());
-    for (const other of this.rows.values()) {
-      if (sameOwner(other, target) && other.partId !== target.partId && aliasKey(other.alias) === aliasKey(part.alias)) {
-        throw new InstallationError('alias');
-      }
-    }
+    const pinned = [...this.rows.values()].filter(row => sameOwner(row, target));
+    const part = resolveAssignment(target, this.inputs.owners(), pinned);
     const { hostInstance, projectRegistration, agentIncarnation, partId } = target;
     const identity = Object.freeze({ hostInstance, projectRegistration, agentIncarnation, partId });
     const policyEpoch = requireOptIn(this.inputs.optIn(identity), this.inputs.readerVersion);

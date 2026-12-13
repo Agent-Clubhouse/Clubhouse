@@ -36,13 +36,17 @@ export function sameOwner(a: InstallationOwner, b: InstallationOwner): boolean {
     && a.agentIncarnation === b.agentIncarnation;
 }
 
-/** Some inventories collapse punctuation and ignore case. */
-export function aliasKey(alias: string): string {
+/** Tool inventories can collapse punctuation and ignore case. Include the delimiter in the prefix. */
+function toolPrefix(alias: string): string {
   if (!alias.trim() || alias !== alias.trim()) throw new InstallationError('alias');
-  return alias.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  return `mcp__${alias.replace(/[^A-Za-z0-9_-]/g, '_').toLowerCase()}__`;
 }
 
-export function resolveAssignment(target: InstallationTarget, owners: readonly OwnerSnapshot[]): AssignedPart {
+export function resolveAssignment(
+  target: InstallationTarget,
+  owners: readonly OwnerSnapshot[],
+  pinned: readonly Pick<AssignedPart, 'partId' | 'alias'>[],
+): AssignedPart {
   const matches = owners.filter(owner => sameOwner(target, owner));
   if (matches.length !== 1 || matches[0].kind !== 'durable'
     || ![target.hostInstance, target.projectRegistration, target.agentIncarnation].every(id => id.trim())) {
@@ -60,11 +64,17 @@ export function resolveAssignment(target: InstallationTarget, owners: readonly O
   const assigned = parts.find(part => part.partId === target.partId);
   if (!assigned) throw new InstallationError('assignment');
 
-  const aliases = new Set<string>();
-  for (const alias of [...otherAliases, ...parts.map(part => part.alias)]) {
-    const key = aliasKey(alias);
-    if (aliases.has(key)) throw new InstallationError('alias');
-    aliases.add(key);
+  // Count the same part's unchanged alias only once. A drifted pin still competes
+  // with every entry, including aliases outside the catalog.
+  const current = new Map(parts.map(part => [part.partId, part.alias]));
+  const aliases = [...otherAliases, ...current.values()];
+  for (const pin of pinned) {
+    if (current.get(pin.partId) !== pin.alias) aliases.push(pin.alias);
+  }
+  // Sorting puts a shorter prefix immediately before its first extension.
+  const prefixes = aliases.map(toolPrefix).sort();
+  for (let i = 1; i < prefixes.length; i++) {
+    if (prefixes[i].startsWith(prefixes[i - 1])) throw new InstallationError('alias');
   }
   return assigned;
 }
