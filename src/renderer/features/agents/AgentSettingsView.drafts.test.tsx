@@ -279,7 +279,7 @@ describe('a save-bar save (#4352)', () => {
 
   it('keeps an edit made while a save is out', async () => {
     const held = heldReadsOrWrites();
-    let failed = false;
+    let cleanupFailure: { error: unknown } | undefined;
     let settlementChecked = false;
     try {
       writes.permissions().mockImplementationOnce((_path, written) => held.start(() => { rules = written; }));
@@ -296,10 +296,6 @@ describe('a save-bar save (#4352)', () => {
       await press('Discard');
       expect(allow()).toHaveValue('Edit(**)');
       expect(bar()).not.toBeInTheDocument();
-    } catch (error) {
-      // A separate flag preserves even `throw undefined` if cleanup also fails.
-      failed = true;
-      throw error;
     } finally {
       try {
         await held.releaseAndJoin();
@@ -308,9 +304,11 @@ describe('a save-bar save (#4352)', () => {
           await saveSettled();
         }
       } catch (cleanupError) {
-        if (!failed) throw cleanupError;
+        cleanupFailure = { error: cleanupError };
       }
     }
+    // Body exceptions propagate through finally unchanged, even undefined/null.
+    if (cleanupFailure) throw cleanupFailure.error;
   });
 });
 
