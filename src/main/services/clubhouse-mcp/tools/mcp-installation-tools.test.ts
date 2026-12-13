@@ -173,12 +173,15 @@ describe('local installation tools', () => {
     expect(enter).toHaveBeenCalledOnce();
   });
 
-  it('refuses unavailable host operations and keeps disabled routes explicit at startup', async () => {
-    const { call } = fixture();
-    registerMcpInstallationTools();
-    expect((await call('apply_mcp_install')).content[0].text).toContain('not available for this CLI yet');
-    expect((await call('reload_mcp_install')).content[0].text).toContain('not available for this CLI yet');
-    expect((await call('propose_mcp_install')).isError).toBe(true);
+  it.each(names)('%s reports the fixed disabled response without a host', async tool => {
+    const { call, reviews } = fixture();
+    registerMcpInstallationTools(undefined, reviews);
+    expect(await call(tool)).toEqual({
+      content: [{ type: 'text', text: 'Installation is not available for this CLI yet.' }],
+      isError: true,
+    });
+    expect(fake.grant).toHaveBeenCalledOnce();
+    expect(reviews.list()).toEqual([]);
   });
 
   it('requires personal approval for staging and separates local denial from remote confirmation', async () => {

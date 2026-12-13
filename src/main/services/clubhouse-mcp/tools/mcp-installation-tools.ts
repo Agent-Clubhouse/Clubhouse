@@ -139,7 +139,8 @@ async function handle(
     const initial = permission();
     if (initial === 'deny') return reply(refused, true);
     const unsupported = tool === 'apply_mcp_install' || tool === 'reload_mcp_install';
-    const plan = host?.prepare(tool, selection, target);
+    if (!host) return reply(disabled, true);
+    const plan = host.prepare(tool, selection, target);
     if (!plan) return reply(unsupported ? disabled : refused, true);
     const { epoch, revision, enter } = plan;
     if (plan.tool !== tool || plan.selection !== selection || !Number.isSafeInteger(epoch) || epoch < 1

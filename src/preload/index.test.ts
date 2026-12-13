@@ -173,6 +173,7 @@ describe('preload IPC bridge', () => {
       getPathForFile: api.getPathForFile,
       settings: api.settings,
       htmlPreview: api.htmlPreview,
+      mcpInstall: api.mcpInstall,
       ...Object.assign({}, ...domainSlices),
     };
     const exposed = exposedApi.value as Record<string, unknown>;

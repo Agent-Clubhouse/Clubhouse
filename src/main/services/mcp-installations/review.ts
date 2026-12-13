@@ -36,8 +36,11 @@ export function installationSchema(name: InstallationTool) {
   if (name === 'propose_mcp_install') required.push('definition', 'settings');
   if (name === 'disconnect_mcp_install') required.push('mode');
   const keys: Field[] = name === 'propose_mcp_install' ? [...required, 'secretRef'] : required;
-  const properties = Object.fromEntries(keys.map(key => [key, { type: 'string', pattern: fields[key].source }]));
-  return { type: 'object' as const, properties, required, additionalProperties: false };
+  // Keep the published schema portable. The parser enforces exact IDs and rejects extra keys.
+  const properties = Object.fromEntries(keys.map(key => [key, key === 'mode'
+    ? { type: 'string', enum: ['local', 'revoke'] }
+    : { type: 'string', minLength: 1, maxLength: 64 }]));
+  return { type: 'object' as const, properties, required };
 }
 
 /** Shared by the bridge before logging and by direct calls before any call key. */
