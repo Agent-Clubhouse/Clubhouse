@@ -145,33 +145,61 @@ describe('installation vault', () => {
     disk.state = 'locked';
     for (let i = 0; i < 2; i++) {
       expect(() => vault.open()).toThrow(unavailable);
-      expect(disk.owner).toBe(0);
-      expect(disk.clean).toBe(true);
+      expect(disk.owner).not.toBe(0);
       expect(vault.quarantined).toBe(false);
     }
     disk.state = 'strong';
+    expect(() => vault.use(version)).toThrow(unavailable);
+    expect(() => vault.beginRefresh(version)).toThrow(unavailable);
+    expect(() => vault.replace(version, rotate, material(2))).toThrow(unavailable);
     expect(vault.open()).toEqual(version);
     expect(disk.starts).toEqual([true, true, true, true]);
     vault.use(version);
   });
 
-  it('refuses every operation after unlock until open succeeds', () => {
+  it('records a locked disconnect and refuses credential operations until a strong open', () => {
     const { vault, disk, events, provision } = fixture();
     const version = provision();
     vault.close();
     disk.state = 'locked';
     expect(() => vault.open()).toThrow(unavailable);
+    events.length = 0;
+    const denied = vault.deny(denial(version));
+    expect(disk.head.journal).toBe('complete');
+    expect(disk.slots).toBeNull();
+    expect(events).not.toContain('key');
     disk.state = 'strong';
     events.length = 0;
     expect(() => vault.use(version)).toThrow(unavailable);
     expect(() => vault.beginRefresh(version)).toThrow(unavailable);
     expect(() => vault.replace(version, rotate, material(2))).toThrow(unavailable);
-    expect(() => vault.deny(denial(version))).toThrow(unavailable);
-    expect(() => vault.deny(denial(version, 'retire'))).toThrow(unavailable);
+    const reconnect = { ...connect, family: rotate.family };
+    expect(() => vault.replace(denied, reconnect, material(2))).toThrow(unavailable);
     expect(events).toEqual([]);
     expect(vault.quarantined).toBe(false);
-    expect(vault.open()).toEqual(version);
-    vault.use(version);
+    expect(vault.open()).toEqual(denied);
+    expect(disk.starts.at(-1)).toBe(true);
+    vault.use(vault.replace(denied, reconnect, material(2)));
+  });
+
+  it.each(['disconnect', 'retire'] as const)('replays a locked %s after a crash before close', kind => {
+    const { vault, disk, events, provision, create } = fixture();
+    const version = provision();
+    vault.close();
+    disk.state = 'locked';
+    expect(() => vault.open()).toThrow(unavailable);
+    events.length = 0;
+    vault.deny(denial(version, kind));
+    expect(disk.head.journal).toBe('complete');
+    expect(disk.slots).toBeNull();
+    expect(events).not.toContain('key');
+    disk.owner = 0;
+    events.length = 0;
+    const boot = create();
+    expect(() => boot.open()).toThrow(unavailable);
+    expect(disk.starts.at(-1)).toBe(false);
+    expect(events).toEqual(['reset', 'verify', 'replay', 'fences', 'reconcile']);
+    expect(boot.quarantined).toBe(true);
   });
 
   it.each(['retire', 'disconnect'] as const)('requires host intent before %s effects', kind => {
@@ -206,6 +234,7 @@ describe('installation vault', () => {
       const boot = fixture();
       boot.disk.state = state;
       expect(() => boot.vault.open()).toThrow(unavailable);
+      boot.vault.close();
       expect(boot.disk.owner).toBe(0);
       expect(boot.disk.clean).toBe(true);
       const write = fixture();

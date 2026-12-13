@@ -81,6 +81,7 @@ export class InstallationVault {
   #head: VaultHead | undefined;
   #busy = false;
   #blocked = true;
+  #denyOnly = false;
   #host: VaultHost;
   #id: InstallationId;
 
@@ -122,37 +123,42 @@ export class InstallationVault {
 
   open(): VaultVersion {
     return this.#run(() => {
-      if (this.#writer) throw stale;
+      if (this.#writer) {
+        if (!this.#denyOnly || this.#blocked || !this.#head) throw stale;
+        verifyHead(this.#writer, this.#head);
+        this.#release();
+      }
       const writer = this.#writer = this.#host.acquire(this.#id);
       const head = recoverVault(writer, this.#id, this.#host);
       const available = this.#backendAvailable();
       verifyHead(writer, head);
       this.#blocked = false;
-      if (!available) {
-        this.#writer = undefined;
-        writer.release(true);
-        throw stale;
-      }
       this.#head = head;
+      // A verified journal can accept local denials even while keys are locked.
+      this.#denyOnly = !available;
+      if (this.#denyOnly) throw stale;
       return vaultVersion(head);
     });
   }
 
+  #release(): void {
+    const writer = this.#writer;
+    const clean = !this.#blocked && this.#head?.attempt === null;
+    this.#blocked = true;
+    this.#denyOnly = false;
+    this.#writer = undefined;
+    this.#head = undefined;
+    writer?.release(clean);
+  }
+
   close(): void {
-    this.#run(() => {
-      const writer = this.#writer;
-      const clean = !this.#blocked && this.#head?.attempt === null;
-      this.#blocked = true;
-      this.#writer = undefined;
-      this.#head = undefined;
-      writer?.release(clean);
-    });
+    this.#run(() => this.#release());
   }
 
   #check(expected: VaultVersion, operation: Operation, proposed?: VaultVersion) {
     const writer = this.#writer;
     const head = this.#head;
-    if (!writer) throw stale;
+    if (!writer || this.#denyOnly) throw stale;
     requireVault(!this.#blocked && !!head);
     if (!matchesVersion(head, expected)) throw stale;
     const authorized = this.#host.authorize(vaultVersion(head), operation, proposed);
