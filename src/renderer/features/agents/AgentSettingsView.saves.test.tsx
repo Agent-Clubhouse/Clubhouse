@@ -2,7 +2,7 @@
  * Every settings row that saves on its own writes, reads the config back and,
  * when that doesn't confirm it, shows the last confirmed value and a line (#4352).
  */
-import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
+import { act as reactAct, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, DurableConfigUpdates } from '../../../shared/types';
 import { claudeContextWindowOptions } from '../../../shared/context-window';
@@ -14,19 +14,88 @@ import { AgentSettingsView } from './AgentSettingsView';
 import { applyUpdates } from './details/useDurableConfig';
 import { SAVE_REFUSED, SAVE_UNCONFIRMED } from './settings/useConfirmedSave';
 
-const saveCommits = vi.hoisted(() => [] as Array<{ owner: string; fields: Record<string, { pending: boolean } | undefined> }>);
+interface BridgeCall {
+  method: string;
+  args: unknown[];
+  value?: unknown;
+  promise?: Promise<unknown>;
+}
+interface Attempt {
+  before: Record<string, unknown>;
+  writes: BridgeCall[];
+  reads: BridgeCall[];
+  result?: string | null;
+  complete: boolean;
+  refused: boolean;
+}
+interface SaveCommit {
+  owner: string;
+  fields: Record<string, { pending: boolean; failed: boolean } | undefined>;
+}
+interface CaseOwner {
+  signal: AbortSignal;
+  closing: boolean;
+  finished: boolean;
+  body?: Promise<void>;
+  cleanup?: Promise<void>;
+  primary?: { error: unknown };
+  operations: Set<Promise<unknown>>;
+  strict: Map<Promise<unknown>, { expected?: { error: unknown } }>;
+  releases: Array<() => void>;
+  restores: Array<() => void>;
+  commits: SaveCommit[];
+  attempts: Attempt[];
+  freshness: Array<{ field: string; accepted: boolean }>;
+  writing: Set<Attempt>;
+  confirmation?: Attempt;
+  bridgeDepth: number;
+}
+const caseState = vi.hoisted(() => ({ current: undefined as CaseOwner | undefined }));
 vi.mock('./settings/useConfirmedSave', async (importOriginal) => {
   const real = await importOriginal<typeof import('./settings/useConfirmedSave')>();
   const { useLayoutEffect } = await import('react');
   return { ...real, useConfirmedSave: (...args: Parameters<typeof real.useConfirmedSave>) => {
+    const owner = caseState.current!;
     const saves = real.useConfirmedSave(...args);
     useLayoutEffect(() => {
-      saveCommits.push({ owner: `${args[0] ?? ''}\n${args[1]}`, fields: Object.fromEntries(
+      owner.commits.push({ owner: `${args[0] ?? ''}\n${args[1]}`, fields: Object.fromEntries(
         ['model', 'mcpIds', 'mcpConfigs', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
           .map((field) => [field, saves.status(field)]),
       ) });
     });
-    return saves;
+    return { ...saves, watch: () => {
+      const fresh = saves.watch();
+      return (field: string) => {
+        const accepted = fresh(field);
+        owner.freshness.push({ field, accepted });
+        return accepted;
+      };
+    } };
+  } };
+});
+vi.mock('./settings/confirmedWrite', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./settings/confirmedWrite')>();
+  return { ...real, confirmedWrite: (...args: Parameters<typeof real.confirmedWrite>) => {
+    const owner = caseState.current!;
+    const attempt: Attempt = { before: structuredClone(saved), writes: [], reads: [], complete: false, refused: false };
+    owner.attempts.push(attempt);
+    const operation = real.confirmedWrite(async () => {
+      owner.writing.add(attempt);
+      try { return await args[0](); }
+      catch (error) { attempt.refused = true; throw error; }
+      finally { owner.writing.delete(attempt); }
+    }, () => {
+      const previous = owner.confirmation;
+      owner.confirmation = attempt;
+      try { return args[1](); }
+      finally { owner.confirmation = previous; }
+    }, args[2]).then((result) => {
+      attempt.result = result;
+      attempt.complete = true;
+      return result;
+    });
+    owner.operations.add(operation);
+    return operation;
   } };
 });
 
@@ -72,6 +141,7 @@ const writes = () => ({
 
 /** Every way to save is refused, or resolves without saving anything. */
 function breakWrites(how: 'refused' | 'unconfirmed') {
+  check();
   for (const write of Object.values(writes())) {
     write.mockImplementation((async () => {
       if (how === 'refused') throw new Error('synthetic refusal');
@@ -86,22 +156,110 @@ function Panel() {
   return <AgentSettingsView agent={current} />;
 }
 
-const pendingWork: Array<{ promise: Promise<unknown>; expectedRejection: () => boolean }> = [];
-const releases: Array<() => void> = [];
+function owner(): CaseOwner {
+  const current = caseState.current;
+  if (!current) throw new Error('Missing settings-save case owner.');
+  return current;
+}
+function check(current = owner()): void {
+  if (current.signal.aborted) throw current.signal.reason;
+  if (current.closing || current.finished) {
+    if (current.primary) throw current.primary.error;
+    throw new Error('Settings-save case is closing.');
+  }
+}
+// Preserve React act semantics while fencing late actions from an aborted body.
+const act = ((callback: Parameters<typeof reactAct>[0]) => {
+  check();
+  return reactAct(callback);
+}) as typeof reactAct;
+function owned<Args extends unknown[]>(body: (...args: Args) => Promise<void>): (...args: Args) => Promise<void> {
+  return (...args) => {
+    const current = owner();
+    check(current);
+    const continuation = body(...args).catch((error) => {
+      current.primary ??= { error };
+      throw error;
+    });
+    current.body = continuation;
+    return continuation;
+  };
+}
+
+/** Instrument each assigned mock, including later mockImplementation/whole-function replacements. */
+function observeBridge(current: CaseOwner, target: object, method: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(target, method)!;
+  type Callable = (...args: unknown[]) => unknown;
+  const wrap = (value: Callable): Callable => new Proxy(value, {
+    get(fn, key, receiver) {
+      const member = Reflect.get(fn, key, receiver);
+      if (typeof key === 'string' && key.startsWith('mock') && typeof member === 'function') {
+        return (...args: unknown[]) => { check(current); return Reflect.apply(member, fn, args); };
+      }
+      return member;
+    },
+    apply(fn, receiver, args) {
+      if (current.finished) throw new Error('Bridge called after its settings-save case finished.');
+      const outer = current.bridgeDepth === 0;
+      const call: BridgeCall = { method, args: structuredClone(args) };
+      if (outer && ['updateDurableConfig', 'updateDurable', 'saveIcon', 'removeIcon'].includes(method) && current.writing.size) {
+        if (current.writing.size !== 1) throw new Error('Ambiguous concurrent fixture write.');
+        [...current.writing][0].writes.push(call);
+      }
+      if (outer && method === 'getDurableConfig' && current.confirmation) current.confirmation.reads.push(call);
+      let result: unknown;
+      current.bridgeDepth++;
+      try { result = Reflect.apply(fn, receiver, args); }
+      finally { current.bridgeDepth--; }
+      if (result instanceof Promise) {
+        current.operations.add(result);
+        call.promise = result;
+        const observation = result.then((value) => { call.value = structuredClone(value); }, () => {});
+        current.operations.add(observation);
+      } else call.value = result;
+      return result;
+    },
+  });
+  let value = wrap(Reflect.get(target, method) as Callable);
+  Object.defineProperty(target, method, { configurable: true, enumerable: descriptor.enumerable,
+    get: () => value,
+    set: (next: Callable) => { check(current); value = wrap(next); },
+  });
+  current.restores.push(() => Object.defineProperty(target, method, descriptor));
+}
+
 function heldOperation() {
+  const current = owner();
+  if (!current.bridgeDepth) check(current);
   let release!: () => void;
   let refuse!: (error: Error) => void;
-  let rejected = false;
   const gate = new Promise<void>((resolve, reject) => { release = resolve; refuse = reject; });
-  releases.push(release);
+  const started: Array<{ promise: Promise<unknown>; expected?: { error: unknown } }> = [];
+  let writeEntry: unknown[] | undefined;
+  current.releases.push(release);
+  if (current.closing) release();
   return {
+    writeEntry: (args: unknown[]) => { writeEntry = args; },
+    entered: () => {
+      expect(writeEntry?.slice(0, 2)).toEqual(['/project', agent.id]);
+      expect(started).toHaveLength(1);
+    },
     start<T>(work: () => T) {
       const promise = gate.then(work);
-      pendingWork.push({ promise, expectedRejection: () => rejected });
+      const record = { promise } as { promise: Promise<unknown>; expected?: { error: unknown } };
+      started.push(record);
+      current.strict.set(promise, record);
+      current.operations.add(promise);
       return promise;
     },
-    resolve: release,
-    reject: () => { rejected = true; refuse(new Error('synthetic refusal')); },
+    resolve: () => { check(current); release(); },
+    reject: () => {
+      check(current);
+      if (!writeEntry || started.length !== 1) throw new Error('Cannot refuse a write that has not entered.');
+      const error = new Error('synthetic refusal');
+      started[0].expected = { error };
+      refuse(error);
+    },
   };
 }
 
@@ -110,14 +268,54 @@ const fieldOf = (row: string) => ({
   view: 'runtimeMode', 'execution policy': 'executionPolicy', access: 'access', context: 'contextWindow',
   name: 'name', color: 'color', emoji: 'icon', 'emoji removal': 'icon', image: 'icon', 'image removal': 'icon',
 }[row]!);
+function attemptField(attempt: Attempt): string | undefined {
+  const write = attempt.writes[0];
+  if (!write) return undefined;
+  if (['saveIcon', 'removeIcon'].includes(write.method)) return 'icon';
+  const update = write.args[2] as Record<string, unknown>;
+  if ('emoji' in update || 'icon' in update) return 'icon';
+  if ('sandbox' in update || 'approvalPolicy' in update) return 'executionPolicy';
+  return Object.keys(update)[0];
+}
+function confirmAttempt(attempt: Attempt): void {
+  expect(attempt.complete).toBe(true);
+  expect(attempt.writes.length).toBeGreaterThan(0);
+  for (const write of attempt.writes) expect(write.args.slice(0, 2)).toEqual(['/project', agent.id]);
+  for (const read of attempt.reads) expect(read.args).toEqual(['/project', agent.id]);
+  if (attempt.refused) {
+    expect(attempt.reads).toHaveLength(0);
+    return;
+  }
+  expect(attempt.reads).toHaveLength(1);
+  if (attempt.result !== null) return;
+  let expected = structuredClone(attempt.before);
+  for (const write of attempt.writes) {
+    if (write.method === 'saveIcon') expected.icon = write.value;
+    else {
+      const update = write.method === 'removeIcon' ? { icon: null } : write.args[2] as Record<string, unknown>;
+      expected = applyUpdates(expected as never, update as DurableConfigUpdates) as unknown as Saved;
+      if (write.method === 'updateDurable' && update.emoji) delete expected.icon;
+    }
+  }
+  expect(attempt.reads[0].value).toEqual(expected);
+}
 const saveSettled = (field: string, after: number) => waitFor(() => {
+  check();
   const current = stored();
   const project = useProjectStore.getState().projects.find((p) => p.id === current.projectId);
-  expect(saveCommits.slice(after).some((commit) => commit.owner === `${project?.path ?? ''}\n${current.id}`
-    && commit.fields[field]?.pending === false)).toBe(true);
+  const committed = owner().commits.slice(after).filter((commit) => commit.owner === `${project?.path ?? ''}\n${current.id}`
+    && commit.fields[field]?.pending === false).at(-1);
+  expect(committed).toBeDefined();
+  if (project) {
+    const attempt = owner().attempts.filter((entry) => attemptField(entry) === field).at(-1);
+    expect(attempt).toBeDefined();
+    confirmAttempt(attempt!);
+    expect(committed!.fields[field]!.failed).toBe(attempt!.result !== null);
+  } else expect(owner().attempts).toHaveLength(0);
 });
 
 async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
+  check();
   saved = { ...initial, ...config };
   useAgentStore.setState({ agents: { [agent.id]: { ...agent, ...shown } }, agentSettingsOpenFor: agent.id, agentIcons: shown.icon ? { [agent.id]: 'data:old' } : {} });
   const view = await renderSettled(<Panel />);
@@ -151,11 +349,13 @@ const click = async (name: string) => {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
 };
 
-beforeEach(() => {
+beforeEach(({ signal }) => {
+  if (caseState.current && !caseState.current.finished) throw new Error('Previous settings-save case has not joined its continuation.');
+  const current: CaseOwner = { signal, closing: false, finished: false, operations: new Set(), strict: new Map(),
+    releases: [], restores: [], commits: [], attempts: [], freshness: [], writing: new Set(), bridgeDepth: 0 };
+  caseState.current = current;
+  check(current);
   vi.clearAllMocks();
-  saveCommits.length = 0;
-  pendingWork.length = 0;
-  releases.length = 0;
   managedChanged = [];
   saved = { ...initial };
   useChromeFlagStore.setState({ enabled: false });
@@ -185,6 +385,12 @@ beforeEach(() => {
     { id: 'fs', name: 'Filesystem', command: 'fs', args: [{ name: '--root', description: 'Root folder' }] },
     { id: 'db', name: 'Database', command: 'db' },
   ]);
+  for (const method of ['getDurableConfig', 'updateDurableConfig', 'updateDurable', 'saveIcon', 'removeIcon', 'pickIcon', 'getModelOptions', 'getContextWindowOptions']) {
+    observeBridge(current, window.clubhouse.agent, method);
+  }
+  for (const method of ['readInstructions', 'readPermissions']) observeBridge(current, window.clubhouse.agentSettings, method);
+  observeBridge(current, window.clubhouse.project, 'readMcpCatalog');
+  for (const method of ['getExperimentalSettings', 'getDefaultAccess']) observeBridge(current, window.clubhouse.app, method);
   vi.spyOn(window.clubhouse.managed, 'onChanged').mockImplementation((callback) => {
     const listener = () => callback({} as never);
     managedChanged.push(listener);
@@ -192,30 +398,50 @@ beforeEach(() => {
   });
 });
 
-afterEach(async () => {
-  const failures: unknown[] = [];
-  let joined = 0;
-  let released = 0;
-  while (joined < pendingWork.length || released < releases.length) {
-    const batch = pendingWork.slice(joined);
-    joined += batch.length;
-    const unblock = releases.slice(released);
-    released += unblock.length;
-    try {
-      await act(async () => {
-        unblock.forEach((release) => release());
-        const results = await Promise.allSettled(batch.map((work) => work.promise));
-        results.forEach((result, index) => {
-          if (result.status === 'rejected' && !batch[index].expectedRejection()) failures.push(result.reason);
-        });
-      });
-    } catch (error) { failures.push(error); }
-  }
-  for (const finish of [cleanup, () => vi.restoreAllMocks(), () => useChromeFlagStore.setState({ enabled: true })]) {
-    try { finish(); } catch (error) { failures.push(error); }
-  }
-  if (failures.length > 0) throw failures[0];
-});
+function finishCase(current: CaseOwner): Promise<void> {
+  current.cleanup ??= (async () => {
+    current.closing = true;
+    if (current.signal.aborted) current.primary ??= { error: current.signal.reason };
+    const failures: unknown[] = [];
+    const joined = new Set<Promise<unknown>>();
+    let released = 0;
+    const drain = async () => {
+      for (;;) {
+        const batch = [...current.operations].filter((operation) => !joined.has(operation));
+        const unblock = current.releases.slice(released);
+        released += unblock.length;
+        if (batch.length === 0 && unblock.length === 0) break;
+        batch.forEach((operation) => joined.add(operation));
+        try {
+          await reactAct(async () => {
+            unblock.forEach((release) => release());
+            const results = await Promise.allSettled(batch);
+            results.forEach((result, index) => {
+              const strict = current.strict.get(batch[index]);
+              if (strict && result.status === 'rejected'
+                && (!strict.expected || !Object.is(strict.expected.error, result.reason))) failures.push(result.reason);
+            });
+          });
+        } catch (error) { failures.push(error); }
+      }
+    };
+    await drain();
+    // Join the actual continuation, not Vitest's timed-out wrapper; late actions/setup are fenced.
+    if (current.body) await Promise.allSettled([current.body]);
+    await drain();
+    for (const attempt of current.attempts) {
+      try { confirmAttempt(attempt); } catch (error) { failures.push(error); }
+    }
+    for (const finish of [cleanup, () => vi.restoreAllMocks(), ...current.restores,
+      () => useChromeFlagStore.setState({ enabled: true })]) {
+      try { finish(); } catch (error) { failures.push(error); }
+    }
+    current.finished = true;
+    if (failures.length > 0) throw failures[0];
+  })();
+  return current.cleanup;
+}
+afterEach(() => finishCase(owner()));
 
 interface Row {
   row: string;
@@ -277,49 +503,49 @@ const rows: Row[] = [
 ];
 
 describe('a settings save that doesn’t go through (#4352)', () => {
-  it.each(rows)('$row: a refused write leaves the saved value and says so', async ({ row, config, shown, choose, confirmed, refused = SAVE_REFUSED }) => {
+  it.each(rows)('$row: a refused write leaves the saved value and says so', owned(async ({ row, config, shown, choose, confirmed, refused = SAVE_REFUSED }: Row) => {
     await open(config, shown);
     breakWrites('refused');
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await choose();
     await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(refused)).toBeInTheDocument();
-  });
+  }));
 
-  it.each(rows)('$row: a write the read-back doesn’t show leaves the saved value and says so', async ({ row, config, shown, choose, confirmed }) => {
+  it.each(rows)('$row: a write the read-back doesn’t show leaves the saved value and says so', owned(async ({ row, config, shown, choose, confirmed }: Row) => {
     await open(config, shown);
     breakWrites('unconfirmed');
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await choose();
     await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
-  });
+  }));
 
-  it('says so when the read-back itself fails', async () => {
+  it('says so when the read-back itself fails', owned(async () => {
     await open();
     window.clubhouse.agent.getDurableConfig = vi.fn().mockRejectedValue(new Error('read failed'));
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => { fireEvent.click(checkbox('Database')); });
     await saveSettled('mcpIds', mark);
     expect(checkbox('Database')).not.toBeChecked();
     expect(screen.getByText(SAVE_UNCONFIRMED)).toBeInTheDocument();
-  });
+  }));
 });
 
 describe('a settings save that goes through (#4352)', () => {
-  it.each(rows)('$row: no line', async ({ row, config, shown, choose }) => {
+  it.each(rows)('$row: no line', owned(async ({ row, config, shown, choose }: Row) => {
     await open(config, shown);
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await choose();
     await saveSettled(fieldOf(row), mark);
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
     expect(screen.queryByText(SAVE_UNCONFIRMED)).not.toBeInTheDocument();
     expect(Object.values(writes()).some((write) => write.mock.calls.length > 0)).toBe(true);
-  });
+  }));
 
-  it('clears the line when a retry is confirmed', async () => {
+  it('clears the line when a retry is confirmed', owned(async () => {
     await open();
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
     (await change(model(), 'opus'));
@@ -328,92 +554,101 @@ describe('a settings save that goes through (#4352)', () => {
     await waitFor(() => expect(stored().model).toBe('opus'));
     expect(model()).toHaveValue('opus');
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
-  });
+  }));
 });
 
 describe('an agent whose project isn’t in the store (#4352)', () => {
   const unplaced = rows.filter((row) => ['model', 'custom model', 'access', 'name', 'color'].includes(row.row));
 
-  it.each(unplaced)('$row: says the choice wasn’t saved', async ({ row, choose, confirmed }) => {
+  it.each(unplaced)('$row: says the choice wasn’t saved', owned(async ({ row, choose, confirmed }: Row) => {
     await act(async () => { useProjectStore.setState({ projects: [{ id: 'proj-2', name: 'other', path: '/other' }], activeProjectId: 'proj-2' }); });
     await open({}, { access: 'ask' });
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await choose();
     await saveSettled(fieldOf(row), mark);
     confirmed();
     expect(screen.getByText(SAVE_REFUSED)).toBeInTheDocument();
     expect(Object.values(writes()).every((write) => write.mock.calls.length === 0)).toBe(true);
-  });
+  }));
 });
 
 describe('choices made while one is saving (#4352)', () => {
   /** Holds the next write until it's let through or refused. */
   function holdNextWrite() {
     const held = heldOperation();
-    vi.mocked(window.clubhouse.agent.updateDurableConfig).mockImplementationOnce((_path, _id, updates) => held.start(() => { apply(updates); }));
+    vi.mocked(window.clubhouse.agent.updateDurableConfig).mockImplementationOnce((_path, _id, updates) => (held.writeEntry([_path, _id, updates]), held.start(() => { apply(updates); })));
     return held;
   }
 
-  it('keeps every keystroke of a parameter and writes the latest next', async () => {
+  it('keeps every keystroke of a parameter and writes the latest next', owned(async () => {
     await open();
     (await openParameters());
     const held = holdNextWrite();
     for (const text of ['/b', '/bc', '/bcd']) (await change(parameter(), text));
     expect(parameter()).toHaveValue('/bcd');
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held.resolve());
     await saveSettled('mcpConfigs', mark);
+    const parameterAttempts = owner().attempts.filter((attempt) => attemptField(attempt) === 'mcpConfigs');
+    expect(parameterAttempts).toHaveLength(2);
+    parameterAttempts.forEach(confirmAttempt);
+    expect(parameterAttempts[1].writes[0].args[2]).toMatchObject({ mcpConfigs: { fs: { '--root': '/bcd' } } });
+    expect(parameterAttempts[1].reads[0].value).toMatchObject({ mcpConfigs: { fs: { '--root': '/bcd' } } });
+    expect(parameterAttempts[1].result).toBeNull();
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(2);
     expect(saved.mcpConfigs).toEqual({ fs: { '--root': '/bcd' } });
     expect(parameter()).toHaveValue('/bcd');
     expect(screen.queryByText(SAVE_UNCONFIRMED)).not.toBeInTheDocument();
-  });
+  }));
 
-  it('reports only the latest choice when an earlier one is refused', async () => {
+  it('reports only the latest choice when an earlier one is refused', owned(async () => {
     await open();
     const held = holdNextWrite();
     await act(async () => { fireEvent.click(checkbox('Database')); });
     await act(async () => { fireEvent.click(checkbox('Filesystem')); });
-    const mark = saveCommits.length;
+    await waitFor(held.entered);
+    const mark = owner().commits.length;
     await act(async () => held.reject());
     await saveSettled('mcpIds', mark);
     expect(saved.mcpIds).toEqual(['db']);
     expect(checkbox('Filesystem')).not.toBeChecked();
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
-  });
+  }));
 
-  it('goes back to the last confirmed choice, not the one before the first', async () => {
+  it('goes back to the last confirmed choice, not the one before the first', owned(async () => {
     await open();
     const held = holdNextWrite();
     (await change(model(), 'opus'));
     (await change(model(), 'default'));
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held.resolve());
     await saveSettled('model', mark);
     expect(model()).toHaveValue('opus');
     expect(stored().model).toBe('opus');
     expect(screen.getByText(SAVE_REFUSED)).toBeInTheDocument();
-  });
+  }));
 
-  it('ignores a Reload’s read of a field that is still saving', async () => {
+  it('ignores a Reload’s read of a field that is still saving', owned(async () => {
     await open();
     const held = holdNextWrite();
     await act(async () => { fireEvent.click(checkbox('Database')); });
     const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
+    const freshnessBefore = owner().freshness.length;
     await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
     await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
     const reread = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.slice(readsBefore);
     await act(async () => { await Promise.all(reread.map((result) => result.value)); });
+    expect(owner().freshness.slice(freshnessBefore)).toContainEqual({ field: 'mcpIds', accepted: false });
     expect(checkbox('Database')).toBeChecked();
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held.resolve());
     await saveSettled('mcpIds', mark);
     expect(checkbox('Database')).toBeChecked();
-  });
+  }));
 
-  it('ignores a read that started during a save and answers after it', async () => {
+  it('ignores a read that started during a save and answers after it', owned(async () => {
     await open();
     const held = holdNextWrite();
     (await change(access(), 'auto'));
@@ -423,14 +658,16 @@ describe('choices made while one is saving (#4352)', () => {
     const readsBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
     act(() => managedChanged.forEach((listener) => listener()));
     await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held.resolve());
     await saveSettled('access', mark);
-    await act(async () => { lateRead.resolve(); await Promise.allSettled(pendingWork.map((work) => work.promise)); });
+    const freshnessBefore = owner().freshness.length;
+    await act(async () => { lateRead.resolve(); await Promise.allSettled([...owner().strict.keys()]); });
+    expect(owner().freshness.slice(freshnessBefore)).toContainEqual({ field: 'access', accepted: false });
     expect(access()).toHaveValue('auto');
-  });
+  }));
 
-  it('keeps the latest name in the input while an earlier one lands', async () => {
+  it('keeps the latest name in the input while an earlier one lands', owned(async () => {
     await open();
     const held: Array<() => void> = [];
     vi.mocked(window.clubhouse.agent.updateDurable).mockImplementation((_path, _id, updates) => {
@@ -449,14 +686,14 @@ describe('choices made while one is saving (#4352)', () => {
     expect(held).toHaveLength(2);
     expect(stored().name).toBe('second-name');
     expect(input).toHaveValue('third-name');
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held[1]());
     await saveSettled('name', mark);
     expect(stored().name).toBe('third-name');
     expect(input).toHaveValue('third-name');
-  });
+  }));
 
-  it('doesn’t let a slow read for one agent land in another’s MCP servers', async () => {
+  it('doesn’t let a slow read for one agent land in another’s MCP servers', owned(async () => {
     const other = { ...agent, id: 'agent-2', name: 'quiet-otter' };
     const slow = heldOperation();
     window.clubhouse.agent.getDurableConfig = vi.fn((_path: string, id: string) => {
@@ -472,12 +709,12 @@ describe('choices made while one is saving (#4352)', () => {
       expect(checkbox('Database')).toBeChecked();
     });
     expect(checkbox('Database')).toBeChecked();
-    await act(async () => { slow.resolve(); await Promise.allSettled(pendingWork.map((work) => work.promise)); });
+    await act(async () => { slow.resolve(); await Promise.allSettled([...owner().strict.keys()]); });
     expect(checkbox('Database')).toBeChecked();
     expect(checkbox('Filesystem')).not.toBeChecked();
-  });
+  }));
 
-  it('shows the saved choice after leaving for another agent and coming back mid-save', async () => {
+  it('shows the saved choice after leaving for another agent and coming back mid-save', owned(async () => {
     await open();
     const held = holdNextWrite();
     (await change(screen.getByLabelText('View'), 'chat'));
@@ -492,11 +729,11 @@ describe('choices made while one is saving (#4352)', () => {
     expect(screen.getByLabelText('View')).toHaveValue('');
     act(() => useAgentStore.setState({ agents: { [agent.id]: agent } }));
     await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(agent.name));
-    const mark = saveCommits.length;
+    const mark = owner().commits.length;
     await act(async () => held.resolve());
     await saveSettled('runtimeMode', mark);
     expect(screen.getByLabelText('View')).toHaveValue('chat');
-  });
+  }));
 });
 
 // Settle bridge reads triggered by mount before asserting on the resulting UI.
