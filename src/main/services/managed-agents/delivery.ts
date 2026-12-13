@@ -1,3 +1,4 @@
+import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { sameExactFileIdentity } from '../../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
@@ -181,9 +182,9 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
 }
 
 /** The MCP servers a managed agent gets, as the providers' launch code takes them. The Clubhouse bridge is separate. */
-export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
+export function mcpServersOf(resolved: Resolved, installation?: InstallationLaunch): Record<string, McpServerDef> {
   const servers: Record<string, McpServerDef> = {};
-  for (const mcp of resolved.mcps) {
+  for (const mcp of installation ? installation.ordinary(resolved.mcps) : resolved.mcps) {
     if (mcp.id === CLUBHOUSE_MCP_PART_ID || mcp.content.serverKey === 'clubhouse') continue;
     const c = mcp.content;
     const def: McpServerDef = c.transport === 'stdio'
@@ -198,7 +199,9 @@ export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
 
 export async function resolveManagedMcpServers(service: ManagedAgentsService, agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
   if (!agent.managed) return {};
-  return mcpServersOf(await resolveSetup(service, agent.managed, agent));
+  const resolved = await resolveSetup(service, agent.managed, agent);
+  installationDelivery.require(agent.id);
+  return mcpServersOf(resolved);
 }
 
 function insideDir(dir: string, rel: string): string {
@@ -858,10 +861,13 @@ export async function deliverManagedSetup(params: {
   provider: OrchestratorProvider;
   /** Where a skill folder Clubhouse didn't write is moved before a managed one replaces it. */
   backupRoot?: string;
+  installation?: InstallationLaunch;
 }): Promise<DeliveryRecord | null> {
   const { service, projectPath, agent, provider } = params;
   if (!agent.managed || !agent.worktreePath) return null;
   const resolved = await resolveSetup(service, agent.managed, agent);
+  installationDelivery.require(agent.id, params.installation);
+  const servers = mcpServersOf(resolved, params.installation);
   if (resolved.missing.length > 0) {
     appLog('core:managed', 'warn', 'Managed setup lists parts that no longer exist; skipped', { meta: { agentId: agent.id, missing: resolved.missing.length } });
   }
@@ -875,7 +881,7 @@ export async function deliverManagedSetup(params: {
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
   // Antigravity: every check runs before anything is written, so a refusal leaves the folder as it was (#3792).
   const agyInstructions = antigravity ? await planAntigravityInstructions(worktree, instructions) : null;
-  const servers = mcpServersOf(resolved);
+  params.installation?.check();
   // Antigravity's MCP file holds the person's servers too: the managed ones are merged in, never written over it.
   // The merge checks before it writes, so it runs before anything else is written.
   if (antigravity) await mergeAntigravityMcp(worktree, servers);
@@ -897,7 +903,7 @@ export async function deliverManagedSetup(params: {
       // A built-in skill folder name, never project content.
       appLog('core:managed', 'info', `${projectOwnSkillNote(folder)}; its built-in isn't delivered`, { meta: { agentId: agent.id, folder } });
     }
-    if (!antigravity) await writeMcpFile(worktree, provider, servers);
+    if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers);
     if (provider.id === CLAUDE_CODE_ID) await writeClaudeExcludes(worktree, provider);
     // Another CLI doesn't read them, so the entries Clubhouse added for Claude Code come out.
     else await removeManagedClaudeExcludes(worktree);
@@ -922,6 +928,7 @@ export async function deliverManagedSetup(params: {
     throw new ManagedStartRefused('antigravity_delivery_incomplete',
       `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again; text outside Clubhouse's block in AGENTS.md is kept.`, { cause: err });
   }
+  params.installation?.check();
   const record = setupFingerprint(agent, resolved);
   return {
     ...record,

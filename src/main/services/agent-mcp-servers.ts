@@ -3,6 +3,7 @@
  * code takes them: launch flags in the terminal (agent-system), SDK options in
  * chat (chat-spawn). A managed agent gets exactly its MCP parts (#2896).
  */
+import { installationDelivery, type InstallationLaunch } from './mcp-installations/launch-plan';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { parseMcpJson } from '../../shared/mcp-config';
@@ -60,11 +61,14 @@ export async function resolveProjectMcpServers(
   projectPath: string,
   agent?: DurableAgentConfig,
   onNotice?: (message: string) => void,
+  installation?: InstallationLaunch,
 ): Promise<Record<string, McpServerDef>> {
+  if (agent) installationDelivery.require(agent.id, installation);
+  if (installation && !agent?.managed) installation.refuse();
   // Managed agents (#2896) get exactly their MCP server parts, never project defaults.
   if (agent?.managed) {
     const { managedMcpServersFor } = await import('./managed-agents');
-    return managedMcpServersFor(agent);
+    return installation ? managedMcpServersFor(agent, installation) : managedMcpServersFor(agent);
   }
   const defaults = await readProjectAgentDefaults(projectPath);
   if (!defaults.mcpJson) return {};
@@ -95,9 +99,11 @@ export async function resolveProjectMcpServers(
 export async function resolveAgentMcpServers(
   projectPath: string,
   agent: DurableAgentConfig | undefined,
-  local: { cwd: string; conventions: SettingsConventions; onNotice?: (message: string) => void },
+  local: { installation?: InstallationLaunch; cwd: string; conventions: SettingsConventions; onNotice?: (message: string) => void },
 ): Promise<Record<string, McpServerDef>> {
-  if (agent?.managed) return resolveProjectMcpServers(projectPath, agent);
+  if (agent) installationDelivery.require(agent.id, local.installation);
+  if (local.installation && !agent?.managed) local.installation.refuse();
+  if (agent?.managed) return resolveProjectMcpServers(projectPath, agent, undefined, local.installation);
   const fromProject = () => resolveProjectMcpServers(projectPath, agent, local.onNotice);
   // No TOML reader exists here: project defaults are delivered. The notice
   // names only local servers they don't cover: Clubhouse writes the project

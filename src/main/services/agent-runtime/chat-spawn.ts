@@ -1,3 +1,4 @@
+import { carryInstallation, installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from '../remote-management-authority';
 import { copilotProtocolRecovery } from '../../chat/copilot/compatibility';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
@@ -60,6 +61,7 @@ import { cleanSpawnEnv, getShellEnvironment, summarizeSpawnEnv } from '../../uti
 import { missingEnvNotice, missingMcpEnv } from '../../../shared/mcp-start-problems';
 
 export interface ChatSpawnParams extends ExecutionPolicy {
+  installation?: InstallationLaunch;
   agentId: string;
   projectPath: string;
   cwd: string;
@@ -231,10 +233,10 @@ interface DriverCheck {
 }
 
 /** Paused after repeated failures, handshake, then version policy. Never spends tokens. */
-async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string): Promise<DriverCheck> {
+async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, installation?: InstallationLaunch): Promise<DriverCheck> {
   const paused = driverPausedReason(key, Date.now(), binaryPath);
   if (paused) return { ok: false, reason: `${driverLabel(driver)} chat is paused after repeated failures (${paused})`, why: 'paused', notices: [] };
-  const probe = await probeDriver(driver, binaryPath, env, commandPrefix);
+  const probe = installation ? installation.probe(binaryPath) : await probeDriver(driver, binaryPath, env, commandPrefix);
   if (!probe.handshakeOk) {
     return {
       ok: false,
@@ -382,6 +384,7 @@ export async function tryStartChatAgent(
   onStarting?: () => void,
   facts: ChatStartFacts = { attempts: [] },
 ): Promise<ChatStartResult> {
+  installationDelivery.require(params.agentId, params.installation);
   const remote = captureRemoteManagementAuthority();
   if (remote) {
     remote();
@@ -394,9 +397,14 @@ export async function tryStartChatAgent(
   const recoveryAttempt = params.kind === 'durable' ? beginProviderAttempt(params.agentId, provider.id) : undefined;
   try {
   const resolved = resolveRuntimeMode(provider.id, durableConfig?.runtimeMode);
+  params.installation?.route(provider.id, resolved, !!(params.resume || params.sessionId || commandPrefix || !durableConfig?.managed));
   if (resolved.mode !== 'chat') return 'terminal';
   if (provider.id === 'copilot-cli') await assertNoCopilotTerminalHooksForChat(params.cwd);
   const candidates = chatDriverCandidates(provider.id, resolved.driver);
+  if (params.installation) {
+    if (candidates[0]?.id !== 'claude_agent_sdk' || !provider.getBinaryPath) params.installation.refuse();
+    candidates.splice(1);
+  }
   const unavailablePreference = resolved.driver && candidates[0]?.id !== resolved.driver
     ? `${DRIVER_LABELS[resolved.driver] ?? resolved.driver} is not registered for ${cliLabel(provider.id)}`
     : undefined;
@@ -426,7 +434,7 @@ export async function tryStartChatAgent(
     });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
-    if (chatFailsExplicitly(provider.id)) {
+    if (params.installation || chatFailsExplicitly(provider.id)) {
       return chatStartFailed(facts, provider.id, `${cliLabel(provider.id)} wasn't found`);
     }
     facts.terminalReason = `${cliLabel(provider.id)} wasn't found`;
@@ -514,6 +522,7 @@ async function runChatStart(
   const checkpoint = () => {
     assertRemoteManagementAuthority();
     if (signal.aborted) throw new ChatStartCancelledError();
+    params.installation?.check();
   };
 
   // Electron's inherited PATH may not contain Node for npm CLI shims. Match
@@ -540,7 +549,7 @@ async function runChatStart(
   for (const [index, driver] of candidates.entries()) {
     const key = driverHealthKey(driver, binaryPath, launchEnv, commandPrefix);
     const checkStartedAt = Date.now();
-    const check = await checkDriver(driver, key, binaryPath, launchEnv, commandPrefix);
+    const check = await checkDriver(driver, key, binaryPath, launchEnv, commandPrefix, params.installation);
     checkpoint();
     const attempt: ChatDriverAttempt = {
       driver: driver.id,
@@ -629,7 +638,7 @@ async function runChatStart(
   }
   facts.reason = facts.attempts[facts.attempts.length - 1]?.reason ?? 'error';
   if (login && recoveryAttempt) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
-  if (chatFailsExplicitly(provider.id)) {
+  if (params.installation || chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
   facts.terminalReason = login ? `${cliLabel(provider.id)} requires sign-in` : skipped.join('; ') || 'the chat session ended before it started';
@@ -650,7 +659,7 @@ async function runChatStart(
     // Every agent gets the bridge and its MCP servers: the Clubhouse MCP always runs.
     // Resolve before bridge injection or any write, including on a missing local file.
     const mcpNotices: ChatRuntimeNotice[] = [];
-    const configuredServers = await resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, { cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }) });
+    const configuredServers = await resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, { ...(params.installation && { installation: params.installation }), cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }) });
     checkpoint();
     const explicitMcp = chatFailsExplicitly(provider.id);
     if (explicitMcp) {
@@ -668,7 +677,7 @@ async function runChatStart(
     const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
-    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
+    const injectFile = !params.installation && provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
     if (injectFile) configPipeline.snapshotFile(params.agentId, mcpJsonPath);
     let mcpPort = 0;
     try {
@@ -791,6 +800,7 @@ async function runChatStart(
       // period after its last helper stops.
       shouldIdleSleep: () => !hasActiveHelpers(params.agentId),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
+        if (params.installation && (!guardPending || resumeId || assertAuthorized)) params.installation.refuse();
         if (guardPending && params.beforeCreate) {
           try {
             params.beforeCreate(runtime);
@@ -811,6 +821,7 @@ async function runChatStart(
         const launchedAt = Date.now();
         const session = await driver.start({
         agentId: params.agentId,
+        ...carryInstallation(params.installation),
         provider: provider.id,
         cwd: params.cwd,
         binaryPath,

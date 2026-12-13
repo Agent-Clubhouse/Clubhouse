@@ -92,6 +92,7 @@ import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-
 import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
+import { installationDelivery } from './mcp-installations/launch-plan';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel, tagError, withErrorType } from '../telemetry/facade';
 import { contextWindowForLaunch } from './context-window';
@@ -625,6 +626,13 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         : `This agent could not be created: ${creation.reason ?? 'unknown reason'} Delete it and create it again.`), 'cwd_invalid');
     }
   }
+  const installation = installationDelivery.plan(params.agentId, () => ({
+    ...resolveRuntimeMode(params.orchestrator ?? firstConfig?.orchestrator ?? '', firstConfig?.runtimeMode),
+    provider: params.orchestrator ?? firstConfig?.orchestrator, kind: params.kind, projectPath: params.projectPath,
+    managed: !!firstConfig?.managed, resume: !!(params.resume || params.sessionId), headless: params.headless,
+    switching: !!(params.autoFailoverSwitch || firstConfig?.providerTransition || firstConfig?.providerMove?.bootstrapPending
+      || firstConfig?.autoRouting?.enabled || firstConfig?.routing?.mode === 'auto' || params.strictManagedDelivery),
+  }));
   if (firstConfig?.providerTransition || (params.strictManagedDelivery && firstConfig?.managed)) assertManagedProviderPlatform();
   // Refuse strict resume before initialization, delivery, or any fallback can
   // discard the native pointer. A marked terminal additionally needs positive
@@ -874,6 +882,11 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
   };
 
   try {
+    if (installation) {
+      const wrapper = await readLaunchWrapper(params.projectPath);
+      installation.route(provider.id, resolveRuntimeMode(provider.id, firstConfig?.runtimeMode),
+        !!(wrapper || commandPrefix || durableAutoSwitched || helperAutoSwitched));
+    }
     // Clean up stale JSON in TOML config files (e.g. Codex .codex/config.toml)
     // This handles files created before TOML-aware guards were added.
     if (provider.conventions.settingsFormat === 'toml' && !assertReadOnlyManaged) {
@@ -906,12 +919,14 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         try {
           const { deliverForSpawn } = await import('./managed-agents');
           await tel.step('clubhouse.agent.materialize', () =>
-            withErrorType('materialize_failed', () => deliverForSpawn(params.projectPath, config, provider)),
+            withErrorType('materialize_failed', () => installation
+              ? deliverForSpawn(params.projectPath, config, provider, installation)
+              : deliverForSpawn(params.projectPath, config, provider)),
           );
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : String(err);
           // A refusal (#3792) stops the start: the old files would be wrong, not just stale.
-          const refused = isManagedStartRefused(err);
+          const refused = !!installation || isManagedStartRefused(err);
           appLog('core:agent', 'warn', refused ? 'Managed setup delivery refused, not spawning' : 'Managed setup delivery failed, continuing spawn', {
             meta: { agentId: params.agentId, error: errorMessage },
           });
@@ -940,6 +955,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
 
     // Resolve launch wrapper config (if any)
     const wrapperConfig = await readLaunchWrapper(params.projectPath);
+    if (installation && wrapperConfig) installation.refuse();
     if (assertReadOnlyManaged && wrapperConfig) throw new MobileControlError('managed_delivery_unsupported');
     let resolvedMcpIds: string[] = [];
     if (wrapperConfig) {
@@ -1153,6 +1169,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       try {
         const result = await withErrorType('chat_start_failed', () => tryStartChatAgent({
           agentId: p.agentId,
+          ...(installation && { installation }),
           projectPath: p.projectPath,
           cwd: p.cwd,
           kind: p.kind,
@@ -1187,6 +1204,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       }
     };
     chatStart = await startChat(params);
+    if (installation && chatStart === 'terminal') installation.refuse();
 
     // Chat couldn't resume because the session is gone: don't let anything
     // retry the same dead id (#2086). The chat runtime still works, so start a
