@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
+import { APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, type AppUpdateRequest, type AppUpdateStatus } from '../../../shared/app-update';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteCommandOrPending } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
+import { RemoteApproval } from '../dispatcher/RemoteApprovals';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { RemoteAppSettingsStatus, RemoteCatalogField, useRemoteAppSettings } from './useRemoteAppSettings';
 import { remoteControlReason } from './remoteCapabilityReasons';
@@ -15,8 +16,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 function formatUpdateState(state: string): string {
   if (state === 'pending_approval') return 'Waiting for approval';
   if (state === 'waiting_for_idle') return 'Waiting for idle agents';
-  if (state === 'installing') return 'Installing';
-  if (state === 'completed') return 'Completed';
+  if (state === 'restarting') return 'Restarting';
   if (state === 'cancelled') return 'Cancelled';
   if (state === 'failed') return 'Failed';
   return state;
@@ -49,9 +49,9 @@ export function RemoteUpdatesSettingsView({
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, satellite?.connectionGeneration ?? 0);
 
-  const [update, setUpdate] = useState<AppUpdateStatus | null>(
-    (satellite?.snapshot as unknown as { appUpdate?: AppUpdateStatus })?.appUpdate ?? null,
-  );
+  const snapshotUpdate = (satellite?.snapshot as { appUpdate?: AppUpdateStatus } | null)?.appUpdate ?? null;
+  const [update, setUpdate] = useState<AppUpdateStatus | null>(snapshotUpdate);
+  const [answeredId, setAnsweredId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -74,8 +74,8 @@ export function RemoteUpdatesSettingsView({
   }, [check, pending, hostName]);
 
   useEffect(() => {
-    setUpdate((satellite?.snapshot as unknown as { appUpdate?: AppUpdateStatus })?.appUpdate ?? null);
-  }, [satelliteId, satellite?.connectionGeneration]);
+    setUpdate(snapshotUpdate);
+  }, [satelliteId, satellite?.connectionGeneration, snapshotUpdate]);
 
   useEffect(() => window.clubhouse.annexClient.onSatelliteEvent((event) => {
     if (event.satelliteId !== satelliteId || event.type !== 'app_update:changed') return;
@@ -88,7 +88,7 @@ export function RemoteUpdatesSettingsView({
     }
   }), [satelliteId]);
 
-  const act = async (label: string, action: () => Promise<void>) => {
+  const act = async (label: string | null, action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -103,6 +103,18 @@ export function RemoteUpdatesSettingsView({
   };
 
   const locked = busy || !connected;
+  const request = update?.request;
+  const awaitingApproval = request?.state === 'pending_approval';
+  const active = awaitingApproval || request?.state === 'waiting_for_idle' || request?.state === 'restarting';
+  // The status alone never authorizes a restart. Only show the host's matching Needs you row.
+  const answered = awaitingApproval && answeredId === request.requestId;
+  const approval = connected && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
+    && awaitingApproval && !answered && update?.state === 'ready' && update.availableVersion === request.version
+    ? satellite.snapshot?.grantRequests?.find((row) =>
+      !row.origin && row.projectId === APP_UPDATE_OWNER_PATH && row.agent.agentId === APP_UPDATE_OWNER_ID
+      && row.requestId === request.requestId && row.update?.version === request.version
+      && row.kind === 'call' && row.answers.includes('allow_once') && !row.reviewUnavailable)
+    : undefined;
 
   return (
     <SettingsPage
@@ -160,12 +172,12 @@ export function RemoteUpdatesSettingsView({
           >
             {check === 'running' ? 'Checking…' : 'Check for update'}
           </Button>
-          {update?.state === 'ready' && (
+          {update?.state === 'ready' && !active && (
             <Button
               disabled={locked}
-              onClick={() => void act('Host created the update request. Its approval still needs a human answer.', async () => {
-                const request = await remoteCommand<AppUpdateRequest>(satelliteId, { type: 'app.update.request' });
-                setUpdate({ ...update, request });
+              onClick={() => void act(null, async () => {
+                const created = await remoteCommand<AppUpdateRequest>(satelliteId, { type: 'app.update.request' });
+                setUpdate((current) => current?.request?.requestId === created.requestId ? current : { ...update, request: created });
               })}
             >
               Request update
@@ -175,39 +187,46 @@ export function RemoteUpdatesSettingsView({
         {check === 'running' && (
           <p role="status" className={settingsHelp} data-testid="remote-update-result">Checking {hostName} for updates…</p>
         )}
-        {check === 'done' && update && (
+        {check === 'done' && update && !active && (
           <p role="status" className={settingsHelp} data-testid="remote-update-result">{remoteUpdateResult(update, hostName)}</p>
         )}
         {/* Said next to what was clicked, not only at the top of the page. */}
         {error && <p role="alert" className={settingsError} data-testid="remote-update-error">{error}</p>}
         {notice && <p role="status" className={settingsHelp}>{notice}</p>}
 
-        {update?.request && (
+        {request && (
           <SettingsField
             label="Update request"
             help={
               <span role="status">
-                {formatUpdateState(update.request.state)}
-                {update.request.error ? `. ${update.request.error}` : ''}
+                {answered ? `Waiting for ${hostName} to report the update status.` : formatUpdateState(request.state)}
+                {request.error ? `. ${request.error}` : ''}
               </span>
             }
           >
-            {['pending_approval', 'waiting_for_idle', 'failed'].includes(update.request.state) && (
+            {!approval && !answered && ['pending_approval', 'waiting_for_idle', 'failed'].includes(request.state) && (
               <Button
                 kind="ghost"
                 disabled={locked}
                 onClick={() => void act('Host confirmed the update request was cancelled.', async () => {
-                  const request = await remoteCommand<AppUpdateRequest>(satelliteId, {
+                  const cancelled = await remoteCommand<AppUpdateRequest>(satelliteId, {
                     type: 'app.update.cancel',
-                    requestId: update.request!.requestId,
+                    requestId: request.requestId,
                   });
-                  setUpdate({ ...update, request });
+                  setUpdate((current) => current?.request?.requestId === request.requestId ? { ...current, request: cancelled } : current);
                 })}
               >
                 Cancel update request
               </Button>
             )}
           </SettingsField>
+        )}
+        {approval && (
+          <RemoteApproval
+            key={approval.requestId}
+            item={{ machine: fingerprint.toLowerCase(), machineName: hostName, request: approval }}
+            onAnswered={() => setAnsweredId(approval.requestId)}
+          />
         )}
 
         <SettingsField

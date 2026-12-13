@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
+import type { AppUpdateRequest, AppUpdateStatus } from '../../../shared/app-update';
+import { grantRequestAllowEffect } from '../../../shared/grant-requests';
+import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
 import { RemoteUsageSettingsView } from './RemoteSettingsPages';
 import type { UsageSummary } from '../../../shared/usage-summary';
@@ -522,6 +525,99 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     seedSatellites();
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'updates' });
     useSettingsHostStore.getState().setHostId('mini');
+  });
+
+  describe('inline remote update approval (#5790)', () => {
+    const version = '0.43.0-beta.19';
+    const update = { version, workingAgents: [{ agentId: 'build', name: 'Builder' }] };
+    const grant: MobileGrantRequest = {
+      requestId: 'gr_update', kind: 'call', projectId: '__app__', agent: { agentId: '__app__', name: 'Clubhouse' },
+      update, actions: ['app.update'], actionLabels: ['Update Clubhouse'], where: 'the app', toolName: 'request_app_update',
+      target: null, summary: 'Requests an update.', detail: null, arguments: JSON.stringify({ version }), reason: null,
+      allowEffect: grantRequestAllowEffect({ kind: 'call', update }), answers: ['allow_once', 'decline'],
+      requestedAt: '2026-12-12T10:00:00Z', expiresAt: '2026-12-13T10:00:00Z',
+    };
+    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] = 'pending_approval') {
+      const appUpdate: AppUpdateStatus = {
+        state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason: null, downloadProgress: 100,
+        request: { requestId: grant.requestId, version, state, error: null, expiresAt: grant.expiresAt },
+      };
+      useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === id
+          ? { ...sat, snapshot: { ...sat.snapshot!, appUpdate, grantRequests } } : sat),
+      }));
+      return appUpdate;
+    }
+
+    beforeEach(() => {
+      window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
+    });
+
+    it.each([
+      ['Restart when idle', 'when_idle', 'waiting_for_idle'],
+      ['Restart now', 'now', 'restarting'],
+    ] as const)('reviews only the selected computer and sends %s through the human approval IPC', async (label, mode, state) => {
+      publish('studio', [{ ...grant, update: { version, workingAgents: [{ agentId: 'other', name: 'Studio agent' }] } }]);
+      publish('mini', [grant]);
+      render(<MainContentView />);
+      const card = await screen.findByTestId('dispatcher-remote-approval');
+      expect(card).toHaveTextContent(`Update Clubhouse to ${version} on Mac Mini.`);
+      expect(card).toHaveTextContent('Working agents: Builder');
+      expect(card).toHaveTextContent('Restart now interrupts the listed working agents');
+      expect(card).not.toHaveTextContent('Studio agent');
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+      fireEvent.click(within(card).getByRole('button', { name: label }));
+      await waitFor(() => expect(card).not.toBeInTheDocument());
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).toHaveBeenCalledWith('fp-mini', grant.requestId, 'allow_once', undefined, mode);
+      expect(remoteCommand).not.toHaveBeenCalled();
+      // The receipt can arrive before the host's status. Keep the old card gone in the meantime.
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      act(() => publish('mini', [], state));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByText(mode === 'when_idle' ? 'Waiting for idle agents' : 'Restarting')).toBeInTheDocument();
+      if (mode === 'when_idle') {
+        vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: grant.requestId, state: 'cancelled', version });
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel update request' }));
+        await screen.findByText('Cancelled');
+        expect(remoteCommand).toHaveBeenCalledWith('mini', { type: 'app.update.cancel', requestId: grant.requestId });
+      }
+    });
+
+    it('ignores another machine, version, request, owner and unoffered answers until the matching row arrives', async () => {
+      publish('studio', [grant]);
+      publish('mini', [
+        { ...grant, update: { ...update, version: '0.43.0-beta.20' } },
+        { ...grant, requestId: 'gr_other' },
+        { ...grant, agent: { agentId: 'agent', name: 'Agent' } },
+        { ...grant, projectId: 'project' },
+        { ...grant, answers: ['decline'] },
+      ]);
+      render(<MainContentView />);
+      await screen.findByText('Waiting for approval');
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      act(() => publish('mini', [grant]));
+      expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
+
+    it('removes the review when another device answers before the grant snapshot refreshes', async () => {
+      let listener!: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+      vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation((callback) => {
+        listener = callback;
+        return () => {};
+      });
+      const status = publish('mini', [grant]);
+      render(<MainContentView />);
+      await screen.findByRole('button', { name: 'Restart when idle' });
+      act(() => listener({
+        satelliteId: 'mini', type: 'app_update:changed',
+        payload: { ...status, request: { ...status.request, state: 'waiting_for_idle' } },
+      }));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel update request' })).toBeEnabled();
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
   });
 
   it('renders Updates with catalog toggles plus check/request/cancel commands without grant.answer', async () => {

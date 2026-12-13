@@ -9624,6 +9624,16 @@ describe('annex-client', () => {
       await expect(annexClient.sendChatCommand(FP, { type: 'grant.answer', requestId: 'gr_connection', answer: 'allow_once' })).rejects.toThrow('Unsupported remote command');
     });
 
+    it.each(['when_idle', 'now'] as const)('sends the reviewed desktop update choice %s as a one-time grant answer (#5790)', async (updateMode) => {
+      answers.push({ status: 200, body: { epoch: 'ep' } });
+      answers.push({ status: 200, body: { status: 'completed', result: { requestId: 'gr_update' } } });
+      await annexClient.answerRemoteGrantRequest(FP, 'gr_update', 'allow_once', undefined, updateMode);
+      expect(requests[1]).toMatchObject({
+        method: 'POST', url: expect.stringMatching(/\/api\/v1\/mobile\/commands$/),
+        body: { type: 'grant.answer', requestId: 'gr_update', answer: 'allow_once', updateMode, version: 1, epoch: 'ep' },
+      });
+    });
+
     it('sends only the fixed update check and request commands and returns their host results (#4702)', async () => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 200, body: { status: 'completed', result: { state: 'ready', currentVersion: '1.0.0' } } });
