@@ -1,4 +1,4 @@
-import { createSecretKey, randomBytes } from 'node:crypto';
+import { createCipheriv, createHmac, createSecretKey, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { InstallationDenial, InstallationId, InstallationRef } from '../../../../shared/mcp-installation';
 import { Admissions, refuse, type HostApproval, type PinnedInstallation } from '../admission';
@@ -7,7 +7,7 @@ import { InstallationBroker } from '../broker';
 import { startInstallationQuery } from '../claude-query-adapter';
 import { randomId, snapshotTarget, type Binding, type Target } from '../host-entry';
 import { InstallationIdentity } from '../identity';
-import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type Transport } from '../oauth';
+import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type RefreshNonceRetry, type Transport } from '../oauth';
 import { revoke, type RevocationJob, type RevocationRecord } from '../revocation';
 import { matchesVersion, type VaultHead, type VaultVersion, type VaultWriter } from '../rollback';
 import type { Attempt } from '../rotation';
@@ -25,6 +25,8 @@ export function initialHead(installationId: InstallationId): VaultHead {
 }
 
 export interface Storage extends Pick<VaultHost, 'acquire' | 'backend'> {
+  savePending(sealed: string | null): void;
+  hasPending(): boolean;
   snapshot(): string | null;
   restore(slots: string | null): void;
 }
@@ -34,6 +36,7 @@ export function memoryStore(head: VaultHead): Storage {
   const key = createSecretKey(randomBytes(32));
   const spent = new Set<string>();
   let slots: string | null = null;
+  let staged: string | null = null;
   let held = false;
   let clean = true;
   return {
@@ -41,6 +44,8 @@ export function memoryStore(head: VaultHead): Storage {
       if (id !== head.installationId) refuse();
       use(key);
     } },
+    savePending: value => { staged = value; },
+    hasPending: () => staged !== null,
     snapshot: () => slots,
     restore: value => { slots = value; },
     acquire(id): VaultWriter {
@@ -87,7 +92,9 @@ export class ProofInstallation {
   private access?: (bytes: Uint8Array) => void;
   private submit?: (token: string) => void;
   private attempt?: Attempt;
-  private retry?: Attempt;
+  private retry?: RefreshNonceRetry;
+  private staged?: { id: string; tag: string };
+  retryChecks = 0;
   private job?: RevocationJob;
   private record?: RevocationRecord;
   private readonly env: Environment;
@@ -109,6 +116,32 @@ export class ProofInstallation {
   get ready() {
     return !!this.key && !!this.binding && !this.job && !this.attempt && !this.quarantined
       && this.env.now() < this.expiresAt && this.binding.generation === this.version.generation;
+  }
+
+  // Write-only staging. There is no route from this slot to a credential reader.
+  // The witness still records the spent reservation if the writer disappears.
+  private seal(id: string, access: string, token: string, save: boolean) {
+    const value = Buffer.from(JSON.stringify([this.launch, this.attempt, id, access, token]));
+    let tag: string | undefined;
+    try {
+      this.env.storage.backend.withKey(this.target.installationId, master => {
+        tag = createHmac('sha256', master).update('pending-match').update(value).digest('base64url');
+        if (!save) return;
+        const key = createHmac('sha256', master).update('pending-seal').digest();
+        try {
+          const nonce = randomBytes(12);
+          const cipher = createCipheriv('aes-256-gcm', key, nonce);
+          const sealed = Buffer.concat([nonce, cipher.update(value), cipher.final(), cipher.getAuthTag()]);
+          this.env.storage.savePending(sealed.toString('base64'));
+        } finally { key.fill(0); }
+      });
+      return tag ?? refuse();
+    } finally { value.fill(0); }
+  }
+
+  private discard() {
+    this.staged = undefined;
+    if (this.env.storage.hasPending()) this.env.storage.savePending(null);
   }
 
   private fence() {
@@ -156,9 +189,11 @@ export class ProofInstallation {
         return true;
       },
       consumeRefreshNonceChallenge: (_, attempt) => {
-        if (this.retry !== attempt || !this.submit) return false;
+        this.retryChecks++;
+        if (this.attempt !== attempt || !this.submit || !this.retry) return false;
+        const retry = this.retry;
         this.retry = undefined;
-        return true;
+        return retry.consume();
       },
       refresh: (_, attempt, bytes) => {
         if (!this.submit || (this.attempt && this.attempt !== attempt)) return false;
@@ -182,6 +217,7 @@ export class ProofInstallation {
   close() {
     this.fence();
     this.key = undefined;
+    this.discard();
     this.vault.close();
   }
 
@@ -268,7 +304,7 @@ export class ProofInstallation {
         reservation = id;
         return true;
       },
-      withRefresh: (_, id, send) => {
+      withRefresh: (_, id, send, retry) => {
         // FamilyKey calls submit again only after validating a nonce challenge on this exchange.
         if (this.submit || reservation !== id) refuse();
         this.submit = send;
@@ -277,8 +313,8 @@ export class ProofInstallation {
             dispatched = true;
             this.vault.beginRefresh(prior);
           } else {
-            if (!allowNonceRetry || !this.attempt) refuse();
-            this.retry = this.attempt;
+            if (!this.attempt || !retry) refuse();
+            this.retry = allowNonceRetry ? retry : undefined;
             this.vault.retryRefreshNonce(prior, this.attempt);
           }
         } finally {
@@ -286,10 +322,17 @@ export class ProofInstallation {
           this.submit = undefined;
         }
       },
+      stage: (_, id, access, token, expiry) => {
+        if (!this.attempt || this.staged || id !== reservation || expiry <= this.env.now()) return false;
+        this.staged = { id, tag: this.seal(id, access, token, true) };
+        return this.env.storage.hasPending();
+      },
       persist: (_, id, access, token, expiry) => {
-        if (!this.attempt || id !== reservation) return false;
+        if (!this.attempt || id !== reservation || this.staged?.id !== id
+          || this.staged.tag !== this.seal(id, access, token, false)) return false;
         const version = this.vault.replace(prior, { kind: 'refresh', attempt: this.attempt },
           { credential: Buffer.from(access), refresh: Buffer.from(token) });
+        this.discard();
         pending = { version, expiry };
         return true;
       },
@@ -302,6 +345,7 @@ export class ProofInstallation {
       },
     }, this.binding, this.key);
     if (result === 'updated') this.newIdentity();
+    else if (this.staged?.id === reservation) this.discard();
     return result;
   }
 
@@ -310,6 +354,7 @@ export class ProofInstallation {
     const job = { binding: this.binding, requestId: randomId(), deniedAt: this.env.now() };
     const transactionId = ref<'transaction'>();
     this.version = this.vault.deny({ ...this.version, kind, transactionId });
+    this.discard();
     this.jobs.set(transactionId, job);
     this.job = job;
     return transactionId;

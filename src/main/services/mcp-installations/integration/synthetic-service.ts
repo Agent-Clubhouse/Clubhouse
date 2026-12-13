@@ -102,12 +102,16 @@ export class SyntheticService implements Transport {
   defer = false;
   challengeRefresh = false;
   refreshRequests = 0;
+  revokePosts = 0;
+  attestFailures = 0;
+  attestHold?: ReturnType<typeof pause>;
+  readonly probes: unknown[] = [];
   omitDescendants = false;
   corruptReceipt = false;
   readonly injections: string[] = [];
   swapAgent?: string;
   responseHold?: ReturnType<typeof pause>;
-  fault?: 'exception' | 'frame';
+  fault?: 'exception' | 'stream' | 'frame';
 
   rotateKeys() {
     this.signing = signer();
@@ -149,6 +153,7 @@ export class SyntheticService implements Transport {
   }
 
   async post(request: ServiceRequest): Promise<Response> {
+    if (request.endpoint === pins.revoke) this.revokePosts++;
     const { endpoint, authorization, dpop, body } = request;
     const { claims, jwk, jkt } = unpack(dpop, 'dpop+jwt');
     check(claims.htm === 'POST' && claims.htu === endpoint && claims.iat === this.time && !this.used.has(String(claims.jti)));
@@ -195,6 +200,12 @@ export class SyntheticService implements Transport {
     if (attest) {
       check(typeof body === 'object' && body.v === 1 && body.nonce && body.nonce !== claims.nonce
         && authorization === 'DPoP ' + this.tokens.get(family.family_id)?.access);
+      this.probes.push(body.nonce);
+      await this.attestHold?.hold();
+      if (this.attestFailures > 0) {
+        this.attestFailures--;
+        return { status: 503, outcome: 'failed' };
+      }
       compact = this.signing.jwt(TYPES.attest, {
         ...common, nonce: body.nonce, status: 'active', agent_id: this.swapAgent ?? family.agent_id,
       });
@@ -274,6 +285,11 @@ export class SyntheticService implements Transport {
     this.effects.push(family.agent_id);
     return (async function* () {
       yield { id: request.id, kind: 'progress' };
+      if (fault === 'stream') {
+        const error = new Error(access);
+        injected(error.message);
+        throw error;
+      }
       if (fault === 'frame') {
         const message = { id: request.id, kind: 'complete', detail: access };
         injected(message.detail);

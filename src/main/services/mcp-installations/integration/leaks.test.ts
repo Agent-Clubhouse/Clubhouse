@@ -16,7 +16,7 @@ describe('controlled output captures', () => {
     expect(sinks.leaks()).toEqual(['raw', 'encoded', 'binary', 'nested', 'error']);
   });
 
-  it.each(['exception', 'frame'] as const)('contains a service %s carrying the access value', async fault => {
+  it.each(['exception', 'stream', 'frame'] as const)('contains a service %s carrying the access value', async fault => {
     const service = new SyntheticService();
     const { sinks } = service;
     const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(method =>

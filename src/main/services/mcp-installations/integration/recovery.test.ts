@@ -71,6 +71,7 @@ describe('vault and service recovery', () => {
     service.challengeRefresh = true;
     expect(await a.refresh()).toBe('updated');
     expect(service.refreshRequests).toBe(2);
+    expect(a.retryChecks).toBe(1);
     expect(a.state).toEqual({ ...prior, vaultVersion: prior.vaultVersion + 1 });
     expect((await a.verify()).identity).toBe('match');
   });
@@ -80,9 +81,47 @@ describe('vault and service recovery', () => {
     service.challengeRefresh = true;
     expect(await a.refresh(false)).toBe('failed');
     expect(service.refreshRequests).toBe(1);
+    expect(a.retryChecks).toBe(1);
     expect(a.ready).toBe(false);
     expect(() => a.restart()).toThrow();
     expect(a.status).toBe('blocked');
+  });
+
+  it.each(['restart', 'disconnect', 'retire'] as const)('discards a non-authorizing staged pair on %s', async change => {
+    const { a, start, service, stores } = await fixture();
+    const store = stores.get(a);
+    const before = a.state;
+    const query = start(a);
+    await query.opened;
+    const hold = service.attestHold = pause();
+    const pending = a.refresh();
+    await hold.entered;
+    expect(store.hasPending()).toBe(true);
+    expect(a.state).toEqual(before);
+    expect(a.ready).toBe(false);
+    expect(await query.invoke(1)).toBe(false);
+    expect(service.dispatches).toHaveLength(0);
+    if (change === 'restart') {
+      expect(() => a.restart()).toThrow();
+      expect(a.status).toBe('blocked');
+    } else a.deny(change);
+    expect(store.hasPending()).toBe(false);
+    hold.resume();
+    expect(await pending).toBe('failed');
+    expect(() => start(a)).toThrow();
+    await query.done;
+  });
+
+  it.each([1, 2])('bounds attestation retries after %i explicit service outages', async failures => {
+    const { a, service, stores } = await fixture();
+    const probes = service.probes.length;
+    service.attestFailures = failures;
+    expect(await a.refresh()).toBe(failures === 1 ? 'updated' : 'failed');
+    expect(service.probes.length - probes).toBe(2);
+    expect(new Set(service.probes.slice(probes)).size).toBe(2);
+    expect(service.refreshRequests).toBe(1);
+    expect(stores.get(a).hasPending()).toBe(false);
+    expect(a.ready).toBe(failures === 1);
   });
 
   it('withholds fresh credentials until a signed binding matches the intended installation', async () => {
@@ -110,8 +149,8 @@ describe('vault and service recovery', () => {
   });
 });
 
-// The file adapters require POSIX ownership checks. Only the OS wrapping service is simulated.
-it.skipIf(process.platform === 'win32')('reopens the file-backed installation and detects a slot-only restore', async () => {
+// The OS key adapter rejects non-macOS hosts even with simulated wrapping.
+it.skipIf(process.platform !== 'darwin')('reopens the file-backed installation and detects a slot-only restore', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'installation-')));
   const profile = join(root, 'profile');
   const ledger = join(root, 'ledger');
@@ -134,7 +173,9 @@ it.skipIf(process.platform === 'win32')('reopens the file-backed installation an
       backend.provision(id);
       witness.provision(head);
       const slots = new VaultSlotStore(profile, id);
+      const pending = new VaultSlotStore(profile, (id + '-pending') as typeof id);
       return { backend, acquire: target => witness.acquire(target),
+        savePending: value => { pending.replace(value, () => true); }, hasPending: () => pending.read() !== null,
         snapshot: () => slots.read(), restore: value => { slots.replace(value, () => true); } };
     });
     const { a, b, stores, start } = pair;

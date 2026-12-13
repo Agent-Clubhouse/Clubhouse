@@ -55,14 +55,20 @@ describe('per-agent MCP installations with a simulated provider', () => {
     b.deny();
     expect((await b.revoke()).revocation).toBe('unconfirmed');
     expect(service.revoked.size).toBe(0);
+    const initialPosts = service.revokePosts;
+    expect(initialPosts).toBe(2);
     expect((await b.revoke()).revocation).toBe('unconfirmed');
     expect(service.attempts).toHaveLength(1);
+    expect(service.revokePosts).toBe(initialPosts);
     service.time += 30;
     expect(await a.refresh()).toBe('updated');
     service.time += 30;
     service.defer = false;
     expect((await b.revoke()).revocation).toBe('confirmed');
+    const duePosts = service.revokePosts;
+    expect(duePosts - initialPosts).toBe(2);
     expect((await b.revoke()).revocation).toBe('confirmed');
+    expect(service.revokePosts).toBe(duePosts);
     expect(service.attempts).toHaveLength(2);
     const [first, second] = service.attempts;
     for (const key of ['request_id', 'family_id', 'installation_id', 'generation', 'jkt', 'resource', 'agent_id']) {
@@ -79,7 +85,10 @@ describe('per-agent MCP installations with a simulated provider', () => {
     a.deny();
     expect((await a.revoke()).revocation).toBe('unconfirmed');
     expect(service.revoked.size).toBe(1);
+    const initialPosts = service.revokePosts;
+    expect(initialPosts).toBe(2);
     expect((await a.revoke()).revocation).toBe('unconfirmed');
+    expect(service.revokePosts).toBe(initialPosts);
     expect(service.attempts).toHaveLength(1);
   });
 });
