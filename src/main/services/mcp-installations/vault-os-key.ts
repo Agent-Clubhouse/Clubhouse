@@ -15,7 +15,9 @@ function binding(id: InstallationId, master: Buffer): Buffer {
 }
 
 /** Main supplies Electron safeStorage and an independent live provider/lock check.
- * Only a verified macOS Keychain configuration is enabled. No fallback provider. */
+ * Only a verified macOS Keychain configuration is enabled. No fallback provider.
+ * safeStorage's string API passes the base64 key through immutable JS strings.
+ * The working buffers are erased, but those strings cannot be zeroed. */
 export class VaultOSKey implements VaultBackend {
   constructor(
     private readonly userData: string,
@@ -32,7 +34,7 @@ export class VaultOSKey implements VaultBackend {
         return 'unknown';
       }
       if (proof === 'weak' || proof === 'locked' || proof === 'basic_text' || proof === 'unavailable') return proof;
-      if (proof !== 'keychain') return 'unknown';
+      if (proof !== 'keychain' || process.platform !== 'darwin') return 'unknown';
       return this.provider.isEncryptionAvailable() === true ? 'strong' : 'unavailable';
     } catch { // telemetry-exempt: provider diagnostics stay inside the key adapter
       return 'unavailable';

@@ -13,7 +13,7 @@ let file: string;
 let slots: VaultSlotStore;
 
 // Windows mode bits cannot establish an owner-only ACL. The adapter refuses it.
-describe.skipIf(process.platform === 'win32')('installation slot files', () => {
+describe.skipIf(process.platform === 'win32')('installation slot files (requires POSIX permissions)', () => {
   beforeEach(() => {
     root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-slots-')));
     dir = path.join(root, 'mcp-installations', 'v1');

@@ -1,10 +1,50 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import { requireVault } from './rollback';
 import { installationName, ownedFile, sameFile, storage, VaultDirectory } from './vault-slot-store';
+
+type DatabaseSync = import('node:sqlite').DatabaseSync;
+
+/** Load only during acquisition. Some runtimes emit a warning on first load.
+ * Limit filtering to that synchronous builtin lookup and forward all other warnings. */
+function sqliteConstructor() {
+  const original = process.emitWarning;
+  try {
+    process.emitWarning = new Proxy(original, {
+      apply(target, receiver, args) {
+        const [warning, options] = args;
+        const type = warning?.name ?? options?.type ?? options;
+        const message = warning?.message ?? warning;
+        if (type === 'ExperimentalWarning' && typeof message === 'string' && /\bsqlite\b/i.test(message)) return;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    const sqlite = process.getBuiltinModule('node:sqlite');
+    requireVault(typeof sqlite?.DatabaseSync === 'function');
+    return sqlite.DatabaseSync;
+  } finally {
+    process.emitWarning = original;
+  }
+}
+
+function checkedSQLite() {
+  const Database = sqliteConstructor();
+  const probe = new Database(':memory:');
+  try {
+    // STRICT tables require SQLite 3.37.0. Check the actual feature as well.
+    const version = probe.prepare('SELECT sqlite_version() AS version').get()?.version;
+    requireVault(typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version));
+    const [major, minor] = version.split('.').map(Number);
+    requireVault(major > 3 || (major === 3 && minor >= 37));
+    probe.exec('CREATE TABLE capability (id INTEGER PRIMARY KEY) STRICT');
+    requireVault(probe.prepare("SELECT strict FROM pragma_table_list WHERE name='capability'").get()?.strict === 1);
+    return Database;
+  } finally {
+    probe.close();
+  }
+}
 
 function checkFiles(file: string): void {
   ownedFile(file + '-journal');
@@ -15,6 +55,8 @@ function checkFiles(file: string): void {
  * One database per installation on a local filesystem. SQLite exclusive locking
  * retains the OS lock across commits until close. The OS releases a dead owner's
  * lock, leaving its durable marker behind. Never infer death from elapsed time.
+ * Never fs.open/close the locked .sqlite file. Closing any descriptor for its
+ * inode in this process can drop all POSIX fcntl locks. Use path metadata only.
  */
 export class VaultWriterLock {
   readonly cleanStart: boolean;
@@ -25,6 +67,7 @@ export class VaultWriterLock {
 
   constructor(root: string, id: InstallationId, initialize?: (db: DatabaseSync) => void) {
     const dir = new VaultDirectory(root);
+    const Database = storage(checkedSQLite);
     const file = path.join(dir.path, installationName(id) + '.sqlite');
     const original = storage(() => {
       dir.check();
@@ -43,7 +86,7 @@ export class VaultWriterLock {
       requireVault(sameFile(original, ownedFile(file)));
       checkFiles(file);
     };
-    this.#db = storage(() => new DatabaseSync(file));
+    this.#db = storage(() => new Database(file));
     this.cleanStart = storage(() => {
       const db = this.#db;
       try {

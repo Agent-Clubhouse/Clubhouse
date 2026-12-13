@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
-import { installationName } from './vault-slot-store';
+import { installationName, VaultDirectory } from './vault-slot-store';
 import { VaultWriterLock } from './vault-writer-lock';
 
 const id = 'first' as InstallationId;
@@ -12,13 +12,68 @@ const initialize = () => {};
 let root: string;
 let file: string;
 
-// The production lock requires a private POSIX directory.
-describe.skipIf(process.platform === 'win32')('vault writer ownership', () => {
+it.runIf(process.platform === 'win32')('refuses directory and writer construction without verified Windows ACLs', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-windows-'));
+  try {
+    expect(() => new VaultDirectory(temp)).toThrow(/^vault unavailable$/);
+    expect(() => new VaultWriterLock(temp, id, initialize)).toThrow(/^vault unavailable$/);
+    expect(fs.readdirSync(temp)).toEqual([]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+describe.skipIf(process.platform === 'win32')('vault writer ownership (requires POSIX file locks and modes)', () => {
   beforeEach(() => {
     root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vault-lock-')));
     file = path.join(root, 'mcp-installations', 'v1', installationName(id) + '.sqlite');
   });
-  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(['missing', 'throws', 'constructor', 'old', 'no-strict'] as const)(
+    'refuses an incompatible SQLite runtime before creating a database (%s)', failure => {
+      const lookup = process.getBuiltinModule;
+      const warning = process.emitWarning;
+      vi.spyOn(process, 'getBuiltinModule').mockImplementation(name => {
+        if (name !== 'node:sqlite') return lookup(name);
+        if (failure === 'missing') return undefined;
+        if (failure === 'throws') throw new Error('example loader failure');
+        return {
+          DatabaseSync: class {
+            constructor() { if (failure === 'constructor') throw new Error('example open failure'); }
+            prepare() { return { get: () => ({ version: failure === 'old' ? '3.36.0' : '3.37.0', strict: 0 }) }; }
+            exec() {}
+            close() {}
+          },
+        };
+      });
+      expect(() => new VaultWriterLock(root, id, initialize)).toThrow(/^vault unavailable$/);
+      expect(process.emitWarning).toBe(warning);
+      expect(fs.existsSync(file)).toBe(false);
+    },
+  );
+
+  it('filters only the SQLite experimental warning during synchronous loading', () => {
+    const lookup = process.getBuiltinModule;
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    vi.spyOn(process, 'getBuiltinModule').mockImplementation(name => {
+      if (name === 'node:sqlite') {
+        process.emitWarning('SQLite is an experimental feature', 'ExperimentalWarning');
+        process.emitWarning('Unrelated feature', 'ExperimentalWarning');
+        process.emitWarning('SQLite diagnostic', 'OtherWarning');
+      }
+      return lookup(name);
+    });
+    const lock = new VaultWriterLock(root, id, initialize);
+    lock.release(true);
+    expect(process.emitWarning).toBe(warning);
+    expect(warning).not.toHaveBeenCalledWith('SQLite is an experimental feature', 'ExperimentalWarning');
+    expect(warning).toHaveBeenCalledWith('Unrelated feature', 'ExperimentalWarning');
+    expect(warning).toHaveBeenCalledWith('SQLite diagnostic', 'OtherWarning');
+  });
 
   it('retains exclusive ownership across commits and permits a different installation', () => {
     const lock = new VaultWriterLock(root, id, initialize);
