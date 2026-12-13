@@ -1284,7 +1284,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
         }, 4000);
         const observed = await notification;
         check();
-        if (!observed.ok) throw observed.error;
+        if (observed.ok === false) throw observed.error;
         expect(observed).toEqual({ ok: true, accessCallback: true, refreshReturned: true, persisted: true });
       } catch (error) { failure ??= { error }; }
       for (const cleanup of [unsubscribe, () => { if (timer !== undefined) clearTimeout(timer); }, () => signal.removeEventListener('abort', abort)]) {
