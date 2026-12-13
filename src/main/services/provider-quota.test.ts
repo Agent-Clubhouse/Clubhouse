@@ -42,7 +42,9 @@ import {
   QUOTA_CACHE_MS, QUOTA_COOLDOWN_RECHECK_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, recheckProviderQuotaCooldown, watchSessionQuota, type ProviderQuotaSignal,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
-import { antigravityAutoQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { antigravityAutoQuota, poolQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { evaluateQuotaForAgent } from '../../shared/quota-stall-alert';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 
 const NOW = 1_800_000_000_000;
 const reading = (usedPercent: number, extra: object = {}): PlanQuotaReading => ({
@@ -713,6 +715,49 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     expect(await isProviderCoolingDown('antigravity-cli')).toBe(true);
     vi.setSystemTime(fiveReset);
     expect(await isProviderCoolingDown('antigravity-cli')).toBe(false);
+  });
+
+  it.each(['noteProviderFailure', 'rate_limited', 'RESOURCE_EXHAUSTED'])('preserves unscoped runtime exhaustion through %s with a reached partner bucket (#5760)', async (producer) => {
+    const now = AGY_QUOTA_AS_OF;
+    vi.setSystemTime(now);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+    const before = peekProviderQuota('antigravity-cli');
+    expect(before.unscopedLimitReached).toBe(false);
+    expect(poolQuota('antigravity-cli', before, 'Gemini Models', now).quota.state).toBe('known');
+    expect(evaluateQuotaForAgent('antigravity-cli', before, now, { model: 'gemini-3-pro' }).kind).toBe('healthy');
+
+    if (producer === 'noteProviderFailure') {
+      await noteProviderFailure('antigravity-cli', 'quota');
+    } else {
+      const unsubscribe = watchSessionQuota();
+      try {
+        W.registrations.set('gemini-session', { projectPath: '/p', orchestrator: 'antigravity-cli' });
+        W.chat!({ type: 'error', agentId: 'gemini-session', data: producer === 'rate_limited'
+          ? { code: 'rate_limited' }
+          : { code: 'unknown', message: 'RESOURCE_EXHAUSTED: quota exceeded' } });
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        unsubscribe();
+      }
+    }
+
+    const quota = peekProviderQuota('antigravity-cli');
+    expect(quota).toMatchObject({ state: 'exhausted', unscopedLimitReached: true });
+    // The existing partner bucket still anchors the reset; no artificial window was inserted.
+    expect(quota.buckets).toHaveLength(4);
+    expect(quota.resetsAt).toBe('2026-12-18T19:29:00.000Z');
+    expect(quota.otherWindows).toHaveLength(4);
+    const remote = JSON.parse(JSON.stringify(maskSyntheticQuotaView('antigravity-cli', quota))) as typeof quota;
+    expect(remote.unscopedLimitReached).toBe(true);
+    expect(poolQuota('antigravity-cli', remote, 'Gemini Models', now).quota.state).toBe('exhausted');
+    expect(evaluateQuotaForAgent('antigravity-cli', remote, now, { model: 'gemini-3-pro' })).toMatchObject({ kind: 'alert', state: 'exhausted' });
+
+    // A new authoritative reading clears the runtime marker while the partner remains exhausted.
+    vi.setSystemTime(now + 1);
+    const refreshed = (await forceProviderQuota('antigravity-cli')).quota;
+    expect(refreshed.unscopedLimitReached).toBe(false);
+    expect(poolQuota('antigravity-cli', refreshed, 'Gemini Models', now + 1).quota.state).toBe('known');
   });
 
   it('preserves the real window name on noteProviderFailure instead of reporting limitingWindow=other', async () => {

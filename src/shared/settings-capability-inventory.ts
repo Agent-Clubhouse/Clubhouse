@@ -327,7 +327,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
     {"file":"src/main/services/provider-usage.ts","sha256":"602c9e4531f24aaf8702511f75d836cad97df4c2ea79b9fa4e4f14370aefe2ec"},
     {"file":"src/main/services/usage-summary.ts","sha256":"6f5a97ecacd4110f48b2c21bab24b391479bb75990f84a48cd2357020c290110"},
-    {"file":"src/main/services/provider-quota.ts","sha256":"32831968784cd8abc66b7abc00dc939536557d5b71a2b84eb9f31235180c3d97"},
+    {"file":"src/main/services/provider-quota.ts","sha256":"73577a4dfb4e57df8c49473f637982290e01a6a12b73e83992b26d938d3334be"},
     {"file":"src/main/services/helper-routing.ts","sha256":"c06c9374b1e05ac0855a072eabb6389cc089c927b2955f446918c789e6fdb123"},
     {"file":"src/main/services/clubhouse-mcp/tools/provider-usage-tools.ts","sha256":"e5e961216955b807319f69b684a7d15a90b97b4cda82e312e3f46859d8698920"},
     {"file":"src/main/services/clubhouse-mcp/tool-registry.ts","sha256":"c630e7d631a26919b1380adf0ec038e34d24bea9749d69845ed331ba90a85098"},

@@ -496,6 +496,8 @@ vi.mock('./agent-config', async () => {
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],
+    // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+    peekDurableConfigsComplete: async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined),
     peekDurableConfigsChecked: async (projectPath: string) => ({ readable: W.providerV2PrimaryReadable, agents: W.durables[projectPath] ?? [] }),
     peekCachedDurableConfig: (projectPath: string, id: string) => find(projectPath, id),
     readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => {

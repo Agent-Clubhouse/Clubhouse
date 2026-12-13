@@ -8612,6 +8612,9 @@
           "version": 1
         },
         "agentState": {
+          "dispatcherHelpers": {
+            "version": 1
+          },
           "path": "/api/v1/mobile/agents/state",
           "version": 1
         },
