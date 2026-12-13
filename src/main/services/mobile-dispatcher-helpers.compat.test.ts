@@ -20,6 +20,9 @@ vi.mock('./agent-config', async original => ({
 }));
 
 import { _testing, resolveAnnexHttpRoute } from './annex-server';
+import * as agentConfig from './agent-config';
+import * as projectStore from './project-store';
+import * as ptyManager from './pty-manager';
 import * as helpers from './mobile-dispatcher-helpers';
 import * as dispatcher from './mobile-dispatcher';
 import * as permissionQueue from './annex-permission-queue';
@@ -31,20 +34,24 @@ type Refusal = Extract<ReturnType<Context['reauthorize']>, { ok: false }>;
 type State = { agents: Array<typeof fixture.row> };
 type AgentStateCapability = { version: number; dispatcherHelpers?: { version: number } };
 
-const heldIdentityReads = new Set<() => void>();
-function holdIdentityRead(outcome: 'non-helper' | 'helper' | 'unavailable') {
+const heldReads = new Set<() => void>();
+function holdRead() {
   let entered!: () => void;
   let release!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
-  heldIdentityReads.add(release);
+  heldReads.add(release);
+  return { started, release, wait() { entered(); return held; } };
+}
+
+function holdIdentityRead(outcome: 'non-helper' | 'helper' | 'unavailable') {
+  const gate = holdRead();
   vi.mocked(helpers.dispatcherHelperIdentity).mockImplementationOnce(async () => {
-    entered();
-    await held;
+    await gate.wait();
     if (outcome === 'unavailable') throw new Error('fixture store unavailable');
     return { ids: new Set(outcome === 'helper' ? [HELPER] : []), sessionIds: new Set<string>() };
   });
-  return { started, release };
+  return gate;
 }
 
 /**
@@ -71,17 +78,28 @@ function phoneCards(capability: AgentStateCapability | undefined, readState: () 
 
 /** Real route and body parser, with an in-memory request/response and admitted fixture principal. */
 async function callRoute(method: string, url: string, body?: unknown, authorized: boolean | (() => boolean) = true,
-  refusal: Refusal = { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' }) {
+  refusal: Refusal = { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' },
+  writes?: unknown[]) {
   const route = resolveAnnexHttpRoute(method, url);
   expect(route).toBeDefined();
   const req = Object.assign(new EventEmitter(), { headers: {}, destroyed: false, socket: { remoteAddress: '127.0.0.1' } });
   let status = 0;
+  let plainText = false;
   let response: unknown;
   const operations: Promise<unknown>[] = [];
   const res = {
     headersSent: false, destroyed: false, writableEnded: false,
-    writeHead(code: number) { status = code; res.headersSent = true; },
-    end(text: string) { response = JSON.parse(text); res.writableEnded = true; },
+    writeHead(code: number, headers: Record<string, string>) {
+      status = code;
+      writes?.push(code);
+      plainText = headers?.['Content-Type']?.startsWith('text/plain') ?? false;
+      res.headersSent = true;
+    },
+    end(text: string) {
+      response = plainText ? text : JSON.parse(text);
+      writes?.push(response);
+      res.writableEnded = true;
+    },
   };
   const principal: Context['principal'] = { fingerprint: 'fixture-phone', pin: 'fixture-pin', role: 'controller', via: 'direct' };
   const ctx: Context = {
@@ -118,8 +136,8 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     vi.spyOn(Date, 'now').mockReturnValue(fixture.row.pendingPermissionEvent.ts);
   });
   afterEach(() => {
-    for (const release of heldIdentityReads) release();
-    heldIdentityReads.clear();
+    for (const release of heldReads) release();
+    heldReads.clear();
     for (const pending of permissionQueue.listPending()) permissionQueue.resolvePermission(pending.requestId, 'deny');
     forgetReviewedBy('fixture-phone');
     helpers._resetDispatcherHelperIdentityForTest();
@@ -156,6 +174,81 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
       expect(await callRoute('GET', `/api/v1/agents/${HELPER}/${suffix}`)).toEqual({
         status: 404, body: { error: 'agent_not_found' },
       });
+    });
+  });
+
+  describe('terminal reads', () => {
+    const id = 'ordinary_terminal_fixture';
+    const snapshot = { data: 'fixture terminal output', seq: 42 };
+    const refused = { status: 403, body: { error: 'peer_not_paired', message: 'Pair this device again.' } };
+    const routes = ['shell-busy', 'buffer'] as const;
+
+    afterEach(() => {
+      _testing.clearAgentLookupCache();
+      vi.mocked(projectStore.list).mockReset();
+      vi.mocked(ptyManager.isShellBusy).mockReset();
+      vi.mocked(ptyManager.getSerializedBufferSnapshot).mockReset();
+      vi.restoreAllMocks();
+    });
+
+    async function readTerminal(suffix: typeof routes[number], outcome: 'non-helper' | 'unavailable',
+      revokeDuring: 'identity' | 'lookup' | 'snapshot' | null) {
+      const identity = holdIdentityRead(outcome);
+      const later = revokeDuring === 'lookup' || revokeDuring === 'snapshot' ? holdRead() : undefined;
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', name: 'Project', path: '/fixture/project' }]);
+      const lookup = vi.spyOn(agentConfig, 'peekDurableConfigs').mockImplementation(async () => {
+        if (revokeDuring === 'lookup') await later!.wait();
+        return [{ id, name: 'Ordinary', color: 'blue', createdAt: '2026-01-01' }];
+      });
+      vi.mocked(ptyManager.isShellBusy).mockReturnValue(true);
+      vi.mocked(ptyManager.getSerializedBufferSnapshot).mockImplementation(async () => {
+        if (revokeDuring === 'snapshot') await later!.wait();
+        return snapshot;
+      });
+      let authorized = true;
+      const writes: unknown[] = [];
+      const response = callRoute('GET', `/api/v1/agents/${id}/${suffix}`, undefined, () => authorized, undefined, writes);
+      try {
+        // A response that skips a held read fails here instead of waiting for a timeout.
+        expect(await Promise.race([identity.started, response])).toBeUndefined();
+        expect(writes).toEqual([]);
+        if (later) {
+          identity.release();
+          expect(await Promise.race([later.started, response])).toBeUndefined();
+          expect(writes).toEqual([]);
+        }
+        authorized = revokeDuring === null;
+        identity.release();
+        later?.release();
+        const expected = authorized ? { status: 200, body: suffix === 'buffer' ? snapshot.data : { busy: true } } : refused;
+        expect(await response).toEqual(expected);
+        expect(writes).toEqual([expected.status, expected.body]);
+        expect(lookup).toHaveBeenCalledTimes(outcome === 'unavailable' ? 1 : 0);
+        if (revokeDuring === 'identity' || revokeDuring === 'lookup') {
+          expect(ptyManager.isShellBusy).not.toHaveBeenCalled();
+          expect(ptyManager.getSerializedBufferSnapshot).not.toHaveBeenCalled();
+        }
+      } finally {
+        identity.release();
+        later?.release();
+        await response;
+      }
+    }
+
+    describe.each(['non-helper', 'unavailable'] as const)('helper identity %s', outcome => {
+      it.each(routes)('refuses %s when the device is revoked during the identity read', async suffix => {
+        await readTerminal(suffix, outcome, 'identity');
+      });
+      it.each(routes)('returns %s when the device remains authorized', async suffix => {
+        await readTerminal(suffix, outcome, null);
+      });
+      it('refuses buffer when the device is revoked during the snapshot read', async () => {
+        await readTerminal('buffer', outcome, 'snapshot');
+      });
+    });
+
+    it.each(routes)('refuses %s when the device is revoked during the fallback agent lookup', async suffix => {
+      await readTerminal(suffix, 'unavailable', 'lookup');
     });
   });
 
