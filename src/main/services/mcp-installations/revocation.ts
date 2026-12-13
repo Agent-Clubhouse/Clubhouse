@@ -32,10 +32,11 @@ export interface RevocationHost extends AuthorityHost {
   useRetiredKey(job: RevocationJob, use: (key: FamilyKey) => Promise<void>): Promise<void>;
 }
 
+/** Local denial is recorded separately by the host before scheduling this job.
+ * A prior verified result says nothing about current connectivity. */
 type Revocation =
-  | { readonly revocation: 'confirmed'; readonly transport: 'connected' }
-  | { readonly revocation: 'unconfirmed' | 'failed'; readonly transport: 'failed' | 'offline' | 'connected';
-      readonly hint: 'Disconnect at the service' };
+  | { readonly revocation: 'confirmed'; readonly transport: 'connected' | 'offline' }
+  | { readonly revocation: 'unconfirmed'; readonly transport: 'failed' | 'offline' | 'connected' };
 
 const windowSeconds = 30 * 86400;
 const pending = new Set<string>();
@@ -53,7 +54,7 @@ export async function revoke(
   input: RevocationJob, host: RevocationHost, verifier: ServiceVerifier,
 ): Promise<Revocation> {
   const fallback = (transport: 'failed' | 'offline' | 'connected'): Revocation =>
-    ({ revocation: 'unconfirmed', transport, hint: 'Disconnect at the service' });
+    ({ revocation: 'unconfirmed', transport });
   let held: string | undefined;
   try {
     const { requestId, deniedAt } = input;
@@ -72,9 +73,12 @@ export async function revoke(
       deadline, current: () => host.now() >= start && host.current(job),
     };
     const initial = fenced(op, () => host.journal.read(requestId));
-    if (initial && (!sameTarget(initial, job) || initial.state !== 'pending'
+    if (initial && (!sameTarget(initial, job)
       || !Number.isSafeInteger(initial.nextAt) || !Number.isSafeInteger(initial.attempts)
       || initial.attempts < 0 || !Number.isSafeInteger(initial.version) || initial.version < 1)) return fallback('offline');
+
+    if (initial?.state === 'confirmed') return { revocation: 'confirmed', transport: 'offline' };
+    if (initial && initial.state !== 'pending') return fallback('offline');
 
     let version = initial?.version ?? 0;
     let attempts = initial?.attempts ?? 0;
@@ -99,8 +103,6 @@ export async function revoke(
       const challenge = verifier.challenge(binding, host.now(), requestId);
       let signed: unknown;
       let deferred = false;
-      attempts++;
-      fenced(op, () => persist('sending'));
       const sent = await key.send(op, {
         kind: 'revoke', target: binding, verifier: challenge.nonce, requestId,
       }, body => { signed = body; }, () => {
@@ -109,6 +111,9 @@ export async function revoke(
         const delay = Math.min(86400, 60 * 2 ** Math.min(11, attempts - 1));
         persist('pending', Math.min(expiry, host.now() + delay));
         deferred = true;
+      }, () => {
+        attempts++;
+        persist('sending');
       });
       if (!sent || !live(op)) {
         result = fallback(deferred ? 'connected' : 'failed');
