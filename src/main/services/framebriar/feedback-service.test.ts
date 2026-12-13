@@ -1192,10 +1192,10 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     }
   });
 
-  it.each([
+  it.for([
     ['async only (Electron 46)', asyncOnlySafeStorage],
     ['both APIs (Electron 45)', bothApisSafeStorage],
-  ] as const)('restores an enrollment saved through the sync API, with %s, and keeps it readable by a rollback', async (_name, make) => {
+  ] as const)('restores an enrollment saved through the sync API, with %s, and keeps it readable by a rollback', async ([_name, make], { signal }) => {
     const chain = fakeKeychain();
     const srv = server();
     const service = (storage: typeof safeStorage | ReturnType<typeof syncOnlySafeStorage>) => new FeedbackService({
@@ -1214,7 +1214,31 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     const after = service(make(chain));
     try {
       await after.start();
-      await until(() => after.status().connected);
+      let unsubscribe = () => {};
+      let abort = () => {};
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let failure: { error: unknown } | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const observe = (status: FeedbackStatus) => {
+            // Service listeners swallow errors: reject this wait explicitly.
+            try { if (status.connected) resolve(); } catch (error) { reject(error); }
+          };
+          abort = () => reject(signal.reason);
+          if (signal.aborted) { abort(); return; }
+          // Retain the original observation budget and timeout diagnostic.
+          timer = setTimeout(() => reject(new Error('Timed out')), 4000);
+          signal.addEventListener('abort', abort, { once: true });
+          // Subscribe first so refresh completion cannot fall between a current
+          // snapshot and registration; the snapshot covers an earlier completion.
+          unsubscribe = after.onChange(observe);
+          observe(after.status());
+        });
+      } catch (error) { failure = { error }; }
+      for (const cleanup of [unsubscribe, () => { if (timer !== undefined) clearTimeout(timer); }, () => signal.removeEventListener('abort', abort)]) {
+        try { cleanup(); } catch (error) { failure ??= { error }; }
+      }
+      if (failure) throw failure.error;
       expect(after.status()).toMatchObject({ enrolled: true, canCapture: true, storage: { available: true } });
       expect(srv.calls).toContain('POST /v1/access/refresh');
       expect(srv.calls).not.toContain('POST /v1/access/disconnect');
