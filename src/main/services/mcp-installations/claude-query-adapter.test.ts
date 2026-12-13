@@ -254,6 +254,26 @@ describe('SIMULATED query adapter', () => {
     await a.done;
   });
 
+  it('requires every supplied tool-use ID to agree and consumes approval even on mismatch', async () => {
+    const f = fixture();
+    const a = f.start('a');
+    await a.opened;
+    const args = { filter: { tags: ['blue'], limit: 2 } };
+    await a.approve('one', { tool_input: args });
+    expect((await a.invoke(1, args, { toolUseID: 'one', _meta: { tool_use_id: 'other' } })).isError).toBe(true);
+    expect((await a.invoke(2, args, { toolUseID: 'one' })).isError).toBe(true);
+    await a.approve('two', { tool_input: args });
+    expect((await a.invoke(3, args, { _meta: { toolUseId: undefined } })).isError).toBe(true);
+    expect(f.reads).toEqual([]);
+    await a.approve('three', { tool_input: args });
+    expect((await a.invoke(4, args, { _meta: { progressToken: 3 } })).isError).toBe(false);
+    await a.approve('four', { tool_input: args });
+    expect((await a.invoke(5, args, { _meta: { tool_use_id: 'four' } })).isError).toBe(false);
+    expect(f.writes).toEqual(['a/lookup', 'a/lookup']);
+    a.late();
+    await a.done;
+  });
+
   it('isolates out-of-order replies across two agents and two parts owned by the first', async () => {
     const f = fixture();
     const second = approval('c');

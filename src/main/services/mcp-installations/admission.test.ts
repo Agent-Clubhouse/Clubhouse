@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationRef } from '../../../shared/mcp-installation';
 import { Admissions, type HostApproval } from './admission';
-import { parseArguments, snapshotArguments } from './method-policy';
+import { projectResult, snapshotArguments } from './method-policy';
 
 const boot = 'boot' as InstallationRef<'boot'>;
 const launch = 'launch' as InstallationRef<'launch'>;
@@ -37,14 +37,15 @@ function setup() {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('admission for per-agent MCP installations', () => {
-  it('accepts bounded nested JSON without adding optional fields or retaining writable aliases', () => {
+  it('accepts bounded nested arguments without adding optional fields or retaining writable aliases', () => {
     const channel = setup().open();
     const method = channel.pin.methods[0];
     const input = { filter: { tags: ['blue'], limit: 3 } };
-    const checked = parseArguments(method, JSON.stringify(input));
+    const checked = snapshotArguments(method, input);
     expect(checked.json).toBe('{"filter":{"limit":3,"tags":["blue"]}}');
     expect(checked.args).toEqual(input);
-    expect(snapshotArguments(method, input)).toEqual(checked);
+    input.filter.tags[0] = 'changed';
+    expect(checked.args).toEqual({ filter: { tags: ['blue'], limit: 3 } });
     expect(Object.isFrozen(method.schema.fields[0].value)).toBe(true);
     expect(Object.isFrozen(checked.args.filter)).toBe(true);
     expect(Object.isFrozen((checked.args.filter as typeof input.filter).tags)).toBe(true);
@@ -52,14 +53,38 @@ describe('admission for per-agent MCP installations', () => {
   });
 
   it.each([
-    '{"filter":{},"filter":{}}', String.raw`{"filter":{"tags":["x"],"\u0074ags":["y"],"limit":1}}`,
-    '{"filter":{"tags":["x"],"limit":1.00000000000000001}}', '{"__proto__":{}}', '{"constructor":{}}',
-    '{"filter":{"tags":["x"],"limit":1,"extra":true}}', '{"filter":null}', '{"filter":[]}', '{"filter":',
-    '{"filter":{"tags":["x"],"limit":1,}}', '{/*comment*/}', '{}{}', '['.repeat(7) + ']'.repeat(7),
-    ' '.repeat(8192) + '{}', JSON.stringify(Array.from({ length: 16 }, () => Array(8).fill(1))),
-  ])('refuses ambiguous, unsafe or oversized input %#', text => {
+    '{"filter":{},"filter":{}}', '{"filter":{"tags":["x"],"limit":1}}', ' '.repeat(8192) + '{}',
+    { ['__proto__']: {} }, { constructor: {} }, { filter: { tags: ['x'], limit: 1, extra: true } },
+    { filter: null }, { filter: [] }, { filter: { tags: ['x'], limit: 1, ['t\u200bags']: ['y'] } },
+  ])('refuses serialized input and unsafe or undeclared fields %#', input => {
     const channel = setup().open();
-    expect(() => parseArguments(channel.pin.methods[0], text)).toThrow('Unsupported tool data');
+    expect(() => snapshotArguments(channel.pin.methods[0], input)).toThrow('Unsupported tool data');
+    channel.close();
+  });
+
+  it.each([
+    'proof of delivery', 'revocation date', 'callback: tomorrow', 'authorization: pending',
+    'attestation of employment', 'DPoP support', 'bearer certificate', 'Bearer 123456789012345',
+    '👩\u200d💻', 'می\u200cروم', 'soft\u00adhyphen',
+  ])('preserves business text in arguments and results %#', text => {
+    const channel = setup().open();
+    const method = channel.pin.methods[0];
+    const args = { filter: { tags: [text], limit: 1 } };
+    const content = [{ type: 'text', text }];
+    expect(snapshotArguments(method, args).args).toEqual(args);
+    expect(projectResult(method.projection, content)).toEqual({ content });
+    channel.close();
+  });
+
+  it.each([
+    'Bearer 0123456789abcdef', 'Authorization: bEaReR abcdefghij_-1234', 'DPoP abc.def.ghi',
+    'DPoP: abc.def.ghi', 'proof=0123456789abcdef', 'token=synthetic', 'x\u0000y', 'x\ud800y',
+    ...Array.from('\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069', char => 'x' + char + 'y'),
+  ])('rejects credential echoes and unsafe controls in both directions %#', text => {
+    const channel = setup().open();
+    const method = channel.pin.methods[0];
+    expect(() => snapshotArguments(method, { filter: { tags: [text], limit: 1 } })).toThrow('Unsupported tool data');
+    expect(() => projectResult(method.projection, [{ type: 'text', text }])).toThrow('Unsupported tool data');
     channel.close();
   });
 

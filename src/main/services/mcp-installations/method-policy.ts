@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { visit } from 'jsonc-parser';
 import { isSecretKey, redactSecretValues } from '../../telemetry/diag-redaction';
 
 export type ValueSchema =
@@ -156,52 +155,20 @@ export function permittedMethods(manifest: readonly ReviewedTool[]): readonly To
 
 function checkedText(input: unknown, max: number): string {
   if (typeof input !== 'string' || !input.length || input.length > max || !input.trim()
-    || /[\p{Cs}\p{Cf}]/u.test(input) || /[\p{Cc}]/u.test(input.replace(/[\n\r\t]/g, ''))
+    || /[\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(input) || /[\p{Cc}]/u.test(input.replace(/[\n\r\t]/g, ''))
     || containsControl(input)) invalid();
   return input;
 }
 
 function containsControl(text: string): boolean {
-  return redactSecretValues(text) !== text
-    || /\b(?:dpop|bearer|authorization|set-cookie|x-api-key|(?:access|refresh)[_-]?token|key[_-]?ref|callback|attestation|revocation|proof)\s*[:=\s]/i.test(text);
-}
-
-/** A serialized input has one decoder. Count before adding a node and
- * compare decoded keys, including equivalent JSON escape spellings.
- */
-function decode(text: string): unknown {
-  if (text.length > maxBytes || Buffer.byteLength(text) > maxBytes) invalid();
-  const stack: (unknown[] | Record<string, unknown>)[] = [];
-  let root: unknown;
-  let key: string;
-  let count = 0;
-  const add = (value: unknown) => {
-    if (stack.length >= maxDepth || ++count > maxValues) invalid();
-    const parent = stack[stack.length - 1];
-    if (!parent) {
-      if (root !== undefined) invalid();
-      root = value;
-    } else if (Array.isArray(parent)) {
-      if (parent.length >= 32) invalid();
-      parent.push(value);
-    } else {
-      if (!publicName(key) || own(parent, key) || Object.keys(parent).length >= 16) invalid();
-      parent[key] = value;
-    }
-  };
-  visit(text, {
-    onObjectBegin() { const obj = Object.create(null); add(obj); stack.push(obj); },
-    onObjectProperty(name) { key = name; },
-    onObjectEnd() { stack.pop(); },
-    onArrayBegin() { const array: unknown[] = []; add(array); stack.push(array); },
-    onArrayEnd() { stack.pop(); },
-    onLiteralValue(value, offset, length) {
-      if (typeof value === 'number' && (!Number.isSafeInteger(value) || String(value) !== text.slice(offset, offset + length))) invalid();
-      add(value);
-    },
-    onError: invalid,
-  }, { disallowComments: true, allowTrailingComma: false, allowEmptyContent: false });
-  return root;
+  // A scheme or a field label alone is ordinary text. Look for a literal
+  // token or compact signature, including across projected text blocks.
+  if (/\b(?:(?:bearer|dpop)\s+|(?:bearer|dpop|authorization|callback|attestation|revocation|proof)\s*[:=]\s*)["']?(?:[a-z0-9_-]{16,}|[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)/i.test(text)) return true;
+  if (/\b(?:set-cookie|x-api-key|(?:access|refresh)[_-]?token|key[_-]?ref)\s*[:=]\s*\S/i.test(text)) return true;
+  // Diagnostic redaction also matches short bearer prose and arbitrary
+  // authorization labels. Check its other secret patterns independently.
+  const remaining = text.replace(/\b(?:bearer(?=\s)|authorization(?=\s*[:=]))/gi, 'label');
+  return redactSecretValues(remaining) !== remaining;
 }
 
 export interface CheckedArguments {
@@ -262,10 +229,6 @@ export function snapshotArguments(method: ToolMethod, input: unknown): CheckedAr
   const value = Object.freeze({ args, json });
   encodings.set(args, { method, value });
   return value;
-}
-
-export function parseArguments(method: ToolMethod, json: string): CheckedArguments {
-  return snapshotArguments(method, decode(json));
 }
 
 export function argumentDigest(snapshot: CheckedArguments): string {
