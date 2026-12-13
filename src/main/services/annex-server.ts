@@ -252,6 +252,8 @@ import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
+import type { ChatEventListener, InstallationOutput } from './agent-runtime/chat-event-bus';
+import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState } from '../../shared/chat';
@@ -922,7 +924,7 @@ function chatStateTransition(event: ChatEvent): ChatSessionState | null {
  * status the snapshot would report, as `agent:status` with `detailedStatus`.
  * Streamed chunks and other events push nothing.
  */
-function pushChatStatus(event: ChatEvent): void {
+function pushChatStatus(event: ChatEvent, audience?: LiveAudience): void {
   const agentId = event.agentId;
   if (event.type === 'session_ended') {
     lastChatStatusPush.delete(agentId);
@@ -940,8 +942,13 @@ function pushChatStatus(event: ChatEvent): void {
   if (!detailedStatus) return;
 
   const key = `${detailedStatus.state}|${detailedStatus.message}|${detailedStatus.toolName ?? ''}`;
-  if (lastChatStatusPush.get(agentId) === key) return;
-  lastChatStatusPush.set(agentId, key);
+  // Only a full broadcast can deduplicate another full broadcast. After a scoped
+  // push, even a return to the previous state must reach the original viewers.
+  if (audience) lastChatStatusPush.delete(agentId);
+  else {
+    if (lastChatStatusPush.get(agentId) === key) return;
+    lastChatStatusPush.set(agentId, key);
+  }
 
   // agent:status is in the protocol already: the iOS app decodes it and only
   // updates a quick agent's run status from it, which stays 'running' here.
@@ -954,7 +961,7 @@ function pushChatStatus(event: ChatEvent): void {
     ...(quick ? { projectId: quick.projectId, parentAgentId: quick.parentAgentId } : {}),
     detailedStatus,
     lastActivityAt: noteAgentActivity(agentId, event.ts),
-  });
+  }, undefined, audience);
 }
 
 /** Resolve the execution mode of an agent. */
@@ -2205,8 +2212,10 @@ function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined
 const HELD_FRAMES_MAX = 10_000;
 const HELD_BYTES_MAX = 32 * 1024 * 1024;
 
+type LiveAudience = ReadonlyMap<WebSocket, () => boolean>;
+
 interface HeldFrames {
-  frames: string[];
+  frames: (string | { data: string; current: () => boolean })[];
   bytes: number;
   /** A try at the snapshot failed and another is due: replies go out so commands work, events stay back. */
   retrying: boolean;
@@ -2232,8 +2241,8 @@ const firstSnapshotWaiters = new Set<WebSocket>();
  * either. iOS can't see a close code, and a phone reconnects within a second into
  * another build.
  */
-function holdFrame(held: HeldFrames, data: string): void {
-  held.frames.push(data);
+function holdFrame(held: HeldFrames, data: string, current?: () => boolean): void {
+  held.frames.push(current ? { data, current } : data);
   held.bytes += Buffer.byteLength(data);
   if (held.frames.length <= HELD_FRAMES_MAX && held.bytes <= HELD_BYTES_MAX) return;
   appLog('core:annex', 'warn', 'Dropping held frames for a socket with no snapshot yet', {
@@ -2249,7 +2258,13 @@ function releaseFrames(ws: WebSocket): void {
   heldFrames.delete(ws);
   firstSnapshotWaiters.delete(ws);
   if (!held || ws.readyState !== WebSocket.OPEN) return;
-  for (const data of held.frames) ws.send(data);
+  for (const frame of held.frames) {
+    if (typeof frame === 'string') ws.send(frame);
+    else {
+      // Check and hand off in one main-loop turn. Bytes handed to the network cannot be recalled.
+      try { if (frame.current()) ws.send(frame.data); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
+    }
+  }
 }
 
 /** After a failed build, how long until the next. Past the end, the last one repeats. */
@@ -2368,7 +2383,7 @@ function broadcastWs(message: object): void {
   broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
 }
 
-function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean): number {
+function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience): number {
   if (!wss) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
@@ -2379,10 +2394,14 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
         const held = heldFrames.get(client);
         // A socket waiting on its first snapshot gets it from the same build, with its own cursor.
         if (held && type === 'snapshot') continue;
-        if (held) holdFrame(held, data);
+        const current = audience?.get(client);
+        // Synchronous with revocation and retirement, including when a previous send retired another viewer.
+        if (audience && !current?.()) continue;
+        if (held) holdFrame(held, data, current);
         else client.send(data);
       } catch (err) {
         sendFailures++;
+        if (audience) continue;
         appLog('core:annex', 'warn', 'broadcastWs: failed to send to client', {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });
@@ -2393,8 +2412,62 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
   return sendFailures;
 }
 
+// Chat read authority = current pairing + controller auth + exact agent/session.
+// Bind the registered durable by id and project, never a name or event-provided recipient.
+function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
+  if (!server?.clients.size || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
+    || registration?.runtime !== 'chat' || !registration.nonce) return;
+  const { nonce, projectPath } = registration;
+  const projects = projectStore.projectRegistryMutationState();
+  const native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
+  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return;
+  const identity = heldAgentIdentityKey(durable);
+  const readable = () => {
+    const now = projectStore.projectRegistryMutationState();
+    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
+      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
+      && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
+      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
+      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId
+      && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
+  };
+  const audience = new Map<WebSocket, () => boolean>();
+  for (const ws of server.clients) {
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+    if (!fingerprint || !incarnation) continue;
+    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
+    // Each reverse subscription owns a distinct virtual socket, just like a direct connection.
+    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && pairing.current() && controlStillAllowed(ws) && readable();
+    if (current()) audience.set(ws, current);
+  }
+  if (!audience.size) return;
+  return event => {
+    if (event.agentId === agentId && event.sessionId === sessionId && [...audience.values()].some(current => current())) {
+      publishAnnexChat(event, audience);
+    }
+  };
+}
+
+function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
+  noteAgentActivity(event.agentId, event.ts);
+  if (event.type === 'session_ended') forgetAppendedNotes(event.agentId, event.sessionId);
+  // The Dispatcher's chat goes as its group chat shows it (#3043): fewer events, the same shape.
+  const shown = phoneChatEvent(event);
+  // Remote clients never get desktop paths or inline image bytes (#2453).
+  if (shown) broadcastAndBuffer('chat:event', { agentId: event.agentId, event: remoteChatEvent(shown) }, chatEventTraceparent(event), audience);
+  pushChatStatus(event, audience);
+}
+
 /** Broadcast a message and push it to the replay buffer. */
-function broadcastAndBuffer(type: string, payload: unknown, context?: string): void {
+function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
   const tc = validatedTraceparent(type === 'chat:event' ? context : context ?? currentRequestTraceparent());
   // Serialized once, here, because a frame's size decides what's kept for replay as well as what's sent.
   const { payload: bounded, json: boundedJson } = boundEventPayload(type, payload);
@@ -2402,8 +2475,10 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string): v
   const frameType = omitted ? 'frame:omitted' : type;
   const kept = omitted ?? bounded;
   const json = omitted ? JSON.stringify(omitted) : boundedJson;
-  const seq = eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
-  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`);
+  // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
+  if (audience && ![...audience.values()].some(current => current())) return;
+  const seq = audience ? eventReplay.pushEvent('chat:event', null) : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
+  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience);
 }
 
 /**
@@ -2425,7 +2500,8 @@ const FRAME_ENVELOPE_BYTES = 1024;
  * `replay:gap`. Clubhouse Go measured that phones ignore that frame's `lastSeq`, so what ends
  * this is the fresh cursor each connection takes below, not the gap's.
  */
-function cannotBeReplayed(event: { payload: unknown }): boolean {
+function cannotBeReplayed(event: { type: string; payload: unknown }): boolean {
+  if (event.type === 'chat:event' && event.payload === null) return true;
   const json = JSON.stringify(event.payload) ?? '';
   return json.length * 3 + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES && Buffer.byteLength(json) + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES;
 }
@@ -12805,15 +12881,7 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
   });
 
-  unsubChatEvent = onChatEvent((event) => {
-    noteAgentActivity(event.agentId, event.ts);
-    if (event.type === 'session_ended') forgetAppendedNotes(event.agentId, event.sessionId);
-    // The Dispatcher's chat goes as its group chat shows it (#3043): fewer events, the same shape.
-    const shown = phoneChatEvent(event);
-    // Remote clients never get desktop paths or inline image bytes (#2453).
-    if (shown) broadcastAndBuffer('chat:event', { agentId: event.agentId, event: remoteChatEvent(shown) }, chatEventTraceparent(event));
-    pushChatStatus(event);
-  });
+  unsubChatEvent = onChatEvent(publishAnnexChat, captureInstallationChat);
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);

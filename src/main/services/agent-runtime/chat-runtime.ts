@@ -74,7 +74,7 @@ import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
-import { publishChatEvent } from './chat-event-bus';
+import { captureInstallationOutput, publishChatEvent } from './chat-event-bus';
 import * as permissionQueue from '../annex-permission-queue';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -2965,6 +2965,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       return this.emitChain;
     }
     if (draft.type === 'tool_call_update' && this.concealedToolCalls.has(draft.data.toolCallId)) return this.emitChain;
+    const deliveries = stale && !stale() ? captureInstallationOutput(Object.freeze({
+      agentId: this.agentId, sessionId: this.sessionId, generation, stale,
+      isRuntime: (candidate: unknown) => candidate === this,
+    })) : undefined;
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
@@ -2993,7 +2997,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!stale) this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
       if (!stale) this.noteControlEvent(event);
-      // An append already started cannot be undone. Recheck before broadcasting.
+      // History commits to the append at this synchronous handoff. Retirement before it drops
+      // the event. Retirement later fences live publication but cannot undo a persisted append.
       if (stale?.()) return;
       try {
         await appendChatEvent(event);
@@ -3019,7 +3024,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (stale?.()) return;
         try { listener(event); } catch { /* consumers must not break the runtime */ }
       }
-      if (stale && !stale()) publishChatEvent(event, stale);
+      if (stale && !stale()) publishChatEvent(event, stale, deliveries);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;
