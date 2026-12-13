@@ -3408,6 +3408,27 @@ async function handlePermissionResponse(
     return;
   }
 
+  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
+  if (scoped !== undefined) {
+    const pairing = captureRoutePairing(ctx);
+    const authorized = () => !!principal && principal === ctx.principal?.fingerprint && !!pairing?.current()
+      && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps);
+    if (!scoped || !authorized() || !scoped.current()) {
+      sendJson(res, 404, { error: 'request_not_found' });
+      return;
+    }
+    if (decision === 'allow' && incompleteInstallationPrompt(scoped.request)) {
+      sendJson(res, 409, { error: 'incomplete_representation', message: 'This approval cannot be completed on this viewer.' });
+      return;
+    }
+    if (!scoped.decide(decision, authorized)) {
+      sendJson(res, 404, { error: 'request_not_found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
   // A frame this came from left out most of a large input, so it can't be approved from here.
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
   const truncated = !!queued && !!boundToolInput(queued.toolInput).toolInputTruncated;
@@ -5521,6 +5542,65 @@ async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
+function incompleteInstallationPrompt(request: permissionQueue.PendingPermission): boolean {
+  return !!boundToolInput(request.toolInput).toolInputTruncated
+    || Buffer.byteLength(request.toolName) > 1024 || Buffer.byteLength(request.message ?? '') > 4096;
+}
+
+/** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
+function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
+  if (!server || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
+    || registration?.runtime !== 'chat' || !registration.nonce) return;
+  const { projectPath, nonce } = registration;
+  const projects = projectStore.projectRegistryMutationState();
+  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (projects.pending || !durable || durable.id !== agentId || durable.controllerHelper || isDisposedAgent(durable)) return;
+  const identity = heldAgentIdentityKey(durable);
+  const currentAgent = () => {
+    const now = projectStore.projectRegistryMutationState();
+    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
+      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
+      && !agent.controllerHelper && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId) && !mobileDispatcherHelpers.isKnownHelperId(agentId)
+      && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
+      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
+      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId && origin.current();
+  };
+  if (!currentAgent()) return;
+  const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
+  for (const ws of server.clients) {
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+    if (!fingerprint || !incarnation) continue;
+    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
+    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && pairing.current() && controlStillAllowed(ws) && currentAgent();
+    if (current()) viewers.set(ws, { fingerprint, current });
+  }
+  return {
+    readable: (fingerprint: string) => [...viewers.values()].some(viewer => viewer.fingerprint === fingerprint && viewer.current()),
+    deliver(request: permissionQueue.PendingPermission, current: () => boolean) {
+      const audience = new Map<WebSocket, () => boolean>();
+      for (const [ws, viewer] of viewers) audience.set(ws, () => viewer.current() && current());
+      if (![...audience.values()].some(check => check())) return;
+      const incomplete = incompleteInstallationPrompt(request);
+      const payload = {
+        requestId: request.requestId, agentId,
+        toolName: Buffer.byteLength(request.toolName) <= 1024 ? request.toolName : 'Tool',
+        ...boundToolInput(request.toolInput),
+        message: incomplete ? 'This approval cannot be completed on this viewer.' : request.message,
+        timeout: request.timeoutMs, deadline: request.createdAt + request.timeoutMs,
+        remainingMs: Math.max(0, request.createdAt + request.timeoutMs - Date.now()),
+      };
+      broadcastFrame('permission:request', JSON.stringify({ type: 'permission:request', payload }), undefined, undefined, audience);
+    },
+  };
+}
+
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
 async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
@@ -5529,8 +5609,29 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
+  const pairing = scoped && captureRoutePairing(ctx);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
   if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (scoped !== undefined) {
+    const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
+      && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
+      && scoped?.current() === true;
+    if (!scoped || !current()) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
+    try {
+      const body = JSON.stringify({ version: 1, request: scoped.request });
+      const bytes = Buffer.byteLength(body);
+      if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (bytes > FULL_EVENT_MAX_BYTES) { sendJson(ctx.res, 413, { error: 'event_too_large' }); return; }
+      ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      ctx.res.end(current() ? body : undefined);
+    } catch {
+      // telemetry-exempt: private responses never log transport or serialization errors.
+      if (!ctx.res.headersSent) sendJson(ctx.res, 404, { error: 'request_not_found' });
+      else ctx.res.destroy();
+    }
+    return;
+  }
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -12951,6 +13052,7 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('agent:spawned', { id: agentId, kind, projectId, ...meta });
   });
 
+  const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);
   const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
@@ -12965,7 +13067,7 @@ function startServer(strict = false): Promise<void> {
     });
   });
   const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
-  unsubPermissionRequest = () => { offPermissionRequest(); offPermissionChange(); };
+  unsubPermissionRequest = () => { offInstallationPermission(); offPermissionRequest(); offPermissionChange(); };
 
   unsubGroupProjectChanged = annexEventBus.onGroupProjectChanged((action, project) => {
     broadcastWs({ type: 'group-project:changed', payload: { action, project } });

@@ -75,6 +75,7 @@ import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
 import { captureInstallationOutput, publishChatEvent } from './chat-event-bus';
+import { installationDelivery } from '../mcp-installations/launch-plan';
 import * as permissionQueue from '../annex-permission-queue';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -122,6 +123,8 @@ export interface ChatAgentRuntimeOptions {
   cwd: string;
   /** Synchronous ownership and lease check for the original installation channel. */
   installationOwnsOutput?: () => boolean;
+  /** Main-only admission for this launch. Never part of a driver event. */
+  permissionLaunch?: permissionQueue.PermissionLaunch;
   /** Whether rich chat content (inline images) is on; read per event. Off when absent. */
   richMedia?: () => boolean;
   /**
@@ -623,7 +626,10 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
-          await this.emit(draft, session);
+          // Installation prompts have a dedicated live projection and no chat history row.
+          if ((draft.type !== 'permission_request' && draft.type !== 'permission_resolved') || this.ordinaryPermissions()) {
+            await this.emit(draft, session);
+          }
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           await this.afterEvent(draft, publication?.release);
@@ -1053,7 +1059,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** The runtime's own record of an answer, preserving only the request's proven turn ownership (#5261). */
   private async emitAnswer(draft: Extract<ChatEventDraft, { type: 'permission_resolved' | 'question_resolved' }>): Promise<void> {
-    await this.emit(draft);
+    if (draft.type !== 'permission_resolved' || this.ordinaryPermissions()) await this.emit(draft);
   }
 
   private toolCallKey(toolCallId: string, subagentId?: string): string {
@@ -1603,7 +1609,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     const pendingPermissionIds = [...this.permissions.values()]
       .filter((p) => !p.settled)
-      .map((p) => p.chatRequestId);
+      .map((p) => this.permissionOrigins.get(p)?.kind === 'ordinary' ? p.chatRequestId : '');
     return {
       pendingPermissionIds,
       pendingQuestionIds: [...this.questions],
@@ -2685,11 +2691,77 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
   }
 
+  private readonly permissionOrigins = new WeakMap<PendingPermission, permissionQueue.ChatPermissionOrigin>();
+  private readonly seenInstallationRequests = new Set<string>();
+
+  private ordinaryRefused = false;
+
+  /** Direct constructions also require the host's ordinary admission. */
+  private ordinaryPermissions(): boolean {
+    const launch = this.opts.permissionLaunch;
+    if (this.ordinaryRefused) return false;
+    if (!this.opts.installationOwnsOutput && (launch === undefined || (launch?.kind === 'ordinary' && launch.agentId === this.agentId))) {
+      try { installationDelivery.require(this.agentId); return true; }
+      catch { /* telemetry-exempt: admission unavailable for this runtime. */ }
+    }
+    this.ordinaryRefused = true;
+    return false;
+  }
+
+  private capturePermission(pending: PendingPermission): permissionQueue.ChatPermissionOrigin | undefined {
+    const agentId = this.agentId;
+    if (this.ordinaryPermissions()) {
+      const admitted = permissionQueue.capturePermission({ kind: 'ordinary', agentId });
+      if (!admitted) this.ordinaryRefused = true;
+      return admitted;
+    }
+    const launch = this.opts.permissionLaunch, owns = this.opts.installationOwnsOutput;
+    const registration = agentRegistry.get(agentId), session = this.session;
+    if (!owns || launch?.kind !== 'installation' || launch.agentId !== agentId || !session
+      || !registration?.nonce || registration.runtime !== 'chat') return;
+    const installation = launch.installation;
+    const { nonce, projectPath } = registration;
+    const { generation, sessionId, nativeSessionId, displayRunId } = this;
+    const id = pending.chatRequestId;
+    try {
+      installationDelivery.require(agentId, installation);
+      if (!installation || installation.agentId !== agentId || installation.ownsOutput !== owns) return;
+      const receipt = installation.receipt;
+      const [entry] = receipt.plan.entries;
+      if (receipt.plan.entries.length !== 1 || !receipt.launch || !receipt.session || !entry.agentIncarnation || !entry.installationId
+        || !Number.isSafeInteger(entry.generation) || entry.generation < 1 || !entry.enabled) return;
+      const { agentIncarnation, installationId, generation: installationGeneration } = entry;
+      const { launch: launchId, session: receiptSession } = receipt;
+      const current = () => {
+        try {
+          return this.opts.permissionLaunch === launch && launch.installation === installation && installation.receipt === receipt
+            && receipt.launch === launchId && receipt.session === receiptSession
+            && receipt.plan.entries.length === 1 && receipt.plan.entries[0] === entry
+            && entry.generation === installationGeneration && entry.installationId === installationId
+            && entry.agentIncarnation === agentIncarnation && entry.enabled === true
+            && this.opts.installationOwnsOutput === owns && owns() === true
+            && this.isSameLiveSession(session) && this.generation === generation && this.sessionId === sessionId
+            && this.nativeSessionId === nativeSessionId && this.displayRunId === displayRunId
+            && agentRegistry.get(agentId) === registration && registration.runtime === 'chat'
+            && registration.nonce === nonce && registration.projectPath === projectPath
+            && this.permissions.get(id) === pending && !pending.settled;
+        } catch { return false; } // telemetry-exempt: unavailable prompt authority.
+      };
+      return permissionQueue.capturePermission(Object.freeze({
+        kind: 'installation', agentId, sessionId, generation, current, requestGeneration: Symbol(),
+        agentIncarnation, installationId, installationGeneration, launch: launchId, isRuntime: (candidate: unknown) => candidate === this,
+      }));
+    } catch { return undefined; } // telemetry-exempt: unavailable launch.
+  }
+
   /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
     // Only a request with a live, unsettled permission entry is pending.
     return [...this.permissionRequests.values()]
-      .filter((r) => { const live = this.permissions.get(r.requestId); return !!live && !live.settled; })
+      .filter((r) => {
+        const live = this.permissions.get(r.requestId);
+        return !!live && !live.settled && this.permissionOrigins.get(live)?.kind === 'ordinary';
+      })
       .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
   }
 
@@ -2697,6 +2769,21 @@ export class ChatAgentRuntime implements AgentRuntime {
     // IDs and option kinds survive projection, so native settlement is unchanged.
     const display = this.telemetryExportDisplay.project({ type: 'permission_request', data });
     if (display.type === 'permission_request') data = display.data;
+    if (!this.ordinaryPermissions()) {
+      const previous = this.permissions.get(data.requestId);
+      if (previous) this.settlePermission(data.requestId, 'ask');
+      if (!data.requestId || this.seenInstallationRequests.has(data.requestId)) return;
+      this.seenInstallationRequests.add(data.requestId);
+      try {
+        data = structuredClone(data);
+        JSON.stringify(data);
+        if (typeof data.title !== 'string' || (data.toolName !== undefined && typeof data.toolName !== 'string')
+          || (data.rawInput != null && typeof data.rawInput !== 'object')
+          || !Array.isArray(data.options) || !data.options.length
+          || data.options.some(option => !option.optionId)
+          || new Set(data.options.map(option => option.optionId)).size !== data.options.length) return;
+      } catch { return; } // telemetry-exempt: no serializable prompt.
+    }
     if (!this.permissions.has(data.requestId)) {
       this.permissions.set(data.requestId, {
         chatRequestId: data.requestId,
@@ -2705,6 +2792,9 @@ export class ChatAgentRuntime implements AgentRuntime {
         settled: false,
       });
     }
+    const pending = this.permissions.get(data.requestId)!;
+    const origin = this.capturePermission(pending);
+    if (origin) this.permissionOrigins.set(pending, origin);
     this.permissionRequests.set(data.requestId, {
       provider: this.opts.provider,
       cwd: this.opts.cwd,
@@ -2723,7 +2813,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getPendingPermissionOptions(requestId: string): readonly PermissionOption[] | undefined {
     const pending = this.permissions.get(requestId);
-    return pending && !pending.settled ? pending.options : undefined;
+    return pending && !pending.settled && this.permissionOrigins.get(pending)?.kind === 'ordinary' ? pending.options : undefined;
   }
 
   /**
@@ -2737,6 +2827,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = this.permissions.get(requestId);
     // A competing answer must be reported as refused, never as a successful response.
     if (!pending || pending.settled) throw new PendingChatRequestError();
+    const origin = this.permissionOrigins.get(pending);
+    // A native id alone carries no launch or queue generation.
+    if (origin?.kind !== 'ordinary' || !this.ordinaryPermissions()) throw new PendingChatRequestError();
     const claim = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
     if (claim === 'busy') throw new PendingChatRequestError();
     // The queue dropped it (cleared or expired) while the provider still waits: answer from chat.
@@ -3105,13 +3198,26 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending: PendingPermission = this.permissions.get(chatRequestId) ?? { chatRequestId, options, settled: false };
     if (pending.settled || !this.permissionRequests.has(chatRequestId)) return;
     this.permissions.set(chatRequestId, pending);
+    const origin = this.permissionOrigins.get(pending);
+    if (!origin || (origin.kind === 'ordinary' && !this.ordinaryPermissions())) return;
+    const scoped = origin.kind === 'installation';
+    if (scoped) {
+      if (!origin.current()) return;
+      const recorded = this.permissionRequests.get(chatRequestId)!;
+      toolName = recorded.toolName ?? recorded.title;
+      rawInput = recorded.rawInput;
+      title = recorded.title;
+      reason = recorded.reason;
+      options = pending.options;
+    }
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
-    const { requestId, decision } = permissionQueue.createPermission(
-      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason, chatRequestId,
+    const { requestId, decision, decisionCurrent } = permissionQueue.createChatPermission(
+      origin, chatRequestId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason,
     );
+    if (!requestId) return;
     pending.queueRequestId = requestId;
     // The desktop prompt is driven by these broadcasts, as for hook-driven requests.
-    broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
+    if (!scoped) broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
       requestId,
       chatRequestId,
       agentId: this.agentId,
@@ -3123,7 +3229,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
     });
     void decision.then(async (d) => {
-      if (pending.settled) return;
+      if (pending.settled || (scoped && (this.permissions.get(chatRequestId) !== pending || pending.queueRequestId !== requestId))) return;
       // Cleared or expired without a decision: chat can still answer it.
       if (d === 'timeout') {
         this.detachMirror(pending, 'no decision from the queue');
@@ -3134,18 +3240,19 @@ export class ChatAgentRuntime implements AgentRuntime {
         ? options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_session')
         : options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? options.find((o) => o.kind === 'cancel_turn');
       if (!option) {
-        appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
+        if (!scoped) appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
           meta: { agentId: this.agentId, requestId: chatRequestId, decision: d, optionKinds: options.map((o) => o.kind) },
         });
         this.detachMirror(pending, 'no option matches the decision');
         return;
       }
+      if (scoped && (!decisionCurrent?.() || !origin.current())) return;
       pending.settled = true;
-      broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
+      if (!scoped) broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
       const undo = this.answerHere('p', chatRequestId, originSession);
       try {
         await originSession.respondPermission(chatRequestId, option.optionId);
-        if (!this.isSameLiveSession(originSession)) return;
+        if (!this.isSameLiveSession(originSession) || (scoped && this.permissions.get(chatRequestId) !== pending)) return;
         this.closedInFlight.delete(chatRequestId);
         const ownerTurn = pending.turnId;
         if (this.permissions.get(chatRequestId) === pending) {
@@ -3167,6 +3274,7 @@ export class ChatAgentRuntime implements AgentRuntime {
             pending.settled = false;
           }
         }
+        if (scoped) return;
         const failure = this.telemetryExportDisplay.permissionError(chatRequestId, err);
         appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
           meta: { agentId: this.agentId, requestId: chatRequestId, error: failure instanceof Error ? failure.message : String(failure) },
@@ -3184,7 +3292,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!queueRequestId) return;
     pending.queueRequestId = undefined;
     permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
-    broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
+    if (this.permissionOrigins.get(pending)?.kind === 'ordinary') broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
       requestId: queueRequestId, agentId: this.agentId, decision: 'ask',
     });
   }
@@ -3198,7 +3306,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.permissions.delete(chatRequestId);
     if (pending.queueRequestId) {
       permissionQueue.cancelPermission(pending.queueRequestId, reason, this.agentId);
-      broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
+      if (this.permissionOrigins.get(pending)?.kind === 'ordinary') broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
         requestId: pending.queueRequestId, agentId: this.agentId, decision,
       });
     }

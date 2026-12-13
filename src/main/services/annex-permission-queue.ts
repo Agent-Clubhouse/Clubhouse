@@ -17,6 +17,7 @@
  * fallback decision.
  */
 
+import { installationDelivery, type InstallationLaunch } from './mcp-installations/launch-plan';
 import { randomUUID } from 'crypto';
 import { appLog } from './log-service';
 import { PERMISSION_HOOK_TIMEOUT_SEC } from '../orchestrators/types';
@@ -45,6 +46,8 @@ const NS = 'core:permission-queue';
 export type PendingPermission = PendingPermissionInfo;
 
 interface PendingEntry extends PendingPermission {
+  origin: ChatPermissionOrigin;
+  decisionCurrent?: () => boolean;
   resolve: (decision: PermissionDecision | 'timeout') => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -53,6 +56,8 @@ const pending = new Map<string, PendingEntry>();
 const claimed = new WeakSet<PendingEntry>();
 /** Decided entries whose creator has not heard yet: a claim in between loses to that decision. */
 const deciding = new Set<string>();
+const installationDecisions = new Map<symbol, string>();
+const privateReference = /^[a-f0-9]{32}$/;
 
 /** Listener called when a new permission request is created. */
 type PermissionRequestListener = (permission: PendingPermission) => void;
@@ -65,26 +70,99 @@ export function onChange(listener: () => void): () => void {
   return () => { changeListeners.delete(listener); };
 }
 
-/**
- * Create a pending permission request. Returns a promise that resolves
- * with the decision ('allow', 'deny', or 'timeout').
- */
+type Queued = { requestId: string; decision: Promise<PermissionDecision | 'timeout'>; decisionCurrent?: () => boolean };
+type Ordinary = { readonly kind: 'ordinary'; readonly agentId: string };
+export type PermissionLaunch = Ordinary | {
+  readonly kind: 'installation';
+  readonly agentId: string;
+  readonly installation: InstallationLaunch;
+};
+
+export interface InstallationPermissionOrigin {
+  readonly kind: 'installation';
+  readonly agentId: string;
+  readonly agentIncarnation: string;
+  readonly installationId: string;
+  readonly installationGeneration: number;
+  readonly launch: string;
+  readonly sessionId: string;
+  readonly generation: number;
+  readonly requestGeneration: symbol;
+  readonly isRuntime: (candidate: unknown) => boolean;
+  readonly current: () => boolean;
+}
+
+interface PermissionAudience {
+  deliver(request: PendingPermission, current: () => boolean): void;
+  readable(fingerprint: string): boolean;
+}
+type Capture = (origin: InstallationPermissionOrigin) => PermissionAudience | undefined;
+let capture: Capture | undefined;
+
+export function onInstallationPermission(listener: Capture): () => void {
+  capture = listener;
+  return () => { if (capture === listener) capture = undefined; };
+}
+
+const issued = new WeakSet<ChatPermissionOrigin>();
+type Scoped = InstallationPermissionOrigin & { readonly audience: PermissionAudience };
+export type ChatPermissionOrigin = Ordinary | Scoped;
+
+/** Capture the original viewers before the runtime awaits publication of its state. */
+export function capturePermission(origin: Ordinary | InstallationPermissionOrigin): ChatPermissionOrigin | undefined {
+  try {
+    if (origin.kind === 'ordinary') {
+      installationDelivery.require(origin.agentId);
+      const ordinary = Object.freeze({ kind: origin.kind, agentId: origin.agentId });
+      issued.add(ordinary);
+      return ordinary;
+    }
+    if (origin.kind !== 'installation' || typeof origin.requestGeneration !== 'symbol'
+      || !origin.agentId || !origin.sessionId || !origin.launch || !origin.agentIncarnation || !origin.installationId
+      || !Number.isSafeInteger(origin.installationGeneration) || origin.installationGeneration < 1) return;
+    const audience = origin.current() && capture?.(origin);
+    if (!audience) return;
+    const scoped = Object.freeze({ ...origin, audience });
+    issued.add(scoped);
+    return scoped;
+  } catch { /* telemetry-exempt: unavailable authority omits this prompt. */ }
+}
+
+const refused = (): Queued => ({ requestId: '', decision: Promise.resolve('timeout') });
+
+/** Hook requests require a current ordinary admission. */
 export function createPermission(
-  agentId: string,
-  toolName: string,
-  toolInput?: Record<string, unknown>,
-  message?: string,
-  timeoutMs: number = PERMISSION_QUEUE_TIMEOUT_MS,
-  reason?: PermissionReason,
-  chatRequestId?: string,
-): { requestId: string; decision: Promise<PermissionDecision | 'timeout'> } {
-  const requestId = randomUUID();
+  agentId: string, toolName: string, toolInput?: Record<string, unknown>, message?: string,
+  timeoutMs: number = PERMISSION_QUEUE_TIMEOUT_MS, reason?: PermissionReason,
+): Queued {
+  return enqueue({ kind: 'ordinary', agentId }, toolName, toolInput, message, timeoutMs, reason);
+}
+
+export function createChatPermission(
+  origin: ChatPermissionOrigin, chatRequestId: string, toolName: string, toolInput: Record<string, unknown> | undefined,
+  message: string, timeoutMs: number, reason?: PermissionReason,
+): Queued {
+  if (!origin || !chatRequestId || !issued.delete(origin)) return refused();
+  return enqueue(origin, toolName, toolInput, message, timeoutMs, reason, chatRequestId);
+}
+
+function enqueue(
+  origin: ChatPermissionOrigin, toolName: string, toolInput: Record<string, unknown> | undefined, message: string | undefined,
+  timeoutMs: number, reason?: PermissionReason, chatRequestId?: string,
+): Queued {
+  const { agentId } = origin;
+  try {
+    if (origin.kind === 'ordinary') installationDelivery.require(agentId);
+    else if (origin.kind !== 'installation' || !chatRequestId || !origin.current()) return refused();
+  } catch { return refused(); } // telemetry-exempt: admission unavailable.
+  // An opaque reference remains distinguishable for diagnostic omission even after expiry.
+  const requestId = origin.kind === 'ordinary' ? randomUUID() : randomUUID().replace(/-/g, '');
   const createdAt = Date.now();
 
   const decision = new Promise<PermissionDecision | 'timeout'>((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(requestId);
-      appLog(NS, 'warn', 'Permission timed out', {
+      if (origin.kind === 'ordinary') appLog(NS, 'warn', 'Permission timed out', {
         meta: { requestId, agentId, toolName, timeoutMs },
       });
       resolve('timeout');
@@ -92,8 +170,8 @@ export function createPermission(
     }, timeoutMs);
 
     const entry: PendingEntry = {
-      requestId,
-      ...(chatRequestId && { chatRequestId }),
+      origin, requestId,
+      ...(origin.kind === 'ordinary' && chatRequestId && { chatRequestId }),
       agentId,
       toolName,
       toolInput,
@@ -106,6 +184,15 @@ export function createPermission(
     };
     pending.set(requestId, entry);
   });
+
+  if (origin.kind === 'installation') {
+    const entry = pending.get(requestId)!;
+    const current = () => livePrompt(entry);
+    try {
+      if (current()) origin.audience.deliver(projectPrompt(entry), current);
+    } catch { /* telemetry-exempt: private delivery is best effort. */ }
+    return { requestId, decision, decisionCurrent: () => entry.decisionCurrent?.() === true };
+  }
 
   appLog(NS, 'info', 'Permission requested', {
     meta: {
@@ -134,6 +221,48 @@ export function createPermission(
   changed();
 
   return { requestId, decision };
+}
+
+function projectPrompt(entry: PendingEntry): PendingPermission {
+  const { requestId, agentId, toolName, toolInput, message, reason, createdAt, timeoutMs } = entry;
+  return structuredClone({ requestId, agentId, toolName, toolInput, message, reason, createdAt, timeoutMs });
+}
+
+function livePrompt(entry: PendingEntry): boolean {
+  return entry.origin.kind === 'installation' && entry.origin.current() && pending.get(entry.requestId) === entry
+    && !claimed.has(entry) && Date.now() < entry.createdAt + entry.timeoutMs;
+}
+
+/** Only the original live viewer may read this exact pending generation. */
+export function installationPrompt(agentId: string, requestId: string, fingerprint: string | undefined) {
+  const entry = pending.get(requestId);
+  if (!entry || entry.origin.kind === 'ordinary') return undefined;
+  const origin = entry.origin;
+  const viewer = () => {
+    try { return !!fingerprint && entry.agentId === agentId && origin.audience.readable(fingerprint) && origin.current(); }
+    catch { return false; } // telemetry-exempt: unavailable viewer.
+  };
+  const current = () => viewer() && livePrompt(entry);
+  if (!current()) return null;
+  return {
+    request: projectPrompt(entry), current,
+    decide(decision: PermissionDecision, authorized: () => boolean): boolean {
+      if (!authorized() || !current()) return false;
+      clearTimeout(entry.timer);
+      pending.delete(requestId);
+      const generation = origin.requestGeneration;
+      installationDecisions.set(generation, agentId);
+      entry.decisionCurrent = () => {
+        try {
+          return installationDecisions.get(generation) === agentId && !pending.has(requestId)
+            && authorized() && viewer() && Date.now() < entry.createdAt + entry.timeoutMs;
+        } catch { return false; } // telemetry-exempt: unavailable decision authority.
+      };
+      entry.resolve(decision);
+      queueMicrotask(() => installationDecisions.delete(generation));
+      return true;
+    },
+  };
 }
 
 /** Where a resolution came from — recorded for audit logging. */
@@ -172,6 +301,7 @@ export function resolvePermissionDetailed(
 ): PermissionResolveResult {
   const { expectedAgentId, source } = options;
   const entry = pending.get(requestId);
+  if (entry ? entry.origin.kind !== 'ordinary' : privateReference.test(requestId)) return { status: 'rejected', reason: 'not_found' };
   if (!entry || claimed.has(entry)) {
     appLog(NS, 'warn', 'Permission resolve no-op (unknown or already resolved)', {
       meta: { requestId, decision, source },
@@ -228,6 +358,8 @@ export function claimPermission(requestId: string, expectedAgentId: string): Per
     appLog(NS, 'warn', 'Permission claim rejected', { meta: { requestId, expectedAgentId, result } });
     return result;
   };
+  if (entry?.origin.kind === 'installation') return 'busy';
+  if (!entry && privateReference.test(requestId)) return 'gone';
   if (deciding.has(requestId) || (entry && (claimed.has(entry) || entry.agentId !== expectedAgentId))) return refuse('busy');
   if (!entry || Date.now() >= entry.createdAt + entry.timeoutMs) return refuse('gone');
   claimed.add(entry);
@@ -250,14 +382,16 @@ export function resolvePermission(
 /** Look up a pending permission without resolving it. */
 export function getPermission(requestId: string): PendingPermission | undefined {
   const entry = pending.get(requestId);
-  if (!entry) return undefined;
-  const { resolve: _resolve, timer: _timer, ...info } = entry;
+  if (!entry || entry.origin.kind !== 'ordinary') return undefined;
+  const { origin: _origin, resolve: _resolve, timer: _timer, ...info } = entry;
   return info;
 }
 
 /** Get all pending permissions. */
 export function listPending(): PendingPermission[] {
-  return Array.from(pending.values()).map(({ resolve: _resolve, timer: _timer, ...info }) => info);
+  return Array.from(pending.values())
+    .filter(entry => entry.origin.kind === 'ordinary')
+    .map(({ origin: _origin, resolve: _resolve, timer: _timer, ...info }) => info);
 }
 
 /** Get pending permissions for a specific agent. */
@@ -280,10 +414,10 @@ export function onPermissionRequest(fn: PermissionRequestListener): () => void {
 export function cancelPermission(requestId: string, reason: string, expectedAgentId?: string): boolean {
   const entry = pending.get(requestId);
   if (!entry) return false;
-  if (expectedAgentId !== undefined && entry.agentId !== expectedAgentId) return false;
+  if ((expectedAgentId !== undefined || entry.origin.kind === 'installation') && entry.agentId !== expectedAgentId) return false;
   clearTimeout(entry.timer);
   pending.delete(requestId);
-  appLog(NS, 'info', 'Permission withdrawn', {
+  if (entry.origin.kind === 'ordinary') appLog(NS, 'info', 'Permission withdrawn', {
     meta: { requestId, agentId: entry.agentId, toolName: entry.toolName, reason },
   });
   entry.resolve('timeout');
@@ -293,6 +427,9 @@ export function cancelPermission(requestId: string, reason: string, expectedAgen
 
 /** Clear all pending permissions for an agent (e.g., when agent stops). */
 export function clearForAgent(agentId: string): void {
+  for (const [generation, owner] of installationDecisions) {
+    if (owner === agentId) installationDecisions.delete(generation);
+  }
   let count = 0;
   for (const [id, entry] of pending) {
     if (entry.agentId === agentId) {
@@ -319,6 +456,8 @@ export function reset(): void {
   }
   pending.clear();
   deciding.clear();
+  installationDecisions.clear();
+  capture = undefined;
   listeners.clear();
   if (count > 0) changed();
   changeListeners.clear();

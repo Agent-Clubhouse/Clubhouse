@@ -12,6 +12,7 @@ import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
 import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
+import { installationDelivery } from './mcp-installations/launch-plan';
 import * as permissionQueue from './annex-permission-queue';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
 import { noteHookSessionId } from './hook-session-ids';
@@ -227,6 +228,11 @@ function buildHookEvent(
   };
 }
 
+function refusePermission(res: http.ServerResponse): void {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny' } }));
+}
+
 /**
  * Handle permission request lifecycle — holds the HTTP response open
  * until the Annex client sends a decision (allow/deny) or the request times
@@ -237,17 +243,21 @@ function handlePermissionRequest(
   agentId: string,
   normalized: { toolName?: string; toolInput?: Record<string, unknown>; message?: string },
   res: http.ServerResponse,
+  admitted: () => boolean,
   orchestratorId?: string,
 ): void {
   const toolName = normalized.toolName || 'unknown';
   const startedAt = Date.now();
   const registration = agentRegistry.get(agentId);
+  if (!admitted()) return refusePermission(res);
   const { requestId, decision } = permissionQueue.createPermission(
     agentId,
     toolName,
     normalized.toolInput,
     normalized.message,
   );
+
+  if (!requestId) return refusePermission(res);
 
   // Tell the desktop UI about the pending request. The generic hook event
   // broadcast above carries no requestId, so without this the renderer can
@@ -401,6 +411,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
 
+    const registration = agentRegistry.get(agentId), nonce = registration?.nonce, runtime = registration?.runtime;
     const provider = await resolveOrchestrator(projectPath, orchestrator);
     if (!isHookCapable(provider)) {
       appLog('core:hook-server', 'warn', 'Hook event ignored (provider not hook-capable)', {
@@ -427,6 +438,18 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
 
+    const admitted = () => {
+      try {
+        installationDelivery.require(agentId);
+        return runtime === 'pty' && registration?.runtime === runtime && registration.projectPath === projectPath
+          && !!nonce && registration.nonce === nonce && getAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
+          && nonceMatches(req.headers['x-clubhouse-nonce'], nonce);
+      } catch {
+        // telemetry-exempt: an unavailable permission admission has no event.
+        return false;
+      }
+    };
+    if (normalized.kind === 'permission_request' && !admitted()) return refusePermission(res);
     noteHookForSummary(agentId, provider.id, normalized.kind);
     appLog('core:hook-server', 'debug', 'Hook event received', {
       meta: {
@@ -465,7 +488,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     }
 
     if (normalized.kind === 'permission_request') {
-      handlePermissionRequest(agentId, normalized, res, provider.id);
+      handlePermissionRequest(agentId, normalized, res, admitted, provider.id);
       return; // Don't respond yet — the promise will handle it
     }
   } catch (err) {
