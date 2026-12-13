@@ -3839,6 +3839,44 @@ describe('ChatAgentRuntime rich media', () => {
 });
 
 describe('ChatAgentRuntime', () => {
+  it.each(['ordinary', 'live', 'append', 'generation', 'local', 'bus'])(
+    'checks output ownership through append and fan-out (%s)', async mode => {
+      let owned = true;
+      const driver = new FakeChatDriver();
+      const { runtime } = makeRuntime(driver, mode === 'ordinary' ? {} : { installationOwnsOutput: () => owned });
+      await runtime.start();
+      const seen: string[] = [];
+      const record = (name: string) => (event: ChatEvent) => {
+        if (event.type !== 'agent_message') return;
+        seen.push(name);
+        if (mode === name) owned = false;
+      };
+      const off = [onChatEvent(record('bus')), onChatEvent(record('bus2')),
+        runtime.onEvent(record('local')), runtime.onEvent(record('local2'))];
+      let entered!: () => void, release!: () => void;
+      const waiting = new Promise<void>(resolve => { entered = resolve; });
+      const held = new Promise<void>(resolve => { release = resolve; });
+      vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
+      try {
+        driver.last.emit({ type: 'agent_message', data: { messageId: 'm', text: 'synthetic' } });
+        await waiting;
+        if (mode === 'append') owned = false;
+        if (mode === 'generation') (runtime as unknown as { generation: number }).generation++;
+        release();
+        await runtime.readTranscript();
+        expect(transcript.filter(event => event.type === 'agent_message')).toHaveLength(1);
+        const expected: Record<string, string[]> = {
+          ordinary: ['bus', 'bus2', 'local', 'local2'], live: ['local', 'local2', 'bus', 'bus2'],
+          append: [], generation: [], local: ['local'], bus: ['local', 'local2', 'bus'],
+        };
+        expect(seen).toEqual(expected[mode]);
+      } finally {
+        release();
+        for (const unsubscribe of off) unsubscribe();
+        await runtime.stop();
+      }
+    });
+
   it('blocks new prompts during a remote restart and tracks delivery already in flight', async () => {
     const driver = new FakeChatDriver();
     let release!: () => void;

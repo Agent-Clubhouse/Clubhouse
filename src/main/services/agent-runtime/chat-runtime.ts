@@ -120,6 +120,8 @@ export interface ChatAgentRuntimeOptions {
   provider: string;
   driverId: ChatDriverId;
   cwd: string;
+  /** Synchronous ownership and lease check for the original installation channel. */
+  installationOwnsOutput?: () => boolean;
   /** Whether rich chat content (inline images) is on; read per event. Off when absent. */
   richMedia?: () => boolean;
   /**
@@ -621,7 +623,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
-          await this.emit(draft);
+          await this.emit(draft, session);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           await this.afterEvent(draft, publication?.release);
@@ -2944,7 +2946,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  private emit(draft: ChatEventDraft): Promise<void> {
+  private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
+    const owns = origin && this.opts.installationOwnsOutput;
+    const generation = this.generation;
+    const stale = owns && (() => !this.isSameLiveSession(origin) || generation !== this.generation || owns() !== true);
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
@@ -2964,6 +2969,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
     const next = this.emitChain.then(async () => {
+      if (stale?.()) return;
       const sessionId = this.sessionId;
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
@@ -2986,6 +2992,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
       this.noteControlEvent(event);
+      // An append already started cannot be undone. Recheck before broadcasting.
+      if (stale?.()) return;
       try {
         await appendChatEvent(event);
       } catch (err) {
@@ -2993,6 +3001,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
         });
       }
+      if (stale?.()) return;
       stampChatTrace(event, traceContext);
       // A separate bounded allowlist observes committed normalized events; no
       // transcript load, prompts, tool arguments or provider/config probes.
@@ -3000,10 +3009,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
       } catch { /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
-      publishChatEvent(event);
+      if (!stale) publishChatEvent(event);
       for (const listener of this.eventListeners) {
+        if (stale?.()) return;
         try { listener(event); } catch { /* consumers must not break the runtime */ }
       }
+      if (stale && !stale()) publishChatEvent(event, stale);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;

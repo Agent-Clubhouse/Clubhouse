@@ -10,8 +10,9 @@ export type ChatEventListener = (event: ChatEvent) => void;
 
 const listeners = new Set<ChatEventListener>();
 
-export function publishChatEvent(event: ChatEvent): void {
+export function publishChatEvent(event: ChatEvent, stale?: () => boolean): void {
   for (const listener of listeners) {
+    if (stale?.()) return;
     try {
       listener(event);
     } catch {

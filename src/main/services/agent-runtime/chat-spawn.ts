@@ -778,6 +778,7 @@ async function runChatStart(
       provider: provider.id,
       driverId: driver.id,
       cwd: params.cwd,
+      ...(params.installation && { installationOwnsOutput: params.installation.ownsOutput }),
       richMedia: () => isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG),
       // Read from the env the CLI runs with: COPILOT_HOME moves it.
       sessionOutputDir: (nativeSessionId) => sessionOutputDir(provider.id, nativeSessionId, env),
