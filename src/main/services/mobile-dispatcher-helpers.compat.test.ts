@@ -179,8 +179,10 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
 
   describe('terminal reads', () => {
     const id = 'ordinary_terminal_fixture';
+    const missingId = 'missing_terminal_fixture';
     const snapshot = { data: 'fixture terminal output', seq: 42 };
     const refused = { status: 403, body: { error: 'peer_not_paired', message: 'Pair this device again.' } };
+    const notFound = { status: 404, body: { error: 'agent_not_found' } };
     const routes = ['shell-busy', 'buffer'] as const;
 
     afterEach(() => {
@@ -191,8 +193,8 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
       vi.restoreAllMocks();
     });
 
-    async function readTerminal(suffix: typeof routes[number], outcome: 'non-helper' | 'unavailable',
-      revokeDuring: 'identity' | 'lookup' | 'snapshot' | null) {
+    async function readTerminal(suffix: typeof routes[number], outcome: 'non-helper' | 'helper' | 'unavailable',
+      revokeDuring: 'identity' | 'lookup' | 'snapshot' | null, requestedId = id) {
       const identity = holdIdentityRead(outcome);
       const later = revokeDuring === 'lookup' || revokeDuring === 'snapshot' ? holdRead() : undefined;
       vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', name: 'Project', path: '/fixture/project' }]);
@@ -207,7 +209,7 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
       });
       let authorized = true;
       const writes: unknown[] = [];
-      const response = callRoute('GET', `/api/v1/agents/${id}/${suffix}`, undefined, () => authorized, undefined, writes);
+      const response = callRoute('GET', `/api/v1/agents/${requestedId}/${suffix}`, undefined, () => authorized, undefined, writes);
       try {
         // A response that skips a held read fails here instead of waiting for a timeout.
         expect(await Promise.race([identity.started, response])).toBeUndefined();
@@ -220,11 +222,12 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
         authorized = revokeDuring === null;
         identity.release();
         later?.release();
-        const expected = authorized ? { status: 200, body: suffix === 'buffer' ? snapshot.data : { busy: true } } : refused;
+        const content = { status: 200, body: suffix === 'buffer' ? snapshot.data : { busy: true } };
+        const expected = !authorized ? refused : requestedId === id ? content : notFound;
         expect(await response).toEqual(expected);
         expect(writes).toEqual([expected.status, expected.body]);
         expect(lookup).toHaveBeenCalledTimes(outcome === 'unavailable' ? 1 : 0);
-        if (revokeDuring === 'identity' || revokeDuring === 'lookup') {
+        if (requestedId !== id || revokeDuring === 'identity' || revokeDuring === 'lookup') {
           expect(ptyManager.isShellBusy).not.toHaveBeenCalled();
           expect(ptyManager.getSerializedBufferSnapshot).not.toHaveBeenCalled();
         }
@@ -249,6 +252,19 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
 
     it.each(routes)('refuses %s when the device is revoked during the fallback agent lookup', async suffix => {
       await readTerminal(suffix, 'unavailable', 'lookup');
+    });
+
+    it.each(routes)('refuses %s before a helper 404 when the device is revoked during the identity read', async suffix => {
+      await readTerminal(suffix, 'helper', 'identity', HELPER);
+    });
+    it.each(routes)('refuses %s before a missing agent 404 when the device is revoked during the fallback lookup', async suffix => {
+      await readTerminal(suffix, 'unavailable', 'lookup', missingId);
+    });
+    it.each(routes)('returns 404 for a helper %s when the device remains authorized', async suffix => {
+      await readTerminal(suffix, 'helper', null, HELPER);
+    });
+    it.each(routes)('returns 404 for a missing agent %s when the device remains authorized', async suffix => {
+      await readTerminal(suffix, 'unavailable', null, missingId);
     });
   });
 
