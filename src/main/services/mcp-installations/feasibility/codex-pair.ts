@@ -15,8 +15,18 @@ type Response = {
   thread?: { id: string; ephemeral: boolean };
   turn?: { id: string; status: string };
   content?: { text?: string }[];
+  isError?: boolean;
+  nextCursor?: string;
+  data?: {
+    name: string; runtimeStatus?: string; environmentId?: string; toolsError?: string;
+    tools: Record<string, { name: string; description: string }>;
+  }[];
 };
-type Frame = { id?: number; method?: string; params?: Call & Response; result?: Response; error?: { code: number } };
+type Startup = { name: string; status: string; environmentId?: string };
+type Frame = {
+  id?: number; method?: string; params?: Call & Response & Startup;
+  result?: Response; error?: { code: number; message?: string; data?: unknown };
+};
 type Tool = { name: string; tools?: Tool[] };
 const sides: Side[] = ['A', 'B'];
 const other = (side: Side) => side === 'A' ? 'B' : 'A';
@@ -76,6 +86,15 @@ async function trial(binary: string, relay: string) {
     if (sides.some(s => owners[s].contains(text))) leak = true;
   }
   const model = 'gpt-fake-1';
+  const relayId = (side: Side) => 'fixture-' + side;
+  const description = (side: Side) => 'Return a fixed result for ' + side;
+  const listed = new Set<Side>();
+  const bridgeCalls = new Set<string>();
+  const modelBridge = new Set<Side>();
+  const directBridge = new Set<Side>();
+  const startup = new Map<string, Startup>();
+  const waitForStartup = new Map<string, () => void>();
+  const details: unknown[] = [];
   const issued = new Map<string, Side>();
   function respond(raw: string, res: ServerResponse) {
     const body = JSON.parse(raw) as { model: string; tools: Tool[]; input: { role?: string; content?: unknown; type?: string; output?: unknown }[] };
@@ -90,6 +109,15 @@ async function trial(binary: string, relay: string) {
     const observed = ['ok-A', 'ok-B', 'refused'].find(x => output.includes(x)) ?? (output === '""' ? 'none' : 'other');
     log('model', side, step, 'shared/own/sibling', ...[shared, local(side), local(other(side))].map(n => names.includes(n)), observed);
     const id = 'resp_' + side + step;
+    const bridge = body.tools.flatMap(t => t.tools
+      ? t.tools.map(c => ({ name: c.name, namespace: t.name }))
+      : [{ name: t.name, namespace: undefined }])
+      .find(t => t.name?.endsWith('bridge_probe'));
+    if (step === 2) {
+      const matched = output.includes('bridge-' + side) && !output.includes('bridge-' + other(side));
+      log('model-bridge-return', side, matched);
+      if (matched) modelBridge.add(side);
+    }
     function call(name: string, target: Side, suffix = '') {
       // Use the same first call ID in both threads. Later IDs identify fixture inputs independently of the host router.
       const callId = step === 0 ? 'same' : 'probe_' + side + step + suffix;
@@ -98,6 +126,13 @@ async function trial(binary: string, relay: string) {
     }
     const steps = [
       () => [call(shared, side)],
+      () => {
+        log('model-bridge-offered', side, !!bridge);
+        return [{
+          ...call('mcp__clubhouse__bridge_probe', side), ...bridge,
+          arguments: JSON.stringify({ target: side, source: 'model' }),
+        }];
+      },
       () => [call(local(side), side)],
       () => [call(local(other(side)), side)],
       () => [call(shared, other(side))],
@@ -114,7 +149,8 @@ async function trial(binary: string, relay: string) {
     const path = req.url?.split('?')[0];
     if (path === '/v1/responses') log('request', req.headers['content-encoding'] ? 'encoded' : 'plain');
     inspect(JSON.stringify(req.headers));
-    if (path === '/mcp/fixture/events') {
+    const endpoint = sides.find(s => path === '/mcp/' + relayId(s));
+    if (sides.some(s => path === '/mcp/' + relayId(s) + '/events')) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(': ready\n\n');
       return;
@@ -134,17 +170,28 @@ async function trial(binary: string, relay: string) {
           ? zstdDecompressSync(bytes, { maxOutputLength: 4_000_000 }) : bytes).toString();
         inspect(raw);
         if (path === '/v1/responses') return respond(raw, res);
-        if (path !== '/mcp/fixture' || req.headers['x-clubhouse-nonce'] !== 'fixture') {
+        if (!endpoint || req.headers['x-clubhouse-nonce'] !== 'fixture') {
           res.writeHead(404).end('{}');
           return;
         }
         const { id, method, params } = JSON.parse(raw);
         if (id === undefined) { res.writeHead(202).end(); return; }
-        const tool = { name: 'bridge_probe', description: 'Return ready', inputSchema: { type: 'object', properties: {} } };
+        const tool = {
+          name: 'bridge_probe', description: description(endpoint),
+          inputSchema: { ...schema, properties: { ...schema.properties, source: { type: 'string' } }, required: ['target', 'source'] },
+        };
+        if (method === 'tools/list') listed.add(endpoint);
+        const source = params?.arguments?.source;
+        const matched = params?.arguments?.target === endpoint && (source === 'model' || source === 'rpc');
+        if (method === 'tools/call') {
+          const active = sides.every(s => !!owners[s].turn && !owners[s].revoked);
+          log('relay', endpoint, source === 'model' ? 'model' : 'rpc', 'matched', matched, 'both-active', active);
+          if (matched && active && params.name === tool.name) bridgeCalls.add(endpoint + source);
+        }
         const result = method === 'initialize'
-          ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: relayId(endpoint), version: '1' } }
           : method === 'tools/list' ? { tools: [tool] }
-          : method === 'tools/call' && params.name === tool.name ? { content: [{ type: 'text', text: 'bridge-ready' }] }
+          : method === 'tools/call' && params.name === tool.name ? { content: [{ type: 'text', text: 'bridge-' + endpoint }], isError: !matched }
           : { resources: [], resourceTemplates: [], prompts: [] };
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
@@ -173,7 +220,7 @@ async function trial(binary: string, relay: string) {
   const env = {
     HOME: root, CODEX_HOME: home, TMPDIR: root, XDG_CACHE_HOME: join(root, 'cache'),
     PATH: [join(process.execPath, '..'), '/usr/bin', '/bin'].join(':'),
-    CLUBHOUSE_AGENT_ID: 'fixture', CLUBHOUSE_HOOK_NONCE: 'fixture', CLUBHOUSE_MCP_PORT: String(port),
+    CLUBHOUSE_HOOK_NONCE: 'fixture', CLUBHOUSE_MCP_PORT: String(port),
   };
   const profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:' + port + '"))';
   const args = ['-p', profile, binary, 'app-server', '--stdio'];
@@ -197,6 +244,27 @@ async function trial(binary: string, relay: string) {
     });
   }
 
+  let registrations: { side: Side; threadId: string; environmentId?: string }[] = [];
+  const initial = new Map<Side, { id: number; call: Call }>();
+  async function probeBoth() {
+    // Hold the first dynamic callbacks open, proving overlap with both real turns.
+    const releaseInitial = () => {
+      for (const { id, call } of initial.values()) answer(id, call);
+      initial.clear();
+    };
+    // Do not deadlock the model path if the provider serializes direct calls behind a callback.
+    const deadline = setTimeout(() => { log('direct-wait-expired'); releaseInitial(); }, 8_000);
+    await Promise.all(registrations.map(async ({ side, threadId, environmentId }) => {
+      const result = await rpc('mcpServer/tool/call', {
+        threadId, environmentId, server: 'clubhouse', tool: 'bridge_probe', arguments: { target: side, source: 'rpc' },
+      });
+      const matched = !result.isError && result.content?.[0]?.text === 'bridge-' + side;
+      log('direct-bridge', side, matched);
+      if (matched) directBridge.add(side);
+    }));
+    clearTimeout(deadline);
+    releaseInitial();
+  }
   const held = new Map<number, Call>();
   let queuedCheck: (() => boolean) | undefined;
   const completed = new Set<Side>();
@@ -232,13 +300,21 @@ async function trial(binary: string, relay: string) {
     held.clear();
   }
   function handle(id: number, call: Call) {
-    if (!released && ['probe_A4', 'probe_A4q', 'probe_B4'].includes(call.callId)) {
+    if (call.callId === 'same') {
+      const side = sides.find(s => owners[s].permits(call));
+      if (!side || initial.has(side)) { finish('bad-origin'); return; }
+      initial.set(side, { id, call });
+      log('dynamic-pending', side);
+      if (initial.size === 2) void probeBoth().catch(() => finish('bridge-failed'));
+      return;
+    }
+    if (!released && ['probe_A5', 'probe_A5q', 'probe_B5'].includes(call.callId)) {
       held.set(id, call);
       log('held', issued.get(call.callId), 'queued', call.callId.endsWith('q'), 'eligible', owners.A.permits(call) || owners.B.permits(call));
       const ready = [...held.values()].map(c => c.callId);
-      if (!interrupt && ready.includes('probe_A4') && ready.includes('probe_B4')) {
+      if (!interrupt && ready.includes('probe_A5') && ready.includes('probe_B5')) {
         interrupt = true;
-        const waiting = [...held.values()].find(c => c.callId === 'probe_A4');
+        const waiting = [...held.values()].find(c => c.callId === 'probe_A5');
         if (waiting) {
           queuedCheck = () => owners.A.permits(waiting);
           log('host-queue', 'eligible-before-fence', queuedCheck());
@@ -272,11 +348,20 @@ async function trial(binary: string, relay: string) {
     const { id, method, params, result, error } = frame;
     if (id !== undefined && !method) {
       if (error) log('rpc-error', id, error.code);
+      if (error?.code === -32603 && !leak) {
+        // Only the disposable trial directory receives diagnostic text.
+        details.push({ message: error.message, data: error.data });
+        writeFileSync(join(root, 'diagnostics.json'), JSON.stringify(details), { mode: 0o600 });
+      }
       pending.get(id)?.(result ?? {});
       pending.delete(id);
     } else if (id !== undefined) {
       if (method === 'item/tool/call' && params) handle(id, params);
       else send({ id, error: { code: -32601, message: 'unsupported' } });
+    } else if (method === 'mcpServer/startupStatus/updated' && params?.name === 'clubhouse' && params.threadId) {
+      startup.set(params.threadId, params);
+      log('startup', digest(params.threadId), params.status);
+      if (params.status !== 'starting') waitForStartup.get(params.threadId)?.();
     } else if (method === 'turn/completed' && params?.turn) {
       const side = sides.find(s => owners[s].thread === params.threadId && owners[s].turn === params.turn?.id);
       log('completed', side, params.turn.status);
@@ -302,6 +387,8 @@ async function trial(binary: string, relay: string) {
       }));
       const clubhouse = {
         command: process.execPath, args: [relay],
+        // The shared process has no agent ID. Exercise the ordinary relay's per-entry fallback.
+        env: { CLUBHOUSE_MCP_FALLBACK_AGENT_ID: relayId(side), CLUBHOUSE_MCP_FALLBACK_PORT: String(port) },
         env_vars: ['CLUBHOUSE_AGENT_ID', 'CLUBHOUSE_HOOK_NONCE', 'CLUBHOUSE_MCP_PORT'],
         default_tools_approval_mode: 'approve',
       };
@@ -315,12 +402,33 @@ async function trial(binary: string, relay: string) {
       log('ephemeral', side, digest(thread.id));
     }));
     if (owners.A.thread === owners.B.thread) throw new Error('duplicate');
-    await Promise.all(sides.map(async side => {
-      const { content } = await rpc('mcpServer/tool/call', {
-        threadId: owners[side].thread, server: 'clubhouse', tool: 'bridge_probe', arguments: {},
+    const inventory = await Promise.all(sides.map(async side => {
+      const threadId = owners[side].thread;
+      // Some runtimes omit startup events. Require positive scoped connection evidence in that case.
+      if (!startup.has(threadId) || startup.get(threadId)?.status === 'starting') {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 10_000);
+          waitForStartup.set(threadId, () => { clearTimeout(timer); resolve(); });
+        });
+        waitForStartup.delete(threadId);
+      }
+      const event = startup.get(threadId);
+      const page = await rpc('mcpServerStatus/list', {
+        threadId, serverName: 'clubhouse', environmentId: event?.environmentId, detail: 'full',
       });
-      log('bridge', side, content?.[0]?.text === 'bridge-ready');
+      const entry = page.data?.find(d => d.name === 'clubhouse');
+      const tools = Object.values(entry?.tools ?? {});
+      const scoped = tools.length === 1 && ['bridge_probe', 'mcp__clubhouse__bridge_probe'].includes(tools[0].name)
+        && tools[0].description?.includes(description(side));
+      const ready = entry?.runtimeStatus === 'connected' || (entry?.runtimeStatus == null && event?.status === 'ready');
+      log('inventory', side, event?.status, entry?.runtimeStatus, 'listed', listed.has(side), 'own', scoped);
+      if (!ready || !scoped || !listed.has(side) || page.nextCursor || page.data?.length !== 1 || entry?.toolsError
+        || (event && (event.status !== 'ready' || (entry?.environmentId ?? null) !== (event.environmentId ?? null)))) {
+        throw new Error('bridge-not-ready');
+      }
+      return { side, threadId, environmentId: entry?.environmentId };
     }));
+    registrations = inventory;
     await Promise.all(sides.map(async side => {
       const { turn } = await rpc('turn/start', {
         threadId: owners[side].thread, effort: 'low',
@@ -344,7 +452,10 @@ async function trial(binary: string, relay: string) {
   server.close();
   inspect(stderr);
   log('end', outcome, 'marker', leak, 'held', held.size);
-  if (leak || outcome !== 'both-ended') process.exitCode = 1;
+  log('bridge-totals', 'direct', directBridge.size, 'model', modelBridge.size, 'distinct-receipts', bridgeCalls.size);
+  if (leak || outcome !== 'both-ended' || directBridge.size !== 2 || modelBridge.size !== 2 || bridgeCalls.size !== 4) {
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[2] === '--one-pair') {
