@@ -259,6 +259,11 @@ describe('installation vault', () => {
       }
       if (swap === 'generation') vault.replace(original, rotate, material(2));
       vault.close();
+      const control = create();
+      control.use(control.open());
+      expect(events).toContain('use');
+      control.close();
+      events.length = 0;
       disk.slots = JSON.stringify(previous);
       disk.head = { ...disk.head, digest: slotDigest(disk.slots) };
       const reopened = create();
@@ -401,7 +406,8 @@ describe('installation vault', () => {
   });
 
   for (const operation of ['disconnect', 'retire', 'rotate', 'refresh'] as const) {
-    it(`fails closed after interruption at every ${operation} boundary`, () => {
+    it.each([false, true])(`recovers at every ${operation} boundary with cleanStart=%s`, clean => {
+      let recovered = 0;
       function run(cut?: number) {
         const f = fixture();
         const version = f.provision();
@@ -422,20 +428,56 @@ describe('installation vault', () => {
         }
         expect(act).toThrow(unavailable);
         f.disk.owner = 0;
+        f.disk.clean = clean;
         f.hooks.step = () => {};
         f.events.length = 0;
         const boot = f.create();
-        expect(() => boot.open()).toThrow(unavailable);
-        expect(boot.quarantined).toBe(true);
+        let opened: VaultVersion | undefined;
+        let refused = false;
+        try {
+          opened = boot.open();
+        } catch (error) {
+          refused = true;
+          expect(error).toEqual(new Error(unavailable));
+          expect(boot.quarantined).toBe(true);
+        }
         expect(f.events).not.toContain('key');
         expect(f.events).not.toContain('remove');
         if (f.disk.head.denial) {
           expect(f.events).toContain('replay');
           expect(f.disk.head.journal).not.toBe('intent');
         }
+        if (refused) return;
+        expect(opened).toBeDefined();
+        expect(clean).toBe(true);
+        recovered++;
+        const denied = operation === 'disconnect' || operation === 'retire';
+        const post = {
+          ...version,
+          generation: operation === 'refresh' ? version.generation : version.generation + 1,
+          revision: operation === 'refresh' ? version.revision : version.revision + 1,
+          vaultVersion: denied ? version.vaultVersion : version.vaultVersion + 1,
+          family: denied ? null : operation === 'rotate' ? rotate.family : version.family,
+        };
+        const before = isDeepStrictEqual(opened, version);
+        expect(opened).toEqual(before ? version : post);
+        if (f.disk.head.denial) expect(before).toBe(false);
+        if (denied && !before) {
+          expect(() => boot.use(post)).toThrow(unavailable);
+          expect(f.events).not.toContain('use');
+        } else {
+          let matches = false;
+          f.host.use = (target, bytes) => {
+            matches = isDeepStrictEqual(target, opened) && material(before ? 1 : 2).credential.equals(bytes);
+            return true;
+          };
+          boot.use(before ? version : post);
+          expect(matches).toBe(true);
+        }
       }
       const steps = run();
       for (let cut = 1; cut <= steps; cut++) run(cut);
+      if (clean) expect(recovered).toBeGreaterThan(0);
     });
   }
 });
