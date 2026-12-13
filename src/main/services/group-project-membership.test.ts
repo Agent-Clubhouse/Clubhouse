@@ -189,10 +189,32 @@ describe('auto-join', () => {
     const commit = vi.spyOn(internals, 'commit');
     const emit = vi.spyOn(internals, 'emit');
     const notify = vi.fn();
-    const off = onMembershipChanged(notify);
     const admit = vi.spyOn(groupProjectHost, 'ensureMemberAdmissions');
-    const stop = watchGroupProjectMembership();
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let off: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    let timeoutSpy: { mockRestore(): void } | undefined;
+    let clearSpy: { mockRestore(): void } | undefined;
+    const cleanupErrors: unknown[] = [];
     try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const clockSetTimeout = globalThis.setTimeout;
+      const clockClearTimeout = globalThis.clearTimeout;
+      const clockTimers = new Set<ReturnType<typeof setTimeout>>();
+      // Control only the membership debounce. Board flushes and filesystem retries remain real.
+      timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
+        if (args[1] !== 250) return realSetTimeout(...args);
+        const timer = clockSetTimeout(...args);
+        clockTimers.add(timer);
+        return timer;
+      }) as typeof setTimeout);
+      clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation((timer) => {
+        if (clockTimers.has(timer as ReturnType<typeof setTimeout>)) clockClearTimeout(timer);
+        else realClearTimeout(timer);
+      });
+      off = onMembershipChanged(notify);
+      stop = watchGroupProjectMembership();
       await reconcileMembership();
       expect(commit).toHaveBeenCalledTimes(1);
       expect(emit).toHaveBeenCalledTimes(1);
@@ -200,8 +222,23 @@ describe('auto-join', () => {
       expect(notify).not.toHaveBeenCalled();
       expect(await groupProjectHost.readTopic('gp_feedback', 'system')).toHaveLength(1);
       // The board event schedules one 250ms reconcile; subsequent windows must be quiet.
+      await vi.advanceTimersByTimeAsync(249);
+      await _whenMembershipIdleForTesting();
+      expect(admit).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await _whenMembershipIdleForTesting();
       await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2), { timeout: 1500 });
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await expect(admit.mock.results[1].value).resolves.toBeUndefined();
+      for (const windowMs of [250, 250, 250, 50]) {
+        await vi.advanceTimersByTimeAsync(windowMs);
+        await _whenMembershipIdleForTesting();
+        await flushAllBulletinBoards();
+        expect(admit).toHaveBeenCalledTimes(2);
+        expect(commit).toHaveBeenCalledTimes(1);
+        expect(emit).toHaveBeenCalledTimes(1);
+        expect(notify).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      }
       expect(admit).toHaveBeenCalledTimes(2);
       expect(commit).toHaveBeenCalledTimes(1);
       expect(emit).toHaveBeenCalledTimes(1);
@@ -210,7 +247,23 @@ describe('auto-join', () => {
       expect(commit).not.toHaveBeenCalled();
       expect(emit).not.toHaveBeenCalled();
       expect(notify).not.toHaveBeenCalled();
-    } finally { stop(); off(); }
+    } finally {
+      // Stop scheduling before joining work; restore real timers even if an assertion or cleanup fails.
+      for (const cleanup of [
+        () => stop?.(),
+        () => off?.(),
+        () => timeoutSpy?.mockRestore(),
+        () => clearSpy?.mockRestore(),
+        () => vi.useRealTimers(),
+        () => _whenMembershipIdleForTesting(),
+        () => flushAllBulletinBoards(),
+      ]) {
+        try { await cleanup(); }
+        catch (error) { cleanupErrors.push(error); }
+      }
+    }
+    // A body exception propagates unchanged, including undefined/null; surface cleanup-only failure here.
+    if (cleanupErrors.length > 0) throw cleanupErrors[0];
   });
 
   it('isolates a failed admission group at startup while continuing bindings, tidy and other groups', async () => {
