@@ -677,6 +677,17 @@ describe('pty-manager', () => {
       expect(mockProcess.onData).toHaveBeenCalled();
     });
 
+    it('tells onReplace when it replaces a session under the id, before the new shell starts, and only then', async () => {
+      const pty = await import('node-pty');
+      const onReplace = vi.fn();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).not.toHaveBeenCalled();
+      vi.mocked(pty.spawn).mockClear();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).toHaveBeenCalledTimes(1);
+      expect(onReplace.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(pty.spawn).mock.invocationCallOrder[0]);
+    });
+
     it('kills existing session with same id', async () => {
       await spawnShell('shell-dup', '/project');
       await spawnShell('shell-dup', '/project');
@@ -686,6 +697,47 @@ describe('pty-manager', () => {
     it('registers onExit handler', async () => {
       await spawnShell('shell-exit', '/project');
       expect(mockProcess.onExit).toHaveBeenCalled();
+    });
+
+    it('a running shell is never an agent runtime, even under a registered agent\'s id, until it ends', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      const { isShellSession } = await import('./pty-shell-sessions');
+      await spawnShell('durable_sleeping', '/project');
+      expect(isRunning('durable_sleeping')).toBe(true);
+      expect(isShellSession('durable_sleeping')).toBe(true);
+      // No runtime: an agent delivery finds nothing to send to, so no agent text reaches the shell.
+      expect(getAgentRuntime('durable_sleeping')).toBeUndefined();
+      agentRegistry.register('durable_sleeping', { projectPath: '/project', orchestrator: 'claude-code', runtime: 'pty' } as never);
+      try {
+        expect(getAgentRuntime('durable_sleeping')).toBeUndefined();
+      } finally { agentRegistry.untrack('durable_sleeping'); }
+      expect(mockProcess.write).not.toHaveBeenCalled();
+      mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 0 });
+      expect(isShellSession('durable_sleeping')).toBe(false);
+    });
+
+    it('a shell started while its id\'s project was unmounted gets no delivery once the project is back and the agent is known', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      await spawnShell('durable_remounted', '/project');
+      // Remounted: the agent is known again and something tries to reach it.
+      agentRegistry.register('durable_remounted', { projectPath: '/remounted', orchestrator: 'claude-code', runtime: 'pty' } as never);
+      try {
+        expect(getAgentRuntime('durable_remounted')).toBeUndefined();
+        expect(mockProcess.write).not.toHaveBeenCalled();
+      } finally { agentRegistry.untrack('durable_remounted'); }
+    });
+
+    it('an agent terminal stays the agent\'s runtime, including one started over a shell under its id', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      const { isShellSession } = await import('./pty-shell-sessions');
+      await spawnAndActivate('agent_terminal');
+      expect(isShellSession('agent_terminal')).toBe(false);
+      expect(getAgentRuntime('agent_terminal')?.kind).toBe('pty');
+      await spawnShell('replaced_shell', '/project');
+      await spawnAndActivate('replaced_shell');
+      expect(getShellCwd('replaced_shell')).toBeUndefined();
+      expect(isShellSession('replaced_shell')).toBe(false);
+      expect(getAgentRuntime('replaced_shell')?.kind).toBe('pty');
     });
   });
 

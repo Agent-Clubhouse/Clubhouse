@@ -82,6 +82,7 @@ import type { QuickAgentOwner } from '../../shared/types';
 import { IPC } from '../../shared/ipc-channels';
 import * as os from 'os';
 import { getAgentRuntime, isChatAgent } from './agent-runtime';
+import { isShellSession } from './pty-shell-sessions';
 import { announceChatStartFailure, cancelChatStart, tryStartChatAgent, type ChatRuntimeNotice, type ChatStartFacts, type ChatStartResult } from './agent-runtime/chat-spawn';
 import { clearStaleResume, isSessionNotFound, noteNextStartNotice, takeChatStartFailure, takeNextStartNotices, type StaleResumeReason } from './agent-runtime/stale-session';
 import { removedProfileStateDirs } from './provider-profiles-removed';
@@ -229,7 +230,8 @@ export function isHeadlessAgent(agentId: string): boolean {
  * `getRunningAgentIds`).
  */
 export function isAgentRunning(agentId: string): boolean {
-  return ptyManager.isRunning(agentId) || isHeadlessAgent(agentId) || isChatAgent(agentId);
+  // A plain shell under the id is someone's terminal, not the agent running: the app never shows it as the agent's.
+  return (ptyManager.isRunning(agentId) && !isShellSession(agentId)) || isHeadlessAgent(agentId) || isChatAgent(agentId);
 }
 
 /**

@@ -74,6 +74,11 @@ vi.mock('../agent-delete', () => ({
   deleteAgent: vi.fn(),
   isAgentDeleteMode: (v: unknown) => ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'].includes(v as string),
 }));
+// Shell id vs agent inventory: tested in controller-shell-identity.test.ts; here no id names an agent unless a test says so.
+vi.mock('../controller-shell-identity', () => ({
+  shellIdNamesKnownAgent: vi.fn(() => false),
+  shellIdMayNameAgent: vi.fn(async () => false),
+}));
 vi.mock('../pty-manager', () => ({
   getBuffer: vi.fn().mockReturnValue(''),
   getSerializedBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),

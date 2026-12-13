@@ -229,6 +229,8 @@ import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-the
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
+import * as controllerShellIdentity from './controller-shell-identity';
+import { registerControllerShells } from './pty-shell-sessions';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -2798,6 +2800,9 @@ function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
  */
 interface DetachedShell { device: ShellDevice; deadline: number; timer: ReturnType<typeof setTimeout> }
 const detachedShells = new Map<string, DetachedShell>();
+// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
+// terminal that replaces one ends the controller's claim as the shell's exit would.
+registerControllerShells({ has: (id) => shellOwners.has(id) || detachedShells.has(id), end: (id, exitCode) => { endShellClaim(id, exitCode); } });
 /** How long a detached shell waits for its device. Advertised as `shellReattach.graceSeconds`. */
 const SHELL_REATTACH_GRACE_MS = 5 * 60_000;
 /** Why a device's detached shell ended, so its reattach is told rather than answered not found. Bounded and short-lived. */
@@ -2808,6 +2813,24 @@ const SHELL_TOMBSTONE_MS = 60 * 60_000;
 const MAX_SHELL_TOMBSTONES_PER_DEVICE = 256;
 const MAX_SHELL_TOMBSTONES = 4096;
 const tombstoneKey = (fingerprint: string, sessionId: string) => `${fingerprint}\n${sessionId}`;
+
+/**
+ * A controller's shell under `id` ended: a detached one leaves its device a tombstone, an attached one tells
+ * its owner it exited. Either way no controller holds it any more. False when no controller held it.
+ */
+function endShellClaim(id: string, exitCode: number): boolean {
+  const detached = undetachShell(id);
+  if (detached) {
+    addShellTombstone(id, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
+    return true;
+  }
+  const shellOwner = shellOwners.get(id);
+  if (!shellOwner) return false;
+  shellOwners.delete(id);
+  shellReservations.delete(id);
+  safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId: id, exitCode } }));
+  return true;
+}
 
 function addShellTombstone(sessionId: string, tombstone: ShellTombstone): void {
   const key = tombstoneKey(tombstone.device.fingerprint, sessionId);
@@ -3047,9 +3070,12 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
-  // A shell can't take an agent's or a Dispatcher helper's id: it would answer for that id's terminal (#5685).
-  if (mobileDispatcherHelpers.isKnownHelperId(sessionId) || !!agentRegistry.get(sessionId)
-    || trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)) {
+  // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
+  // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
+  // here, again before the claim, and inside the spawn.
+  const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
+    || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
+  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) {
     sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
@@ -3140,14 +3166,22 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
       return;
     }
   }
+  // An agent may have taken the id meanwhile, or its inventory stopped being readable.
+  const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
   if (!shellAuthorized()) {
     sendPtyError(ws, op, 'authorization_revoked', { sessionId });
     return;
   }
+  if (agentIdTaken) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
+    return;
+  }
   // ...and a second spawn for the same id may have taken it,
   const current = shellOwners.get(sessionId);
-  if (current ? current !== ws : ptyManager.isRunning(sessionId)) {
+  // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
+  const wasRunning = ptyManager.isRunning(sessionId);
+  if (current ? current !== ws : wasRunning) {
     sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
@@ -3163,10 +3197,20 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   // Checked again inside the spawn, after its cwd check and just before anything under this id is
   // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
   // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
+  const projects = projectStore.projectRegistryMutationState();
   const beforeSpawn = () => {
     if (!shellAuthorized()) throw new Error('authorization_revoked');
     if (ws.readyState !== WebSocket.OPEN || shellOwners.get(sessionId) !== ws || shellReservations.get(sessionId) !== reservation) {
       throw new Error('session_not_owned');
+    }
+    // What's in memory now, and no project added or removed since the full check.
+    const projectsNow = projectStore.projectRegistryMutationState();
+    if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
+    // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
+    if (!wasRunning && ptyManager.isRunning(sessionId)) {
+      shellOwners.delete(sessionId);
+      shellReservations.delete(sessionId);
+      throw new Error('session_in_use');
     }
   };
   try {
@@ -3753,22 +3797,25 @@ function liveChatSessionId(agentId: string): string | null {
 
 /**
  * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
+ * Check the device's access again before that response. Only terminal reads
+ * (null target) can use the fallback when ownership is unreadable.
  * Helper identity comes from main-side ownership, never the request, and is
  * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
  */
 async function refusedAsDispatcherHelper(
-  res: http.ServerResponse, agentId: string, sessionId?: string | null, knownNonHelper?: (id: string) => Promise<boolean>,
+  res: http.ServerResponse, agentId: string, target: { sessionId?: string } | null, ctx: AnnexRouteContext,
 ): Promise<boolean> {
   let helper: boolean;
   try {
     const identity = await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId);
-    helper = identity.ids.has(agentId) || (!!sessionId && identity.sessionIds.has(sessionId));
+    helper = identity.ids.has(agentId) || (!!target?.sessionId && identity.sessionIds.has(target.sessionId));
   } catch (err) {
     // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
     appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
     // A terminal route still answers for an id that is provably not a helper.
-    helper = !(knownNonHelper && await knownNonHelper(agentId).catch(() => false));
+    helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
   }
+  if (helper && refuseIfTerminalReadRevoked(ctx)) return true;
   if (helper) sendJson(res, 404, { error: 'agent_not_found' });
   return helper;
 }
@@ -3802,21 +3849,32 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && !!fingerprint && sameDevice({ fingerprint, pin: wsPeerPins.get(owner) }, asker);
 }
 
+function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
+  const recheck = ctx.reauthorize();
+  if (!isRefusal(recheck)) return false;
+  logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
+  sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message });
+  return true;
+}
+
 /** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, id, null, knownNonHelperTerminal)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
 
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, knownNonHelperTerminal)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
   const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   if (!snapshot) {
     sendJson(ctx.res, 503, { error: TERMINAL_UNAVAILABLE });
     return;
@@ -5314,25 +5372,33 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
 async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   const limit = parseInt(url.searchParams.get('limit') || '100', 10);
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, paginateEvents(events, offset, limit));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_transcript_failed' });
   }
 }
@@ -5340,23 +5406,31 @@ async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegEx
 async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd, { maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES });
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, buildSessionSummary(events, provider.id));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'get_summary_failed' });
   }
 }
@@ -5369,7 +5443,8 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
-  if (await refusedAsDispatcherHelper(ctx.res, agentId)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -12753,18 +12828,7 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
-    const detached = undetachShell(agentId);
-    if (detached) {
-      addShellTombstone(agentId, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
-      return;
-    }
-    const shellOwner = shellOwners.get(agentId);
-    if (shellOwner) {
-      shellOwners.delete(agentId);
-      shellReservations.delete(agentId);
-      safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId, exitCode } }));
-      return;
-    }
+    if (endShellClaim(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
     eventReplay.clearForAgent(agentId);

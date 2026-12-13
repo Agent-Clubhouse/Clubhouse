@@ -20,6 +20,11 @@ vi.mock('./agent-config', async original => ({
 }));
 
 import { _testing, resolveAnnexHttpRoute } from './annex-server';
+import * as agentConfig from './agent-config';
+import * as agentSystem from './agent-system';
+import * as authorizer from './annex-authorizer';
+import * as projectStore from './project-store';
+import * as ptyManager from './pty-manager';
 import * as helpers from './mobile-dispatcher-helpers';
 import * as dispatcher from './mobile-dispatcher';
 import * as permissionQueue from './annex-permission-queue';
@@ -31,20 +36,24 @@ type Refusal = Extract<ReturnType<Context['reauthorize']>, { ok: false }>;
 type State = { agents: Array<typeof fixture.row> };
 type AgentStateCapability = { version: number; dispatcherHelpers?: { version: number } };
 
-const heldIdentityReads = new Set<() => void>();
-function holdIdentityRead(outcome: 'non-helper' | 'helper' | 'unavailable') {
+const heldReads = new Set<() => void>();
+function holdRead() {
   let entered!: () => void;
   let release!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
-  heldIdentityReads.add(release);
+  heldReads.add(release);
+  return { started, release, wait() { entered(); return held; } };
+}
+
+function holdIdentityRead(outcome: 'non-helper' | 'helper' | 'helper-session' | 'unavailable') {
+  const gate = holdRead();
   vi.mocked(helpers.dispatcherHelperIdentity).mockImplementationOnce(async () => {
-    entered();
-    await held;
+    await gate.wait();
     if (outcome === 'unavailable') throw new Error('fixture store unavailable');
-    return { ids: new Set(outcome === 'helper' ? [HELPER] : []), sessionIds: new Set<string>() };
+    return { ids: new Set(outcome === 'helper' ? [HELPER] : []), sessionIds: new Set(outcome === 'helper-session' ? ['fixture-session'] : []) };
   });
-  return { started, release };
+  return gate;
 }
 
 /**
@@ -71,17 +80,28 @@ function phoneCards(capability: AgentStateCapability | undefined, readState: () 
 
 /** Real route and body parser, with an in-memory request/response and admitted fixture principal. */
 async function callRoute(method: string, url: string, body?: unknown, authorized: boolean | (() => boolean) = true,
-  refusal: Refusal = { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' }) {
+  refusal: Refusal = { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' },
+  writes?: unknown[]) {
   const route = resolveAnnexHttpRoute(method, url);
   expect(route).toBeDefined();
-  const req = Object.assign(new EventEmitter(), { headers: {}, destroyed: false, socket: { remoteAddress: '127.0.0.1' } });
+  const req = Object.assign(new EventEmitter(), { url, headers: {}, destroyed: false, socket: { remoteAddress: '127.0.0.1' } });
   let status = 0;
+  let plainText = false;
   let response: unknown;
   const operations: Promise<unknown>[] = [];
   const res = {
     headersSent: false, destroyed: false, writableEnded: false,
-    writeHead(code: number) { status = code; res.headersSent = true; },
-    end(text: string) { response = JSON.parse(text); res.writableEnded = true; },
+    writeHead(code: number, headers: Record<string, string>) {
+      status = code;
+      writes?.push(code);
+      plainText = headers?.['Content-Type']?.startsWith('text/plain') ?? false;
+      res.headersSent = true;
+    },
+    end(text: string) {
+      response = plainText ? text : JSON.parse(text);
+      writes?.push(response);
+      res.writableEnded = true;
+    },
   };
   const principal: Context['principal'] = { fingerprint: 'fixture-phone', pin: 'fixture-pin', role: 'controller', via: 'direct' };
   const ctx: Context = {
@@ -118,8 +138,8 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     vi.spyOn(Date, 'now').mockReturnValue(fixture.row.pendingPermissionEvent.ts);
   });
   afterEach(() => {
-    for (const release of heldIdentityReads) release();
-    heldIdentityReads.clear();
+    for (const release of heldReads) release();
+    heldReads.clear();
     for (const pending of permissionQueue.listPending()) permissionQueue.resolvePermission(pending.requestId, 'deny');
     forgetReviewedBy('fixture-phone');
     helpers._resetDispatcherHelperIdentityForTest();
@@ -155,6 +175,200 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     it.each(['buffer', 'shell-busy'])('refuses the helper %s read even for an older client', async suffix => {
       expect(await callRoute('GET', `/api/v1/agents/${HELPER}/${suffix}`)).toEqual({
         status: 404, body: { error: 'agent_not_found' },
+      });
+    });
+  });
+
+  describe('terminal reads', () => {
+    const id = 'ordinary_terminal_fixture';
+    const missingId = 'missing_terminal_fixture';
+    const snapshot = { data: 'fixture terminal output', seq: 42 };
+    const refused = { status: 403, body: { error: 'peer_not_paired', message: 'Pair this device again.' } };
+    const notFound = { status: 404, body: { error: 'agent_not_found' } };
+    const routes = ['shell-busy', 'buffer'] as const;
+
+    afterEach(() => {
+      _testing.clearAgentLookupCache();
+      vi.mocked(projectStore.list).mockReset();
+      vi.mocked(ptyManager.isShellBusy).mockReset();
+      vi.mocked(ptyManager.getSerializedBufferSnapshot).mockReset();
+      vi.restoreAllMocks();
+    });
+
+    async function readTerminal(suffix: typeof routes[number], outcome: 'non-helper' | 'helper' | 'unavailable',
+      revokeDuring: 'identity' | 'lookup' | 'snapshot' | null, requestedId = id) {
+      const identity = holdIdentityRead(outcome);
+      const later = revokeDuring === 'lookup' || revokeDuring === 'snapshot' ? holdRead() : undefined;
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', name: 'Project', path: '/fixture/project' }]);
+      const lookup = vi.spyOn(agentConfig, 'peekDurableConfigs').mockImplementation(async () => {
+        if (revokeDuring === 'lookup') await later!.wait();
+        return [{ id, name: 'Ordinary', color: 'blue', createdAt: '2026-01-01' }];
+      });
+      vi.mocked(ptyManager.isShellBusy).mockReturnValue(true);
+      vi.mocked(ptyManager.getSerializedBufferSnapshot).mockImplementation(async () => {
+        if (revokeDuring === 'snapshot') await later!.wait();
+        return snapshot;
+      });
+      let authorized = true;
+      const writes: unknown[] = [];
+      const response = callRoute('GET', `/api/v1/agents/${requestedId}/${suffix}`, undefined, () => authorized, undefined, writes);
+      try {
+        // A response that skips a held read fails here instead of waiting for a timeout.
+        expect(await Promise.race([identity.started, response])).toBeUndefined();
+        expect(writes).toEqual([]);
+        if (later) {
+          identity.release();
+          expect(await Promise.race([later.started, response])).toBeUndefined();
+          expect(writes).toEqual([]);
+        }
+        authorized = revokeDuring === null;
+        identity.release();
+        later?.release();
+        const content = { status: 200, body: suffix === 'buffer' ? snapshot.data : { busy: true } };
+        const expected = !authorized ? refused : requestedId === id ? content : notFound;
+        expect(await response).toEqual(expected);
+        expect(writes).toEqual([expected.status, expected.body]);
+        expect(lookup).toHaveBeenCalledTimes(outcome === 'unavailable' ? 1 : 0);
+        if (requestedId !== id || revokeDuring === 'identity' || revokeDuring === 'lookup') {
+          expect(ptyManager.isShellBusy).not.toHaveBeenCalled();
+          expect(ptyManager.getSerializedBufferSnapshot).not.toHaveBeenCalled();
+        }
+      } finally {
+        identity.release();
+        later?.release();
+        await response;
+      }
+    }
+
+    describe.each(['non-helper', 'unavailable'] as const)('helper identity %s', outcome => {
+      it.each(routes)('refuses %s when the device is revoked during the identity read', async suffix => {
+        await readTerminal(suffix, outcome, 'identity');
+      });
+      it.each(routes)('returns %s when the device remains authorized', async suffix => {
+        await readTerminal(suffix, outcome, null);
+      });
+      it('refuses buffer when the device is revoked during the snapshot read', async () => {
+        await readTerminal('buffer', outcome, 'snapshot');
+      });
+    });
+
+    it.each(routes)('refuses %s when the device is revoked during the fallback agent lookup', async suffix => {
+      await readTerminal(suffix, 'unavailable', 'lookup');
+    });
+
+    it.each(routes)('refuses %s before a helper 404 when the device is revoked during the identity read', async suffix => {
+      await readTerminal(suffix, 'helper', 'identity', HELPER);
+    });
+    it.each(routes)('refuses %s before a missing agent 404 when the device is revoked during the fallback lookup', async suffix => {
+      await readTerminal(suffix, 'unavailable', 'lookup', missingId);
+    });
+    it.each(routes)('returns 404 for a helper %s when the device remains authorized', async suffix => {
+      await readTerminal(suffix, 'helper', null, HELPER);
+    });
+    it.each(routes)('returns 404 for a missing agent %s when the device remains authorized', async suffix => {
+      await readTerminal(suffix, 'unavailable', null, missingId);
+    });
+  });
+
+  describe('session and whole request reads', () => {
+    const routes = ['transcript', 'summary', 'full-request'] as const;
+    const sessions = ['transcript', 'summary'] as const;
+    const outcomes = ['helper', 'unavailable', 'non-helper'] as const;
+    type Stage = 'identity' | 'missing project' | 'config error' | 'unsupported provider' | 'content' | 'content error';
+    const result = { type: 'result', timestamp: 1700000000000, result: 'Fixed session result' };
+    const refused = { status: 403, body: { error: 'peer_not_paired', message: 'Pair this device again.' } };
+    const notFound = { status: 404, body: { error: 'agent_not_found' } };
+
+    afterEach(() => {
+      vi.mocked(projectStore.list).mockReset();
+      vi.mocked(agentSystem.resolveOrchestrator).mockReset();
+      vi.restoreAllMocks();
+    });
+
+    async function read(route: typeof routes[number], outcome: Parameters<typeof holdIdentityRead>[0], revokeDuring: Stage | null) {
+      const agentId = outcome === 'helper' ? HELPER : 'ordinary_read_fixture';
+      const request = {
+        agentId, requestId: 'fixture-request', toolName: 'Write', toolInput: { content: 'Fixed request content' },
+        createdAt: result.timestamp, timeoutMs: 60000,
+      };
+      const event = queuedPermissionReview(request);
+      const digest = fullEventDigest(event);
+      const path = route === 'full-request' ? `permissions/${request.requestId}` : `sessions/fixture-session/${route}?projectId=project`;
+      const gate = !revokeDuring || revokeDuring === 'identity' ? holdIdentityRead(outcome) : holdRead();
+      let authorized = true;
+      vi.spyOn(authorizer, 'stillAuthorized').mockImplementation(() => authorized);
+      vi.spyOn(permissionQueue, 'listPending').mockReturnValue([request]);
+      vi.mocked(projectStore.list).mockImplementation(async () => {
+        if (revokeDuring === 'missing project') { await gate.wait(); return []; }
+        return [{ id: 'project', name: 'Project', path: '/fixture/project' }];
+      });
+      vi.spyOn(agentConfig, 'getDurableConfig').mockImplementation(async () => {
+        if (revokeDuring === 'config error') { await gate.wait(); throw new Error('fixture config unavailable'); }
+        return null;
+      });
+      const readSessionTranscript = vi.fn(async () => {
+        if (revokeDuring === 'content' || revokeDuring === 'content error') await gate.wait();
+        if (revokeDuring === 'content error') throw new Error('fixture content unavailable');
+        return [result];
+      });
+      vi.mocked(agentSystem.resolveOrchestrator).mockImplementation(async () => {
+        if (revokeDuring === 'unsupported provider') await gate.wait();
+        return {
+          id: 'fixture', getCapabilities: () => ({ sessionResume: revokeDuring !== 'unsupported provider' }),
+          listSessions: async () => [], readSessionTranscript,
+        } as unknown as Awaited<ReturnType<typeof agentSystem.resolveOrchestrator>>;
+      });
+
+      const writes: unknown[] = [];
+      const response = callRoute('GET', `/api/v1/agents/${agentId}/${path}`, undefined, () => authorized, undefined, writes);
+      try {
+        expect(await Promise.race([gate.started, response])).toBeUndefined();
+        expect(writes).toEqual([]);
+        authorized = revokeDuring === null;
+        gate.release();
+        const answer = await response;
+        if (!authorized || outcome !== 'non-helper') {
+          expect(answer).toEqual(authorized ? notFound : refused);
+        } else if (route === 'full-request') {
+          expect(answer).toEqual({ status: 200, body: { version: 1, request, digest } });
+        } else if (route === 'transcript') {
+          expect(answer).toMatchObject({ status: 200, body: { totalEvents: 1, events: [{ type: 'result', text: result.result }] } });
+        } else {
+          expect(answer).toMatchObject({ status: 200, body: { eventCount: 1, summary: result.result } });
+        }
+        expect(writes).toEqual([answer.status, answer.body]);
+        expect(wasReviewed('fixture-phone', _testing.mobileEpoch(), event, digest))
+          .toBe(authorized && outcome === 'non-helper' && route === 'full-request');
+        if (outcome !== 'non-helper') {
+          expect(projectStore.list).not.toHaveBeenCalled();
+          expect(readSessionTranscript).not.toHaveBeenCalled();
+          expect(permissionQueue.listPending).not.toHaveBeenCalled();
+        }
+      } finally {
+        gate.release();
+        await response;
+      }
+    }
+
+    describe.each(routes)('%s', route => {
+      it.each(outcomes)('refuses a device revoked during the identity read (%s)', async outcome => {
+        await read(route, outcome, 'identity');
+      });
+      it.each(outcomes)('keeps the authorized response for identity %s', async outcome => {
+        await read(route, outcome, null);
+      });
+    });
+
+    describe.each(sessions)('%s reads', route => {
+      it.each(['missing project', 'config error', 'unsupported provider', 'content', 'content error'] as const)(
+        'refuses a device revoked during a session read (%s)', async stage => {
+          await read(route, 'non-helper', stage);
+        });
+      it('refuses a device revoked during a helper session identity read', async () => {
+        await read(route, 'helper-session', 'identity');
+      });
+      it('keeps a helper session hidden for an authorized device', async () => {
+        await read(route, 'helper-session', null);
       });
     });
   });

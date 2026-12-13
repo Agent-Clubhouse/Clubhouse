@@ -2344,6 +2344,14 @@ export async function peekDurableConfigsChecked(
   return { agents, readable };
 }
 
+/** Whether any loaded project's agents include this id. Synchronous: reads only what is loaded. */
+export function isLoadedDurableAgentId(agentId: string): boolean {
+  for (const entry of configCache.values()) {
+    if (entry.agents.some((agent) => agent.id === agentId)) return true;
+  }
+  return false;
+}
+
 /**
  * peekDurableConfigsChecked for a caller that must see every agent: complete only
  * when the agents came from a cache loaded without dropping rows (or flushed since), a fully valid primary, or a readable folder

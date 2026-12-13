@@ -4711,6 +4711,18 @@ describe('agent-system', () => {
       expect(isAgentRunning('other')).toBe(false);
     });
 
+    it('a plain shell running under an agent\'s id is not the agent running', async () => {
+      const { registerShellSessionLookup } = await import('./pty-shell-sessions');
+      mockPtyIsRunning.mockImplementation(((id: string) => id === 'durable_squatted' || id === 'pty_agent') as never);
+      registerShellSessionLookup((id) => id === 'durable_squatted');
+      try {
+        expect(isAgentRunning('durable_squatted')).toBe(false);
+        expect(isAgentRunning('pty_agent')).toBe(true);
+        // The window's status read on project load: the agent shows asleep, so its terminal isn't opened on the shell.
+        expect(getRunningAgentIds(['durable_squatted', 'pty_agent'])).toEqual(['pty_agent']);
+      } finally { registerShellSessionLookup(() => false); }
+    });
+
     it('reports running for headless sessions', () => {
       mockIsHeadless.mockImplementation((id: string) => id === 'headless_agent');
       expect(isAgentRunning('headless_agent')).toBe(true);

@@ -8,6 +8,7 @@ import * as ptyManager from '../pty-manager';
 import { agentRegistry } from '../agent-registry';
 import type { AgentRuntime } from '../../../shared/chat';
 import { PtyAgentRuntime } from './pty-runtime';
+import { isShellSession } from '../pty-shell-sessions';
 
 const chatRuntimes = new Map<string, AgentRuntime>();
 
@@ -26,6 +27,8 @@ export function unregisterChatRuntime(agentId: string, runtime?: AgentRuntime): 
 export function getAgentRuntime(agentId: string): AgentRuntime | undefined {
   const chat = chatRuntimes.get(agentId);
   if (chat) return chat;
+  // A plain shell running under this id is someone's terminal, never the agent's: nothing is sent to it.
+  if (isShellSession(agentId)) return undefined;
   // Same test the call sites used before the seam: the registry says it's a
   // terminal agent. Unregistered PTYs (e.g. during spawn) fall back to liveness.
   const reg = agentRegistry.get(agentId);
@@ -48,6 +51,11 @@ export function listChatRuntimes(): AgentRuntime[] {
 export function isChatAgent(agentId: string): boolean {
   const runtime = chatRuntimes.get(agentId);
   return !!runtime && (runtime.isRunning() || runtime.isSwappingSession?.() === true);
+}
+
+/** Whether a chat runtime is registered under this id, running or not. */
+export function hasChatRuntime(agentId: string): boolean {
+  return chatRuntimes.has(agentId);
 }
 
 /** For tests. */

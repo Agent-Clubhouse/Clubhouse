@@ -60,13 +60,43 @@ describe('pty-handlers', () => {
   it('SPAWN_SHELL delegates to ptyManager.spawnShell', async () => {
     const handler = handleHandlers.get(IPC.PTY.SPAWN_SHELL)!;
     await handler({}, 'agent-1', '/project');
-    expect(ptyManager.spawnShell).toHaveBeenCalledWith('agent-1', '/project');
+    expect(ptyManager.spawnShell).toHaveBeenCalledWith('agent-1', '/project', { onReplace: expect.any(Function) });
+  });
+
+  it('SPAWN_SHELL over a remote controller\'s shell ends that controller\'s claim when it replaces it, so typing reaches the new one', async () => {
+    const { registerControllerShells } = await import('../services/pty-shell-sessions');
+    const claims = new Set(['utility_durable_x']);
+    const end = vi.fn((id: string) => { claims.delete(id); });
+    registerControllerShells({ has: (id) => claims.has(id), end });
+    try {
+      await handleHandlers.get(IPC.PTY.SPAWN_SHELL)!({}, 'utility_durable_x', '/project');
+      // Nothing is ended until the old session is actually replaced.
+      expect(end).not.toHaveBeenCalled();
+      vi.mocked(ptyManager.spawnShell).mock.calls[0][2]!.onReplace!();
+      expect(end).toHaveBeenCalledWith('utility_durable_x', 1);
+      onHandlers.get(IPC.PTY.WRITE)!({}, 'utility_durable_x', 'ls\n');
+      expect(ptyManager.write).toHaveBeenCalledWith('utility_durable_x', 'ls\n');
+    } finally { registerControllerShells({ has: () => false, end: () => {} }); }
   });
 
   it('WRITE delegates to ptyManager.write', () => {
     const handler = onHandlers.get(IPC.PTY.WRITE)!;
     handler({}, 'agent-1', 'ls\n');
     expect(ptyManager.write).toHaveBeenCalledWith('agent-1', 'ls\n');
+  });
+
+  it('WRITE and WRITE_BINARY never reach a remote controller\'s shell, whatever id it holds', async () => {
+    const { registerControllerShells } = await import('../services/pty-shell-sessions');
+    registerControllerShells({ has: (id) => id === 'durable_squatted', end: () => {} });
+    try {
+      onHandlers.get(IPC.PTY.WRITE)!({}, 'durable_squatted', 'a secret\r');
+      onHandlers.get(IPC.PTY.WRITE_BINARY)!({}, 'durable_squatted', '\x1b[M !!');
+      expect(ptyManager.write).not.toHaveBeenCalled();
+      expect(ptyManager.writeBinary).not.toHaveBeenCalled();
+      // Everything else this window types into still goes through.
+      onHandlers.get(IPC.PTY.WRITE)!({}, 'agent-1', 'ls\n');
+      expect(ptyManager.write).toHaveBeenCalledWith('agent-1', 'ls\n');
+    } finally { registerControllerShells({ has: () => false, end: () => {} }); }
   });
 
   it('WRITE_BINARY delegates to ptyManager.writeBinary', () => {

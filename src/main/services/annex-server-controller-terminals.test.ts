@@ -158,6 +158,7 @@ import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from './experimental-settings';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AgentWorkClosedError } from './launch-gate';
+import * as shellIdentity from './controller-shell-identity';
 import tlsLib from 'tls';
 
 const { suiteCredentials, request, startAndPair } = createAnnexServerTestHarness({
@@ -291,19 +292,117 @@ describe('annex-server', () => {
       expect(annexServer._testing.shellOwners.size).toBe(0);
     });
 
-    it('refuses a shell id that is an agent\'s or a known Dispatcher helper\'s (#5685)', async () => {
-      agentRegistry.register('quick-1', { projectPath: '/project', cwd: '/project', orchestrator: 'claude-code', runtime: 'pty' });
-      const helpers = await import('./mobile-dispatcher-helpers');
-      const known = vi.spyOn(helpers, 'isKnownHelperId').mockImplementation((id: string) => id === 'helper_x');
+    it('refuses a shell id that is an agent\'s, a Dispatcher\'s or a helper\'s, before anything is claimed or started', async () => {
+      // Which ids those are is controller-shell-identity's (its own suite, on real agent stores); this is the wiring.
+      vi.mocked(shellIdentity.shellIdNamesKnownAgent).mockImplementation((id: string) => id === 'live_agent');
+      vi.mocked(shellIdentity.shellIdMayNameAgent).mockImplementation(async (id: string) => id === 'live_agent' || id === 'sleeping_other_project');
+      annexServer._testing.trackedQuickAgents.set('quick_tracked', { id: 'quick_tracked', projectId: 'p', status: 'running', spawnedAt: 0 } as never);
       try {
         await startAndPair();
         const ws = await connect();
-        for (const sessionId of ['quick-1', 'helper_x']) {
+        for (const sessionId of ['live_agent', 'sleeping_other_project', 'quick_tracked']) {
           expect(await spawn(ws, { sessionId, projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId } });
         }
         expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+        expect(annexServer._testing.shellOwners.size).toBe(0);
         expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
-      } finally { known.mockRestore(); }
+      } finally { annexServer._testing.trackedQuickAgents.delete('quick_tracked'); }
+    });
+
+    it('checks the inventory again before the claim: an id that became an agent\'s meanwhile is refused unclaimed', async () => {
+      vi.mocked(shellIdentity.shellIdMayNameAgent).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      await startAndPair();
+      const ws = await connect();
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 's1' } });
+      expect(shellIdentity.shellIdMayNameAgent).toHaveBeenCalledTimes(2);
+      expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+      expect(annexServer._testing.shellOwners.has('s1')).toBe(false);
+    });
+
+    it.each([
+      ['an agent now known under the id', () => vi.mocked(shellIdentity.shellIdNamesKnownAgent).mockReturnValue(true)],
+      ['a project added or removed since the full check', () => vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 1, pending: false })],
+      ['a project list write under way', () => vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: true })],
+    ])('stops inside the spawn, before anything starts, on %s; the claim is released', async (_label, change) => {
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      const started = vi.fn();
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
+        change();
+        opts?.beforeSpawn?.();
+        started();
+      }) as never);
+      try {
+        await startAndPair();
+        const ws = await connect();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(started).not.toHaveBeenCalled();
+        expect(annexServer._testing.shellOwners.has('s1')).toBe(false);
+      } finally {
+        vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      }
+    });
+
+    it('a controller\'s shell is known as one while it is owned, for local terminal input to refuse', async () => {
+      const { isControllerShell } = await import('./pty-shell-sessions');
+      await startAndPair();
+      const ws = await connect();
+      expect(isControllerShell('s1')).toBe(false);
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+      expect(isControllerShell('s1')).toBe(true);
+      expect(isControllerShell('s2')).toBe(false);
+      annexServer._testing.shellOwners.delete('s1');
+      expect(isControllerShell('s1')).toBe(false);
+    });
+
+    it('refuses when a terminal started under the id while the shell was starting, and leaves that terminal alone and unclaimed', async () => {
+      const { isControllerShell } = await import('./pty-shell-sessions');
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      let localRunning = false;
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 's1' && localRunning);
+      const started = vi.fn();
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
+        // A local terminal opens under the same id while the shell environment loads.
+        localRunning = true;
+        opts?.beforeSpawn?.();
+        started();
+      }) as never);
+      try {
+        await startAndPair();
+        const ws = await connect();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(started).not.toHaveBeenCalled();
+        expect(ptyManagerModule.killShell).not.toHaveBeenCalled();
+        expect(annexServer._testing.shellOwners.has('s1')).toBe(false);
+        expect(isControllerShell('s1')).toBe(false);
+      } finally { vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false); }
+    });
+
+    it('a controller re-spawning its own shell passes no onReplace: it keeps its claim', async () => {
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      let running = false;
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 's1' && running);
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void; onReplace?: () => void }) => {
+        opts?.beforeSpawn?.();
+        if (running) opts?.onReplace?.();
+        running = true;
+      }) as never);
+      try {
+        await startAndPair();
+        const ws = await connect();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(vi.mocked(ptyManagerModule.spawnShell).mock.calls.map((c) => Object.keys(c[2] ?? {}))).toEqual([['beforeSpawn'], ['beforeSpawn']]);
+        expect(annexServer._testing.shellOwners.get('s1')).toBe(ws);
+      } finally { vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false); }
+    });
+
+    it('an ordinary shell id is unaffected: the spawn\'s own check passes and the shell is owned', async () => {
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => { opts?.beforeSpawn?.(); }) as never);
+      await startAndPair();
+      const ws = await connect();
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 's1', cwd: '/project' } });
+      expect(annexServer._testing.shellOwners.get('s1')).toBe(ws);
     });
 
     it('opens a shell in an unowned confined worktree by opaque worktreeId and rejects invalid, conflicting, or revoked requests (#4669)', async () => {
@@ -1281,6 +1380,51 @@ describe('annex-server', () => {
         const body = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
         expect(body.shellReattach).toEqual({ version: 1, graceSeconds: 300 });
         expect(body.terminal).toEqual({ version: 1, projectShell: true, agentShell: true, agentAttach: true, maxShellsPerConnection: 8, maxInputLength: 65536 });
+      });
+
+      it('a controller\'s shell is one for local input while attached and while detached, until its real exit', async () => {
+        const { isControllerShell } = await import('./pty-shell-sessions');
+        const shells = fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        expect(await spawn(ws, { sessionId: 'kept', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(isControllerShell('kept')).toBe(true);
+        drop(ws);
+        expect(annexServer._testing.shellOwners.has('kept')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('kept')).toBe(true);
+        expect(isControllerShell('kept')).toBe(true);
+        shells.exit('kept', 0);
+        expect(isControllerShell('kept')).toBe(false);
+        const live = await connectAs(PHONE);
+        await spawn(live, { sessionId: 'live', projectId: 'p' });
+        expect(isControllerShell('live')).toBe(true);
+        shells.exit('live', 0);
+        expect(isControllerShell('live')).toBe(false);
+      });
+
+      it('a local terminal that replaces a controller\'s shell ends its claim: the owner hears it exited, a detached one\'s device gets a tombstone', async () => {
+        const { endControllerShell, isControllerShell } = await import('./pty-shell-sessions');
+        fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        await spawn(ws, { sessionId: 'utility_durable_x', projectId: 'p' });
+        ws.send.mockClear();
+        // What the local SPAWN_SHELL does at the moment it replaces the session.
+        endControllerShell('utility_durable_x', 1);
+        expect(isControllerShell('utility_durable_x')).toBe(false);
+        expect(annexServer._testing.shellOwners.has('utility_durable_x')).toBe(false);
+        expect(sent(ws)).toEqual([{ type: 'pty:exit', payload: { agentId: 'utility_durable_x', exitCode: 1 } }]);
+
+        const parked = await connectAs(PHONE);
+        await spawn(parked, { sessionId: 'utility_durable_y', projectId: 'p' });
+        drop(parked);
+        expect(isControllerShell('utility_durable_y')).toBe(true);
+        endControllerShell('utility_durable_y', 1);
+        expect(isControllerShell('utility_durable_y')).toBe(false);
+        // Its device asking for it back hears it exited, not not-found.
+        const back = await connectAs(PHONE);
+        back.emit('message', JSON.stringify({ type: 'pty:reattach-shell', payload: { sessionId: 'utility_durable_y', cols: 80, rows: 24 } }));
+        await vi.waitFor(() => expect(sent(back).some((m) => m.payload?.message === 'session_exited')).toBe(true));
       });
 
       it('PROOF: a login prompt survives the phone leaving for the browser; the same PID takes the pasted code', async () => {
