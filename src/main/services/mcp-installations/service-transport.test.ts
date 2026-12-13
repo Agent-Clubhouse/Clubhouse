@@ -18,7 +18,7 @@ function latch() {
   return { wait, release };
 }
 
-function response(status: number, body: string, input: HeadersInit = {}, url = endpoint) {
+function response(status: number, body: BodyInit, input: HeadersInit = {}, url = endpoint) {
   const headers = new Headers(input);
   headers.set('Content-Type', 'application/json');
   const reply = new Response(body, { status, headers });
@@ -303,6 +303,36 @@ describe('installation service transport', () => {
     resume.release();
     await f.stop(1, pending);
   });
+
+  it.each(['target', 'status', 'retired', 'oversize', 'abort', 'cancel failure'])(
+    'cancels the unfinished response exactly once on %s refusal', async mode => {
+      const f = await fixture();
+      const reading = latch();
+      const cancel = vi.fn(async () => {
+        if (mode === 'cancel failure') throw new Error(token);
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          reading.release();
+          if (mode === 'oversize' || mode === 'cancel failure') controller.enqueue(new Uint8Array(65537));
+        },
+        cancel,
+      }, { highWaterMark: 0 });
+      f.state.reply = async () => {
+        if (mode === 'retired') f.lease.revision++;
+        return response(mode === 'status' ? 503 : 200, stream, {}, mode === 'target' ? issuer : endpoint);
+      };
+      const pending = f.run();
+      if (mode === 'abort') {
+        await reading.wait;
+        f.cancel.abort();
+      }
+      await f.stop(1, pending);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(stream.locked).toBe(false);
+      expect(f.quarantine).toHaveBeenCalledTimes(mode === 'cancel failure' ? 1 : 0);
+    },
+  );
 
   it('invalidates identity on explicit denial without replay or refresh', async () => {
     const f = await fixture();

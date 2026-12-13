@@ -25,6 +25,7 @@ type Reply = Awaited<ReturnType<Transport['post']>>;
 // notifications. Advertise both HTTP types but accept only a single JSON reply.
 const protocol = '2025-11-25';
 const failed = { status: 0, outcome: 'failed' } as const;
+const releaseFailed = new Error('Installation unavailable');
 
 function checked(resolve: Resolve, pin: PinnedInstallation) {
   const route = resolve(pin);
@@ -54,25 +55,48 @@ function parse(text: string) {
   return body;
 }
 
-async function readBody(op: Operation, response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) refuse();
+async function readBody(op: Operation, response: Response, endpoint: string) {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let ended = false;
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let size = 0;
   let text = '';
   try {
+    const { headers, status } = response;
+    if (!live(op) || response.redirected !== false || response.url !== endpoint
+      || (status !== 200 && status !== 401) || headers.has('location') || headers.has('mcp-session-id')
+      || !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(headers.get('content-type') ?? '')) refuse();
+    reader = response.body?.getReader();
+    if (!reader) refuse();
     for (let i = 0; i < 256; i++) {
       if (!live(op)) refuse();
-      const chunk = await reader.read();
+      const chunk = await bounded(op.signal, reader.read());
       if (!live(op)) refuse();
-      if (chunk.done) return parse(text + decoder.decode());
+      if (chunk.done) {
+        ended = true;
+        return { status, headers, body: parse(text + decoder.decode()) };
+      }
       size += chunk.value.byteLength;
       if (size > 65536) refuse();
       text += decoder.decode(chunk.value, { stream: true });
     }
     refuse();
+  } catch {
+    // telemetry-exempt: discard HTTP and decoding diagnostics.
+    // Refusal can precede reader acquisition. Releasing the lock alone
+    // leaves an unfinished response producing data.
+    try {
+      if (!ended) {
+        const cancelled = reader ? reader.cancel() : response.body?.cancel();
+        if (cancelled) await bounded(AbortSignal.timeout(1_000), cancelled);
+      }
+    } catch {
+      // telemetry-exempt: propagate only the need for quarantine.
+      throw releaseFailed;
+    }
+    refuse();
   } finally {
-    reader.releaseLock();
+    reader?.releaseLock();
   }
 }
 
@@ -91,11 +115,7 @@ async function responseFor(
   op: Operation, route: ReturnType<typeof checked>, key: FamilyKey, id: string, pending: Promise<Response>,
 ): Promise<Reply> {
   const response = await pending;
-  if (!live(op) || response.redirected !== false || response.url !== route.target.pins.resource) return failed;
-  const { headers, status } = response;
-  if ((status !== 200 && status !== 401) || headers.has('location') || headers.has('mcp-session-id')
-    || !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(headers.get('content-type') ?? '')) return failed;
-  const body = await readBody(op, response);
+  const { status, headers, body } = await readBody(op, response, route.target.pins.resource);
   if (!live(op)) return failed;
   const auth = headers.get('www-authenticate');
   const nonce = headers.get('dpop-nonce');
@@ -127,6 +147,7 @@ function prepare(resolve: Resolve, pin: PinnedInstallation, signal: AbortSignal,
   const deadline = host.now() + 30;
   if (!Number.isSafeInteger(deadline) || lifetimeSignal.aborted) refuse();
   let spent = false;
+  let uncertain = false;
   let pending: Promise<Reply> | undefined;
 
   async function* run(request: ServiceRequest, ath: string, guard: Guard) {
@@ -169,7 +190,10 @@ function prepare(resolve: Resolve, pin: PinnedInstallation, signal: AbortSignal,
               // one more synchronous vault handoff for this request.
               permitted = first && reply.outcome === 'use_dpop_nonce' && reply.processed === false;
               return reply;
-            }).catch(() => failed);
+            }).catch(reason => {
+              if (reason === releaseFailed) uncertain = true;
+              return failed;
+            });
             return pending;
           },
         };
@@ -219,6 +243,7 @@ function prepare(resolve: Resolve, pin: PinnedInstallation, signal: AbortSignal,
       close.abort();
       // An unresponsive HTTP implementation must quarantine the connection.
       if (pending) await bounded(AbortSignal.timeout(1_000), pending).catch(refuse);
+      if (uncertain) refuse();
     },
   });
 }
