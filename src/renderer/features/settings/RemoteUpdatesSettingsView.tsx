@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, type AppUpdateRequest, type AppUpdateStatus } from '../../../shared/app-update';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { type SatelliteConnection, useAnnexClientStore } from '../../stores/annexClientStore';
+import { sameSnapshotValue } from '../../stores/snapshot-delta';
 import { remoteCommand, remoteCommandOrPending } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
 import { RemoteApproval } from '../dispatcher/RemoteApprovals';
@@ -12,6 +13,11 @@ import { remoteControlReason } from './remoteCapabilityReasons';
 export const REMOTE_UPDATE_CHECK_PENDING_MS = 90_000;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function liveUpdate(satellite: SatelliteConnection | undefined): AppUpdateStatus | null {
+  if (!satellite?.snapshotReceipt) return null;
+  return (satellite.snapshot as { appUpdate?: AppUpdateStatus } | null)?.appUpdate ?? null;
+}
 
 function formatUpdateState(state: string): string {
   if (state === 'pending_approval') return 'Waiting for approval';
@@ -49,8 +55,8 @@ export function RemoteUpdatesSettingsView({
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, satellite?.connectionGeneration ?? 0);
 
-  const snapshotUpdate = (satellite?.snapshot as { appUpdate?: AppUpdateStatus } | null)?.appUpdate ?? null;
-  const [update, setUpdate] = useState<AppUpdateStatus | null>(snapshotUpdate);
+  const [update, setUpdate] = useState<AppUpdateStatus | null>(() => liveUpdate(satellite));
+  const statusRevision = useRef(0);
   const [answeredId, setAnsweredId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,29 +80,49 @@ export function RemoteUpdatesSettingsView({
   }, [check, pending, hostName]);
 
   useEffect(() => {
-    setUpdate(snapshotUpdate);
-  }, [satelliteId, satellite?.connectionGeneration, snapshotUpdate]);
-
-  useEffect(() => window.clubhouse.annexClient.onSatelliteEvent((event) => {
-    if (event.satelliteId !== satelliteId || event.type !== 'app_update:changed') return;
-    const value = event.payload as AppUpdateStatus;
-    if (value && typeof value.currentVersion === 'string' && typeof value.state === 'string') {
+    // Observe host pushes in arrival order, even when React batches a snapshot and a later event.
+    let lastPush = liveUpdate(useAnnexClientStore.getState().satellites.find((item) => item.id === satelliteId));
+    setUpdate(lastPush);
+    const observe = (value: AppUpdateStatus | null) => {
+      statusRevision.current++;
+      lastPush = value;
       setUpdate(value);
-      // A check that outlasted the host's wait settles on the host's next status, whatever it says
-      // (review of #5642): downloading, ready, available, up to date or unsupported.
-      setCheck((now) => (now === 'running' ? 'done' : now));
-    }
-  }), [satelliteId]);
+      setCheck((now) => !value ? 'idle' : now === 'running' ? 'done' : now);
+    };
+    const offSnapshot = useAnnexClientStore.subscribe((state, previous) => {
+      if (state.satellites === previous.satellites) return;
+      const current = state.satellites.find((item) => item.id === satelliteId);
+      const prior = previous.satellites.find((item) => item.id === satelliteId);
+      if (current?.connectionGeneration === prior?.connectionGeneration) {
+        // Icon and canvas refreshes can republish a cached snapshot with a new object identity.
+        if (current?.snapshotReceipt === prior?.snapshotReceipt) return;
+        // An unrelated host change must not finish a check or discard its result.
+        if (sameSnapshotValue(liveUpdate(current), lastPush)) return;
+      }
+      observe(liveUpdate(current));
+    });
+    const offEvent = window.clubhouse.annexClient.onSatelliteEvent((event) => {
+      if (event.satelliteId !== satelliteId || event.type !== 'app_update:changed') return;
+      const value = event.payload as AppUpdateStatus;
+      if (value && typeof value.currentVersion === 'string' && typeof value.state === 'string') observe(value);
+    });
+    return () => { offSnapshot(); offEvent(); };
+  }, [satelliteId]);
 
-  const act = async (label: string | null, action: () => Promise<void>) => {
+  const changeRequest = async (command: { type: 'app.update.request' } | { type: 'app.update.cancel'; requestId: string }) => {
+    if (!update) return;
+    const revision = statusRevision.current;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await action();
-      setNotice(label);
+      const result = await remoteCommand<AppUpdateRequest>(satelliteId, command);
+      if (revision !== statusRevision.current) return;
+      setUpdate({ ...update, request: result });
+      if (command.type === 'app.update.cancel') setNotice('Host confirmed the update request was cancelled.');
     } catch (e) {
-      setError(messageOf(e));
+      // telemetry-exempt: show the error here unless a newer host status superseded the reply.
+      if (revision === statusRevision.current) setError(messageOf(e));
     } finally {
       setBusy(false);
     }
@@ -155,6 +181,7 @@ export function RemoteUpdatesSettingsView({
             kind="ghost"
             disabled={locked || check === 'running'}
             onClick={() => {
+              const revision = statusRevision.current;
               setBusy(true);
               setError(null);
               setNotice(null);
@@ -162,11 +189,16 @@ export function RemoteUpdatesSettingsView({
               setPending(false);
               void remoteCommandOrPending<AppUpdateStatus>(satelliteId, { type: 'app.update.check' })
                 .then((answer) => {
+                  if (revision !== statusRevision.current) return;
                   if (!('value' in answer)) { setPending(true); return; } // Still running there: its status events say how it ends.
                   setUpdate(answer.value);
                   setCheck('done');
                 })
-                .catch((e: unknown) => { setCheck('idle'); setError(messageOf(e)); })
+                .catch((e: unknown) => {
+                  if (revision !== statusRevision.current) return;
+                  setCheck('idle');
+                  setError(messageOf(e));
+                })
                 .finally(() => setBusy(false));
             }}
           >
@@ -175,10 +207,7 @@ export function RemoteUpdatesSettingsView({
           {update?.state === 'ready' && !active && (
             <Button
               disabled={locked}
-              onClick={() => void act(null, async () => {
-                const created = await remoteCommand<AppUpdateRequest>(satelliteId, { type: 'app.update.request' });
-                setUpdate((current) => current?.request?.requestId === created.requestId ? current : { ...update, request: created });
-              })}
+              onClick={() => void changeRequest({ type: 'app.update.request' })}
             >
               Request update
             </Button>
@@ -208,13 +237,7 @@ export function RemoteUpdatesSettingsView({
               <Button
                 kind="ghost"
                 disabled={locked}
-                onClick={() => void act('Host confirmed the update request was cancelled.', async () => {
-                  const cancelled = await remoteCommand<AppUpdateRequest>(satelliteId, {
-                    type: 'app.update.cancel',
-                    requestId: request.requestId,
-                  });
-                  setUpdate((current) => current?.request?.requestId === request.requestId ? { ...current, request: cancelled } : current);
-                })}
+                onClick={() => void changeRequest({ type: 'app.update.cancel', requestId: request.requestId })}
               >
                 Cancel update request
               </Button>

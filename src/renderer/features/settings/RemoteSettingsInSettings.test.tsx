@@ -538,10 +538,10 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       requestedAt: '2026-12-12T10:00:00Z', expiresAt: '2026-12-13T10:00:00Z',
     };
     let receipt = 0;
-    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] = 'pending_approval') {
+    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] | null = 'pending_approval') {
       const appUpdate: AppUpdateStatus = {
         state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason: null, downloadProgress: 100,
-        request: { requestId: grant.requestId, version, state, error: null, expiresAt: grant.expiresAt },
+        request: state && { requestId: grant.requestId, version, state, error: null, expiresAt: grant.expiresAt },
       };
       useAnnexClientStore.setState((s) => ({
         satellites: s.satellites.map((sat) => sat.id === id
@@ -550,8 +550,13 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       return appUpdate;
     }
 
+    let listener: (event: { satelliteId: string; type: string; payload: unknown }) => void;
     beforeEach(() => {
       window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
+      vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation((callback) => {
+        listener = callback;
+        return () => {};
+      });
     });
 
     it.each(['pending_approval', 'waiting_for_idle'] as const)('withholds a retained review until a fresh %s snapshot on reconnect', async (state) => {
@@ -622,12 +627,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
     });
 
-    it('removes the review when another device answers before the grant snapshot refreshes', async () => {
-      let listener!: (event: { satelliteId: string; type: string; payload: unknown }) => void;
-      vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation((callback) => {
-        listener = callback;
-        return () => {};
-      });
+    it('keeps an answer from another device when a cached snapshot is republished with the same receipt', async () => {
       const status = publish('mini', [grant]);
       render(<MainContentView />);
       await screen.findByRole('button', { name: 'Restart when idle' });
@@ -635,10 +635,64 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
         satelliteId: 'mini', type: 'app_update:changed',
         payload: { ...status, request: { ...status.request, state: 'waiting_for_idle' } },
       }));
+      act(() => useAnnexClientStore.setState((s) => ({ satellites: structuredClone(s.satellites) })));
       expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
       expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Cancel update request' })).toBeEnabled();
       expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
+    });
+
+    it.each(['event', 'snapshot'] as const)('keeps waiting for idle when an earlier check returns pending approval after a newer %s', async (source) => {
+      const pending = publish('mini', [grant]);
+      let finish!: (value: { pending: false; value: AppUpdateStatus }) => void;
+      vi.mocked(remoteCommandOrPending).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      act(() => {
+        if (source === 'snapshot') publish('mini', [], 'waiting_for_idle');
+        else listener({
+          satelliteId: 'mini', type: 'app_update:changed',
+          payload: { ...pending, request: { ...pending.request, state: 'waiting_for_idle' } },
+        });
+      });
+      await act(async () => { finish({ pending: false, value: pending }); });
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel update request' })).toBeEnabled();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+    });
+
+    it.each(['check', 'create'] as const)('does not replace a newer pending request with a late %s reply', async (command) => {
+      const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      if (command === 'check') {
+        vi.mocked(remoteCommandOrPending).mockReturnValueOnce(deferred.then(() => ({ pending: false as const, value: ready })));
+      } else {
+        vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => ({
+          requestId: 'older', version, state: 'pending_approval', error: null, expiresAt: grant.expiresAt,
+        })));
+      }
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: command === 'check' ? 'Check for update' : 'Request update' }));
+      act(() => { publish('mini', [grant]); });
+      await act(async () => { finish(); });
+      expect(screen.getByRole('button', { name: 'Restart when idle' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+    });
+
+    it('keeps a check in flight across a fresh snapshot with unchanged update status', async () => {
+      const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommandOrPending).mockReturnValueOnce(deferred.then(() => ({
+        pending: false as const, value: { ...ready, request: { requestId: grant.requestId, version, state: 'waiting_for_idle' } },
+      })));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      act(() => { publish('mini', [], null); });
+      expect(screen.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+      await act(async () => { finish(); });
+      expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
     });
   });
 
