@@ -213,6 +213,59 @@ describe('runtime-generated installation events', () => {
   });
 });
 
+describe('consecutive installation gaps', () => {
+  it.each(['allowed', 'excluded', 'offline'])('keeps one slot but advances every cursor (%s)', async access => {
+    const client = access === 'offline' ? undefined : viewer('original', access === 'allowed' ? 'controller' : 'satellite');
+    const cursors = Array.from({ length: 32 }, (_, index) => index + 1);
+    for (const seq of cursors) {
+      await runtime.addNotice({ level: 'info', code: 'update', message: text });
+      expect(replay.getLastSeq()).toBe(seq);
+    }
+    expect(client?.results().map(frame => JSON.parse(frame).seq) ?? []).toEqual(access === 'allowed' ? cursors : []);
+    expect(replay.getEventsSince(0)).toEqual([expect.objectContaining({ type: 'chat:event', payload: null, seq: cursors.length })]);
+    expect(replay.sizeInBytes()).toBe(Buffer.byteLength('null'));
+    expect(replay.getEventsSince(cursors.length)).toEqual([]);
+  });
+
+  it('keeps ordinary chat history between distinct gaps', async () => {
+    const notice = () => runtime.addNotice({ level: 'info', code: 'update', message: text });
+    await notice();
+    await notice();
+    const event: ChatEvent = { ...status(), agentId: 'ordinary', type: 'agent_message', data: { messageId: 'm', text: 'hello' } };
+    publishChatEvent(event);
+    await notice();
+    await notice();
+    expect(replay.getEventsSince(0)?.map(({ seq, payload }) => [seq, payload])).toEqual([
+      [2, null], [3, { agentId: 'ordinary', event }], [5, null],
+    ]);
+  });
+
+  it('signals both replay protocols inside a burst and rechecks access on transcript catch-up', async () => {
+    await runtime.addNotice({ level: 'info', code: 'update', message: 'first' });
+    const since = replay.getLastSeq();
+    await result();
+    await runtime.addNotice({ level: 'info', code: 'update', message: 'last' });
+    const cursor = replay.getLastSeq();
+    expect(replay.getEventsSince(since)).toEqual([expect.objectContaining({ seq: cursor, payload: null })]);
+    const fresh = viewer('returning');
+    vi.mocked(projectStore.list).mockResolvedValue([]);
+    _testing.wss!.emit('connection', fresh.ws);
+    await vi.waitFor(() => expect(fresh.count('snapshot')).toBe(1));
+    for (const type of ['replay', 'mobile:replay']) {
+      fresh.ws.emit('message', JSON.stringify({ type, since, epoch: _testing.mobileEpoch() }));
+    }
+    await vi.waitFor(() => expect(fresh.count('replay:gap')).toBe(2));
+    expect(fresh.count('replay:start')).toBe(0);
+    expect(fresh.results()).toHaveLength(0);
+    vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', path: projectPath, name: 'Project' }]);
+    expect((await chatPage('returning')).body).toContain(text);
+    paired.clear();
+    const refused = await chatPage('returning');
+    expect(refused.status).toBe(403);
+    expect(refused.body).not.toContain(text);
+  });
+});
+
 describe('installation chat output at the Annex boundary', () => {
   it('delivers the projected text only to authorized viewers and contains transport failures', async () => {
     const bad = viewer('failed'), good = viewer('allowed'), denied = viewer('denied', 'satellite');
