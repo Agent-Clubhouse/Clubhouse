@@ -611,6 +611,8 @@ export const ATTR = {
     'list_agent_parts', 'get_agent_part', 'create_agent_part', 'update_agent_part', 'fork_agent_part', 'delete_agent_part',
     'discover_agent_assets', 'import_agent_asset',
     'get_agent_setup', 'read_agent_config', 'get_agent_activation', 'set_agent_setup', 'switch_agent_to_managed', 'preview_agent_setup',
+    'list_mcp_installations', 'get_mcp_install_status', 'propose_mcp_install', 'apply_mcp_install',
+    'check_mcp_install_loaded', 'verify_mcp_install', 'disconnect_mcp_install', 'reload_mcp_install',
     'list_agent_templates', 'save_agent_template', 'push_agent_template', 'delete_agent_template', 'create_managed_agent',
     'restart_agent',
     // deleting an agent with its helpers (#3182)

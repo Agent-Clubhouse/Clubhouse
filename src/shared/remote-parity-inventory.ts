@@ -9,6 +9,10 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
+  "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },
+  "mcp-install:enter": { kind: 'host-only', reason: 'Opens a write-only installation editor on this computer.' },
+  "mcp-install:changed": { kind: 'host-only', reason: 'Local desktop notification to refresh installation reviews.' },
   "html-preview:open": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
   "html-preview:status": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
   "html-preview:allow-remote": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },

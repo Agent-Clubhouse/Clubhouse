@@ -238,6 +238,14 @@ describe('tool grant declarations (#2967)', () => {
       create_managed_agent: agent.create on project_arg; agent.grant on project_arg if settings or templateId; connection.bootstrap on created_by_me if connectToDispatcher is true
       restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
       delete_agent: agent.dispose on agent_arg
+      list_mcp_installations: agent.read on agent_arg
+      get_mcp_install_status: agent.read on agent_arg
+      propose_mcp_install: agent.configure, agent.grant on agent_arg
+      apply_mcp_install: agent.configure, agent.grant on agent_arg
+      check_mcp_install_loaded: agent.read on agent_arg
+      verify_mcp_install: agent.read, agent.configure on agent_arg
+      disconnect_mcp_install: agent.configure, agent.grant on agent_arg
+      reload_mcp_install: agent.restart, agent.sleep on agent_arg
       answer_helper_question: agent.message on my_helpers
       preview_group_project_create: group_project.admin on app
       create_group_project: group_project.admin on app
