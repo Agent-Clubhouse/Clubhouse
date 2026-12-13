@@ -2,7 +2,7 @@
  * The save-bar rows write, read back and compare. Unless that confirms it, the
  * edit stays, the saved value is left alone and a line says so (#4352).
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, DurableConfigUpdates, QuickAgentDefaults } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
@@ -42,14 +42,37 @@ const writes = {
   instructions: () => vi.mocked(window.clubhouse.agentSettings.saveInstructions),
 };
 
-async function settle() {
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+/** A pre-existing gate: entry never waits for settlement, and cleanup joins every started operation. */
+function heldReadsOrWrites() {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const operations: Promise<unknown>[] = [];
+  return {
+    start<T>(work: () => T) {
+      const operation = held.then(work);
+      operations.push(operation);
+      return operation;
+    },
+    entered: () => { expect(operations.length).toBeGreaterThan(0); },
+    releaseAndJoin: async () => {
+      await act(async () => {
+        release();
+        await Promise.allSettled([held, ...operations]);
+      });
+    },
+  };
 }
 
-async function open(shown: Partial<Agent> = {}) {
+async function open(shown: Partial<Agent> = {}, ready = () => { expect(prompt()).toBeInTheDocument(); }) {
   useAgentStore.setState({ agents: { [agent.id]: { ...agent, ...shown } }, agentSettingsOpenFor: agent.id, agentIcons: {} });
   const view = render(<AgentSettingsView agent={{ ...agent, ...shown }} />);
-  await settle();
+  await waitFor(() => {
+    expect(window.clubhouse.agent.getDurableConfig).toHaveBeenCalledWith('/project', agent.id);
+    expect(editor()).toHaveValue(instructions);
+    expect(allow()).toHaveValue((rules.allow ?? []).join('\n'));
+    expect(within(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).getByRole('option', { name: 'Opus' })).toBeInTheDocument();
+    ready();
+  });
   return view;
 }
 
@@ -60,8 +83,36 @@ const prompt = () => screen.getByLabelText('Extra instructions');
 const quickModel = () => screen.getByLabelText('Model', { selector: '#agent-settings-qad-model' });
 const quickAccess = () => screen.getByLabelText('Quick agent access');
 const bar = () => screen.queryByTestId('agent-settings-save-bar');
-const press = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); await settle(); };
-const reload = async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); await settle(); };
+const writeCount = () => Object.values(writes).reduce((count, write) => count + write().mock.calls.length, 0);
+const saveSettled = () => waitFor(() => expect(screen.queryByRole('button', { name: 'Saving…' })).not.toBeInTheDocument());
+const press = async (name: 'Save' | 'Discard' | 'Read defaults again', pending?: () => void) => {
+  const writtenBefore = writeCount();
+  const readBefore = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  if (name === 'Save') {
+    await waitFor(() => expect(writeCount()).toBeGreaterThan(writtenBefore));
+    if (pending) {
+      await waitFor(pending);
+      expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    } else await saveSettled();
+  } else if (name === 'Discard') {
+    await waitFor(() => expect(bar()).not.toBeInTheDocument());
+  } else {
+    await waitFor(() => {
+      expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readBefore);
+      expect(prompt()).toBeInTheDocument();
+    });
+  }
+};
+const reload = async (ready: () => void) => {
+  const reads = [window.clubhouse.agent.getDurableConfig, window.clubhouse.agentSettings.readInstructions, window.clubhouse.agentSettings.readPermissions];
+  const before = reads.map((read) => vi.mocked(read).mock.calls.length);
+  await act(async () => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
+  await waitFor(() => {
+    reads.forEach((read, index) => expect(vi.mocked(read).mock.calls.length).toBeGreaterThan(before[index]));
+    ready();
+  });
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -227,16 +278,21 @@ describe('a save-bar save (#4352)', () => {
   });
 
   it('keeps an edit made while a save is out', async () => {
-    await open();
-    let finish!: () => void;
-    writes.permissions().mockImplementationOnce((_path, written) => new Promise<void>((resolve) => { finish = () => { rules = written; resolve(); }; }));
-    change(allow(), 'Edit(**)');
-    await press('Save');
-    change(allow(), 'Write(**)');
-    await act(async () => finish());
-    await settle();
-    expect(allow()).toHaveValue('Write(**)');
-    expect(bar()).toHaveTextContent('permissions');
+    const held = heldReadsOrWrites();
+    try {
+      writes.permissions().mockImplementationOnce((_path, written) => held.start(() => { rules = written; }));
+      await open();
+      change(allow(), 'Edit(**)');
+      await press('Save', held.entered);
+      change(allow(), 'Write(**)');
+      await held.releaseAndJoin();
+      await saveSettled();
+      expect(allow()).toHaveValue('Write(**)');
+      expect(bar()).toHaveTextContent('permissions');
+    } finally {
+      await held.releaseAndJoin();
+      await saveSettled();
+    }
   });
 });
 
@@ -267,23 +323,30 @@ describe('what counts as unsaved (#4352)', () => {
   it('keeps edits through a Reload until the new read arrives, then shows what is saved', async () => {
     await open();
     change(prompt(), 'Typed');
-    let answer!: () => void;
-    const held = new Promise<void>((resolve) => { answer = resolve; });
-    vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementation(async () => { await held; return structuredClone(config) as never; });
-    await reload();
-    expect(prompt()).toHaveValue('Typed');
-    expect(bar()).toBeInTheDocument();
-    await act(async () => answer());
-    await settle();
-    expect(prompt()).toHaveValue('Saved prompt');
-    expect(bar()).not.toBeInTheDocument();
+    const held = heldReadsOrWrites();
+    try {
+      vi.mocked(window.clubhouse.agent.getDurableConfig).mockImplementation(() => held.start(() => structuredClone(config) as never));
+      await reload(held.entered);
+      expect(prompt()).toHaveValue('Typed');
+      expect(bar()).toBeInTheDocument();
+      await held.releaseAndJoin();
+      await waitFor(() => {
+        expect(prompt()).toHaveValue('Saved prompt');
+        expect(bar()).not.toBeInTheDocument();
+      });
+    } finally {
+      await held.releaseAndJoin();
+    }
   });
 
   it('clears typed quick defaults on a Reload of an agent with none saved', async () => {
     delete config.quickAgentDefaults;
     await open();
     change(prompt(), 'Typed');
-    await reload();
+    await reload(() => {
+      expect(prompt()).toHaveValue('');
+      expect(bar()).not.toBeInTheDocument();
+    });
     expect(prompt()).toHaveValue('');
     expect(bar()).not.toBeInTheDocument();
   });
@@ -291,15 +354,19 @@ describe('what counts as unsaved (#4352)', () => {
   it('ignores a Reload’s read that a save overtakes', async () => {
     await open();
     change(allow(), 'Edit(**)');
-    let answer!: () => void;
     const old = structuredClone(rules);
-    vi.mocked(window.clubhouse.agentSettings.readPermissions).mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(old); }));
-    await reload();
-    await press('Save');
-    await act(async () => answer());
-    await settle();
-    expect(allow()).toHaveValue('Edit(**)');
-    expect(bar()).not.toBeInTheDocument();
+    const held = heldReadsOrWrites();
+    try {
+      vi.mocked(window.clubhouse.agentSettings.readPermissions).mockImplementationOnce(() => held.start(() => old));
+      await reload(held.entered);
+      await press('Save');
+      // Deliver the older Read(**) result only after Edit(**) has been confirmed.
+      await held.releaseAndJoin();
+      expect(allow()).toHaveValue('Edit(**)');
+      expect(bar()).not.toBeInTheDocument();
+    } finally {
+      await held.releaseAndJoin();
+    }
   });
 });
 
@@ -311,7 +378,7 @@ describe('quick agent defaults that couldn’t be read (#4352)', () => {
     ['no record', () => vi.mocked(window.clubhouse.agent.getDurableConfig).mockResolvedValue(null as never)],
   ])('%s shows them as unavailable, offers no save and writes nothing', async (_name, breakRead) => {
     breakRead();
-    await open();
+    await open({}, () => { expect(screen.getByText(line)).toBeInTheDocument(); });
     expect(screen.getByText(line)).toBeInTheDocument();
     expect(screen.queryByLabelText('Extra instructions')).not.toBeInTheDocument();
     expect(bar()).not.toBeInTheDocument();
@@ -327,7 +394,7 @@ describe('quick agent defaults that couldn’t be read (#4352)', () => {
     await open();
     change(prompt(), 'Typed');
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockRejectedValue(new Error('read failed'));
-    await reload();
+    await reload(() => { expect(screen.getByText(line)).toBeInTheDocument(); });
     expect(screen.getByText(line)).toBeInTheDocument();
     expect(bar()).not.toBeInTheDocument();
     expect(config.quickAgentDefaults).toEqual(quickBefore);
