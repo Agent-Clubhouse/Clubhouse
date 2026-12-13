@@ -55,16 +55,23 @@ function shape(specs: ToolMethod['schema']['fields']) {
   return fields;
 }
 
-/** A transport request ID is distinct from a model tool-use ID. */
-function matchesUse(extra: object, expected: string) {
+/** The SDK forwards MCP request metadata. It does not guarantee the hook's
+ * tool-use ID here, and the transport requestId is a different identifier.
+ */
+function suppliedUseId(extra: object): string | undefined {
   const metadata = (extra as { _meta?: unknown })._meta;
+  let id: string | undefined;
   for (const source of [extra, metadata]) {
-    if (!source || typeof source !== 'object') continue;
+    if (source === undefined) continue;
+    if (!source || typeof source !== 'object' || Array.isArray(source)) refuse();
     for (const key of ['tool_use_id', 'toolUseID', 'toolUseId']) {
-      if (key in source && Reflect.get(source, key) !== expected) return false;
+      if (!(key in source)) continue;
+      const value = Reflect.get(source, key);
+      if (typeof value !== 'string' || (id !== undefined && id !== value)) refuse();
+      id = value;
     }
   }
-  return true;
+  return id;
 }
 
 type Published = { method: ToolMethod; digest: string };
@@ -144,9 +151,13 @@ export function startInstallationQuery(sdk: Sdk, broker: InstallationBroker, cha
         try {
           // The provider owns the callback. Request numbers are local replay
           // keys only. No field supplied by a tool selects the channel.
-          if (!approved || !query || !extra || typeof extra !== 'object' || !matchesUse(extra, approved.id)) return denied();
+          if (!approved || !query || !extra || typeof extra !== 'object') return denied();
+          const useId = suppliedUseId(extra);
+          if (useId !== undefined && useId !== approved.id) return denied();
           const { requestId, signal } = extra as { requestId?: unknown; signal?: AbortSignal };
           if (!(signal instanceof AbortSignal) || signal.aborted) return denied();
+          // With or without an ID, consume only this channel's single pending
+          // approval for the exact method and canonical argument value.
           const snapshot = snapshotArguments(method, args);
           if (argumentDigest(snapshot) !== approved.digest || snapshot.json !== approved.snapshot.json
             || performance.now() >= approved.expires) return denied();
