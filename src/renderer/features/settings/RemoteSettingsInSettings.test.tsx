@@ -1439,7 +1439,10 @@ describe('remote plan limits (#4674)', () => {
     const data = summary();
     data.providers.push({ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: {
       state: 'known', source: 'cli_query', asOf: new Date().toISOString(),
-      buckets: [{ group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 75, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }],
+      buckets: [
+        { group: 'Claude and GPT models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 75, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+      ],
     } });
     window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => data);
     render(<RemoteUsageSettingsView {...props} />);
@@ -1450,8 +1453,10 @@ describe('remote plan limits (#4674)', () => {
     expect(row()).toHaveTextContent(/Even pace/);
     expect(row()).toHaveTextContent(/15% left at reset/);
     const agy = screen.getByTestId('usage-quota-antigravity-cli');
-    expect(within(agy).getByRole('meter')).toHaveAttribute('aria-valuenow', '25');
-    expect(agy).toHaveTextContent('Gemini Models');
+    expect(within(agy).getByRole('meter', { name: /Gemini Models/ })).toHaveAttribute('aria-valuenow', '25');
+    expect(within(agy).getByRole('meter', { name: /Claude and GPT models/ })).toHaveAttribute('aria-valuetext', 'Limit reached');
+    expect(agy).toHaveTextContent(/Gemini Models.*25% remaining.*Claude and GPT models/);
+    expect(within(agy).queryByRole('button')).toBeNull();
   });
 
   it('keeps dated visible bars after unknown and rejected refreshes, then replaces them on recovery', async () => {

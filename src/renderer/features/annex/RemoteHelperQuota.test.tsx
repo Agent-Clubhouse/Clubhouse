@@ -13,18 +13,39 @@ function Harness({ context = 'host', payload = data(), connected = true }: { con
 function show(payload: unknown) { render(<Harness payload={payload} />); fireEvent.click(screen.getByText('Read')); }
 
 describe('remote helper quota', () => {
-  it('reports partial availability and named resets without displaying arbitrary host labels', () => {
+  it('shows both pools and their readings under a partial provider without displaying arbitrary host labels', () => {
     const exhausted = { state: 'exhausted', source: 'cli_query', asOf: time, resetsAt: reset };
     show({ serverTime: time, providers: { 'antigravity-cli': {
       quota: { ...quota(), unscopedLimitReached: false },
       pools: [
-        { id: 'Gemini Models', quota: quota() },
         { id: 'Claude and GPT models', quota: exhausted },
+        { id: 'Gemini Models', quota: { ...quota(), weekly: { usedPercent: 0, resetsAt: reset } } },
         { id: 'PRIVATE_POOL', quota: { ...exhausted, resetsAt: 'PRIVATE_RESET' } },
       ],
     } } });
-    expect(screen.getByRole('table')).toHaveTextContent(`Partially limited. Limit reached for Claude/GPT. Resets ${reset}`);
-    expect(screen.getByRole('table')).not.toHaveTextContent('PRIVATE');
+    const table = screen.getByRole('table');
+    const rows = within(table).getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Partially limited');
+    expect(rows[1]).not.toHaveTextContent(/full|exhausted|limit reached/i);
+    expect(rows[2]).toHaveTextContent('Gemini Models');
+    expect(within(rows[2]).getAllByText('0% used')).toHaveLength(2);
+    expect(within(table).getByRole('row', { name: /Claude\/GPT/ })).toHaveTextContent(`Limit reached. Resets ${reset}`);
+    expect(table).not.toHaveTextContent('PRIVATE');
+    expect(within(table).queryByRole('button')).toBeNull();
+  });
+
+  it('withholds stale pool percentages and resets even while another group is available', () => {
+    show({ serverTime: time, providers: { 'antigravity-cli': {
+      quota: quota(),
+      pools: [
+        { id: 'Gemini Models', quota: quota() },
+        { id: 'Claude/GPT', quota: { ...quota(), state: 'unknown', unknownReason: 'stale' } },
+      ],
+    } } });
+    const stale = screen.getByRole('row', { name: /Claude\/GPT/ });
+    expect(stale).toHaveTextContent('Plan limit unknown');
+    expect(stale).not.toHaveTextContent(/% used|Resets/);
+    expect(screen.getByRole('row', { name: /Gemini Models/ })).toHaveTextContent('25.5% used');
   });
 
   it('shows reported percentages, including a real zero, and absolute host timestamps in plain rows', () => {
