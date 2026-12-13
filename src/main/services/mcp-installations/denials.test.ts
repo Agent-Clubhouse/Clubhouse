@@ -7,13 +7,14 @@ const head: VaultHead = {
   hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'agent', partId: 'part',
   installationId: 'id' as InstallationId, partRevision: 1, revision: 2, generation: 2, sequence: 3,
   vaultVersion: 1, family: 'family' as InstallationRef<'family'>, digest: 'a'.repeat(64),
-  attempt: 'pending' as InstallationRef<'attempt'>, denial: null, journal: 'clean', spent: ['b'.repeat(64), 'c'.repeat(64)],
+  attempt: 'pending' as InstallationRef<'attempt'>, denial: null, journal: 'clean', refreshTag: 'b', refreshRejected: false,
 };
 
 function fixture() {
   const events: string[] = [];
   let current = head;
   const writer: VaultWriter = {
+    spent: new Set(['a', 'b']),
     cleanStart: true, current: () => true, readWitness: () => current,
     advance(_before, next) {
       events.push(next.journal);
@@ -49,7 +50,7 @@ describe('durable local denials', () => {
     it(`stops ${kind} on uncertain durability`, () => {
       const { writer, events, effects } = fixture();
       const advance = writer.advance;
-      writer.advance = (before, next) => advance(before, next) && next.journal !== 'denied';
+      writer.advance = (before, next, tags) => advance(before, next, tags) && next.journal !== 'denied';
       expect(() => recordDenial(writer, head, request, effects)).toThrow();
       expect(events).toEqual(['intent', 'denied']);
     });

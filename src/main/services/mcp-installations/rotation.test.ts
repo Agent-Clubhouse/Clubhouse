@@ -7,7 +7,7 @@ const current: VaultHead = {
   hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'agent', partId: 'part',
   installationId: 'id' as InstallationId, partRevision: 1, revision: 7, generation: 3, sequence: 10,
   vaultVersion: 4, family: 'one' as InstallationRef<'family'>, digest: 'a'.repeat(64), attempt: null,
-  denial: null, journal: 'clean', spent: [],
+  denial: null, journal: 'clean', refreshTag: 'refresh', refreshRejected: false,
 };
 const family = 'two' as InstallationRef<'family'>;
 const attempt = 'pending' as Attempt;

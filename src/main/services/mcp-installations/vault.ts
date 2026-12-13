@@ -3,7 +3,7 @@ import type { InstallationDenial, InstallationId } from '../../../shared/mcp-ins
 import { denialIntent, recordDenial, type DenialEffects } from './denials';
 import { recoverVault, type RecoveryHost } from './recovery';
 import {
-  matchesVersion, readHead, requireVault, vaultVersion, verifiedSlots, verifyHead,
+  advance, matchesVersion, readHead, requireVault, vaultVersion, verifiedSlots, verifyHead,
   type VaultHead, type VaultVersion, type VaultWriter,
 } from './rollback';
 import { publishRotation, reserveRefresh, successor, type Attempt, type Rotation } from './rotation';
@@ -19,12 +19,20 @@ export interface VaultBackend {
 export interface CredentialInput {
   /** Includes the private binding. The refresh slot is reserved for single-use dispatch. */
   readonly credential: Uint8Array;
+  /** Only rotating refresh tokens are supported. Returning the same token
+   * refuses the exchange with refresh_not_rotated and requires a fresh family. */
   readonly refresh: Uint8Array;
+}
+
+export class RefreshNotRotatedError extends Error {
+  readonly code = 'refresh_not_rotated';
+  constructor() { super('refresh_not_rotated'); }
 }
 
 type Purpose = keyof CredentialInput;
 type Operation = Rotation['kind'] | 'use' | 'begin-refresh';
 const stale = Symbol('stale');
+const notRotated = Symbol('refresh_not_rotated');
 
 export interface VaultHost extends RecoveryHost, DenialEffects {
   acquire(id: InstallationId): VaultWriter;
@@ -89,6 +97,7 @@ export class InstallationVault {
     try {
       return operation();
     } catch (error) {
+      if (error === notRotated) throw new RefreshNotRotatedError();
       // A late result cannot close a healthy replacement's gate.
       if (error !== stale) this.#blocked = true;
       throw new Error('vault unavailable');
@@ -188,15 +197,23 @@ export class InstallationVault {
         refresh = Buffer.from(token);
         requireVault(credential.length > 0 && refresh.length > 0);
         this.#withKey((key, master) => {
+          const tags = [credential, refresh].map(value =>
+            createHmac('sha256', master).update('mcp-reuse-v1').update(value).digest('base64url'));
+          this.#check(head, proposal.kind, next);
+          if (proposal.kind === 'refresh' && tags[1] === head.refreshTag) {
+            // Resolve the reservation without ever making the spent pair usable again.
+            verifiedSlots(writer, head);
+            requireVault(this.#host.invalidateLeases(this.#id));
+            this.#head = advance(writer, head, { attempt: null, refreshRejected: true });
+            return;
+          }
           const slots = JSON.stringify({
             credential: seal(key, next, 'credential', credential),
             refresh: seal(key, next, 'refresh', refresh),
           });
-          const tags = [credential, refresh].map(value =>
-            createHmac('sha256', master).update('mcp-reuse-v1').update(value).digest('hex'));
-          this.#check(head, proposal.kind, next);
           this.#head = publishRotation(writer, head, next, { slots, tags }, this.#strong);
         });
+        if (this.#head?.refreshRejected) throw notRotated;
         return next;
       } finally {
         credential?.fill(0);
@@ -210,6 +227,7 @@ export class InstallationVault {
   use(expected: VaultVersion): void {
     this.#run(() => {
       const { head, writer } = this.#check(expected, 'use');
+      if (head.refreshRejected) throw notRotated;
       if (head.journal !== 'clean' || head.attempt !== null || head.digest === null) throw stale;
       this.#dispatch(writer, head, 'credential');
     });
@@ -218,6 +236,7 @@ export class InstallationVault {
   beginRefresh(expected: VaultVersion): Attempt {
     return this.#run(() => {
       const { head, writer } = this.#check(expected, 'begin-refresh');
+      if (head.refreshRejected) throw notRotated;
       if (head.attempt !== null) return head.attempt;
       const reserved = this.#head = reserveRefresh(writer, head, expected);
       requireVault(!!reserved.attempt);

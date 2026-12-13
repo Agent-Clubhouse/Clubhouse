@@ -13,7 +13,7 @@ export function commitDenial(writer: VaultWriter, head: VaultHead): VaultHead {
   requireVault(head.journal === 'intent' && head.denial !== null);
   return advance(writer, head, {
     journal: 'denied', generation: head.generation + 1, revision: head.revision + 1,
-    attempt: null, family: null, digest: null,
+    attempt: null, family: null, digest: null, refreshTag: null, refreshRejected: false,
   });
 }
 

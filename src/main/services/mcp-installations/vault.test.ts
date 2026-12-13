@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import type { InstallationDenial, InstallationId, InstallationRef } from '../../../shared/mcp-installation';
 import { slotDigest, type VaultHead, type VaultVersion, type VaultWriter } from './rollback';
-import { InstallationVault, type VaultBackend, type VaultHost } from './vault';
+import { InstallationVault, RefreshNotRotatedError, type VaultBackend, type VaultHost } from './vault';
 
 const first = 'first' as InstallationId;
 const second = 'second' as InstallationId;
@@ -26,9 +26,11 @@ function fixture(id = first) {
   const initial: VaultHead = {
     hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'agent', partId: 'part',
     installationId: id, partRevision: 1, revision: 1, generation: 1, sequence: 1,
-    vaultVersion: 0, family: null, digest: null, attempt: null, denial: null, journal: 'clean', spent: [],
+    vaultVersion: 0, family: null, digest: null, attempt: null, denial: null, journal: 'clean',
+    refreshTag: null, refreshRejected: false,
   };
   const disk = {
+    spent: new Set<string>(),
     head: initial, slots: null as string | null, witness: true, owner: 0, clean: true, starts: [] as boolean[],
     state: 'strong' as ReturnType<VaultBackend['state']>,
   };
@@ -49,10 +51,12 @@ function fixture(id = first) {
       disk.clean = false;
       const current = () => disk.owner === token;
       return {
-        cleanStart, current,
+        cleanStart, current, spent: disk.spent,
         readWitness: () => disk.witness ? disk.head : null,
-        advance(before, after) {
+        advance(before, after, additions) {
           if (!current() || !disk.witness || !isDeepStrictEqual(disk.head, before)) return false;
+          if (new Set(additions).size !== additions.length || additions.some(tag => disk.spent.has(tag))) return false;
+          for (const tag of additions) disk.spent.add(tag);
           disk.head = after;
           return step(after.attempt ? 'reserved' : after.journal);
         },
@@ -279,15 +283,44 @@ describe('installation vault', () => {
     expect(events).not.toContain('key');
   });
 
-  it('rejects reuse across generations, purposes and a restart', () => {
-    const { vault, provision, create } = fixture();
-    const current = provision();
-    vault.replace(current, rotate, material(2));
+  it.each(['credential', 'refresh'] as const)('rejects an older family’s %s across rotations and restart', purpose => {
+    for (const reuse of [false, true]) {
+      const { vault, provision, create, disk } = fixture();
+      vault.replace(provision(), rotate, material(2));
+      vault.close();
+      const fresh = create();
+      const version = fresh.open();
+      expect(disk.spent.size).toBe(4);
+      const input = material(3);
+      if (reuse) input.credential = material(1)[purpose];
+      const replace = () => fresh.replace(version, { ...rotate, family: 'three' as InstallationRef<'family'> }, input);
+      if (reuse) {
+        expect(replace).toThrow(unavailable);
+        expect(disk.spent.size).toBe(4);
+      } else {
+        fresh.use(replace());
+        expect(disk.spent.size).toBe(6);
+      }
+    }
+  });
+
+  it('refuses an unchanged refresh token without quarantine or replay', () => {
+    const { vault, provision, create, events, disk } = fixture();
+    const version = provision();
+    const attempt = vault.beginRefresh(version);
+    const reply = { ...material(2), refresh: material(1).refresh };
+    expect(() => vault.replace(version, { kind: 'refresh', attempt }, reply)).toThrow(RefreshNotRotatedError);
+    expect(vault.quarantined).toBe(false);
+    expect(disk.head.attempt).toBeNull();
+    expect(() => vault.beginRefresh(version)).toThrow(expect.objectContaining({ code: 'refresh_not_rotated' }));
     vault.close();
-    const fresh = create();
-    const version = fresh.open();
-    expect(() => fresh.replace(version, { ...rotate, family: connect.family },
-      { ...material(3), credential: material(1).refresh })).toThrow(unavailable);
+    expect(disk.clean).toBe(true);
+    const reopened = create();
+    expect(reopened.open()).toEqual(version);
+    expect(() => reopened.use(version)).toThrow(RefreshNotRotatedError);
+    expect(() => reopened.beginRefresh(version)).toThrow(RefreshNotRotatedError);
+    expect(events.filter(event => event === 'refresh')).toHaveLength(1);
+    reopened.use(reopened.replace(version, rotate, material(3)));
   });
 
   it('refuses to publish after backend lock loss at the slot barrier', () => {

@@ -19,7 +19,7 @@ export interface SealedSlots {
 /** Reserve durably before the broker can submit the single-use value. */
 export function reserveRefresh(writer: VaultWriter, head: VaultHead, expected: VaultVersion): VaultHead {
   requireVault(matchesVersion(head, expected) && head.journal === 'clean'
-    && head.digest !== null && head.attempt === null);
+    && head.digest !== null && head.attempt === null && !head.refreshRejected);
   verifiedSlots(writer, head);
   return advance(writer, head, { attempt: randomUUID() as Attempt });
 }
@@ -50,8 +50,7 @@ export function publishRotation(
   writer: VaultWriter, head: VaultHead, next: VaultVersion, sealed: SealedSlots, strong: (written: boolean) => boolean,
 ): VaultHead {
   const { slots, tags } = sealed;
-  const spent = [...head.spent, ...tags];
-  requireVault(tags.length === 2 && new Set(spent).size === spent.length);
+  requireVault(tags.length === 2 && tags[0] !== tags[1] && tags.every(tag => writer.spent.has(tag) === false));
   verifiedSlots(writer, head);
   requireVault(strong(false));
   requireVault(writer.replaceSlots(slots));
@@ -59,8 +58,8 @@ export function publishRotation(
   requireVault(writer.readSlots() === slots);
   requireVault(strong(true));
   const committed = advance(writer, head, {
-    ...next, digest: slotDigest(slots), spent, journal: 'clean', attempt: null,
-  });
+    ...next, digest: slotDigest(slots), refreshTag: tags[1], refreshRejected: false, journal: 'clean', attempt: null,
+  }, tags);
   verifiedSlots(writer, committed);
   requireVault(strong(true));
   return committed;

@@ -12,7 +12,7 @@ function fixture(journal: VaultHead['journal']) {
   const events: string[] = [];
   let head: VaultHead = {
     ...version, ...(['denied', 'complete'].includes(journal) ? { generation: 2, revision: 2 } : {}),
-    sequence: 3, journal, vaultVersion: 0, family: null, digest: null, attempt: null, spent: [],
+    sequence: 3, journal, vaultVersion: 0, family: null, digest: null, attempt: null, refreshTag: null, refreshRejected: false,
     denial: journal === 'clean' ? null
       : { ...version, kind: 'disconnect', transactionId: 'request' as InstallationRef<'transaction'> },
   };
@@ -23,6 +23,7 @@ function fixture(journal: VaultHead['journal']) {
     return true;
   }
   const writer: VaultWriter = {
+    spent: new Set<string>(),
     cleanStart: true, current: () => true, readWitness: () => head,
     advance(_before, next) { head = next; return step(next.journal); },
     readSlots() { step('snapshot'); return null; },

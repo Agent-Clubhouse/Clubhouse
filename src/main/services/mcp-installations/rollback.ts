@@ -14,8 +14,9 @@ export interface VaultHead extends VaultVersion {
   readonly attempt: InstallationRef<'attempt'> | null;
   readonly journal: 'clean' | 'intent' | 'denied' | 'complete';
   readonly denial: InstallationDenial | null;
-  /** Local keyed equality checks only. Never project these into status or plans. */
-  readonly spent: readonly string[];
+  /** Only the current refresh tag is needed to distinguish a non-rotating reply. */
+  readonly refreshTag: string | null;
+  readonly refreshRejected: boolean;
 }
 
 /**
@@ -29,7 +30,11 @@ export interface VaultWriter {
   readonly cleanStart: boolean;
   current(): boolean;
   readWitness(): VaultHead | null;
-  advance(before: VaultHead, after: VaultHead): boolean;
+  /** Indexed, append-only keyed tags across all families for this installation.
+   * Keep this in the witness domain. Reads must never enumerate its history. */
+  readonly spent: Pick<ReadonlySet<string>, 'size' | 'has'>;
+  /** Insert all new tags uniquely in the same durable transaction as the CAS. */
+  advance(before: VaultHead, after: VaultHead, additions: readonly string[]): boolean;
   readSlots(): string | null;
   replaceSlots(slots: string | null): boolean;
   release(clean: boolean): void;
@@ -77,26 +82,30 @@ export function readHead(writer: VaultWriter, id: InstallationId): VaultHead {
     && Number.isSafeInteger(head.vaultVersion) && head.vaultVersion >= 0
     && ['clean', 'intent', 'denied', 'complete'].includes(head.journal)
     && validFence(head)
-    && (head.digest === null ? head.family === null && head.attempt === null
-      : !!head.family && head.vaultVersion > 0 && /^[0-9a-f]{64}$/.test(head.digest))
+    && (head.digest === null ? head.family === null && head.attempt === null && head.refreshTag === null
+      : !!head.family && head.vaultVersion > 0 && /^[0-9a-f]{64}$/.test(head.digest)
+        && !!head.refreshTag && writer.spent.has(head.refreshTag) === true)
+    && typeof head.refreshRejected === 'boolean'
+    && (!head.refreshRejected || (head.digest !== null && head.attempt === null))
     && (head.attempt === null || (typeof head.attempt === 'string' && !!head.attempt))
-    && Array.isArray(head.spent) && head.spent.length === 2 * head.vaultVersion
-    && head.spent.every(tag => /^[0-9a-f]{64}$/.test(tag)));
+    && writer.spent.size === 2 * head.vaultVersion);
   requireVault(writer.current());
-  return Object.freeze({ ...head, spent: Object.freeze([...head.spent]),
-    denial: head.denial && Object.freeze({ ...head.denial }) });
+  return Object.freeze({ ...head, denial: head.denial && Object.freeze({ ...head.denial }) });
 }
 
 export function verifyHead(writer: VaultWriter, head: VaultHead): void {
   requireVault(isDeepStrictEqual(readHead(writer, head.installationId), head));
 }
 
-export function advance(writer: VaultWriter, before: VaultHead, changes: Partial<VaultHead>): VaultHead {
+export function advance(
+  writer: VaultWriter, before: VaultHead, changes: Partial<VaultHead>, additions: readonly string[] = [],
+): VaultHead {
   const next = Object.freeze({ ...before, ...changes, sequence: before.sequence + 1 });
   requireVault([next.sequence, next.revision, next.generation, next.vaultVersion].every(Number.isSafeInteger));
   verifyHead(writer, before);
-  requireVault(writer.advance(before, next));
+  requireVault(writer.advance(before, next, additions));
   verifyHead(writer, next);
+  for (const tag of additions) requireVault(writer.spent.has(tag));
   return next;
 }
 
