@@ -70,8 +70,8 @@ interface Family {
   cnf: { jkt: string };
 }
 
-type Response = Awaited<ReturnType<Transport['post']>>;
-function success(body: unknown, status = 200): Response {
+type AuthorityReply = Awaited<ReturnType<Transport['post']>>;
+function success(body: unknown, status = 200): AuthorityReply {
   let delivered = false;
   return { status, outcome: 'success', deliver(accept) {
     check(!delivered);
@@ -153,7 +153,7 @@ export class SyntheticService implements Transport {
     };
   }
 
-  async post(request: ServiceRequest): Promise<Response> {
+  async post(request: ServiceRequest): Promise<AuthorityReply> {
     if (request.endpoint === pins.attest) this.attestPosts++;
     if (request.endpoint === pins.revoke) this.revokePosts++;
     const { endpoint, authorization, dpop, body } = request;
@@ -268,7 +268,54 @@ export class SyntheticService implements Transport {
       expires_in: 3600, family_id: family.family_id, generation: family.generation });
   }
 
-  // Tool traffic is simulated separately from the signed authority protocol.
+  readonly received: unknown[] = [];
+  toolPosts = 0;
+  private readonly toolChallenges = new Map<string, { nonce: string; body: string }>();
+
+  // The HTTP boundary for the signed route. Check each send before dispatch.
+  async tool(endpoint: string, init: RequestInit) {
+    this.toolPosts++;
+    const headers = new Headers(init.headers);
+    const proof = headers.get('DPoP');
+    const auth = headers.get('Authorization');
+    check(init.method === 'POST' && init.redirect === 'error' && typeof init.body === 'string'
+      && proof && auth?.startsWith('DPoP '));
+    const { claims, jkt } = unpack(proof, 'dpop+jwt');
+    const family = [...this.families.values()].find(item => item.cnf.jkt === jkt);
+    check(family && !this.revoked.has(family.family_id) && endpoint === family.resource
+      && auth.slice(5) === this.tokens.get(family.family_id)?.access && claims.ath === digest(auth.slice(5))
+      && claims.htm === 'POST' && claims.htu === endpoint && claims.iat === this.time
+      && typeof claims.jti === 'string' && claims.jti && !this.used.has(claims.jti));
+    this.used.add(claims.jti);
+    this.sinks.mark(proof, auth);
+    const reply = (status: number, value: object, extra = {}) => Object.defineProperty(
+      new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...extra } }),
+      'url', { value: endpoint });
+    const challenge = this.toolChallenges.get(jkt);
+    if (!challenge) {
+      check(claims.nonce === undefined);
+      const nonce = randomId();
+      this.toolChallenges.set(jkt, { nonce, body: init.body });
+      return reply(401, { error: 'use_dpop_nonce' }, {
+        'WWW-Authenticate': 'DPoP error="use_dpop_nonce"', 'DPoP-Nonce': nonce,
+      });
+    }
+    this.toolChallenges.delete(jkt);
+    check(claims.nonce === challenge.nonce && init.body === challenge.body);
+    const rpc = JSON.parse(init.body);
+    check(rpc.jsonrpc === '2.0' && typeof rpc.id === 'string' && rpc.id
+      && rpc.method === 'tools/call' && rpc.params.name === 'lookup');
+    this.received.push(rpc);
+    this.effects.push(family.agent_id);
+    const { labels, limit, archived } = rpc.params.arguments.filter;
+    const inventory = [{ label: 'blue', archived: false }, { label: 'green', archived: true },
+      { label: 'red', archived: false }, { label: 'yellow', archived: false }];
+    const content = inventory.filter(row => labels.includes(row.label) && row.archived === archived)
+      .slice(0, limit).map(row => ({ type: 'text', text: 'Found ' + row.label }));
+    return reply(200, { jsonrpc: '2.0', id: rpc.id, result: { content } });
+  }
+
+  // Controllable peer for the asynchronous fault and retirement cases.
   write(installation: string, request: ToolCall, bytes: Uint8Array) {
     this.dispatches.push(installation);
     const family = this.families.get(installation);
@@ -296,7 +343,7 @@ export class SyntheticService implements Transport {
         const message = { id: request.id, kind: 'complete', detail: access };
         injected(message.detail);
         yield message;
-      } else yield { id: request.id, kind: 'complete' };
+      } else yield { id: request.id, kind: 'complete', content: [{ type: 'text', text: 'Completed' }] };
     })();
   }
 }

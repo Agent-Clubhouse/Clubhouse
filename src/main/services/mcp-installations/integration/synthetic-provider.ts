@@ -1,12 +1,14 @@
 import { createCipheriv, createHmac, createSecretKey, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { InstallationDenial, InstallationId, InstallationRef } from '../../../../shared/mcp-installation';
+import { AsyncQueue } from '../../../orchestrators/adapters/async-queue';
+import { createServiceTransport, type ServiceRoute } from '../service-transport';
 import { Admissions, refuse, type HostApproval, type PinnedInstallation } from '../admission';
 import { ServiceVerifier } from '../attestation';
 import { InstallationBroker } from '../broker';
 import { startInstallationQuery } from '../claude-query-adapter';
 import { randomId, snapshotTarget, type Binding, type Target } from '../host-entry';
-import { InstallationDelivery } from '../launch-plan';
+import { InstallationDelivery, installationDelivery } from '../launch-plan';
 import { InstallationIdentity } from '../identity';
 import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type RefreshNonceRetry, type Transport } from '../oauth';
 import { revoke, type RevocationJob, type RevocationRecord } from '../revocation';
@@ -232,12 +234,12 @@ export class ProofInstallation {
     this.vault.close();
   }
 
-  private host(generation: number): AuthorityHost {
+  private host(generation: number, launch = this.launch): AuthorityHost {
+    const boot = this.launch;
     const revision = this.version.revision + Math.max(0, generation - this.version.generation);
     const host: AuthorityHost = {
       now: this.env.now,
-      lease: () => ({ installationId: this.target.installationId, launch: this.launch, generation,
-        revision }),
+      lease: () => boot === this.launch ? { installationId: this.target.installationId, launch, generation, revision } : undefined,
       write: (lease, effect) => {
         if (!sameLease(host, lease) || this.quarantined) refuse();
         return effect(this.env.transport);
@@ -290,6 +292,19 @@ export class ProofInstallation {
       useKey: (_, use) => use(this.key),
       withAccess: (_, use) => this.consume(bytes => use(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString())),
     }, this.env.verifier);
+  }
+
+  route({ binding, recipient, resource, registration, family, receipt }: HostApproval): ServiceRoute {
+    const { generation, revision } = this.state;
+    return {
+      binding, recipient, resource, registration, family, target: this.binding, identity: this.identity,
+      host: {
+        ...this.host(generation, receipt.launch),
+        current: b => this.ready && family === this.state.family && revision === this.state.revision
+          && isDeepStrictEqual(b, this.binding),
+        useKey: (_, use) => use(this.key),
+      },
+    };
   }
 
   async verify() { return this.identity ? this.identity.verify() : this.health; }
@@ -396,7 +411,7 @@ type Hook = (input: object) => Promise<{ decision?: string }>;
 type ToolResult = { isError: boolean; content: { type: string; text: string }[] };
 type Handler = (args: object, extra: object) => Promise<ToolResult>;
 
-type DeliveryCase = 'eligible' | 'collision' | 'expired' | 'failed' | 'substituted';
+type DeliveryCase = 'signed' | 'eligible' | 'collision' | 'expired' | 'failed' | 'substituted';
 type Receipt = HostApproval['receipt'];
 
 function simulate(
@@ -407,16 +422,22 @@ function simulate(
   const { sinks } = service;
   const opened = latch();
   const late = latch();
+  const signed = scenario === 'signed';
+  const wire = new AsyncQueue<object>();
+  const outbound = new AsyncQueue<object>();
+  let admitted = true;
   const published: unknown[] = [];
   const attempts: object[] = [];
   const results: ToolResult[] = [];
   const frame = { type: 'user', session_id: session, message: 'frame-' + session };
   const controller = new AbortController();
+  let advertised: object;
   let handler: Handler;
   let hook: Hook;
   let peer: object;
   const sdk = {
     tool(name: string, description: string, schema: object, invoke: Handler) {
+      advertised = schema;
       handler = invoke;
       sinks.record('tool', { name, description, schema });
       return { name, description, schema };
@@ -430,10 +451,14 @@ function simulate(
       sinks.record('environment', input.options.env);
       hook = input.options.hooks.PreToolUse[0].hooks[0];
       return peer = {
-        close() { late.release(); },
+        close() { late.release(); wire.finish(); },
         async *[Symbol.asyncIterator]() {
           yield { type: 'system', subtype: 'init', session_id: session,
             mcp_servers: [{ name: approval.alias, status: 'connected', source: 'sdk' }] };
+          if (signed) {
+            yield* wire;
+            return;
+          }
           attempts.push(frame);
           yield frame;
           await late.wait;
@@ -443,7 +468,7 @@ function simulate(
       };
     },
   };
-  const delivery = new InstallationDelivery();
+  const delivery = signed ? installationDelivery : new InstallationDelivery();
   const agent = approval.receipt.plan.entries[0].agentIncarnation;
   let run: ReturnType<typeof startInstallationQuery>;
   const provider = sdk as unknown as Parameters<typeof startInstallationQuery>[0];
@@ -462,7 +487,7 @@ function simulate(
         expiresAt: scenario === 'expired' ? 0 : performance.now() + 10000,
         result: { handshakeOk: scenario !== 'failed', cliVersion: 'fixture' } };
     },
-    admitted: receipt => !!peer && !!published.length && !controller.signal.aborted && receipt.session === session,
+    admitted: receipt => admitted && !!peer && !!published.length && !controller.signal.aborted && receipt.session === session,
     retire: () => controller.abort(),
     open(receipt, source, prompt, options) {
       observations.push('open');
@@ -476,26 +501,46 @@ function simulate(
         publish(message) {
           published.push(message);
           sinks.record('transcript', message);
-          if (message.type === 'user') opened.release();
+          if (signed) outbound.push(message);
+          if (message.type === (signed ? 'system' : 'user')) opened.release();
         },
       });
+      void run.done.then(() => { outbound.finish(); plan.close(); });
+      // Only the messages approved by the installation adapter reach the driver.
+      if (signed) return {
+        initializationResult: async () => { await opened.wait; return { commands: [], models: [] }; },
+        getContextUsage: async () => ({}),
+        close: run.close,
+        [Symbol.asyncIterator]: () => outbound[Symbol.asyncIterator](),
+      } as unknown as ReturnType<typeof provider.query>;
       return peer as ReturnType<typeof provider.query>;
     },
   });
   const plan = delivery.plan(agent, () => ({ provider: 'claude-code', driver: 'claude_agent_sdk', mode: 'chat',
     projectPath: 'project', managed: true, kind: 'durable' })) ?? refuse();
   plan.probe('fixture');
-  plan.open(provider, (async function* () { /* Simulated prompt. */ })(), { pathToClaudeCodeExecutable: 'fixture' });
-  void run.done.then(plan.close);
+  if (!signed) {
+    plan.open(provider, (async function* () { /* Simulated prompt. */ })(), { pathToClaudeCodeExecutable: 'fixture' });
+  }
   return {
-    inventory: plan.inventory, ...run, session, frame, attempts, results, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
-    async invoke(id: number, sessionId: string = session) {
-      const input = { hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_input: {},
+    plan, provider, inventory: plan.inventory, session, frame, attempts, results, published,
+    get schema() { return advertised; },
+    close: () => run.close(), get done() { return run.done; },
+    withdraw: () => { admitted = false; },
+    opened: signed ? opened.wait : Promise.race([opened.wait, run.done.then(refuse)]),
+    async invoke(id: number, sessionId: string = session, args: object = {}, callbackArgs = args) {
+      const input = { hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_input: args,
         mcp_server: { source: 'sdk', name: approval.alias }, session_id: sessionId, tool_use_id: 'tool-' + id };
       sinks.record('hook', input);
       const decision = await hook(input);
       sinks.record('decision', decision);
-      const result = await handler({}, { requestId: id, signal: controller.signal });
+      const result = await handler(callbackArgs, { requestId: id, tool_use_id: input.tool_use_id, signal: controller.signal });
+      if (signed && !result.isError) {
+        wire.push({ type: 'assistant', session_id: session, message: { role: 'assistant', id: 'message-' + id,
+          content: [{ type: 'tool_use', name: input.tool_name, id: input.tool_use_id, input: args }] } });
+        wire.push({ type: 'user', session_id: session, parent_tool_use_id: null, message: { role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: input.tool_use_id, content: result.content }] } });
+      }
       results.push(result);
       sinks.record('result', result);
       return !result.isError;
@@ -523,7 +568,10 @@ export async function fixture(separateResources = false, createStore = memorySto
   const b = await provision();
   const boot = ref<'boot'>();
   const observations: string[] = [];
-  const rows = new Map<string, { approval: HostApproval; instance: ProofInstallation; delivered?: Receipt }>();
+  const rows = new Map<string, { approval: HostApproval; instance: ProofInstallation; delivered?: Receipt; route?: ServiceRoute }>();
+  const route = (pin: PinnedInstallation) => rows.get(pin.launch)?.route;
+  const signed = createServiceTransport(route, (endpoint, init) => service.tool(endpoint, init));
+  const reads: string[] = [];
   const book = new Admissions({
     read(launch) {
       const row = rows.get(launch);
@@ -551,12 +599,14 @@ export async function fixture(separateResources = false, createStore = memorySto
   const broker = new InstallationBroker(book, {
     authority: {
       active(pin) {
+        if (route(pin)) return signed.active(pin);
         const instance = lookup(pin);
         return instance.ready && instance.health.identity === 'match'
           && pin.entry.installationId === instance.target.installationId && pin.entry.generation === instance.state.generation
           && pin.entry.revision === instance.state.revision;
       },
-      async prepare(pin) {
+      async prepare(pin, signal) {
+        if (route(pin)) return signed.prepare(pin, signal);
         const instance = lookup(pin);
         const { serviceId } = instance.target;
         const hold = holds.get(instance);
@@ -590,6 +640,7 @@ export async function fixture(separateResources = false, createStore = memorySto
         let accepted = false;
         lookup(pin).consume(bytes => {
           try {
+            if (route(pin)) reads.push('handoff');
             consume(bytes);
             accepted = true;
           } catch {
@@ -600,7 +651,10 @@ export async function fixture(separateResources = false, createStore = memorySto
       },
       async withAccess(pin, _signal, consume) {
         const instance = lookup(pin);
-        instance.consume(consume);
+        instance.consume(bytes => {
+          if (route(pin)) reads.push('sign');
+          consume(bytes);
+        });
       },
     },
   });
@@ -619,9 +673,20 @@ export async function fixture(separateResources = false, createStore = memorySto
       } },
       alias: 'example', platform: 'darwin', start: 'fresh', routeApproved,
       registration: ref<'registration'>(), resource: ref<'resource'>(), binding: ref<'binding'>(), recipient: ref<'recipient'>(),
-      tools: [{ name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true }],
+      family: instance.state.family ?? refuse(),
+      tools: [{
+        name: 'lookup', grant: 'allow', actor: true, target: true, action: true, serviceScope: true,
+        schema: { version: 1, type: 'object', additionalProperties: false, fields: scenario === 'signed' ? [
+          { name: 'filter', value: { type: 'object', additionalProperties: false, fields: [
+            { name: 'labels', value: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 32 } } },
+            { name: 'limit', value: { type: 'integer', min: 1, max: 4 } },
+            { name: 'archived', value: { type: 'boolean' } },
+          ] } },
+        ] : [] },
+        projection: { version: 1, type: 'text', maxItems: 2, maxItemBytes: 256, maxBytes: 512 },
+      }],
     };
-    rows.set(launch, { approval, instance });
+    rows.set(launch, { approval, instance, route: scenario === 'signed' ? instance.route(approval) : undefined });
     return simulate(broker, approval, service, scenario, observations, delivered => {
       const row = rows.get(launch);
       row.delivered = delivered;
@@ -635,7 +700,7 @@ export async function fixture(separateResources = false, createStore = memorySto
   }
 
   return {
-    a, b, stores, service, start, resumed, released, observations,
+    a, b, stores, service, start, resumed, released, observations, reads,
     hold(instance: ProofInstallation, stage: 'dispatch' | 'publication') {
       const gate = pause();
       holds.set(instance, { stage, gate });
