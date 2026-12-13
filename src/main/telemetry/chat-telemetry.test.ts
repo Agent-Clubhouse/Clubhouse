@@ -27,7 +27,7 @@ function fakeRuntime(): TelemetryRuntime {
 }
 
 let rt: TelemetryRuntime;
-const publish = (events: ChatEvent[]) => events.forEach(publishChatEvent);
+const publish = (events: ChatEvent[]) => events.forEach(event => publishChatEvent(event));
 const spans = (name: string): ReplaySpan[] =>
   vi.mocked(rt.replaySpan).mock.calls.map((c) => c[0]).filter((s) => s.name === name);
 const counts = (name: string): Array<{ value: number; attrs: TelAttr[] }> =>
