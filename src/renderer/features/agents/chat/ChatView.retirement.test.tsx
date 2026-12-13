@@ -28,7 +28,12 @@ afterEach(() => {
   useChatStore.getState().reset(agent.id);
 });
 
-it.each(['already scoped', 'scoped after mount with a pending read', 'unreadable history'])('reconciles a missed retirement on leaving History (%s)', async scenario => {
+it.each([
+  'already scoped',
+  'scoped after mount with a pending read',
+  'failed first read with buffered live state',
+  'unreadable history',
+])('reconciles a missed retirement on leaving History (%s)', async scenario => {
   const events = chatFixture('claude', 'conversation');
   const running = events.slice(0, events.findIndex(e => e.type === 'turn_started') + 1);
   const sessionId = running[0].sessionId;
@@ -48,16 +53,38 @@ it.each(['already scoped', 'scoped after mount with a pending read', 'unreadable
     return setChatView(event, id, token, mounted);
   });
   vi.spyOn(window.clubhouse.chat, 'mountView').mockImplementation(chat.chat.mountView);
-  vi.spyOn(window.clubhouse.chat, 'getAgentRuntime').mockImplementation(async () => ({ chat: live, chatAvailable: true }));
+  const lookup = vi.spyOn(window.clubhouse.chat, 'getAgentRuntime').mockImplementation(async () => ({ chat: live, chatAvailable: true }));
   vi.spyOn(window.clubhouse.chat, 'listSessions').mockResolvedValue([]);
   // The end record need not be on disk yet. Only a fresh runtime lookup can settle this transcript.
   const read = vi.spyOn(window.clubhouse.chat, 'readTranscript').mockResolvedValue(running);
   const current = () => useChatStore.getState().agents[agent.id];
   const pendingRead = scenario === 'scoped after mount with a pending read';
+  const failedFirstRead = scenario === 'failed first read with buffered live state';
+  let rejectFirst!: (error: Error) => void;
+  if (failedFirstRead) {
+    read.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+    send.mockImplementation((channel, payload) => {
+      if (channel === IPC.CHAT.EVENT) useChatStore.getState().applyEvent(payload);
+    });
+  }
   if (!pendingRead) captureDesktopChat(origin);
   await act(async () => { render(<ChatView agent={agent} />); });
-  expect(current().state).toBe('running');
   expect(read).toHaveBeenCalledTimes(1);
+  if (failedFirstRead) {
+    const turn = running[running.length - 1];
+    expect(turn.type).toBe('turn_started');
+    act(() => { captureDesktopChat(origin)?.(turn); });
+    expect(send).toHaveBeenCalledWith(IPC.CHAT.EVENT, turn);
+    send.mockClear();
+    expect(useChatStore.getState().loading[agent.id]).toBe(true);
+    expect(current()).toBeUndefined();
+    await act(async () => { rejectFirst(new Error('First read unavailable')); });
+    const { loaded, loading, live } = useChatStore.getState();
+    expect(loaded[agent.id]).toBeUndefined();
+    expect(loading[agent.id]).toBeUndefined();
+    expect(live[agent.id]).toBe(true);
+  }
+  expect(current().state).toBe('running');
   let finish: (() => Promise<void>) | undefined;
   if (pendingRead) {
     captureDesktopChat(origin)?.(running[running.length - 1]);
@@ -82,8 +109,10 @@ it.each(['already scoped', 'scoped after mount with a pending read', 'unreadable
   expect(send).not.toHaveBeenCalled();
   expect(current().state).toBe('running');
   host.runtime.mockReturnValue(undefined);
+  lookup.mockClear();
   if (scenario === 'unreadable history') read.mockRejectedValueOnce(new Error('History unavailable'));
   await act(async () => { fireEvent.click(screen.getByText('Back to current chat')); });
+  expect(lookup).toHaveBeenCalledWith(agent.id);
   expect(read).toHaveBeenCalledTimes(pendingRead ? 3 : 2);
   if (finish) await act(finish);
   expect(current()).toMatchObject({ state: 'sleeping', turnId: null, turnStartedAt: null });

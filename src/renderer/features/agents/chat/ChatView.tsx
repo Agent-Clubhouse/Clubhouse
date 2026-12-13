@@ -706,10 +706,10 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   const remote = useRemoteChat();
   useEffect(() => {
     if (remote || historyOpen) return;
-    // Ordinary sessions stay current while unmounted. A scoped session can have missed
-    // output, so refresh a cached transcript through the existing read path on remount.
-    const { loaded, loading } = useChatStore.getState();
-    const cached = loaded[agent.id] || loading[agent.id];
+    // A failed read can leave a running turn built from buffered live events alone.
+    // Snapshot before useChatTranscript starts a fresh view's own first read.
+    const { agents, loaded, loading } = useChatStore.getState();
+    const cached = loaded[agent.id] || loading[agent.id] || !!agents[agent.id];
     return window.clubhouse.chat.mountView(agent.id, () => {
       const store = useChatStore.getState();
       if (cached) void store.loadTranscript(agent.id, resumeReloadTail(agent.id), 'scoped-remount');
