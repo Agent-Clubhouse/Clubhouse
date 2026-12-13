@@ -18,7 +18,7 @@ function fixture(body: string) {
 
 describe('directive audit process boundary', () => {
   it('accepts a complete report only after child exit', async ({ signal, onTestFinished }) => {
-    const report = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 } };
+    const report = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 }, timing: { phase: 'done', candidateIndex: 0, elapsedMs: 0 } };
     const options = fixture(`process.once('message', () => {
       process.send({ type: 'result', report: ${JSON.stringify(report)} }, () => process.disconnect());
     });`);
@@ -52,7 +52,8 @@ describe('directive audit process boundary', () => {
         worker.once('spawn', () => {
           writeFileSync('pids.json', JSON.stringify([process.pid, worker.pid]));
           process.send({ type: 'progress', candidateCount: 1, auditedCount: 1, totalBytes: 10,
-            spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 } });
+            spent: { ...${JSON.stringify(createAuditReport().spent)}, configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 },
+            timing: { phase: 'finalize', candidateIndex: 1, elapsedMs: 5 } });
         });
         setInterval(() => {}, 1000);
       });`);
@@ -65,7 +66,7 @@ describe('directive audit process boundary', () => {
       await expect(run.result).rejects.toThrow(/interrupted/);
     } finally { await run.stop(); }
     expect(run.diagnostic()).toContain('verify_ms=3 complete=0');
-    expect(run.diagnostic()).toContain('cleanup=tree_terminated');
+    expect(run.diagnostic()).toContain(`cleanup=${process.platform === 'win32' ? 'tree_command_succeeded' : 'group_signal_sent'}`);
     const pidFile = path.join(options.cwd, 'pids.json');
     expect(existsSync(pidFile)).toBe(true);
     const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as number[];
@@ -75,7 +76,7 @@ describe('directive audit process boundary', () => {
   });
 
   it('rejects a valid result when the child subsequently exits 1', async ({ signal, onTestFinished }) => {
-    const report = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 } };
+    const report = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 }, timing: { phase: 'done', candidateIndex: 0, elapsedMs: 0 } };
     const options = fixture(`process.once('message', () => {
       process.send({ type: 'result', report: ${JSON.stringify(report)} }, () => {
         process.exitCode = 1;
@@ -93,13 +94,15 @@ describe('directive audit process boundary', () => {
   it('rejects a valid result followed by progress when the live child is aborted', async ({ signal, onTestFinished }) => {
     const report = {
       ...createAuditReport(), candidateCount: 1, auditedCount: 1, totalBytes: 10,
-      spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 1 },
+      spent: { ...createAuditReport().spent, configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 1 },
+      timing: { phase: 'done', candidateIndex: 1, elapsedMs: 5 },
     };
     const options = fixture(`
       process.once('message', () => {
         process.send({ type: 'result', report: ${JSON.stringify(report)} }, () => {
           process.send({ type: 'progress', candidateCount: 1, auditedCount: 1, totalBytes: 10,
-            spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 } });
+            spent: { ...${JSON.stringify(createAuditReport().spent)}, configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 },
+            timing: { phase: 'finalize', candidateIndex: 1, elapsedMs: 5 } });
         });
         setInterval(() => {}, 1000);
       });`);
@@ -115,6 +118,6 @@ describe('directive audit process boundary', () => {
       abort.abort();
       await expect(run.result).rejects.toThrow(/interrupted/);
     } finally { await run.stop(); }
-    expect(run.diagnostic()).toContain('complete=0 cleanup=tree_terminated');
+    expect(run.diagnostic()).toContain(`complete=0 cleanup=${process.platform === 'win32' ? 'tree_command_succeeded' : 'group_signal_sent'}`);
   });
 });

@@ -181,16 +181,20 @@ it('bounds artifact requests and emitted paths, with explicit truncated coverage
 const chunkArtifact = 'test-results-ubuntu-latest-chunk-guards';
 const guardStep = 'Claude SDK, telemetry and voice chunk guards (Linux)';
 const guard = 'scripts/check-claude-sdk-chunk.test.ts';
-const chunkJob = (conclusion: string, name = 'Copilot SDK chunk (ubuntu-latest)'): Job => ({ name, steps: [{ name: guardStep, conclusion }] });
+const chunkJob = (conclusion: string, name = 'Main bundle chunk guards (ubuntu-latest)'): Job => ({ name, steps: [{ name: guardStep, conclusion }] });
 const guardReport = (cases: string) => ({ name: chunkArtifact, entries: { 'test-results.xml': xml(cases) } });
 const skippedGuard = `<testcase classname="${guard}"><skipped/></testcase>`;
 
-it.each(['failure', 'timed_out'])('attributes a chunk guard step %s to the Linux chunk job, not the shard that skipped it', conclusion => {
+it.each([
+  ['failure', guard],
+  ['timed_out', 'scripts/check-telemetry-chunk-size.test.ts'],
+  ['failure', 'scripts/check-voice-chunk.test.ts'],
+])('attributes a chunk guard step %s (%s) to the Linux chunk job, not the shard that skipped it', (conclusion, failedGuard) => {
   const result = collect([chunkJob(conclusion), ubuntu], [
-    guardReport(failed(guard)),
+    guardReport(failed(failedGuard)),
     { name: 'test-results-ubuntu-latest-4', entries: { 'test-results.xml': xml(skippedGuard) } },
   ]);
-  expect(result.output.match(/^- `.*`$/gm)).toEqual([`- \`${guard}\``]);
+  expect(result.output.match(/^- `.*`$/gm)).toEqual([`- \`${failedGuard}\``]);
   expect(result.output).toContain('Coverage: 2/2');
 });
 
@@ -198,8 +202,8 @@ it.each([
   ['the guards passed (a Copilot-only failure)', chunkJob('success')],
   ['the guards were skipped', chunkJob('skipped')],
   ['the job was cancelled in the guard step', chunkJob('cancelled')],
-  ['there is no step metadata', 'Copilot SDK chunk (ubuntu-latest)'],
-  ['it is the Windows leg', chunkJob('failure', 'Copilot SDK chunk (windows-2022)')],
+  ['there is no step metadata', 'Main bundle chunk guards (ubuntu-latest)'],
+  ['it is the Windows leg', chunkJob('failure', 'Main bundle chunk guards (windows-2022)')],
 ])('reads no guard JUnit for a failed chunk job when %s', (_when, job) => {
   const result = collect([job], [guardReport(failed(guard))]);
   expect(result.loads).toEqual([]);

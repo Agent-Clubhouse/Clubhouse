@@ -100,9 +100,9 @@ jobs:
   #   macos_build  run the macOS build job
   #   macos        any macOS job may run ('false' while macOS is paused)
   #   windows      the Windows jobs run (not on ordinary PRs; see the header)
-  #   chunk_guards_delegated  the Linux Copilot SDK chunk job runs the Claude SDK,
+  #   chunk_guards_delegated  the Linux Main bundle chunk guards job runs the Claude SDK,
   #                telemetry and voice chunk guards, so the Linux unit shards skip them
-  #                (wherever `Build app` runs, whose bundle that job checks)
+  #                (reusing Build app facts or one unit-only preparation)
   #   os_unit, os_build, os_lw   runner lists for the matrix jobs
   changes:
     needs: dependency-preflight
@@ -216,13 +216,9 @@ jobs:
           fi
           out "os_unit=[\"ubuntu-latest\"${WIN_UNIT}${MAC}]" "os_build=[\"ubuntu-latest\"${WIN_BUILD}${MAC}]" "os_lw=[\"ubuntu-latest\"${WIN_BUILD}]"
           # BEGIN chunk guard delegation (tested verbatim)
-          # With E2E selected the chunk job runs, and os_build above always has
-          # Linux. It checks the bundle `Build app` made, the daily run included.
-          if grep -x 'e2e=true' "$GITHUB_OUTPUT" > /dev/null; then
-            out chunk_guards_delegated=true
-          else
-            out chunk_guards_delegated=false
-          fi
+          # Every route delegates the three Linux guards, including unit-only
+          # runs: the chunk job prepares one main bundle when Build app is skipped.
+          out chunk_guards_delegated=true
           # END chunk guard delegation
           # Emit plugin-types.ts status here while fetch-depth: 0 is already checked out,
           # so the typecheck job can use a shallow checkout (#4714).
@@ -447,7 +443,7 @@ jobs:
       - id: unit
         env:
           # '1' skips the three webpack chunk guards, which the Linux
-          # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
+          # copilot-sdk-chunk leg then runs, including unit-only routes (#5452).
           CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
         run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
@@ -976,13 +972,13 @@ jobs:
 
   # Static packaging guard for the Copilot SDK on the CI matrix. The real
   # runtime handshake requires separately authorized, sandboxed QA.
-  # It runs after `Build app` and checks that build's main bundle, so the bundle
-  # is built once (#5453). It is far shorter than the E2E jobs that wait on the
-  # same build. If a build leg failed, the guards still run, on their own build.
+  # Reuse Build app's main facts (#5453). Without Build app, the Linux leg
+  # prepares one production main compilation for the three named guards (#5452).
+  # Copilot's static check keeps its existing E2E-selected matrix.
   copilot-sdk-chunk:
     needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.e2e == 'true' }}
-    name: Copilot SDK chunk (${{ matrix.os }})
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.e2e == 'true' || needs.changes.outputs.chunk_guards_delegated == 'true') }}
+    name: Main bundle chunk guards (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -991,7 +987,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.os_build) }}
+        os: ${{ fromJSON(needs.changes.outputs.e2e == 'true' && needs.changes.outputs.os_build || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -1004,6 +1000,7 @@ jobs:
       # koffi isn't optional: its script falls back to a CMake build when the
       # prebuilt binary doesn't load, and fails the install if it can't compile.
       - name: Check koffi used its prebuilt binary
+        if: ${{ needs.changes.outputs.e2e == 'true' }}
         shell: bash
         run: |
           npm --version
@@ -1020,6 +1017,7 @@ jobs:
           path: ${{ runner.temp }}/main-bundle-facts
       # Runtime handshake is separately authorized QA; CI checks the bundle statically.
       - run: node scripts/check-copilot-sdk-chunk.mjs --static-only
+        if: ${{ needs.changes.outputs.e2e == 'true' }}
         env:
           # Set means required: a guard never falls back to building its own.
           CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
@@ -1029,8 +1027,22 @@ jobs:
         name: Claude SDK, telemetry and voice chunk guards (Linux)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}
         env:
-          CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
-        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+          # Required even if preparation/download failed: no per-guard fallback build.
+          CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts/main-bundle-facts.json
+          PREPARE_MAIN_BUNDLE: ${{ needs.build.result != 'success' }}
+        shell: bash
+        run: |
+          preparation_status=0
+          if [ "$PREPARE_MAIN_BUNDLE" = 'true' ]; then
+            # The script reuses the guard process-group/scratch supervisor.
+            # Still run every named test if preparation fails.
+            if ! node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then
+              preparation_status=1
+              echo "::error::Shared production main build failed; chunk guards will report the unusable facts."
+            fi
+          fi
+          npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+          exit "$preparation_status"
       # Named like a unit artifact, so the failure reporter reads it the same way.
       - uses: actions/upload-artifact@v7
         if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}
@@ -1325,7 +1337,7 @@ jobs:
               match = re.fullmatch(r'Heavy Unit Tests \(windows-latest, (transfer|producer)\)', name)
               if match:
                   return 'test-results-windows-latest-heavy-' + match[1]
-              if name == 'Copilot SDK chunk (ubuntu-latest)':
+              if name == 'Main bundle chunk guards (ubuntu-latest)':
                   # Its other steps aren't tests: use the JUnit only if the guard step failed.
                   guards_failed = any(step.get('name') == 'Claude SDK, telemetry and voice chunk guards (Linux)'
                                       and step.get('conclusion') in ('failure', 'timed_out') for step in steps)
