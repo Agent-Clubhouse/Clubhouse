@@ -39,6 +39,17 @@ describe('UpdateSettingsView', () => {
     expect(screen.getByText('Up to date')).toBeInTheDocument();
   });
 
+  it.each([true, false, undefined])('reports launch suppression only when main says so (%s)', (disabled) => {
+    resetStores({
+      settings: { ...useUpdateStore.getState().settings, autoUpdate: false },
+      status: { ...useUpdateStore.getState().status, autoUpdatesDisabledForLaunch: disabled },
+    });
+    render(<UpdateSettingsView />);
+    const notice = screen.queryByText('Automatic updates are off for this launch.');
+    if (disabled) expect(notice).toBeInTheDocument();
+    else expect(notice).not.toBeInTheDocument();
+  });
+
   it('shows checking status', () => {
     resetStores({
       status: { state: 'checking', availableVersion: null, downloadProgress: 0, error: null, artifactUrl: null },

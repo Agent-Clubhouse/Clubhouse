@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { useUpdateStore } from '../../stores/updateStore';
+import { useUIStore } from '../../stores/uiStore';
+import type { ImportStatus } from '../../../shared/project-import';
 import { AppNotices, CollapsedSidebarNotices } from './AppNotices';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useChromeStore } from '../../chrome/chromeStore';
@@ -14,6 +17,8 @@ const violation = { pluginId: 'p', pluginName: 'Bad Plugin', permission: 'git', 
 
 describe('AppNotices', () => {
   beforeEach(() => {
+    window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [] as ImportStatus[] }));
+    useUIStore.setState({ activeHostId: null });
     usePluginStore.setState({ permissionViolations: [] });
     useChromeStore.setState({ sidebarCollapsed: false });
     useAgentStore.setState({ agents: {}, resumingAgents: {}, resumeAgentNames: {} });
@@ -26,6 +31,28 @@ describe('AppNotices', () => {
     const slot = screen.getByTestId('sidebar-notices');
     expect(slot).toContainElement(screen.getByTestId('permission-violation-banner'));
     expect(screen.getByTestId('permission-violation-banner').className).toContain('rounded-lg');
+  });
+
+  it('stacks imports after updates in the same sidebar area and opens their modal', async () => {
+    const previousStatus = useUpdateStore.getState().status;
+    useUpdateStore.setState({ status: { ...previousStatus, state: 'ready', availableVersion: '1.0.0' }, dismissed: false });
+    window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [{
+      id: 'import', phase: 'fetching', plan: { url: 'https://example.com/repo', destination: '/repo' },
+      updatedAt: 1, cloneCompleted: false, agentCreated: false, agentStarted: false, recovery: 'Read progress.',
+    } as ImportStatus] }));
+    try {
+      render(<AppNotices variant="card" />);
+      const imports = await screen.findByTestId('repository-imports-notice');
+      const update = screen.getByTestId('update-banner');
+      const slot = screen.getByTestId('sidebar-notices');
+      expect(slot).toContainElement(imports);
+      expect(update.parentElement).toBe(imports.parentElement);
+      expect(Array.from(slot.children).indexOf(update)).toBeLessThan(Array.from(slot.children).indexOf(imports));
+      fireEvent.click(screen.getByTestId('repository-imports-open'));
+      expect(screen.getByRole('dialog', { name: 'Repository imports' })).toBeInTheDocument();
+    } finally {
+      useUpdateStore.setState({ status: previousStatus, dismissed: false });
+    }
   });
 
   it('renders an empty slot when there is nothing to show', () => {

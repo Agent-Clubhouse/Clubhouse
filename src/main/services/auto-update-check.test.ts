@@ -70,6 +70,7 @@ vi.mock('fs/promises', () => ({
 
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
+import { BrowserWindow } from 'electron';
 import { _setStatusForTesting, checkForUpdates, getStatus, meetsMinSystemVersion, needsNewerSystem } from './auto-update-service';
 import { appLog } from './log-service';
 
@@ -161,6 +162,24 @@ describe('checkForUpdates', () => {
     const result = await checkForUpdates(false);
     expect(httpsGetSpy).not.toHaveBeenCalled();
     expect(result.state).toBe('idle');
+  });
+
+  it('keeps the launch notice in broadcasts and the manual check reply', async () => {
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
+    vi.stubEnv('CLUBHOUSE_USER_DATA', '/tmp/test-profile');
+    const send = vi.fn();
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([{ webContents: { send } } as unknown as BrowserWindow]);
+    try {
+      mockHttpsGet(200, JSON.stringify(makeManifest('0.0.0')));
+      const result = await checkForUpdates(true);
+      expect(httpsGetSpy).toHaveBeenCalled();
+      expect(send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ state: 'checking', autoUpdatesDisabledForLaunch: true }));
+      expect(send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ state: 'idle', autoUpdatesDisabledForLaunch: true }));
+      expect(result).toMatchObject({ state: 'idle', autoUpdatesDisabledForLaunch: true });
+    } finally {
+      windows.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('proceeds with fetch when autoUpdate is false but check is manual', async () => {
