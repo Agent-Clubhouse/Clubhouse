@@ -185,7 +185,8 @@ async function exchangeChecked(
           spent = true;
           length = access.byteLength;
           fingerprint = digest(access);
-          if (Buffer.from(checked.json).includes(access)) refuse();
+          const view = Buffer.from(access.buffer, access.byteOffset, access.byteLength);
+          if (Buffer.from(checked.json).includes(view)) refuse();
           verifyPeer();
           guard(() => {
             stream = write(request, access, signal, handoff(fingerprint));

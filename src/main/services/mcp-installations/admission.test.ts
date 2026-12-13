@@ -56,7 +56,7 @@ describe('admission for per-agent MCP installations', () => {
     '{"filter":{},"filter":{}}', '{"filter":{"tags":["x"],"limit":1}}', ' '.repeat(8192) + '{}',
     { ['__proto__']: {} }, { constructor: {} }, { filter: { tags: ['x'], limit: 1, extra: true } },
     { filter: null }, { filter: [] }, { filter: { tags: ['x'], limit: 1, ['t\u200bags']: ['y'] } },
-  ])('refuses serialized input and unsafe or undeclared fields %#', input => {
+  ].map(input => ({ input })))('refuses serialized input and unsafe or undeclared fields %#', ({ input }) => {
     const channel = setup().open();
     expect(() => snapshotArguments(channel.pin.methods[0], input)).toThrow('Unsupported tool data');
     channel.close();
