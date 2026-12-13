@@ -3,8 +3,9 @@
 **Keep disabled.** Two fresh ephemeral threads in one app-server process
 used separate host callbacks successfully in the first trial. In the
 second trial the ordinary bridge failed at startup in both threads.
-Concurrent invocation remains unknown. The trials exercised the CLI
-directly. The chat driver still needs dynamic tool registration and dispatch.
+Concurrent invocation remains unknown. Both trials exercised the CLI
+directly with a temporary harness that is not included in the repository.
+The chat driver still needs dynamic tool registration and dispatch.
 
 ## Static evidence
 
@@ -12,8 +13,10 @@ Host references use `src/main/orchestrators/` at `08cd4e631`. Adapter paths
 are relative to `adapters/`. CLI references use the macOS arm64 0.177.1
 package (`package.json:2–3`, `codex --version:1`). Its `README.md:74–79`
 links to documentation. The JSON references below are from the installed
-binary's local protocol schema, including experimental fields. Reproduce
-the line numbers with an empty output directory using
+binary's local protocol schema, including experimental fields.
+**Independent review did not verify the exact line numbers cited for the
+experimental JSON schema.** To inspect the schema, use an empty output
+directory and run
 `codex app-server generate-json-schema --experimental --out "$out"`
 (`codex app-server generate-json-schema --help:12–19`). The repository
 pins 0.174.0 (`codex-protocol/generated-meta.ts:4–7`).
@@ -27,11 +30,11 @@ pins 0.174.0 (`codex-protocol/generated-meta.ts:4–7`).
 | Can the host check origin? | **SUPPORTED by schema**. `ServerRequest.json:2053–2070` maps `item/tool/call` to `DynamicToolCallParams.json:11–49`. Thread, turn and call IDs are required. Compare with the IDs returned by this connection (`v2/ThreadStartResponse.json:1748–1751`, `v2/TurnStartResponse.json:2284–2287`). Check the active binding again before any effect. Treat arguments as untrusted. |
 | Are siblings excluded? | **UNKNOWN** from the schema. The driver constructs a new client per session (`codex-chat-driver.ts:241–249,293–314`), yet handles other thread IDs on that connection. `codex-app-server-client.ts:87–91` tracks turns by thread and pending requests by RPC ID. Neither establishes exclusive dispatch or safe runtime reuse. |
 | Does interrupt or close revoke in-flight work? | **UNKNOWN** from the schema. `v2/TurnInterruptParams.json:3–15` selects thread and turn. `v2/TurnInterruptResponse.json:1–4` gives no drain guarantee. `v2/TurnCompletedNotification.json:2395–2402` describes turn status and `v2/ThreadClosedNotification.json:3–11` gives a thread ID. The driver's bounded process shutdown (`codex-chat-driver.ts:727–736`) cannot substitute for revocation. |
-| Can definitions and credentials stay off argv and environment? | **SUPPORTED** for this design. `codex-chat-driver.ts:297–307` constructs launch arguments before the thread request. The client sends JSON over stdio (`codex-app-server-client.ts:70–76,219–235`). Send only public definitions. Keep the credential in the host closure (`codex-pair.ts:39–60,211–237,384–399`). The shell's effective descriptors and environment remain **UNKNOWN**. |
+| Can definitions and credentials stay off argv and environment? | **SUPPORTED** for this design. `codex-chat-driver.ts:297–307` constructs launch arguments before the thread request. The client sends JSON over stdio (`codex-app-server-client.ts:70–76,219–235`). Send only public definitions. Keep the credential in the host closure. The shell's effective descriptors and environment remain **UNKNOWN**. |
 
 ## First pair with immediate bridge calls
 
-The standalone harness at `3637440a7` used an isolated home, one real
+The first trial used an isolated home, one real
 app server and a deterministic Responses endpoint bound to 127.0.0.1.
 The fixture model label `gpt-fake-1` follows
 `src/main/chat/fake-model-smoke.test.ts:131–144`. No remote inference or
@@ -50,11 +53,11 @@ These results concern this ephemeral protocol trial only.
 
 ## Second pair with a readiness check
 
-At `092e4f9da`, each thread configured the ordinary relay with a distinct
+Each thread configured the ordinary relay with a distinct
 synthetic fallback identity and a shared loopback fixture. The harness
 matched startup notifications to the thread ID, then requested the named
 server's inventory for that thread. It required a ready connection and
-the expected tool before starting either turn (`codex-pair.ts:361–364,389–433`).
+the expected tool before starting either turn.
 
 ### Gate 2 diagnosis from captured fields
 
@@ -66,33 +69,7 @@ The capture retained no startup error text or inventory error detail.
 These fields locate the failure before dispatch. They cannot distinguish
 fixture wiring from a CLI limitation or explain the first pair's errors.
 
-## Reproduction under a separate trial grant
-
-Use macOS, Node 24, the pinned CLI and an approved scratch directory.
-Start from the repository root. The harness checks load before launch,
-disables model retries and binds the provider to one loopback port.
-Configuration and the outbound filter are in `codex-pair.ts:205–230`.
-The current harness implements the second trial. After readiness it would
-hold both initial dynamic callbacks open for direct bridge calls, then
-request a bridge call through each model turn. A missing bridge result
-or incomplete pair gives a nonzero exit. Evaluate each gate separately.
-
-```sh
-set -eu
-umask 077
-script="$PWD/src/main/services/mcp-installations/feasibility/codex-pair.ts"
-relay="$PWD/src/main/services/clubhouse-mcp/bridge/clubhouse-mcp-bridge.js"
-cli=$(command -v codex)
-runtime=$(command -v node)
-trial=$(mktemp -d "${SCRATCH:?}/codex-pair.XXXXXXXX")
-trap 'rm -r -- "$trial"' EXIT
-(
-  cd "$trial"
-  env -i PATH="$(dirname "$runtime"):/usr/bin:/bin" HOME="$PWD" \
-    XDG_CACHE_HOME="$PWD/cache" TMPDIR="$PWD" \
-    "$runtime" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$script" --one-pair "$cli" "$relay"
-)
-```
+## Remaining evidence
 
 Any further investigation should capture a bounded startup error category
 and inventory failure category for each registration before attempting
