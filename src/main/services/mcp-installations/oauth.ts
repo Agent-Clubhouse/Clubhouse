@@ -1,4 +1,5 @@
 import { createHash, webcrypto } from 'node:crypto';
+import type { Registration, ServiceVerifier } from './attestation';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import {
   isRandomId, randomId, REGISTERED_REDIRECT, snapshotBinding, snapshotTarget, TYPES, withLoopback,
@@ -11,6 +12,7 @@ export interface ServiceRequest {
   readonly method: 'POST';
   readonly dpop: string;
   readonly authorization?: string;
+  /** Encode both token grants as application/x-www-form-urlencoded, retaining resource. */
   readonly body: Fields | string;
 }
 
@@ -119,10 +121,16 @@ function encode(value: Fields): string {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
+/** Valid only inside the synchronous delivery for this challenged token request. */
+export interface RefreshNonceRetry {
+  consume(): boolean;
+}
+
 type Post =
   | { kind: 'registration'; target: Target; body: Fields; authority: typeof issuance }
-  | { kind: 'token'; target: Target; submit: (send: (body: Fields) => void) => void; authority: typeof issuance }
-  | { kind: 'attest'; target: Binding; verifier: string; withAccess: (use: (access: string) => void) => void }
+  | { kind: 'token'; target: Target; submit: (send: (body: Fields) => void, retry?: RefreshNonceRetry) => void; authority: typeof issuance }
+  | { kind: 'resource'; target: Binding; ath: string; body: string; withAccess: (use: (access: string) => void) => void }
+  | { kind: 'attest'; target: Registration; verifier: string; withAccess: (use: (access: string) => void) => void }
   | { kind: 'revoke'; target: Binding; verifier: string; requestId: string };
 
 const issuance = Symbol();
@@ -181,9 +189,11 @@ export class FamilyKey {
     beforeDispatch?: () => void,
   ): Promise<boolean> {
     try {
-      const post: Post = input.kind === 'attest' || input.kind === 'revoke'
+      const post: Post = input.kind === 'resource' || input.kind === 'revoke'
         ? { ...input, target: snapshotBinding(input.target) }
-        : { ...input, target: snapshotTarget(input.target) };
+        : input.kind === 'attest'
+          ? { ...input, target: { ...snapshotTarget(input.target), clientId: input.target.clientId, jkt: input.target.jkt } }
+          : { ...input, target: snapshotTarget(input.target) };
       const target = post.target;
       const scope = this.#scope;
       if (op.lease.installationId !== target.installationId || op.lease.generation !== target.generation
@@ -193,9 +203,9 @@ export class FamilyKey {
           target.pins[name as keyof Target['pins']] !== value)) return false;
       if (post.kind === 'registration' || post.kind === 'token') {
         if (post.authority !== issuance) return false;
-      } else if (post.target.jkt !== this.jkt || !isRandomId(post.verifier)) return false;
+      } else if (post.target.jkt !== this.jkt || !isRandomId(post.kind === 'resource' ? post.ath : post.verifier)) return false;
       const endpoint = target.pins[post.kind];
-      const challengeStatus = post.kind === 'attest' ? 401 : 400;
+      const challengeStatus = post.kind === 'attest' || post.kind === 'resource' ? 401 : 400;
       const verifier = 'verifier' in post ? post.verifier : undefined;
       const deadline = op.deadline;
       return await serialized(target.installationId, async () => {
@@ -204,7 +214,7 @@ export class FamilyKey {
         for (let attempt = 0; attempt < 2; attempt++) {
           if (!live(op) || op.now() >= deadline) return false;
           const iat = op.now();
-          let ath: string | undefined;
+          let ath = post.kind === 'resource' ? post.ath : undefined;
           if (post.kind === 'attest') {
             fenced(op, () => post.withAccess(access => { if (access) ath = digest(access); }));
             if (!ath || (attempt && ath !== initialDigest)) return false;
@@ -215,7 +225,7 @@ export class FamilyKey {
             ...(nonce && { nonce }), ...(ath && { ath }),
           });
           if (!live(op)) return false;
-          let body: Fields | string = Object.freeze({ nonce: verifier });
+          let body: Fields | string = Object.freeze({ v: 1, nonce: verifier });
           if (post.kind === 'revoke') {
             const b = post.target;
             body = await this.#jwt({ typ: TYPES.revoke, alg: 'ES256' }, {
@@ -224,7 +234,7 @@ export class FamilyKey {
               jkt: b.jkt, action: 'revoke', request_id: post.requestId, nonce: verifier,
               iat, exp: iat + 60, jti: randomId(),
             });
-          } else if (post.kind === 'registration') body = post.body;
+          } else if (post.kind === 'registration' || post.kind === 'resource') body = post.body;
           if (!live(op) || op.now() >= deadline || op.now() < iat || op.now() >= iat + 60) return false;
           const pending = fenced(op, transport => {
             const send = (payload: Fields | string, access?: string) => transport.post(Object.freeze({
@@ -233,7 +243,7 @@ export class FamilyKey {
             // Journal the first dispatch after signing, under the transport writer.
             // A nonce retry is part of that same scheduled attempt.
             if (post.kind === 'revoke' && !attempt) beforeDispatch?.();
-            if (post.kind !== 'attest' && post.kind !== 'token') return send(body);
+            if (post.kind === 'registration' || post.kind === 'revoke') return send(body);
             let sent: ReturnType<Transport['post']> | undefined;
             let open = true;
             const dispatch = (payload: Fields | string, access?: string) => {
@@ -243,8 +253,19 @@ export class FamilyKey {
               }
             };
             try {
-              if (post.kind === 'token') post.submit(payload => dispatch(payload));
-              else post.withAccess(access => {
+              if (post.kind === 'token') {
+                let consumed = false;
+                const retry = attempt ? Object.freeze({
+                  consume() {
+                    if (!open || consumed || !nonce || !live(op)) return false;
+                    consumed = true;
+                    return true;
+                  },
+                }) : undefined;
+                post.submit(payload => {
+                  if (!retry || consumed) dispatch(payload);
+                }, retry);
+              } else post.withAccess(access => {
                 if (access && digest(access) === ath) dispatch(body, access);
               });
             } finally {
@@ -255,7 +276,12 @@ export class FamilyKey {
           });
           const reply = await bounded(op.signal, pending);
           if (!live(op) || op.now() >= deadline) return false;
-          if (reply.outcome === 'temporarily_unavailable' && reply.processed === false) {
+          if (post.kind === 'attest' && reply.status >= 500 && reply.status < 600
+            && (reply.outcome === 'failed' || reply.outcome === 'temporarily_unavailable')) {
+            if (unavailable) fenced(op, unavailable);
+            return false;
+          }
+          if (post.kind !== 'attest' && reply.outcome === 'temporarily_unavailable' && reply.processed === false) {
             if (unavailable) fenced(op, unavailable);
             return false;
           }
@@ -292,25 +318,17 @@ export class FamilyKey {
   }
 }
 
-export interface OwnerConsent {
-  readonly installation_id: string;
-  readonly agent_id: string;
-  readonly resource: string;
-  readonly client_id: string;
-  readonly dpop_jkt: string;
-  readonly prior_family_id: string | null;
-  readonly prior_generation: number | null;
-}
-
 /** Host inputs come from the authoritative store, never from a caller's proposed setup. */
 export interface ConnectionHost extends AuthorityHost {
   readonly listener: Loopback;
+  readonly verifier: ServiceVerifier;
   /** Compare the full target and durable predecessor, including after lost-key recovery. */
   current(target: Target, previous: Binding | null): boolean;
-  /** Consume host approval once per new registration, including after an unbound client expires. */
+  /** Consume approval for this exact rebind or an explicit new registration. Never infer loss from an error. */
   approve(target: Target, previous: Binding | null, jkt: string): boolean;
   open(authorization: URL, signal: AbortSignal): Promise<void>;
-  /** Atomically reject reused clients, keys or families and stale predecessor or target versions. */
+  /** Durably compare the entire predecessor and target before publishing. A client may only
+   * be reused by its own installation. Refuse reused keys or families and stale approvals. */
   commit(binding: Binding, previous: Binding | null, key: FamilyKey, access: string, refresh: string,
     expiresAt: number): boolean;
 }
@@ -319,32 +337,96 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Validate and consume the broker response inside the final writer turn. */
-function consumeTokens(
-  body: unknown, key: FamilyKey, op: Operation,
-  commit: (family: string, generation: number, access: string, refresh: string, expiresAt: number) => boolean,
-): boolean {
-  if (!record(body)) return false;
-  const { token_type, cnf, access_token, refresh_token, expires_in, family_id, generation } = body;
-  if (token_type !== 'DPoP' || !record(cnf) || cnf.jkt !== key.jkt
-    || typeof access_token !== 'string' || !access_token || typeof refresh_token !== 'string' || !refresh_token
-    || typeof expires_in !== 'number' || !Number.isSafeInteger(expires_in) || expires_in < 1
-    || typeof family_id !== 'string' || !family_id || typeof generation !== 'number'
-    || !Number.isSafeInteger(generation) || generation < 1) return false;
-  const expiresAt = op.now() + expires_in;
-  return Number.isSafeInteger(expiresAt) && live(op)
-    && commit(family_id, generation, access_token, refresh_token, expiresAt) === true;
-}
+const skew = 5;
+type Exchange =
+  | { kind: 'login'; registration: Registration; previous: Binding | null }
+  | { kind: 'refresh'; binding: Binding; stage(access: string, refresh: string, until: number): boolean };
 
-/** Evidence supplied by the authenticated service exchange, independent of the local approval. */
-function ownerConfirmed(value: unknown, expected: OwnerConsent): boolean {
-  return record(value) && value.fresh_login === true && value.original_owner === true && value.consented === true
-    && Object.entries(expected).every(([key, field]) => value[key] === field);
+/** The only authority of these transient buffers is a proof at the pinned endpoint.
+ * The adapter must release its decoded response after delivery. JS strings cannot
+ * be scrubbed in place. Never retain them in the pending state or a retry queue. */
+async function exchange(
+  op: Operation, key: FamilyKey, verifier: ServiceVerifier, expected: Exchange,
+  submit: Extract<Post, { kind: 'token' }>['submit'],
+  commit: (binding: Binding, access: string, refresh: string, expiresAt: number) => boolean,
+  unavailable?: () => void,
+): Promise<boolean> {
+  const target = expected.kind === 'login' ? expected.registration : expected.binding;
+  const start = op.now();
+  let access: Buffer | undefined;
+  let refresh: Buffer | undefined;
+  let family: string | undefined;
+  let generation: number | undefined;
+  let expires = 0;
+  const clear = () => {
+    access?.fill(0);
+    refresh?.fill(0);
+    access = refresh = undefined;
+  };
+  op.signal.addEventListener('abort', clear, { once: true });
+  try {
+    const sent = await key.send(op, { kind: 'token', target, authority: issuance, submit }, body => {
+      if (!record(body)) return;
+      const { token_type, access_token, refresh_token, expires_in, family_id } = body;
+      if (token_type !== 'DPoP' || typeof access_token !== 'string' || !access_token
+        || typeof refresh_token !== 'string' || !refresh_token || typeof expires_in !== 'number'
+        || !Number.isSafeInteger(expires_in) || expires_in <= skew || !Number.isSafeInteger(start + expires_in)
+        || typeof family_id !== 'string' || !family_id || typeof body.generation !== 'number'
+        || !Number.isSafeInteger(body.generation) || body.generation < 1 || !live(op)) return;
+      expires = start + expires_in - skew;
+      // Still inside the token response writer. Only this attempt may attest the
+      // pending rotation. Neither the pending nor the spent version grants access.
+      if (expected.kind === 'refresh' && (family_id !== expected.binding.familyId
+        || body.generation !== expected.binding.serviceGeneration || op.now() >= expires || !live(op)
+        || expected.stage(access_token, refresh_token, expires) !== true || !live(op))) return;
+      family = family_id;
+      generation = body.generation;
+      access = Buffer.from(access_token);
+      refresh = Buffer.from(refresh_token);
+    }, unavailable);
+    const proofOp: Operation = {
+      ...op, deadline: Math.min(op.deadline, expires), current: () => op.now() >= start && op.current(),
+    };
+    if (!sent || !access || !refresh || !live(proofOp)) return false;
+    // One new probe for an explicit service outage, with a new verifier nonce.
+    // The original deadline still applies. Never resubmit the token grant here.
+    for (let probe = 0; probe < 2; probe++) {
+      const challenge = expected.kind === 'login'
+        ? verifier.issuance(expected.registration, expected.previous, op.now())
+        : verifier.challenge(expected.binding, op.now());
+      let signed: unknown;
+      let unavailableProof = false;
+      const delivered = await key.send(proofOp, {
+        kind: 'attest', target, verifier: challenge.nonce,
+        withAccess(use) { if (access && live(proofOp)) use(access.toString()); },
+      }, body => { signed = body; }, () => { unavailableProof = true; });
+      if (!live(proofOp)) return false;
+      if (!delivered) {
+        if (expected.kind === 'refresh' && probe === 0 && unavailableProof) continue;
+        return false;
+      }
+      const proof = await verifier.verify(proofOp, challenge, signed);
+      if (!live(proofOp)) return false;
+      const binding = expected.kind === 'login'
+        ? proof.result === 'issued' && proof.binding
+        : proof.result === 'verified' && expected.binding;
+      if (!binding || !('expiresAt' in proof) || family !== binding.familyId
+        || generation !== binding.serviceGeneration) return false;
+      const until = Math.min(expires, proof.expiresAt - skew);
+      return fenced(proofOp, () => !!access && !!refresh && op.now() < until
+        && commit(binding, access.toString(), refresh.toString(), until) === true);
+    }
+    return false;
+  } finally {
+    op.signal.removeEventListener('abort', clear);
+    clear();
+  }
 }
 
 const connecting = new Set<string>();
 
-/** Each approved generation starts a fresh public registration. No implicit registration retry. */
+/** Only a new installation uses registration. Owner authentication, consent and the
+ * predecessor check at the service require independent service-side assurance. */
 export type ConnectionResult = 'connected' | 'failed'
   | { readonly connection: 'temporarily_unavailable'; readonly revocation: 'unconfirmed' };
 
@@ -369,7 +451,7 @@ export async function connect(
       current: () => host.current(target, previous),
     };
     const key = await FamilyKey.generate(target);
-    if (!live(op) || fenced(op, () => host.approve(target, previous, key.jkt)) !== true || !live(op)) return 'failed';
+    if (key.jkt === previous?.jkt || !live(op) || fenced(op, () => host.approve(target, previous, key.jkt)) !== true || !live(op)) return 'failed';
     let committed = false;
     let deferred = false;
     const unavailable = () => { deferred = true; };
@@ -379,28 +461,25 @@ export async function connect(
     await withLoopback(listener, op.signal, async (redirect, state, accept) => {
       const { pins } = target;
       const verifier = randomId();
-      let clientId = '';
-      const registered = await key.send(op, {
-        kind: 'registration', target, authority: issuance, body: Object.freeze({
-          installation_id: target.serviceId, redirect_uris: Object.freeze([REGISTERED_REDIRECT]),
-          token_endpoint_auth_method: 'none', grant_types: Object.freeze(['authorization_code', 'refresh_token']),
-          response_types: Object.freeze(['code']), scope: pins.scope,
-        }),
-      }, body => {
-        if (record(body) && typeof body.client_id === 'string' && !('client_secret' in body)) clientId = body.client_id;
-      }, unavailable);
-      if (!registered || !clientId || clientId === previous?.clientId || !live(op)) return;
-      const consent: OwnerConsent = {
-        installation_id: target.serviceId, agent_id: target.agentRef, resource: pins.resource, client_id: clientId,
-        prior_family_id: previous?.familyId ?? null, prior_generation: previous?.serviceGeneration ?? null,
-        dpop_jkt: key.jkt,
-      };
-      const authorization = new URL(pins.authorization);
-      for (const [name, value] of Object.entries(consent)) {
-        if (value !== null) authorization.searchParams.set(name, String(value));
+      let clientId = previous?.clientId ?? '';
+      if (!previous) {
+        const registered = await key.send(op, {
+          kind: 'registration', target, authority: issuance, body: Object.freeze({
+            installation_id: target.serviceId, redirect_uris: Object.freeze([REGISTERED_REDIRECT]),
+            token_endpoint_auth_method: 'none', grant_types: Object.freeze(['authorization_code', 'refresh_token']),
+            response_types: Object.freeze(['code']), scope: pins.scope,
+          }),
+        }, body => {
+          if (record(body) && typeof body.client_id === 'string' && !('client_secret' in body)) clientId = body.client_id;
+        }, unavailable);
+        if (!registered || !clientId || !live(op)) return;
       }
+      const registration = Object.freeze({ ...target, clientId, jkt: key.jkt });
+      const authorization = new URL(pins.authorization);
       for (const [name, value] of Object.entries({
-        response_type: 'code', scope: pins.scope, redirect_uri: redirect, state, prompt: 'login consent',
+        installation_id: target.serviceId, agent_id: target.agentRef, resource: pins.resource,
+        client_id: clientId, dpop_jkt: key.jkt, response_type: 'code', scope: pins.scope,
+        redirect_uri: redirect, state, prompt: 'login',
         code_challenge: digest(verifier), code_challenge_method: 'S256',
       })) authorization.searchParams.set(name, value);
 
@@ -413,19 +492,16 @@ export async function connect(
       if (!live(op)) return;
       await callback;
       if (!code || !live(op)) return;
-      await key.send(op, {
-        kind: 'token', target, authority: issuance, submit: send => send(Object.freeze({
-          grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirect,
-          resource: pins.resource, code_verifier: verifier,
-        })),
-      }, body => {
-        if (!record(body) || !ownerConfirmed(body.owner, consent)) return;
-        committed = consumeTokens(body, key, op, (familyId, serviceGeneration, access, refresh, expiresAt) => {
-          if (familyId === previous?.familyId || serviceGeneration <= (previous?.serviceGeneration ?? 0)) return false;
-          const binding = snapshotBinding({ ...target, clientId, familyId, serviceGeneration, jkt: key.jkt });
-          return live(op) && host.commit(binding, previous, key, access, refresh, expiresAt);
-        });
-      }, unavailable);
+      committed = await exchange(op, key, host.verifier, { kind: 'login', registration, previous },
+        (send, retry) => {
+          if (retry && !retry.consume()) return;
+          send(Object.freeze({
+            grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirect,
+            resource: pins.resource, code_verifier: verifier,
+          }));
+        },
+        (binding, access, refresh, until) => host.commit(binding, previous, key, access, refresh, until),
+        unavailable);
     });
     if (!sameLease(host, op.lease)) return 'failed';
     if (deferred) return { connection: 'temporarily_unavailable', revocation: 'unconfirmed' };
@@ -443,38 +519,54 @@ export async function connect(
 /** The durable writer owns the attempt and the conditional publication of its successor.
  * An incomplete attempt remains spent, including on timeout, cancellation or restart. */
 export interface RefreshHost extends AuthorityHost {
+  readonly verifier: ServiceVerifier;
   current(binding: Binding, attempt: string): boolean;
+  /** Durably spend this version and exclude other writers before sending. */
   reserve(binding: Binding, attempt: string): boolean;
-  withRefresh(binding: Binding, attempt: string, use: (token: string) => void): void;
-  publish(binding: Binding, attempt: string, access: string, refresh: string, expiresAt: number): boolean;
+  /** A second delivery requires synchronous consumption by this attempt's vault writer. */
+  withRefresh(binding: Binding, attempt: string, use: (token: string) => void, retry?: RefreshNonceRetry): void;
+  /** Durably seal a pending pair for this attempt and launch only. Never issue a
+   * lease from it. Discard on denial or retirement. Restart requires reconnect. */
+  stage(binding: Binding, attempt: string, access: string, refresh: string, expiresAt: number): boolean;
+  /** Durable CAS of rotated credentials and evidence for this exact attempt. A
+   * pending or interrupted attempt cannot be used after restart. Require reconnect
+   * if recovery cannot establish a fresh lease. Never roll back to a spent token. */
+  persist(binding: Binding, attempt: string, access: string, refresh: string, expiresAt: number): boolean;
+  /** Make only the committed version visible, within the same synchronous writer turn. */
+  publish(binding: Binding, attempt: string): boolean;
 }
 
+const refreshing = new Set<string>();
+
 export async function refresh(host: RefreshHost, input: Binding, key: FamilyKey): Promise<'updated' | 'failed'> {
+  let held: string | undefined;
   try {
     const binding = snapshotBinding(input);
-    if (key.jkt !== binding.jkt) return 'failed';
+    if (key.jkt !== binding.jkt || refreshing.has(binding.installationId)) return 'failed';
+    held = binding.installationId;
+    refreshing.add(held);
     const attempt = randomId();
     const op: Operation = {
       host, lease: capture(host, binding), now: () => host.now(), current: () => host.current(binding, attempt),
       deadline: host.now() + 15, signal: lifetime(host, AbortSignal.timeout(15_000)),
     };
     if (!fenced(op, () => host.reserve(binding, attempt))) return 'failed';
-    let published = false;
-    const sent = await key.send(op, {
-      kind: 'token', target: binding, authority: issuance,
-      submit: send => host.withRefresh(binding, attempt, token => {
+    const published = await exchange(op, key, host.verifier, {
+      kind: 'refresh', binding,
+      stage: (access, next, until) => host.stage(binding, attempt, access, next, until),
+    },
+      (send, retry) => host.withRefresh(binding, attempt, token => {
         if (token) send(Object.freeze({
           grant_type: 'refresh_token', client_id: binding.clientId, resource: binding.pins.resource, refresh_token: token,
         }));
-      }),
-    }, body => {
-      published = consumeTokens(body, key, op, (family, generation, access, next, expiresAt) =>
-        family === binding.familyId && generation === binding.serviceGeneration
-          && host.publish(binding, attempt, access, next, expiresAt));
-    });
-    return sent && published && sameLease(host, op.lease) ? 'updated' : 'failed';
+      }, retry),
+      (verified, access, next, until) => host.persist(verified, attempt, access, next, until) === true
+        && live(op) && op.now() < until && host.publish(verified, attempt));
+    return published && sameLease(host, op.lease) ? 'updated' : 'failed';
   } catch {
     // telemetry-exempt: never surface credential material or retry an uncertain exchange.
     return 'failed';
+  } finally {
+    if (held) refreshing.delete(held);
   }
 }
