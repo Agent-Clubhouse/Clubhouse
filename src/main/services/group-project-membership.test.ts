@@ -194,8 +194,6 @@ describe('auto-join', () => {
     const realClearTimeout = globalThis.clearTimeout;
     let off: (() => void) | undefined;
     let stop: (() => void) | undefined;
-    let timeoutSpy: { mockRestore(): void } | undefined;
-    let clearSpy: { mockRestore(): void } | undefined;
     const cleanupErrors: unknown[] = [];
     try {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -203,16 +201,17 @@ describe('auto-join', () => {
       const clockClearTimeout = globalThis.clearTimeout;
       const clockTimers = new Set<ReturnType<typeof setTimeout>>();
       // Control only the membership debounce. Board flushes and filesystem retries remain real.
-      timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
+      // Direct assignments leave no mock-registry restoration of an installed fake timer.
+      globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
         if (args[1] !== 250) return realSetTimeout(...args);
         const timer = clockSetTimeout(...args);
         clockTimers.add(timer);
         return timer;
-      }) as typeof setTimeout);
-      clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation((timer) => {
+      }) as typeof setTimeout;
+      globalThis.clearTimeout = (timer) => {
         if (clockTimers.has(timer as ReturnType<typeof setTimeout>)) clockClearTimeout(timer);
         else realClearTimeout(timer);
-      });
+      };
       off = onMembershipChanged(notify);
       stop = watchGroupProjectMembership();
       await reconcileMembership();
@@ -227,7 +226,7 @@ describe('auto-join', () => {
       expect(admit).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       await _whenMembershipIdleForTesting();
-      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2), { timeout: 1500 });
+      expect(admit).toHaveBeenCalledTimes(2);
       await expect(admit.mock.results[1].value).resolves.toBeUndefined();
       for (const windowMs of [250, 250, 250, 50]) {
         await vi.advanceTimersByTimeAsync(windowMs);
@@ -252,11 +251,15 @@ describe('auto-join', () => {
       for (const cleanup of [
         () => stop?.(),
         () => off?.(),
-        () => timeoutSpy?.mockRestore(),
-        () => clearSpy?.mockRestore(),
+        () => { globalThis.setTimeout = realSetTimeout; },
+        () => { globalThis.clearTimeout = realClearTimeout; },
         () => vi.useRealTimers(),
         () => _whenMembershipIdleForTesting(),
         () => flushAllBulletinBoards(),
+        // Exercise the suite's restoration step here on both success and failure paths.
+        () => vi.restoreAllMocks(),
+        () => { expect(globalThis.setTimeout).toBe(realSetTimeout); },
+        () => { expect(globalThis.clearTimeout).toBe(realClearTimeout); },
       ]) {
         try { await cleanup(); }
         catch (error) { cleanupErrors.push(error); }
