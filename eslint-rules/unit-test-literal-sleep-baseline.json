@@ -78,7 +78,6 @@
     "src/renderer/features/agents/chat/AgentRuntimePane.test.tsx": 1,
     "src/renderer/features/agents/chat/ChatView.test.tsx": 1,
     "src/renderer/features/agents/chat/rich/ChatImages.test.tsx": 1,
-    "src/renderer/features/agents/helpers/OrchestrateCard.test.tsx": 2,
     "src/renderer/features/settings/LinkedProjectsSection.test.tsx": 1,
     "src/renderer/features/terminal/ShellTerminal.test.tsx": 1,
     "src/renderer/features/terminal/clipboard.test.ts": 1,
