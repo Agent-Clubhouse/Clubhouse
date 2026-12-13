@@ -3839,6 +3839,46 @@ describe('ChatAgentRuntime rich media', () => {
 });
 
 describe('ChatAgentRuntime', () => {
+  it.each(['media', 'append', 'live'])('records activity and replay controls only for live output (%s)', async phase => {
+    let now = 1000, owned = true;
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver, { now: () => now, installationOwnsOutput: () => owned });
+    await runtime.start();
+    const state = runtime as unknown as { media: import('./chat-media').ChatMediaPolicy; seq: number };
+    const before = { seq: state.seq, controls: runtime.getSessionControlEvents(), activity: runtime.getLastActivity() };
+    let entered!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const media = vi.spyOn(state.media, 'apply');
+    if (phase === 'media') {
+      media.mockImplementationOnce(async draft => { entered(); await held; return draft; });
+    } else {
+      vi.mocked(appendChatEvent).mockImplementationOnce(async event => { transcript.push(event); entered(); await held; });
+    }
+    try {
+      now = 2000;
+      driver.last.emit({ type: 'session_info', data: { model: 'synthetic-model' } });
+      await waiting;
+      expect(runtime.getSessionControlEvents()).toEqual(before.controls);
+      expect(runtime.getLastActivity()).toBe(before.activity);
+      owned = phase === 'live';
+      now = 3000;
+      release();
+      await runtime.readTranscript();
+      expect(state.seq).toBe(before.seq + (phase === 'media' ? 0 : 1));
+      expect(runtime.getLastActivity()).toBe(owned ? now : before.activity);
+      if (owned) {
+        expect(runtime.getSessionControlEvents().at(-1)).toMatchObject({ type: 'session_info', data: { model: 'synthetic-model' } });
+      } else {
+        expect(runtime.getSessionControlEvents()).toEqual(before.controls);
+      }
+    } finally {
+      release();
+      media.mockRestore();
+      await runtime.stop();
+    }
+  });
+
   it.each(['ordinary', 'live', 'append', 'generation', 'local', 'bus'])(
     'checks output ownership through append and fan-out (%s)', async mode => {
       let owned = true;

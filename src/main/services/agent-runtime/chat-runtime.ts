@@ -2958,7 +2958,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (draft.data.content.length > 0 && content.length === 0) return this.emitChain;
       if (content.length !== draft.data.content.length) draft = { ...draft, data: { ...draft.data, content } };
     }
-    this.noteActivity(this.now());
+    if (!stale) this.noteActivity(this.now());
     // Plumbing between agents that share an identity (#3036): never in the transcript, a window or a phone.
     if (draft.type === 'tool_call' && isConcealedTool(this.agentId, draft.data.toolName)) {
       this.concealedToolCalls.add(draft.data.toolCallId);
@@ -2979,6 +2979,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!prepared) return;
       draft = prepared.type === 'user_message' && prepared.data.content.some(block => block.type === 'file')
         ? await withSentFileAttachments(this.agentId, sessionId, prepared) : prepared;
+      if (stale?.()) return;
       const event = {
         v: CHAT_CONTRACT_VERSION,
         agentId: this.agentId,
@@ -2989,9 +2990,9 @@ export class ChatAgentRuntime implements AgentRuntime {
         type: draft.type,
         data: draft.data,
       } as ChatEvent;
-      this.noteActivity(event.ts);
+      if (!stale) this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
-      this.noteControlEvent(event);
+      if (!stale) this.noteControlEvent(event);
       // An append already started cannot be undone. Recheck before broadcasting.
       if (stale?.()) return;
       try {
@@ -3002,6 +3003,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         });
       }
       if (stale?.()) return;
+      if (stale) {
+        this.noteActivity(this.now());
+        this.noteControlEvent(event);
+      }
       stampChatTrace(event, traceContext);
       // A separate bounded allowlist observes committed normalized events; no
       // transcript load, prompts, tool arguments or provider/config probes.
