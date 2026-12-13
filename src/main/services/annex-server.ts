@@ -3846,10 +3846,19 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && !!fingerprint && sameDevice({ fingerprint, pin: wsPeerPins.get(owner) }, asker);
 }
 
+function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
+  const recheck = ctx.reauthorize();
+  if (!isRefusal(recheck)) return false;
+  logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
+  sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message });
+  return true;
+}
+
 /** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, id, null, knownNonHelperTerminal)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
@@ -3857,10 +3866,12 @@ async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, null, knownNonHelperTerminal)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
   const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   if (!snapshot) {
     sendJson(ctx.res, 503, { error: TERMINAL_UNAVAILABLE });
     return;
