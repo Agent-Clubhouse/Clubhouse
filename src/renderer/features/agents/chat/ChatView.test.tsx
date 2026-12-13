@@ -1326,6 +1326,23 @@ describe('ChatView (store-bound)', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it('releases the local view and refreshes cached history on a scoped remount', async () => {
+    const release = vi.fn();
+    const mount = vi.spyOn(window.clubhouse.chat, 'mountView').mockImplementation((_id, refresh) => {
+      refresh();
+      return release;
+    });
+    const read = vi.fn(async () => chatFixture('claude', 'conversation'));
+    window.clubhouse.chat.readTranscript = read;
+    const first = await renderSettled(<ChatView agent={agent} />);
+    await screen.findByTestId('chat-turn-footer');
+    expect(mount).toHaveBeenCalledWith(agent.id, expect.any(Function), expect.any(Function));
+    first.unmount();
+    expect(release).toHaveBeenCalledTimes(1);
+    await renderSettled(<ChatView agent={agent} context="canvas" />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  });
+
   it('loads history in a freshly opened window even when live events got there first (#2150)', async () => {
     const events = chatFixture('claude', 'conversation');
     const read = vi.fn(async () => events);

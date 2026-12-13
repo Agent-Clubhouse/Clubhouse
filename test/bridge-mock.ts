@@ -1285,6 +1285,7 @@ export function createBridgeMock() {
       backfillDismiss: async () => {},
     },
     chat: {
+      mountView: () => noop,
       readTranscript: async () => [],
       listSessions: async () => [],
       sendMessage: async () => ({ delivery: 'prompt' }),

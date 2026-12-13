@@ -74,7 +74,8 @@ import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
-import { captureInstallationOutput, publishChatEvent } from './chat-event-bus';
+import { captureInstallationOutput, publishChatEvent, publishInstallationTerminal } from './chat-event-bus';
+import { getAgentRuntime } from './index';
 import * as permissionQueue from '../annex-permission-queue';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -100,6 +101,7 @@ export function formatIdle(ms: number): string {
 }
 /** Longest a pre-prompt hook (checkpoint) may delay a prompt. */
 const BEFORE_PROMPT_TIMEOUT_MS = 5000;
+const INSTALLATION_STREAM_FAILURE = 'The chat driver stream ended unexpectedly.';
 /** Chat permission requests wait for the user; the queue entry only needs to outlive them. */
 const CHAT_PERMISSION_QUEUE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const HELD_MESSAGE_WARNING_MS = 10 * 60 * 1000;
@@ -595,6 +597,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // How the driver says its CLI ended. The runtime writes the one
     // session_ended itself, from this, when the stream finishes (#4357).
     let reported: ChatEventDataMap['session_ended'] | undefined;
+    let streamFailed = false;
     this.pumping.add(session);
     try {
       for await (const incoming of session.events) {
@@ -632,10 +635,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch (err) {
       if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
-        await this.emit({
-          type: 'error',
-          data: { code: 'driver_stream_failed', message: err instanceof Error ? err.message : String(err), fatal: true },
-        });
+        streamFailed = true;
+        const owns = this.opts.installationOwnsOutput;
+        const message = owns ? INSTALLATION_STREAM_FAILURE : err instanceof Error ? err.message : String(err);
+        await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message, fatal: true } },
+          owns ? session : undefined);
         // Don't leave the CLI running behind a session we're about to end.
         await session.close().catch((): void => undefined);
       }
@@ -646,9 +650,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.closingForClear) await this.closingForClear;
     if (this.session === session && !this.ended) {
       this.session = undefined;
-      const crashed = reported?.reason === 'error';
+      const crashed = reported?.reason === 'error' || (!!this.opts.installationOwnsOutput && streamFailed);
+      const exitCode = this.opts.installationOwnsOutput && !Number.isSafeInteger(reported?.exitCode) ? undefined : reported?.exitCode;
       this.retireSession(session, 'session_close', crashed ? 'error' : 'process_exit');
-      await this.end(crashed ? 'error' : 'process_exit', crashed ? reported?.exitCode : reported?.exitCode ?? 0, reported?.message);
+      await this.end(crashed ? 'error' : 'process_exit', crashed ? exitCode : exitCode ?? 0,
+        this.opts.installationOwnsOutput ? undefined : reported?.message);
     }
   }
 
@@ -1354,6 +1360,16 @@ export class ChatAgentRuntime implements AgentRuntime {
     question.routedTo = route;
   }
 
+  /** Only the final runtime transition closes local installation viewers. */
+  private retireRuntime(state: 'ended' | 'sleeping' | 'error'): void {
+    this.ended = true;
+    if (!this.opts.installationOwnsOutput || getAgentRuntime(this.agentId) !== this) return;
+    publishInstallationTerminal(Object.freeze({
+      agentId: this.agentId, sessionId: this.sessionId, generation: this.generation,
+      isRuntime: (candidate: unknown) => candidate === this,
+    }), state);
+  }
+
   /**
    * End the session. `exitCode` is the CLI's, when known. A crash whose code
    * isn't known (killed by a signal) is written without one and reported to
@@ -1361,7 +1377,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private async end(reason: SessionEndReason, exitCode: number | undefined, message?: string): Promise<void> {
     if (this.ended) return;
-    this.ended = true;
+    this.retireRuntime(reason === 'error' || exitCode ? 'error' : 'sleeping');
     this.turnPublication?.release();
     this.stopping = false;
     this.turnPublication?.release();
@@ -2192,7 +2208,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    */
   private async failAfterHandOff(session: ChatDriverSession, error: unknown): Promise<void> {
     if (this.session !== session || this.ended) return;
-    const message = error instanceof Error ? error.message : String(error);
+    const message = this.opts.installationOwnsOutput ? INSTALLATION_STREAM_FAILURE : error instanceof Error ? error.message : String(error);
     this.session = undefined;
     this.failing = true;
     this.retireSession(session, 'session_close', 'error');
@@ -2202,7 +2218,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       await session.close().catch((): void => undefined);
     } finally {
       // No exit code: the CLI did not exit on its own; listeners read 1.
-      await this.end('error', undefined, message);
+      await this.end('error', undefined, this.opts.installationOwnsOutput ? undefined : message);
     }
   }
 
@@ -2422,7 +2438,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (next.voiceContext) this.voiceTranscript.restore(next.voiceContext);
       // telemetry-exempt: shown to the user as a notice below.
       await this.emitQueueState([next.messageId], 'failed');
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = this.opts.installationOwnsOutput ? 'delivery failed' : err instanceof Error ? err.message : String(err);
       await this.emit({ type: 'notice', data: { level: 'warn', code: 'queued_send_failed', message: `A queued message could not be sent: ${reason}` } });
       return 'next';
     } finally {
@@ -2454,7 +2470,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.cancelOpening();
     if (this.ended) return;
     appLog('core:chat', 'info', 'Abandoning chat start', { meta: { agentId: this.agentId, driver: this.opts.driverId, sessionOpen: !!this.session } });
-    this.ended = true;
+    this.retireRuntime('ended');
     this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
@@ -2470,7 +2486,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.session = undefined;
     if (session) {
       await this.uncertainSettled();
-      await this.emit({ type: 'session_ended', data: { reason: 'fallback', message: 'Chat start failed; using the Terminal view' } });
+      await this.emit({ type: 'session_ended', data: { reason: 'fallback', ...(!this.opts.installationOwnsOutput && { message: 'Chat start failed; using the Terminal view' }) } });
       await this.emitChain;
       await session.close().catch((): void => undefined);
     }
@@ -2666,7 +2682,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!this.nativeSessionId) {
           await this.addNotice({ level: 'warn', code: 'context_clear_failed', message: 'Could not start a new session. Waking this agent may resume the previous conversation.' });
         }
-        await this.end('error', 1, err instanceof Error ? err.message : String(err));
+        await this.end('error', 1, this.opts.installationOwnsOutput ? undefined : err instanceof Error ? err.message : String(err));
       }
       throw err;
     } finally {
@@ -2947,9 +2963,15 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
-    const owns = origin && this.opts.installationOwnsOutput;
+    // Runtime echoes, diagnostics and transitions can carry driver content too.
+    // Bind every installation publication before queueing, even without a driver origin.
+    const owns = this.opts.installationOwnsOutput;
+    const session = origin ?? this.session;
     const generation = this.generation;
-    const stale = owns && (() => !this.isSameLiveSession(origin) || generation !== this.generation || owns() !== true);
+    const publicationStale = owns && (() => !this.isSameLiveSession(session) || generation !== this.generation || owns() !== true);
+    // Only driver output is discarded locally on retirement. The runtime must still
+    // record lifecycle and queue changes (including session_ended after detachment).
+    const stale = origin && publicationStale;
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
@@ -2965,8 +2987,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       return this.emitChain;
     }
     if (draft.type === 'tool_call_update' && this.concealedToolCalls.has(draft.data.toolCallId)) return this.emitChain;
-    const deliveries = stale && !stale() ? captureInstallationOutput(Object.freeze({
-      agentId: this.agentId, sessionId: this.sessionId, generation, stale,
+    const deliveries = publicationStale && !publicationStale() ? captureInstallationOutput(Object.freeze({
+      agentId: this.agentId, sessionId: this.sessionId, generation, stale: publicationStale,
       isRuntime: (candidate: unknown) => candidate === this,
     })) : undefined;
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
@@ -3019,12 +3041,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
       } catch { /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
-      if (!stale) publishChatEvent(event);
+      if (!publicationStale) publishChatEvent(event);
       for (const listener of this.eventListeners) {
         if (stale?.()) return;
         try { listener(event); } catch { /* consumers must not break the runtime */ }
       }
-      if (stale && !stale()) publishChatEvent(event, stale, deliveries);
+      if (publicationStale && !publicationStale()) publishChatEvent(event, publicationStale, deliveries);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;
