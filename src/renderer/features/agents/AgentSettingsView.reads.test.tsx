@@ -2,7 +2,7 @@
  * What the settings view reads and when it renders (#4352): one config read per
  * revision, and no re-render for other agents or a streamed reply.
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
@@ -23,8 +23,19 @@ vi.mock('./McpJsonSection', () => ({ McpJsonSection: () => null }));
 vi.mock('../../components/SettingsMonacoEditor', () => ({ SettingsMonacoEditor: () => null }));
 
 /** Rendered once by every render of the view, so its calls count them. */
-const viewRendered = vi.hoisted(() => vi.fn());
+const { viewRendered, quickCommitted } = vi.hoisted(() => ({ viewRendered: vi.fn(), quickCommitted: vi.fn() }));
 vi.mock('./SkillsSection', () => ({ SkillsSection: () => { viewRendered(); return null; } }));
+// Observe a real consumer commit, not the Reload trigger's render of the old draft.
+vi.mock('./settings/QuickDefaultsPage', async (importOriginal) => {
+  const { QuickDefaultsPage } = await importOriginal<typeof import('./settings/QuickDefaultsPage')>();
+  const { useLayoutEffect } = await import('react');
+  return {
+    QuickDefaultsPage: (props: Parameters<typeof QuickDefaultsPage>[0]) => {
+      useLayoutEffect(() => { quickCommitted(props.quick.value); }, [props.quick.value]);
+      return <QuickDefaultsPage {...props} />;
+    },
+  };
+});
 
 const agent: Agent = {
   id: 'agent-1', projectId: 'proj-1', name: 'bold-falcon', kind: 'durable', status: 'running', color: 'indigo',
@@ -50,18 +61,94 @@ function Panel() {
 
 const reads = () => vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
 
-/** Join this action's config results and flush their consumers, even if the DOM values are unchanged. */
-async function readRevision(start: () => void) {
+const independentReads = () => [
+  vi.mocked(window.clubhouse.agent.getModelOptions),
+  vi.mocked(window.clubhouse.agent.getContextWindowOptions),
+  vi.mocked(window.clubhouse.app.getExperimentalSettings),
+  vi.mocked(window.clubhouse.app.getDefaultAccess),
+  vi.mocked(window.clubhouse.agentSettings.readInstructions),
+  vi.mocked(window.clubhouse.agentSettings.readPermissions),
+  vi.mocked(window.clubhouse.project.readMcpCatalog),
+];
+
+/** Join siblings even after rejection, including reads started by the resulting effects. */
+async function joinReads(includeConfig = true) {
+  const joined = new Set<unknown>();
+  let failure: { error: unknown } | undefined;
+  for (;;) {
+    const mocks: Array<{ mock: { results: ReadonlyArray<{ type: string; value: unknown }> } }> = independentReads();
+    if (includeConfig) mocks.push(vi.mocked(window.clubhouse.agent.getDurableConfig));
+    const pending = mocks.flatMap((mock) => mock.mock.results
+      .filter((result) => result.type === 'return' && !joined.has(result.value))
+      .map((result) => result.value));
+    if (pending.length === 0) break;
+    pending.forEach((promise) => joined.add(promise));
+    const results: PromiseSettledResult<unknown>[] = [];
+    await act(async () => { results.push(...await Promise.allSettled(pending)); });
+    for (const result of results) {
+      if (result.status === 'rejected' && !failure) failure = { error: result.reason };
+    }
+  }
+  if (failure) throw failure.error;
+}
+
+/** Fulfill only after the trigger and independent reads settle; then require a fresh quick-draft commit. */
+async function readRevision(start: () => void, quickReload = true) {
+  const mock = vi.mocked(window.clubhouse.agent.getDurableConfig);
+  const original = mock.getMockImplementation();
   const before = reads();
-  start();
-  await waitFor(() => expect(reads()).toBeGreaterThan(before));
-  const results = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.slice(before);
-  await act(async () => {
-    const configs = await Promise.all(results.map((result) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let cleanupFailure: { error: unknown } | undefined;
+  try {
+    if (!original) throw new Error('Expected the config read implementation.');
+    mock.mockImplementation((...args) => gate.then(() => original(...args)));
+    start();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await joinReads(false);
+    const commitsBeforeFulfillment = quickCommitted.mock.calls.length;
+    const priorDraft = quickCommitted.mock.lastCall?.[0];
+    await act(async () => { release(); await gate; });
+    await joinReads();
+    mock.mock.calls.slice(before).forEach((args) => expect(args).toEqual(['/project', agent.id]));
+    const results = await Promise.all(mock.mock.results.slice(before).map((result) => {
       expect(result.type).toBe('return');
       return result.value;
     }));
-    configs.forEach((config) => expect(config?.id).toBe(agent.id));
+    results.forEach((config) => expect(config?.id).toBe(agent.id));
+    if (quickReload) {
+      expect(quickCommitted.mock.calls.length).toBeGreaterThan(commitsBeforeFulfillment);
+      expect(quickCommitted.mock.lastCall?.[0]).not.toBe(priorDraft);
+    }
+  } finally {
+    try {
+      release();
+      await joinReads();
+    } catch (error) {
+      cleanupFailure = { error };
+    }
+    try {
+      if (original) mock.mockImplementation(original);
+    } catch (error) {
+      cleanupFailure ??= { error };
+    }
+  }
+  // A body exception bypasses this line, preserving even a thrown undefined/null.
+  if (cleanupFailure) throw cleanupFailure.error;
+}
+
+async function mountReady() {
+  await readRevision(() => { render(<Panel />); });
+  await waitFor(() => {
+    for (const read of independentReads().filter((read) => read !== window.clubhouse.agent.getContextWindowOptions)) {
+      expect(read).toHaveBeenCalled();
+    }
+    expect(screen.getByLabelText('Instructions')).toHaveValue('Agent instructions');
+    expect(screen.getByLabelText('Allowed tools, one per line', { selector: '#agent-settings-perm-allow' })).toHaveValue('');
+    expect(within(screen.getByLabelText('Model', { selector: '#agent-settings-model' })).getByRole('option', { name: 'Sonnet' })).toBeInTheDocument();
+    expect(within(screen.getByLabelText('View')).getByRole('option', { name: 'Chat' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Filesystem' })).toBeChecked();
+    expect(screen.getByLabelText('Extra instructions')).toHaveValue('');
   });
 }
 
@@ -80,6 +167,7 @@ beforeEach(() => {
     } as never],
   });
   window.clubhouse.app.getExperimentalSettings = vi.fn().mockResolvedValue({});
+  vi.spyOn(window.clubhouse.app, 'getDefaultAccess');
   window.clubhouse.agent.getDurableConfig = vi.fn().mockResolvedValue(saved);
   window.clubhouse.agent.getModelOptions = vi.fn().mockResolvedValue([{ id: 'default', label: 'Default' }, { id: 'sonnet', label: 'Sonnet' }]);
   window.clubhouse.agent.getContextWindowOptions = vi.fn().mockResolvedValue({ configurable: false, state: 'unsupported', label: 'Context', reason: 'No context setting.' });
@@ -101,7 +189,7 @@ afterEach(() => {
 
 describe('AgentSettingsView config reads (#4352)', () => {
   it('reads the config once on mount and gives every group its part', async () => {
-    await readRevision(() => { render(<Panel />); });
+    await mountReady();
     expect(reads()).toBe(1);
     expect(screen.getByTestId('agent-settings-context-saved')).toHaveTextContent('500K on the next start');
     expect(screen.getByLabelText('Access', { selector: '#agent-settings-access' })).toHaveValue('auto');
@@ -113,7 +201,7 @@ describe('AgentSettingsView config reads (#4352)', () => {
   });
 
   it('reads once more for a Reload, and once for a managed change', async () => {
-    await readRevision(() => { render(<Panel />); });
+    await mountReady();
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockClear();
 
     await readRevision(() => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
@@ -121,7 +209,7 @@ describe('AgentSettingsView config reads (#4352)', () => {
 
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockClear()
       .mockResolvedValue({ ...saved, access: 'full_access', contextWindow: '300000' } as never);
-    await readRevision(() => { act(() => managedChanged.forEach((listener) => listener())); });
+    await readRevision(() => { act(() => managedChanged.forEach((listener) => listener())); }, false);
     expect(reads()).toBe(1);
     expect(screen.getByLabelText('Access', { selector: '#agent-settings-access' })).toHaveValue('full_access');
     expect(screen.getByTestId('agent-settings-context-saved')).toHaveTextContent('300K on the next start');
@@ -130,7 +218,7 @@ describe('AgentSettingsView config reads (#4352)', () => {
 
 describe('AgentSettingsView renders (#4352)', () => {
   it('does not re-render for another agent’s status change', async () => {
-    await readRevision(() => { render(<Panel />); });
+    await mountReady();
     viewRendered.mockClear();
 
     act(() => useAgentStore.setState((s) => ({ agents: { ...s.agents, [other.id]: { ...other, status: 'running' } } })));
@@ -143,7 +231,7 @@ describe('AgentSettingsView renders (#4352)', () => {
   });
 
   it('does not re-render for another project’s change', async () => {
-    await readRevision(() => { render(<Panel />); });
+    await mountReady();
     viewRendered.mockClear();
 
     act(() => useProjectStore.setState((s) => ({ projects: [...s.projects, { id: 'proj-2', name: 'docs', path: '/docs' }] })));
@@ -152,7 +240,7 @@ describe('AgentSettingsView renders (#4352)', () => {
   });
 
   it('does not re-render while its agent streams a reply', async () => {
-    await readRevision(() => { render(<Panel />); });
+    await mountReady();
     viewRendered.mockClear();
 
     for (let seq = 1; seq <= 3; seq++) {
