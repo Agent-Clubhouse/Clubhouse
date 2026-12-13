@@ -49,19 +49,27 @@ function fixture() {
       active: () => true,
       prepare: async pin => ({
         recipient: pin.recipient, registration: pin.registration, resource: pin.resource,
-        write(request, access) {
-          if (new TextDecoder().decode(access) !== marker + pin.launch) throw new Error('Wrong binding');
-          writes.push(pin.launch + '/' + request.tool);
-          if (state.fail) throw new Error(marker);
+        write(request, _access, _signal, guard) {
+          guard(access => {
+            if (new TextDecoder().decode(access) !== marker + pin.launch) throw new Error('Wrong binding');
+            writes.push(pin.launch + '/' + request.tool);
+            if (state.fail) throw new Error(marker);
+          });
           return (async function* () { yield { id: request.id, kind: 'complete' }; })();
         },
         close: async () => {},
       }),
     },
-    vault: { withAccess: async (pin, _signal, use) => {
-      reads.push(pin.launch);
-      use(new TextEncoder().encode(marker + pin.launch));
-    } },
+    vault: {
+      withAccess: async (pin, _signal, use) => {
+        reads.push(pin.launch);
+        use(new TextEncoder().encode(marker + pin.launch));
+      },
+      use(pin, consume) {
+        reads.push(pin.launch);
+        consume(new TextEncoder().encode(marker + pin.launch));
+      },
+    },
   });
   const constructed: unknown[] = [];
   function start(h: string, mismatch = false) {
@@ -147,7 +155,7 @@ describe('SIMULATED query adapter', () => {
     expect((await a.invoke(2)).isError).toBe(true);
     await b.approve('second');
     expect((await b.invoke(1)).isError).toBe(true);
-    expect(f.reads).toHaveLength(2);
+    expect(f.reads.sort()).toEqual(['a', 'a', 'b', 'b']);
     f.state.fail = true;
     await a.approve('error');
     const error = await a.invoke(3);

@@ -1,9 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { refuse, type PinnedInstallation } from './admission';
 
 export interface VaultPort {
-  /** One ephemeral access buffer per call. Discard the callback on every exit. */
+  /** Initial read for signing. Discard the callback on every exit. */
   withAccess(pin: PinnedInstallation, signal: AbortSignal, consume: (access: Uint8Array) => void): Promise<void>;
+  /** Synchronously deliver a fresh buffer under the same pinned version. */
+  use(pin: PinnedInstallation, consume: (access: Uint8Array) => void): void;
 }
 
 export interface ServiceRequest {
@@ -13,14 +15,17 @@ export interface ServiceRequest {
 }
 
 /** Preparation verifies the actual peer without disclosing authorization.
- * write must synchronously hand off once, with no queue, redirect or retry.
  * close must confirm release. Uncertain release blocks another connection.
  */
 export interface PreparedCall {
   readonly recipient: PinnedInstallation['recipient'];
   readonly resource: PinnedInstallation['resource'];
   readonly registration: PinnedInstallation['registration'];
-  write(request: ServiceRequest, access: Uint8Array, signal: AbortSignal): AsyncIterable<unknown>;
+  /** Signing may keep only the digest, with no access retained past write's synchronous return.
+   * Dispatch exclusively through guard. Consume its fresh buffer synchronously.
+   * No redirects or retries except one verified unprocessed nonce challenge.
+   */
+  write(request: ServiceRequest, access: Uint8Array, signal: AbortSignal, guard: Guard): AsyncIterable<unknown>;
   close(): Promise<void>;
 }
 
@@ -35,12 +40,15 @@ export interface BrokerPorts {
   readonly authority: AuthorityPort;
 }
 
-type Guard = (effect?: () => void) => void;
+export type Guard = (effect: (access: Uint8Array) => void) => void;
+type Fence = (effect?: () => void) => void;
+
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
 
 /** Only accept a bounded sequence of matched acknowledgements. Never forward
  * free-form data, remote diagnostics or progress to the SDK.
  */
-async function readReply(stream: AsyncIterable<unknown>, id: string, guard: Guard): Promise<void> {
+async function readReply(stream: AsyncIterable<unknown>, id: string, guard: Fence): Promise<void> {
   const reader = stream[Symbol.asyncIterator]();
   let complete = false;
   let ended = false;
@@ -72,7 +80,7 @@ async function readReply(stream: AsyncIterable<unknown>, id: string, guard: Guar
  * still take effect. The service must check its own policy at commit.
  */
 export async function exchange(
-  ports: BrokerPorts, pin: PinnedInstallation, tool: string, signal: AbortSignal, guard: Guard,
+  ports: BrokerPorts, pin: PinnedInstallation, tool: string, signal: AbortSignal, guard: Fence,
   quarantine: () => void,
 ): Promise<void> {
   const request: ServiceRequest = Object.freeze({ method: 'tools/call', id: randomUUID(), tool });
@@ -97,6 +105,40 @@ export async function exchange(
     let stream: AsyncIterable<unknown> | undefined;
     let spent = false;
     let accepting = true;
+    let handoffs = 0;
+    let locked = false;
+    const handoff = (expected: Buffer): Guard => effect => {
+      if (locked || release || handoffs >= 2) refuse();
+      // Reentry and an ambiguous handoff both preclude another attempt.
+      locked = true;
+      verifyPeer();
+      guard(() => {
+        let waiting = true;
+        let delivered = false;
+        try {
+          ports.vault.use(pin, fresh => {
+            try {
+              if (!waiting) refuse();
+              waiting = false;
+              if (!timingSafeEqual(expected, digest(fresh))) refuse();
+              verifyPeer();
+              guard(() => {
+                if (release) refuse();
+                effect(fresh);
+                delivered = true;
+              });
+            } finally {
+              fresh.fill(0);
+            }
+          });
+        } finally {
+          waiting = false;
+        }
+        if (!delivered) refuse();
+      });
+      handoffs++;
+      locked = false;
+    };
     guard();
     try {
       await ports.vault.withAccess(pin, signal, access => {
@@ -104,7 +146,9 @@ export async function exchange(
           if (!accepting || spent || !access.byteLength) refuse();
           spent = true;
           verifyPeer();
-          guard(() => { stream = write(request, access, signal); });
+          guard(() => {
+            stream = write(request, access, signal, handoff(digest(access)));
+          });
         } finally {
           access.fill(0);
         }
@@ -116,6 +160,7 @@ export async function exchange(
     if (!stream) refuse();
     await readReply(stream, request.id, guard);
     guard();
+    if (!handoffs || locked) refuse();
   } finally {
     signal.removeEventListener('abort', close);
     close();
