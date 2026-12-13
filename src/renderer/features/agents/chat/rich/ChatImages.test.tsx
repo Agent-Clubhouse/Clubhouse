@@ -139,16 +139,54 @@ describe('rich chat content on', () => {
     expect(readMedia).toHaveBeenCalledTimes(1);
   });
 
-  it('never fetches a remote image until the user clicks Load image', async () => {
-    render(withMedia(<ToolCallView tool={tool({ media: [{ type: 'image', mimeType: 'image/png', uri: 'https://example.com/a.png' }] })} />));
-    const button = screen.getByRole('button', { name: /Load image/ });
-    expect(button.textContent).toContain('example.com');
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(fetchRemoteImage).not.toHaveBeenCalled();
-    fireEvent.click(button);
-    await waitFor(() => expect(fetchRemoteImage).toHaveBeenCalledWith('https://example.com/a.png'));
-    const thumb = await screen.findByTestId('chat-image-thumb');
-    expect(thumb.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+  it('never fetches a remote image until the user clicks Load image', async ({ signal, onTestFinished }) => {
+    let view: ReturnType<typeof render> | undefined;
+    let work: Promise<void> | undefined;
+    let finishing: Promise<void> | undefined;
+    let failure: { error: unknown } | undefined;
+    let closing = false;
+    const check = () => {
+      if (signal.aborted) throw signal.reason;
+      if (closing) throw new Error('Remote-image case is closing.');
+    };
+    const finish = () => {
+      finishing ??= (async () => {
+        closing = true;
+        if (signal.aborted) failure ??= { error: signal.reason };
+        if (work) await Promise.allSettled([work]);
+        try { view?.unmount(); } catch (error) { failure ??= { error }; }
+        try { vi.useRealTimers(); } catch (error) { failure ??= { error }; }
+      })();
+      return finishing;
+    };
+    onTestFinished(finish);
+    work = (async () => {
+      check();
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      // Settle mount Promise work at the start of the window: a timeout it
+      // schedules for 20ms must be due in the following advance, not at 40ms.
+      await act(async () => {
+        check();
+        view = render(withMedia(<ToolCallView tool={tool({ media: [{ type: 'image', mimeType: 'image/png', uri: 'https://example.com/a.png' }] })} />));
+      });
+      check();
+      const button = screen.getByRole('button', { name: /Load image/ });
+      expect(button.textContent).toContain('example.com');
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      check();
+      expect(fetchRemoteImage).not.toHaveBeenCalled();
+      // Keep the existing FileReader-backed thumbnail path on real scheduling.
+      vi.useRealTimers();
+      fireEvent.click(button);
+      await waitFor(() => expect(fetchRemoteImage).toHaveBeenCalledWith('https://example.com/a.png'));
+      check();
+      const thumb = await screen.findByTestId('chat-image-thumb');
+      check();
+      expect(thumb.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+    })();
+    try { await work; } catch (error) { failure ??= { error }; }
+    await finish();
+    if (failure) throw failure.error;
   });
 
   it('shows why a remote image would not load', async () => {
