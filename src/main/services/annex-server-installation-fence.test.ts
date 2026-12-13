@@ -127,7 +127,8 @@ beforeEach(async () => {
   agentRegistry.register(agentId, { projectPath, runtime: 'chat', orchestrator: 'claude-code', nonce: secret });
   registerChatRuntime(runtime);
   await runtime.start();
-  onChatEvent(event => bus.push(event));
+  const observe = (event: ChatEvent) => bus.push(event);
+  onChatEvent(observe, () => observe);
   _testing.lastChatStatusPush.clear();
   replay.reset();
   start();

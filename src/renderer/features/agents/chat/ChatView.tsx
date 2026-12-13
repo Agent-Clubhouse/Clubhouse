@@ -14,7 +14,7 @@ import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, useAnswering, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
+import { createChatViewState, resumeReloadTail, useAnswering, useChatStore, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader, runningToolTitle } from './ChatHeader';
 import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
@@ -704,6 +704,16 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   const [historyOpen, setHistoryOpen] = useState(false);
   // Past sessions are read from this machine's transcripts: not for an agent on another desktop (#2390).
   const remote = useRemoteChat();
+  useEffect(() => {
+    if (remote || historyOpen) return;
+    // Ordinary sessions stay current while unmounted. A scoped session can have missed
+    // output, so refresh a cached transcript through the existing read path on remount.
+    const cached = useChatStore.getState().loaded[agent.id];
+    return window.clubhouse.chat.mountView(agent.id, () => {
+      const store = useChatStore.getState();
+      if (cached) void store.loadTranscript(agent.id, resumeReloadTail(agent.id));
+    }, state => useChatStore.getState().settleLocalView(agent.id, state));
+  }, [agent.id, remote, historyOpen]);
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agent.id);
   const stored = useChatState(agent.id);

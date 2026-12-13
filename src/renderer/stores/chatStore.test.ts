@@ -1188,6 +1188,28 @@ describe('useChatStore', () => {
     }
   });
 
+  it.each(['ended', 'sleeping', 'error'] as const)('a stale transcript cannot revive a retired local view (%s)', async terminal => {
+    const events = [sessionStarted(ev), ev('turn_started', { trigger: 'prompt' }, { turnId: 't' })];
+    const store = useChatStore.getState();
+    for (const event of events) store.applyEvent(event);
+    expect(useChatStore.getState().agents[AGENT].state).toBe('running');
+    let finish!: (events: ChatEvent[]) => void;
+    window.clubhouse.chat.readTranscript = vi.fn(() => new Promise<ChatEvent[]>(resolve => { finish = resolve; }));
+    const runtime = vi.spyOn(window.clubhouse.chat, 'getAgentRuntime').mockResolvedValue({ chat: true, chatAvailable: true });
+    try {
+      const read = store.loadTranscript(AGENT);
+      store.settleLocalView(AGENT, terminal);
+      finish(events);
+      await read;
+      const after = useChatStore.getState();
+      expect(after.loading[AGENT]).toBeUndefined();
+      expect(after.live[AGENT]).toBe(false);
+      expect(after.agents[AGENT]).toMatchObject({ state: terminal === 'error' ? 'error' : 'sleeping', turnId: null, turnStartedAt: null });
+    } finally {
+      runtime.mockRestore();
+    }
+  });
+
   it('loadTranscript folds the transcript and merges live events that arrive mid-load', async () => {
     const e1 = sessionStarted(ev);
     const e2 = ev('agent_message_chunk', { messageId: 'm1', text: 'Hel' });

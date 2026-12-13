@@ -1248,6 +1248,7 @@ interface ChatStoreState {
 
   /** Record what main said about whether a chat runtime runs the agent. */
   setRuntimeLive: (agentId: string, live: boolean) => void;
+  settleLocalView: (agentId: string, state: 'ended' | 'sleeping' | 'error') => void;
 
   loadTranscript: (agentId: string, tail?: number) => Promise<void>;
   applyEvent: (event: ChatEvent) => void;
@@ -1500,6 +1501,23 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     setRuntimeLive: (agentId, live) => {
       if (get().live[agentId] === live) return;
       set((s) => ({ live: { ...s.live, [agentId]: live } }));
+    },
+
+    settleLocalView: (agentId, terminal) => {
+      // A pending read captured an earlier live state. Invalidate its token before
+      // settling so neither its transcript nor its runtime query can revive the turn.
+      pendingLive.delete(agentId);
+      set(s => {
+        const loading = { ...s.loading };
+        delete loading[agentId];
+        const previous = s.agents[agentId] ?? createChatViewState(agentId);
+        const settled = settleDeadSession(settleCompaction(previous));
+        const state: ChatSessionState = terminal === 'error' ? 'error' : 'sleeping';
+        return {
+          loading, live: { ...s.live, [agentId]: false },
+          agents: { ...s.agents, [agentId]: { ...settled, state, items: stopStreaming(settled.items, undefined) } },
+        };
+      });
     },
 
     loadTranscript: async (agentId, tail) => {
