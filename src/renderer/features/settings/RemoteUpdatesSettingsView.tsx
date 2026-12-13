@@ -3,6 +3,7 @@ import { APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, type AppUpdateRequest, type
 import { type SatelliteConnection, useAnnexClientStore } from '../../stores/annexClientStore';
 import { sameSnapshotValue } from '../../stores/snapshot-delta';
 import { remoteCommand, remoteCommandOrPending } from '../../services/remote-commands';
+import { ipcErrorMessage } from '../../utils/ipc-error';
 import { Button } from '../../components/Button';
 import { RemoteApproval } from '../dispatcher/RemoteApprovals';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
@@ -12,11 +13,31 @@ import { remoteControlReason } from './remoteCapabilityReasons';
 /** A check the host answered 'pending' for, with no status change since, stops saying Checking after this. */
 export const REMOTE_UPDATE_CHECK_PENDING_MS = 90_000;
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 function liveUpdate(satellite: SatelliteConnection | undefined): AppUpdateStatus | null {
   if (!satellite?.snapshotReceipt) return null;
   return (satellite.snapshot as { appUpdate?: AppUpdateStatus } | null)?.appUpdate ?? null;
+}
+
+const olderHost = (name: string) => `Update ${name} from that computer. It’s on an older version of Clubhouse.`;
+const unconfirmed = (name: string) => `${name} didn’t confirm an update approval. Check its update status before trying again.`;
+
+function requestFailure(error: unknown, host: string): { message: string } | { unsupported: true } {
+  const detail = ipcErrorMessage(error);
+  const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : detail;
+  const status = error instanceof Error && 'status' in error ? error.status : undefined;
+  if (['invalid_command', 'unknown_command', 'unsupported_command', 'unsupported_version'].includes(code)) {
+    return { unsupported: true };
+  }
+  if (['authorization_changed', 'authorization_revoked', 'client_certificate_required', 'command_scope_changed', 'forbidden', 'unauthorized'].includes(code)) {
+    return { message: `Access to ${host} changed. Reconnect or pair again before requesting the update.` };
+  }
+  if (code === 'command_capacity') return { message: `${host} is busy. Try requesting the update again in a moment.` };
+  if (code === 'epoch_mismatch') return { message: `${host} restarted. Check for updates again.` };
+  if (status === 'pending' || status === 'unconfirmed' || code === 'command_outcome_unknown' || code === 'command_conflict') return { message: unconfirmed(host) };
+  if (code === 'command_failed') return { message: `${host} couldn’t prepare the update approval. Check its update status.` };
+  if (status === 'rejected') return { message: `${host} refused the update request. ${detail}` };
+  if (status === 'failed') return { message: `The update request failed on ${host}. ${detail}` };
+  return { message: `Couldn’t send the update request to ${host}. ${detail}` };
 }
 
 function formatUpdateState(state: string): string {
@@ -57,9 +78,12 @@ export function RemoteUpdatesSettingsView({
 
   const [update, setUpdate] = useState<AppUpdateStatus | null>(() => liveUpdate(satellite));
   const statusRevision = useRef(0);
+  const lastPush = useRef(update);
   const [answeredId, setAnsweredId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [unsupportedGeneration, setUnsupportedGeneration] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   /**
    * The check (#5642): 'running' while it is asked or still going on the host
@@ -81,12 +105,13 @@ export function RemoteUpdatesSettingsView({
 
   useEffect(() => {
     // Observe host pushes in arrival order, even when React batches a snapshot and a later event.
-    let lastPush = liveUpdate(useAnnexClientStore.getState().satellites.find((item) => item.id === satelliteId));
-    setUpdate(lastPush);
+    lastPush.current = liveUpdate(useAnnexClientStore.getState().satellites.find((item) => item.id === satelliteId));
+    setUpdate(lastPush.current);
     const observe = (value: AppUpdateStatus | null) => {
       statusRevision.current++;
-      lastPush = value;
+      lastPush.current = value;
       setUpdate(value);
+      if (value?.request) setRequestError(null);
       setCheck((now) => !value ? 'idle' : now === 'running' ? 'done' : now);
     };
     const offSnapshot = useAnnexClientStore.subscribe((state, previous) => {
@@ -97,7 +122,7 @@ export function RemoteUpdatesSettingsView({
         // Icon and canvas refreshes can republish a cached snapshot with a new object identity.
         if (current?.snapshotReceipt === prior?.snapshotReceipt) return;
         // An unrelated host change must not finish a check or discard its result.
-        if (sameSnapshotValue(liveUpdate(current), lastPush)) return;
+        if (sameSnapshotValue(liveUpdate(current), lastPush.current)) return;
       }
       observe(liveUpdate(current));
     });
@@ -112,23 +137,43 @@ export function RemoteUpdatesSettingsView({
   const changeRequest = async (command: { type: 'app.update.request' } | { type: 'app.update.cancel'; requestId: string }) => {
     if (!update) return;
     const revision = statusRevision.current;
+    // A newer host request wins. A status push with no request still needs the send failure explained.
+    const superseded = () => revision !== statusRevision.current && (command.type === 'app.update.cancel' || !!lastPush.current?.request);
     setBusy(true);
     setError(null);
+    setRequestError(null);
     setNotice(null);
     try {
       const result = await remoteCommand<AppUpdateRequest>(satelliteId, command);
-      if (revision !== statusRevision.current) return;
+      if (superseded()) return;
+      if (command.type === 'app.update.request') {
+        // A completed command is not evidence of an approval. The review arrives separately in the grant snapshot.
+        if (revision !== statusRevision.current || typeof result?.requestId !== 'string' || !result.requestId.trim() || result.state !== 'pending_approval'
+            || typeof result.version !== 'string' || !result.version.trim() || result.error) {
+          setRequestError(typeof result?.error === 'string' && result.error.trim() ? result.error : unconfirmed(hostName));
+          return;
+        }
+      }
       setUpdate({ ...update, request: result });
       if (command.type === 'app.update.cancel') setNotice('Host confirmed the update request was cancelled.');
     } catch (e) {
-      // telemetry-exempt: show the error here unless a newer host status superseded the reply.
-      if (revision === statusRevision.current) setError(messageOf(e));
+      // telemetry-exempt: show the refusal separately from the host's live status, which can change during the request.
+      if (superseded()) return;
+      if (command.type === 'app.update.request') {
+        const problem = requestFailure(e, hostName);
+        if ('unsupported' in problem) setUnsupportedGeneration(satellite?.connectionGeneration ?? 0);
+        else setRequestError(problem.message);
+      } else setError(ipcErrorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
   const locked = busy || !connected;
+  // appUpdate and app.update.request shipped together. A retained or missing snapshot proves nothing.
+  const unsupported = connected && (unsupportedGeneration === (satellite.connectionGeneration ?? 0)
+    || (!update && !!satellite.snapshotReceipt && !!satellite.snapshot && !('appUpdate' in satellite.snapshot)
+      && !satellite.snapshot.snapshotTruncated?.omitted?.includes('appUpdate')));
   const request = update?.request;
   const awaitingApproval = request?.state === 'pending_approval';
   const active = awaitingApproval || request?.state === 'waiting_for_idle' || request?.state === 'restarting';
@@ -137,10 +182,18 @@ export function RemoteUpdatesSettingsView({
   const approval = connected && satellite.snapshotReceipt && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
     && awaitingApproval && !answered && update?.state === 'ready' && update.availableVersion === request.version
     ? satellite.snapshot?.grantRequests?.find((row) =>
-      !row.origin && row.projectId === APP_UPDATE_OWNER_PATH && row.agent.agentId === APP_UPDATE_OWNER_ID
+      !row.origin && row.projectId === APP_UPDATE_OWNER_PATH && row.agent?.agentId === APP_UPDATE_OWNER_ID
       && row.requestId === request.requestId && row.update?.version === request.version
-      && row.kind === 'call' && row.answers.includes('allow_once') && !row.reviewUnavailable)
+      && row.kind === 'call' && row.answers?.includes('allow_once') && !row.reviewUnavailable)
     : undefined;
+  const missingApproval = awaitingApproval && !answered && !approval;
+  let issue = error;
+  if (!issue && missingApproval) {
+    issue = update?.availableVersion !== request.version
+      ? `The update on ${hostName} changed. Check its update status before requesting another approval.`
+      : `No matching approval for v${request.version} has arrived from ${hostName}. Check Needs you on ${hostName} or check for updates again.`;
+  }
+  if (!issue && !active) issue = unsupported ? olderHost(hostName) : requestError;
 
   return (
     <SettingsPage
@@ -179,11 +232,12 @@ export function RemoteUpdatesSettingsView({
         >
           <Button
             kind="ghost"
-            disabled={locked || check === 'running'}
+            disabled={locked || check === 'running' || (unsupported && !update)}
             onClick={() => {
               const revision = statusRevision.current;
               setBusy(true);
               setError(null);
+              setRequestError(null);
               setNotice(null);
               setCheck('running');
               setPending(false);
@@ -197,16 +251,16 @@ export function RemoteUpdatesSettingsView({
                 .catch((e: unknown) => {
                   if (revision !== statusRevision.current) return;
                   setCheck('idle');
-                  setError(messageOf(e));
+                  setError(ipcErrorMessage(e));
                 })
                 .finally(() => setBusy(false));
             }}
           >
             {check === 'running' ? 'Checking…' : 'Check for update'}
           </Button>
-          {update?.state === 'ready' && !active && (
+          {(update?.state === 'ready' || unsupported) && !active && (
             <Button
-              disabled={locked}
+              disabled={locked || unsupported}
               onClick={() => void changeRequest({ type: 'app.update.request' })}
             >
               Request update
@@ -216,19 +270,19 @@ export function RemoteUpdatesSettingsView({
         {check === 'running' && (
           <p role="status" className={settingsHelp} data-testid="remote-update-result">Checking {hostName} for updates…</p>
         )}
-        {check === 'done' && update && !active && (
+        {check === 'done' && update && !active && !issue && (
           <p role="status" className={settingsHelp} data-testid="remote-update-result">{remoteUpdateResult(update, hostName)}</p>
         )}
         {/* Said next to what was clicked, not only at the top of the page. */}
-        {error && <p role="alert" className={settingsError} data-testid="remote-update-error">{error}</p>}
+        {issue && <p role="alert" className={settingsError} data-testid="remote-update-error">{issue}</p>}
         {notice && <p role="status" className={settingsHelp}>{notice}</p>}
 
         {request && (
           <SettingsField
             label="Update request"
             help={
-              <span role="status">
-                {answered ? `Waiting for ${hostName} to report the update status.` : formatUpdateState(request.state)}
+              <span role={request.state === 'failed' ? 'alert' : 'status'} className={request.state === 'failed' ? settingsError : undefined}>
+                {answered ? `Waiting for ${hostName} to report the update status.` : missingApproval ? 'Approval unavailable here' : formatUpdateState(request.state)}
                 {request.error ? `. ${request.error}` : ''}
               </span>
             }

@@ -18,7 +18,12 @@ export async function remoteCommandOrPending<T = unknown>(satelliteId: string, c
 
 export function completedResult<T = unknown>(receipt: MobileReceipt): T {
   if (receipt?.status !== 'completed') {
-    throw new Error(receipt?.error?.message || receipt?.error?.code || 'The host did not confirm this action. Check its state before retrying.');
+    // Legacy timeouts return { error: 'command_outcome_unknown' } without a receipt.
+    // Keep the disposition separate from the wording so callers can distinguish a refusal from a lost reply.
+    const error = receipt?.error;
+    const code = typeof error === 'string' ? error : error?.code;
+    const message = error?.message || error?.code || 'The host did not confirm this action. Check its state before retrying.';
+    throw Object.assign(new Error(message), { code, status: receipt?.status ?? 'unconfirmed' });
   }
   return receipt.result as T;
 }
