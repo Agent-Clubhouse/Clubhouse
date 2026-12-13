@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
 import type { AutoBudgetSetting } from '../../shared/helper-auto-budget';
-import type { PlanQuotaReading, QuotaView } from '../../shared/helper-routing';
+import { quotaPools, type PlanQuotaReading, type QuotaView } from '../../shared/helper-routing';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { QUOTA_ALERT_TAG, type QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { SatelliteConnection } from './annex-client';
 import type { AppEvent } from './app-event-bus';
@@ -20,6 +21,7 @@ import {
 import {
   _resetProviderQuotaForTesting,
   isSyntheticQuotaReset,
+  maskSyntheticQuotaView,
   onProviderQuotaSignal,
   peekProviderQuota,
   readProviderQuota,
@@ -403,6 +405,50 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
 });
 
 describe('quota-stall-monitor (remote Annex forwarding & satellite observation)', () => {
+  it('alerts only the remote Claude agent when its reached 5-hour bucket has no reset and Gemini has room', async () => {
+    const h = createHarness();
+    const provider = 'antigravity-cli';
+    H.providers.set(provider, {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: '5-hour', window: '5h', usedPercent: 100, limitReached: true, asOf: h.now },
+      ] }),
+    });
+    const raw = await readProviderQuota(provider);
+    const pools = quotaPools(provider, raw, h.now);
+    const summary = mixedPoolSummary(provider, raw, h.now, pools)!.quota;
+    const host = {
+      quota: maskSyntheticQuotaView(provider, summary),
+      pools: pools.map((p) => ({ ...p, quota: maskSyntheticQuotaView(provider, p.quota) })),
+    };
+    expect(host.quota.state).toBe('known');
+    expect(host.quota.buckets).toContainEqual(expect.objectContaining({ group: 'Claude/GPT', limitReached: true, resetsAt: null }));
+    h.setSatellite({
+      id: 'fp-remote', alias: 'Laptop', icon: '', color: '', fingerprint: 'fp-remote', state: 'connected',
+      host: '10.0.0.2', mainPort: 7443, pairingPort: 7444, lastError: null,
+      snapshot: {
+        machine: { fingerprint: 'fp-remote', name: 'Laptop' },
+        projects: [{ id: 'project', name: 'Clubhouse' }],
+        agents: { project: [
+          { id: 'r-gemini', name: 'Gemini', kind: 'durable', status: 'running', orchestrator: provider, model: 'gemini-3-pro', projectId: 'project' },
+          { id: 'r-claude', name: 'Claude', kind: 'durable', status: 'running', orchestrator: provider, model: 'claude-sonnet-4-6', projectId: 'project' },
+        ] },
+        quickAgents: {}, theme: null, orchestrators: null, pendingPermissions: [], lastSeq: 1,
+      },
+    });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    const payload = JSON.parse(JSON.stringify({ [provider]: host }));
+    h.emitRemoteHelperRouting('fp-remote', payload);
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(1);
+    expect(parseBatch(h.delivered[0].text).alerts).toMatchObject([
+      { scope: 'remote', agent: { id: 'r-claude' }, provider, state: 'exhausted', resetsAt: null },
+    ]);
+    expect(payload[provider].quota.state).toBe('known');
+  });
+
   it('keeps local durable-agent alerts on this computer’s own Dispatcher (#5646)', async () => {
     const h = createHarness();
     h.setAgents([{ id: 'orch-b', name: 'MBP-Orchestrator', provider: 'codex-cli', projectName: 'Clubhouse', orchestrates: true }]);
