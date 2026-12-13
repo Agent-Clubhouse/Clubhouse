@@ -19,8 +19,11 @@ interface BridgeCall {
   args: unknown[];
   value?: unknown;
   promise?: Promise<unknown>;
+  outcome?: 'fulfilled' | 'rejected';
+  rejection?: { error: unknown };
 }
 interface Attempt {
+  id: number;
   before: Record<string, unknown>;
   writes: BridgeCall[];
   reads: BridgeCall[];
@@ -31,6 +34,7 @@ interface Attempt {
 interface SaveCommit {
   owner: string;
   fields: Record<string, { pending: boolean; failed: boolean } | undefined>;
+  attempts: Record<string, number | undefined>;
 }
 interface CaseOwner {
   signal: AbortSignal;
@@ -45,6 +49,7 @@ interface CaseOwner {
   restores: Array<() => void>;
   commits: SaveCommit[];
   attempts: Attempt[];
+  statusAttempts: WeakMap<object, number | undefined>;
   freshness: Array<{ field: string; accepted: boolean }>;
   writing: Set<Attempt>;
   confirmation?: Attempt;
@@ -57,11 +62,24 @@ vi.mock('./settings/useConfirmedSave', async (importOriginal) => {
   return { ...real, useConfirmedSave: (...args: Parameters<typeof real.useConfirmedSave>) => {
     const owner = caseState.current!;
     const saves = real.useConfirmedSave(...args);
+    const target = `${args[0] ?? ''}\n${args[1]}`;
+    const statuses: SaveCommit['fields'] = Object.fromEntries(
+      ['model', 'mcpIds', 'mcpConfigs', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
+        .map((field) => [field, saves.status(field)]),
+    );
+    const fields: SaveCommit['fields'] = Object.fromEntries(Object.entries(statuses)
+      .map(([field, status]) => [field, status ? { pending: status.pending, failed: status.failed } : undefined]));
+    const attempts: SaveCommit['attempts'] = Object.fromEntries(Object.entries(statuses).map(([field, status]) => {
+      if (!status) return [field, undefined];
+      // Bind the actual status object once. An old success cannot be relabelled by a later render.
+      if (!owner.statusAttempts.has(status)) {
+        const attempt = owner.attempts.filter((entry) => attemptOwner(entry) === target && attemptField(entry) === field).at(-1);
+        owner.statusAttempts.set(status, status.pending || attempt?.complete ? attempt?.id : undefined);
+      }
+      return [field, owner.statusAttempts.get(status)];
+    }));
     useLayoutEffect(() => {
-      owner.commits.push({ owner: `${args[0] ?? ''}\n${args[1]}`, fields: Object.fromEntries(
-        ['model', 'mcpIds', 'mcpConfigs', 'runtimeMode', 'executionPolicy', 'access', 'contextWindow', 'name', 'color', 'icon']
-          .map((field) => [field, saves.status(field)]),
-      ) });
+      owner.commits.push({ owner: target, fields, attempts });
     });
     return { ...saves, watch: () => {
       const fresh = saves.watch();
@@ -77,7 +95,7 @@ vi.mock('./settings/confirmedWrite', async (importOriginal) => {
   const real = await importOriginal<typeof import('./settings/confirmedWrite')>();
   return { ...real, confirmedWrite: (...args: Parameters<typeof real.confirmedWrite>) => {
     const owner = caseState.current!;
-    const attempt: Attempt = { before: structuredClone(saved), writes: [], reads: [], complete: false, refused: false };
+    const attempt: Attempt = { id: owner.attempts.length, before: structuredClone(saved), writes: [], reads: [], complete: false, refused: false };
     owner.attempts.push(attempt);
     const operation = real.confirmedWrite(async () => {
       owner.writing.add(attempt);
@@ -214,9 +232,12 @@ function observeBridge(current: CaseOwner, target: object, method: string): void
       if (result instanceof Promise) {
         current.operations.add(result);
         call.promise = result;
-        const observation = result.then((value) => { call.value = structuredClone(value); }, () => {});
+        const observation = result.then((value) => {
+          call.value = structuredClone(value);
+          call.outcome = 'fulfilled';
+        }, (error) => { call.outcome = 'rejected'; call.rejection = { error }; });
         current.operations.add(observation);
-      } else call.value = result;
+      } else { call.value = result; call.outcome = 'fulfilled'; }
       return result;
     },
   });
@@ -277,6 +298,9 @@ function attemptField(attempt: Attempt): string | undefined {
   if ('sandbox' in update || 'approvalPolicy' in update) return 'executionPolicy';
   return Object.keys(update)[0];
 }
+function attemptOwner(attempt: Attempt): string {
+  return `${attempt.writes[0]?.args[0] ?? ''}\n${attempt.writes[0]?.args[1] ?? ''}`;
+}
 function confirmAttempt(attempt: Attempt): void {
   expect(attempt.complete).toBe(true);
   expect(attempt.writes.length).toBeGreaterThan(0);
@@ -299,20 +323,40 @@ function confirmAttempt(attempt: Attempt): void {
   }
   expect(attempt.reads[0].value).toEqual(expected);
 }
-const saveSettled = (field: string, after: number) => waitFor(() => {
-  check();
-  const current = stored();
-  const project = useProjectStore.getState().projects.find((p) => p.id === current.projectId);
-  const committed = owner().commits.slice(after).filter((commit) => commit.owner === `${project?.path ?? ''}\n${current.id}`
-    && commit.fields[field]?.pending === false).at(-1);
-  expect(committed).toBeDefined();
-  if (project) {
-    const attempt = owner().attempts.filter((entry) => attemptField(entry) === field).at(-1);
-    expect(attempt).toBeDefined();
-    confirmAttempt(attempt!);
-    expect(committed!.fields[field]!.failed).toBe(attempt!.result !== null);
-  } else expect(owner().attempts).toHaveLength(0);
-});
+const saveSettled = async (field: string, after: number, success = false, firstAttempt = 0) => {
+  let observation: { attempt: Attempt; committed: SaveCommit } | undefined;
+  await waitFor(() => {
+    check();
+    const current = stored();
+    const project = useProjectStore.getState().projects.find((p) => p.id === current.projectId);
+    const target = `${project?.path ?? ''}\n${current.id}`;
+    // Select the latest layout, including pending=true; never search past it for an old success.
+    const committed = owner().commits.slice(after).filter((commit) => commit.owner === target).at(-1);
+    expect(committed).toBeDefined();
+    expect(committed!.fields[field]?.pending).toBe(false);
+    if (project) {
+      const attempt = owner().attempts.filter((entry) => attemptOwner(entry) === target && attemptField(entry) === field).at(-1);
+      expect(attempt).toBeDefined();
+      expect(attempt!.id).toBeGreaterThanOrEqual(firstAttempt);
+      confirmAttempt(attempt!);
+      expect(committed!.attempts[field]).toBe(attempt!.id);
+      expect(committed!.fields[field]!.failed).toBe(attempt!.result !== null);
+      observation = { attempt: attempt!, committed: committed! };
+    } else expect(owner().attempts).toHaveLength(0);
+  });
+  if (success) {
+    expect(observation).toBeDefined();
+    const { attempt, committed } = observation!;
+    // Throw the original rejection outside polling, preserving even null/undefined diagnostics.
+    for (const call of [...attempt.writes, ...attempt.reads]) {
+      if (call.rejection) throw call.rejection.error;
+      expect(call.outcome).toBe('fulfilled');
+    }
+    expect(attempt.refused).toBe(false);
+    expect(attempt.result).toBeNull();
+    expect(committed.fields[field]!.failed).toBe(false);
+  }
+};
 
 async function open(config: Saved = {}, shown: Partial<Agent> = {}) {
   check();
@@ -352,7 +396,7 @@ const click = async (name: string) => {
 beforeEach(({ signal }) => {
   if (caseState.current && !caseState.current.finished) throw new Error('Previous settings-save case has not joined its continuation.');
   const current: CaseOwner = { signal, closing: false, finished: false, operations: new Set(), strict: new Map(),
-    releases: [], restores: [], commits: [], attempts: [], freshness: [], writing: new Set(), bridgeDepth: 0 };
+    releases: [], restores: [], commits: [], attempts: [], statusAttempts: new WeakMap(), freshness: [], writing: new Set(), bridgeDepth: 0 };
   caseState.current = current;
   check(current);
   vi.clearAllMocks();
@@ -539,7 +583,7 @@ describe('a settings save that goes through (#4352)', () => {
     await open(config, shown);
     const mark = owner().commits.length;
     await choose();
-    await saveSettled(fieldOf(row), mark);
+    await saveSettled(fieldOf(row), mark, true);
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
     expect(screen.queryByText(SAVE_UNCONFIRMED)).not.toBeInTheDocument();
     expect(Object.values(writes()).some((write) => write.mock.calls.length > 0)).toBe(true);
@@ -550,7 +594,10 @@ describe('a settings save that goes through (#4352)', () => {
     vi.mocked(window.clubhouse.agent.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic refusal'));
     (await change(model(), 'opus'));
     await screen.findByText(SAVE_REFUSED);
+    const mark = owner().commits.length;
+    const retryAttempt = owner().attempts.length;
     (await change(model(), 'opus'));
+    await saveSettled('model', mark, true, retryAttempt);
     await waitFor(() => expect(stored().model).toBe('opus'));
     expect(model()).toHaveValue('opus');
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
@@ -589,7 +636,7 @@ describe('choices made while one is saving (#4352)', () => {
     expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
     const mark = owner().commits.length;
     await act(async () => held.resolve());
-    await saveSettled('mcpConfigs', mark);
+    await saveSettled('mcpConfigs', mark, true);
     const parameterAttempts = owner().attempts.filter((attempt) => attemptField(attempt) === 'mcpConfigs');
     expect(parameterAttempts).toHaveLength(2);
     parameterAttempts.forEach(confirmAttempt);
@@ -610,7 +657,7 @@ describe('choices made while one is saving (#4352)', () => {
     await waitFor(held.entered);
     const mark = owner().commits.length;
     await act(async () => held.reject());
-    await saveSettled('mcpIds', mark);
+    await saveSettled('mcpIds', mark, true);
     expect(saved.mcpIds).toEqual(['db']);
     expect(checkbox('Filesystem')).not.toBeChecked();
     expect(screen.queryByText(SAVE_REFUSED)).not.toBeInTheDocument();
@@ -644,7 +691,7 @@ describe('choices made while one is saving (#4352)', () => {
     expect(checkbox('Database')).toBeChecked();
     const mark = owner().commits.length;
     await act(async () => held.resolve());
-    await saveSettled('mcpIds', mark);
+    await saveSettled('mcpIds', mark, true);
     expect(checkbox('Database')).toBeChecked();
   }));
 
@@ -660,7 +707,7 @@ describe('choices made while one is saving (#4352)', () => {
     await waitFor(() => expect(vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length).toBeGreaterThan(readsBefore));
     const mark = owner().commits.length;
     await act(async () => held.resolve());
-    await saveSettled('access', mark);
+    await saveSettled('access', mark, true);
     const freshnessBefore = owner().freshness.length;
     await act(async () => { lateRead.resolve(); await Promise.allSettled([...owner().strict.keys()]); });
     expect(owner().freshness.slice(freshnessBefore)).toContainEqual({ field: 'access', accepted: false });
@@ -688,7 +735,7 @@ describe('choices made while one is saving (#4352)', () => {
     expect(input).toHaveValue('third-name');
     const mark = owner().commits.length;
     await act(async () => held[1]());
-    await saveSettled('name', mark);
+    await saveSettled('name', mark, true);
     expect(stored().name).toBe('third-name');
     expect(input).toHaveValue('third-name');
   }));
@@ -731,7 +778,7 @@ describe('choices made while one is saving (#4352)', () => {
     await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(agent.name));
     const mark = owner().commits.length;
     await act(async () => held.resolve());
-    await saveSettled('runtimeMode', mark);
+    await saveSettled('runtimeMode', mark, true);
     expect(screen.getByLabelText('View')).toHaveValue('chat');
   }));
 });
