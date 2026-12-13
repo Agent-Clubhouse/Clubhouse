@@ -150,13 +150,21 @@ describe('app shutdown (#2053)', () => {
   });
 
   it('a spawn that was in flight is stopped too: the stop waits for it', async () => {
-    let finishSpawn!: () => void;
+    let finishSpawn: (() => void) | undefined;
     mocks.spawnsSettled.mockImplementation(() => new Promise<void>((r) => { finishSpawn = () => { events.push('late-spawn-started'); r(); }; }));
     const run = runAppShutdown('quit');
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mocks.killAll).not.toHaveBeenCalled();
-    finishSpawn();
-    await run;
+    try {
+      // The drain has entered, but its in-flight spawn is still held.
+      await vi.waitFor(() => expect(mocks.spawnsSettled).toHaveBeenCalledOnce());
+      expect(events).toEqual(['chat-starts-cancelled']);
+      expect(mocks.killAll).not.toHaveBeenCalled();
+    } finally {
+      finishSpawn?.();
+      await run;
+    }
+    expect(mocks.killAll).toHaveBeenCalledOnce();
+    expect(events).toContain('late-spawn-started');
+    expect(events).toContain('pty-stopped');
     expect(events.indexOf('late-spawn-started')).toBeLessThan(events.indexOf('pty-stopped'));
   });
 
