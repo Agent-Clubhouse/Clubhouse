@@ -233,7 +233,6 @@ function fresh(key: FamilyKey, nonce: string, now: number): boolean {
 // retained. A service trusted with the request could still re-encode data.
 class Reflections {
   private readonly values: Set<string>;
-  private readonly names = new Set<string>();
 
   constructor(id: string, key: FamilyKey, target: Binding) {
     this.values = new Set([
@@ -252,26 +251,29 @@ class Reflections {
   }
 
   headers(headers: Headers) {
+    // Routine HTTP metadata also occurs in business text. Request and proof
+    // values are already screened independently of the response field name.
+    const remember = (value: string) => {
+      if (value.length >= 8 && !/^\d+$/.test(value)) this.values.add(value);
+    };
+    const cookies = headers.has('set-cookie') ? headers.getSetCookie() : [];
+    if (cookies.length > 128) refuse();
     let remaining = 16384;
-    headers.forEach((value, name) => {
-      remaining -= Buffer.byteLength(name) + Buffer.byteLength(value);
-      if (remaining < 0 || this.names.size >= 128) refuse();
-      this.names.add(name);
-      if (!value) return;
-      this.values.add(value);
-      // Fetch coalesces repeated fields into a comma-separated value.
-      if (name === 'date' || name === 'last-modified' || name === 'expires') return;
-      for (const item of value.split(',')) {
-        if (this.values.size >= 512) refuse();
-        if (item.trim()) this.values.add(item.trim());
-      }
-    });
+    for (const value of [headers.get('www-authenticate'), headers.get('dpop-nonce'), ...cookies]) {
+      if (!value) continue;
+      remaining -= Buffer.byteLength(value);
+      if (remaining < 0) refuse();
+      remember(value);
+    }
+    for (const cookie of cookies) {
+      const pair = cookie.split(';', 1)[0];
+      const separator = pair.indexOf('=');
+      if (separator >= 0) remember(pair.slice(separator + 1).trim().replace(/^"(.*)"$/, '$1'));
+    }
   }
 
   check(content: Content) {
     const joined = content.map(block => block.text).join('');
-    const lower = joined.toLowerCase();
-    for (const name of this.names) if (lower.includes(name + ':')) refuse();
     for (const value of this.values) if (joined.includes(value)) refuse();
   }
 }

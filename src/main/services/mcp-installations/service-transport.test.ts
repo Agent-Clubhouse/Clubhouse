@@ -362,28 +362,61 @@ describe('installation service transport', () => {
     },
   );
 
-  it.each(['header', 'header split', 'first header', 'repeated header', 'proof', 'first proof', 'claim', 'nonce', 'key', 'rpc id'])(
+  it('publishes ordinary text even when it matches response metadata', async () => {
+    const f = await fixture();
+    const date = 'Thu, 01 Jan 2026 00:00:00 GMT';
+    const text = 'Date: ' + date + '\nServer: report-archive\n512 rows in application/json. Cache: no-store, keep-alive.';
+    f.state.reply = async id => {
+      const wire = JSON.stringify({ jsonrpc: '2.0', id, result: { content: [textBlock(text)] } }).padEnd(512);
+      return response(200, wire, {
+        Date: date, Server: 'report-archive', 'Content-Length': String(Buffer.byteLength(wire)),
+        'Cache-Control': 'no-store', Connection: 'keep-alive',
+      });
+    };
+    await f.run();
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.publish.mock.calls).toEqual([[[textBlock(text)]]]);
+  });
+
+  it('allows short and numeric values found in security headers', async () => {
+    const f = await fixture();
+    const text = 'Order 1234567890 shipped by express';
+    f.state.reply = async id => {
+      const reply = success(id, text);
+      reply.headers.append('Set-Cookie', 'a=express; Secure');
+      reply.headers.append('Set-Cookie', 'b=1234567890; Secure');
+      return reply;
+    };
+    await f.run();
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.publish.mock.calls).toEqual([[[textBlock(text)]]]);
+  });
+
+  it.each(['nonce', 'split nonce', 'challenge', 'split challenge', 'cookie', 'split cookie', 'first cookie',
+    'repeated cookie', 'proof', 'first proof', 'claim', 'key', 'rpc id'])(
     'rejects a %s reflected in otherwise valid text', async mode => {
       const f = await fixture();
-      const marker = 'synthetic-response-marker';
+      const marker = 'abcdefgh';
       const nonce = randomId();
       f.state.reply = async id => {
         if (f.dispatches.length === 1) {
           const reply = nonceReply(nonce);
-          if (mode === 'first header') reply.headers.set('X-First', marker);
+          if (mode === 'first cookie') reply.headers.set('Set-Cookie', 'a=' + marker + '; Secure');
           return reply;
         }
         const proof = new Headers(f.dispatches[mode === 'first proof' ? 0 : 1].init.headers).get('DPoP')!;
         let value = marker;
-        if (mode === 'nonce') value = nonce;
+        if (mode.includes('nonce')) value = nonce;
+        if (mode.includes('challenge')) value = challenge;
         if (mode.includes('proof')) value = proof;
         if (mode === 'claim') value = JSON.parse(Buffer.from(proof.split('.')[1], 'base64url').toString()).jti;
         if (mode === 'key') value = f.key.jwk.x;
         if (mode === 'rpc id') value = id;
-        const reply = mode === 'header split' ? success(id, marker.slice(0, 7), marker.slice(7))
+        const reply = mode.startsWith('split ') ? success(id, value.slice(0, 3), value.slice(3))
           : success(id, summary, 'value=' + value);
-        if (mode !== 'first header') reply.headers.set('X-Second', marker);
-        if (mode === 'repeated header') reply.headers.append('X-Second', 'other');
+        if (mode === 'repeated cookie') reply.headers.append('Set-Cookie', 'b=another-value');
+        if (mode.includes('cookie') && mode !== 'first cookie') reply.headers.append('Set-Cookie', 'a=' + marker + '; Secure');
+        if (mode === 'claim') reply.headers.set('X-Trace', value);
         return reply;
       };
       await f.stop(2);
