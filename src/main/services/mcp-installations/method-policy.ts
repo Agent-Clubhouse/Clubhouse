@@ -155,7 +155,8 @@ export function permittedMethods(manifest: readonly ReviewedTool[]): readonly To
 
 function checkedText(input: unknown, max: number): string {
   if (typeof input !== 'string' || !input.length || input.length > max || !input.trim()
-    || /[\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(input) || /[\p{Cc}]/u.test(input.replace(/[\n\r\t]/g, ''))
+    || /[\p{Cs}\u{E0000}-\u{E007F}]|(?![\u00AD\u200C\u200D])\p{Cf}/u.test(input)
+    || /[\p{Cc}]/u.test(input.replace(/[\n\r\t]/g, ''))
     || containsControl(input)) invalid();
   return input;
 }
