@@ -228,6 +228,7 @@ import * as themeService from './theme-service';
 import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-theme-store';
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
+import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -3046,6 +3047,12 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
+  // A shell can't take an agent's or a Dispatcher helper's id: it would answer for that id's terminal (#5685).
+  if (mobileDispatcherHelpers.isKnownHelperId(sessionId) || !!agentRegistry.get(sessionId)
+    || trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
+    return;
+  }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
   const rawWorktreeId = payload.worktreeId;
@@ -3241,12 +3248,23 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
 // Permission response (Issue 4)
 // ---------------------------------------------------------------------------
 
-function handlePermissionResponse(
-  res: http.ServerResponse,
+/** Whether a queued request's own agent is a Dispatcher helper; unreadable ownership counts as one. */
+async function isDispatcherHelperRequest(agentId: string): Promise<boolean> {
+  try {
+    return (await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId)).ids.has(agentId);
+  } catch (err) {
+    // telemetry-exempt: the allow is refused as for a helper; deny still settles it.
+    appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
+    return true;
+  }
+}
+
+async function handlePermissionResponse(
+  ctx: AnnexRouteContext,
   agentId: string,
   body: Record<string, unknown>,
-  principal?: string,
-): void {
+): Promise<void> {
+  const { req, res, mobilePrincipal: principal } = ctx;
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
 
@@ -3262,7 +3280,23 @@ function handlePermissionResponse(
 
   // A frame this came from left out most of a large input, so it can't be approved from here.
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
-  if (decision === 'allow' && queued && boundToolInput(queued.toolInput).toolInputTruncated
+  const truncated = !!queued && !!boundToolInput(queued.toolInput).toolInputTruncated;
+  // A Dispatcher helper's cut request is never allowed remotely, whatever was reviewed: its whole input isn't served (#5685).
+  if (decision === 'allow' && queued && truncated) {
+    const helper = await isDispatcherHelperRequest(queued.agentId);
+    // Ownership reads can outlast this request's authorization, whichever identity they return.
+    const recheck = ctx.reauthorize();
+    if (isRefusal(recheck)) {
+      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
+      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
+      return;
+    }
+    if (helper) {
+      sendJson(res, 409, { error: 'incomplete_representation' });
+      return;
+    }
+  }
+  if (decision === 'allow' && queued && truncated
     && !wasReviewed(principal, mobileCommands.epoch, queuedPermissionReview(queued), typeof body.reviewedDigest === 'string' ? body.reviewedDigest : undefined)) {
     sendJson(res, 409, { error: 'incomplete_representation' });
     return;
@@ -3711,6 +3745,44 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
   sendJson(ctx.res, 200, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
 }
 
+/** A live chat runtime's session id, for the helper identity check. */
+function liveChatSessionId(agentId: string): string | null {
+  const runtime = getAgentRuntime(agentId);
+  return runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null;
+}
+
+/**
+ * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
+ * Helper identity comes from main-side ownership, never the request, and is
+ * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
+ */
+async function refusedAsDispatcherHelper(
+  res: http.ServerResponse, agentId: string, sessionId?: string | null, knownNonHelper?: (id: string) => Promise<boolean>,
+): Promise<boolean> {
+  let helper: boolean;
+  try {
+    const identity = await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId);
+    helper = identity.ids.has(agentId) || (!!sessionId && identity.sessionIds.has(sessionId));
+  } catch (err) {
+    // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
+    appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
+    // A terminal route still answers for an id that is provably not a helper.
+    helper = !(knownNonHelper && await knownNonHelper(agentId).catch(() => false));
+  }
+  if (helper) sendJson(res, 404, { error: 'agent_not_found' });
+  return helper;
+}
+
+/**
+ * A project agent, the Dispatcher, a tracked quick agent or a shell: never a Dispatcher
+ * helper, whose records live only in the helper store. Used when that store can't be read.
+ */
+async function knownNonHelperTerminal(id: string): Promise<boolean> {
+  // A shell's id is the client's choice, so one named after a known helper proves nothing.
+  if (mobileDispatcherHelpers.isKnownHelperId(id)) return false;
+  return shellOwners.has(id) || detachedShells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
+}
+
 /**
  * Whether `principal` may read terminal `id` over REST. A controller's shell
  * (attached or detached) is private to the device that spawned it, as on the
@@ -3733,12 +3805,14 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
 /** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
+  if (await refusedAsDispatcherHelper(ctx.res, id, null, knownNonHelperTerminal)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
 
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, knownNonHelperTerminal)) return;
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
   const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
@@ -5240,6 +5314,7 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
 async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
@@ -5265,6 +5340,7 @@ async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegEx
 async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, sessionId)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
@@ -5293,6 +5369,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  if (await refusedAsDispatcherHelper(ctx.res, agentId)) return;
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -5308,7 +5385,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
 async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
+  readJsonBody(ctx, (body) => handlePermissionResponse(ctx, agentId, body));
 }
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -8914,7 +8991,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     providerControlV2: { version: 2, requestContractVersion: 2, preview: 'agent.providerPreview', change: 'agent.providerChange', selection: 'tagged_model_nullable_effort', applyStartsAgent: false, managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability() },
     providerStartV2: { version: 2, requestContractVersion: 2, command: 'agent.start', requiredPreconditions: ['expectedProvider', 'expectedNextWake', 'expectedState'], managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability(), creationEvidence: 'pty_created_selection' },
     // Every agent's live state in one read, for catching up after a reconnect.
-    agentState: { version: 1, path: '/api/v1/mobile/agents/state' },
+    agentState: { version: 1, path: '/api/v1/mobile/agents/state', dispatcherHelpers: { version: 1 } },
     // Machine-qualified agent addresses (#3063): a command's agentId may carry the machine.
     agentAddress: { version: 1, format: '{agentId}@{machine}', snapshotField: 'machine', wrongMachineCode: 'wrong_machine' },
     // Annex Network (#3062): the machines in this phone's network, and joining through the phone.
@@ -9138,6 +9215,23 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         status: isAgentRunning(d.id) ? 'running' : 'sleeping',
         hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
         ...state(d.id),
+      });
+    }
+    // A running Dispatcher helper's approvals, shown as the Dispatcher asking; its chat routes stay closed (#5685).
+    // The Dispatcher's name as the snapshot shows it, on or off.
+    const dispatcherName = dispatcherRecord()?.name;
+    for (const helper of await mobileDispatcherHelpers.runningDispatcherHelpers()) {
+      const helperId = helper.id;
+      const { detailedStatus, pendingPermission } = state(helperId);
+      const queued = permissionQueue.listPendingForAgent(helperId);
+      // No session id: a helper's sessions aren't readable from a phone.
+      const pendingPermissionEvent = mobileDispatcherHelpers.oldestPermissionEvent(helperId, null, queued, helper.name);
+      const agentLabel = mobileDispatcherHelpers.dispatcherHelperLabel(dispatcherName, mobileDispatcherHelpers.oldestPermissionRequest(helperId, queued), helper);
+      agents.push({
+        agentId: helperId, projectId: DISPATCHER_PROJECT_ID, kind: 'durable', status: 'running',
+        controllerHelper: true, agentLabel,
+        detailedStatus, pendingPermission, pendingQuestion: false, lastActivityAt: lastActivityAt(helperId),
+        ...(pendingPermissionEvent && { pendingPermissionEvent }),
       });
     }
     for (const quick of trackedQuickAgents.values()) {
