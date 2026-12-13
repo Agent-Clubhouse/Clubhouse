@@ -638,8 +638,14 @@ describe('auto-update-service', () => {
       }
     });
 
-    it.each(['mac', 'windows', 'deb', 'rpm', 'fallback'] as const)(
-      '%s awaits the bounded exit flush before exiting', async (route) => {
+    it.each(['mac', 'windows', 'deb', 'rpm', 'fallback'].flatMap((route) => [
+      { route, profile: undefined },
+      { route, profile: '/tmp/test-profile' },
+    ]))(
+      '$route respects the relaunch environment (profile: $profile) and awaits the bounded exit flush', async ({ route, profile }) => {
+        vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
+        vi.stubEnv('CLUBHOUSE_USER_DATA', profile);
+        mockApp.relaunch = vi.fn(() => process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE);
         let release!: () => void;
         const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
         const pathExists = vi.spyOn(fsUtils, 'pathExists').mockResolvedValue(true);
@@ -669,7 +675,17 @@ describe('auto-update-service', () => {
           release();
           await pending;
           expect(mockApp.exit).toHaveBeenCalledWith(0);
+          const expected = profile ? '1' : undefined;
+          if (route === 'mac' || route === 'windows') {
+            const env = vi.mocked(spawn).mock.calls[0][2]!.env!;
+            expect(env.CLUBHOUSE_DISABLE_AUTO_UPDATE).toBe(expected);
+            expect(env.CLUBHOUSE_USER_DATA).toBe(profile);
+          } else {
+            expect(mockApp.relaunch).toHaveReturnedWith(expected);
+          }
+          expect(process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE).toBe('1');
         } finally {
+          vi.unstubAllEnvs();
           flush.mockRestore();
           pathExists.mockRestore();
           getPath.mockRestore();
