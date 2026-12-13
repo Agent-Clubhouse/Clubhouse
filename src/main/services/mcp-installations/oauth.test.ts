@@ -1,6 +1,7 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { createHash, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
+import { ServiceVerifier } from './attestation';
 import { randomId, type Binding, type CallbackRequest, type Target } from './host-entry';
 import { connect, refresh, type ConnectionHost, type FamilyKey, type RefreshHost, type ServiceRequest, type Transport } from './oauth';
 
@@ -21,6 +22,9 @@ function fixture() {
     generation: 1, lifecycleEpoch: 4, pins,
   };
   const events: string[] = [];
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const lifetime: number[] = [];
+  const records = new Map<string, Binding>();
   const sent: ServiceRequest[] = [];
   const proofs: Array<{ jkt: string; valid: boolean; nonce?: string; jti: string; ath?: string }> = [];
   const registrations: Binding[] = [];
@@ -36,11 +40,14 @@ function fixture() {
     challengeCount: 0, status: 400, lost: false, failAfterChallenge: false,
     tokenType: 'DPoP', wrongKey: false, replayAccepted: false, busy: false,
     mutateCallback: (input: CallbackRequest) => input,
-    mutateConsent: (input: Record<string, unknown>) => input,
+    change: {} as Record<string, unknown>, beforeAttest: async () => {}, proof: 'valid',
+    generation: 1, family: 'family-1', expires: 300, evidenceLifetime: 60, persist: true,
+    denyOwner: false, currentPrior: true,
     onChallenge: () => {},
   };
   const host: ConnectionHost = {
     shutdown: service.shutdown.signal,
+    verifier: new ServiceVerifier(jkt => proofs.some(proof => proof.jkt === jkt)),
     lease: () => ({
       installationId: service.target.installationId, generation: service.target.generation,
       launch: service.launch, revision: service.revision,
@@ -59,6 +66,9 @@ function fixture() {
     async open(url) {
       events.push('authorize');
       authorization = url.searchParams;
+      if (service.denyOwner || authorization.has('prior_family_id') || authorization.has('prior_generation')) {
+        throw new Error('authorization-refused');
+      }
       transaction = service.mutateCallback({
         host: '127.0.0.1:49152', peer: '127.0.0.1', method: 'GET',
         target: '/oauth/callback?' + new URLSearchParams({
@@ -68,10 +78,22 @@ function fixture() {
       callback(transaction);
       service.replayAccepted = callback(transaction);
     },
-    commit(binding, _prior, key) { keys.push(key); registrations.push(binding); return true; },
+    commit(binding, prior, key, _access, _refresh, until) {
+      const saved = records.get(binding.installationId);
+      if (!service.currentPrior || !service.persist || (saved?.familyId ?? null) !== (prior?.familyId ?? null)
+        || saved?.serviceGeneration !== prior?.serviceGeneration) return false;
+      records.set(binding.installationId, binding);
+      lifetime.push(until);
+      keys.push(key);
+      registrations.push(binding);
+      return true;
+    },
   };
   const transport: Transport = {
-    async jwks() { throw new Error('unexpected'); },
+    async jwks(endpoint) {
+      if (endpoint !== pins.jwks) throw new Error('unexpected');
+      return JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }] });
+    },
     async post(request) {
       sent.push(request);
       const [header, payload, signature] = request.dpop.split('.');
@@ -96,29 +118,186 @@ function fixture() {
         const client_id = 'client-' + ++service.client;
         return { status: 201, outcome: 'success', deliver: accept => accept({ client_id }) };
       }
+      if (request.endpoint === pins.resource) {
+        return { status: 200, outcome: 'success', deliver: accept => accept({}) };
+      }
+      if (request.endpoint === pins.attest) {
+        events.push('attest');
+        await service.beforeAttest();
+        const { nonce, v } = request.body as Record<string, unknown>;
+        if (service.proof === 'unavailable' || !valid || !nonce || v !== 1 || Object.keys(request.body).length !== 2
+          || request.authorization !== 'DPoP synthetic-access' || claims.ath !== hash('synthetic-access')) {
+          return { status: 401, outcome: 'failed' };
+        }
+        const client = authorization.get('client_id');
+        const evidence = {
+          v, iss: issuer, aud: client, client_id: client, installation_id: service.target.serviceId,
+          agent_id: service.target.agentRef, resource: pins.resource, family_id: service.family,
+          generation: service.generation, cnf: { jkt: service.wrongKey ? randomId() : jkt },
+          nonce, iat: service.now, exp: service.now + service.evidenceLifetime, jti: randomId(),
+          status: 'active', ...service.change,
+        };
+        const input = [{ typ: 'mcp-attest+jwt', alg: 'ES256', kid: 'test' }, evidence]
+          .map(value => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.');
+        const signed = input + '.' + sign('sha256', Buffer.from(input), {
+          key: privateKey, dsaEncoding: 'ieee-p1363',
+        }).toString('base64url');
+        return { status: 200, outcome: 'success', deliver: accept => accept(
+          service.proof === 'missing' ? undefined : service.proof === 'invalid' ? input : signed) };
+      }
       events.push('exchange');
       await service.beforeReply();
       if (service.busy) return { status: 503, outcome: 'temporarily_unavailable', processed: false };
       const body = {
         token_type: service.tokenType, access_token: 'synthetic-access', refresh_token: 'synthetic-refresh',
-        expires_in: 300, family_id: 'family-' + service.client, generation: service.client,
-        cnf: { jkt: service.wrongKey ? randomId() : jkt },
-        owner: service.mutateConsent({
-          fresh_login: true, original_owner: true, consented: true,
-          installation_id: authorization.get('installation_id'), client_id: authorization.get('client_id'),
-          dpop_jkt: authorization.get('dpop_jkt'), resource: authorization.get('resource'),
-          agent_id: authorization.get('agent_id'), prior_family_id: authorization.get('prior_family_id'),
-          prior_generation: Number(authorization.get('prior_generation')) || null,
-        }),
+        expires_in: service.expires, family_id: service.family, generation: service.generation,
       };
       return { status: 200, outcome: 'success', deliver: accept => accept(body) };
     },
   };
-  return { target, host, service, events, sent, proofs, registrations, keys,
+  return { target, host, service, events, sent, proofs, registrations, keys, lifetime, records,
     authorization: () => authorization, lateCallback: () => callback(transaction) };
 }
 
 describe('installation authorization', () => {
+  it('uses a token without confirmation fields only for attestation until signed proof succeeds', async () => {
+    const { host, target, service, registrations, sent, keys, lifetime } = fixture();
+    let stop!: () => void;
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { stop = resolve; });
+    service.beforeAttest = () => new Promise<void>(resolve => { resume = resolve; stop(); });
+    const pending = connect(host, target, null);
+    await held;
+    expect(sent.filter(r => r.authorization).map(r => r.endpoint)).toEqual([pins.attest]);
+    expect(sent[2].body).toEqual({ v: 1, nonce: expect.stringMatching(/^[\w-]{43}$/) });
+    expect(keys).toHaveLength(0);
+    expect(registrations).toHaveLength(0);
+    resume();
+    expect(await pending).toBe('connected');
+    expect(lifetime).toEqual([1055]);
+  });
+
+  it.each(['invalid', 'missing', 'unavailable'])('clears staged credentials on %s evidence', async proof => {
+    const { host, target, service, registrations, sent, keys } = fixture();
+    service.proof = proof;
+    const fill = vi.spyOn(Buffer.prototype, 'fill');
+    const cleared: Buffer[] = [];
+    try {
+      expect(await connect(host, target, null)).toBe('failed');
+      for (const [i, bytes] of fill.mock.contexts.entries()) {
+        if (Buffer.isBuffer(bytes) && fill.mock.calls[i][0] === 0) cleared.push(bytes);
+      }
+    } finally {
+      fill.mockRestore();
+    }
+    for (const value of ['synthetic-access', 'synthetic-refresh']) {
+      expect(cleared.some(bytes => bytes.length === value.length && bytes.every(byte => byte === 0))).toBe(true);
+    }
+    expect(sent.filter(r => r.authorization).map(r => r.endpoint)).toEqual([pins.attest]);
+    expect(keys).toHaveLength(0);
+    expect(registrations).toHaveLength(0);
+  });
+
+  it.each(['aud', 'client_id', 'installation_id', 'agent_id', 'resource', 'family_id', 'generation',
+    'nonce', 'status', 'iss'])('refuses signed %s drift before publication', async field => {
+    const { host, target, service, registrations } = fixture();
+    service.change = { [field]: field === 'generation' ? 2 : randomId() };
+    expect(await connect(host, target, null)).toBe('failed');
+    expect(registrations).toHaveLength(0);
+  });
+
+  it.each(['token', 'proof', 'expired', 'near', 'retired'])('bounds usable time for %s', async mode => {
+    const { host, target, service, lifetime, sent } = fixture();
+    service.expires = 60;
+    service.beforeReply = async () => { service.now += 7; };
+    if (mode === 'proof') service.evidenceLifetime = 12;
+    if (mode === 'near') service.evidenceLifetime = 5;
+    if (mode === 'expired') service.beforeAttest = async () => { service.now += 60; };
+    if (mode === 'retired') service.beforeAttest = async () => { service.revision++; };
+    await connect(host, target, null);
+    expect(lifetime).toEqual(mode === 'token' ? [1055] : mode === 'proof' ? [1014] : []);
+    expect(sent).toHaveLength(3);
+  });
+
+  it.each(['success', 'persist', 'crash', 'revoke', 'restart', 'family', 'generation', 'key', 'expired'])(
+    'serializes refresh and gates publication after %s', async mode => {
+      const { host, target, service, registrations, keys, events, sent } = fixture();
+      expect(await connect(host, target, null)).toBe('connected');
+      const binding = registrations[0];
+      const key = keys[0];
+      events.length = 0;
+      let spent = false;
+      const writer: RefreshHost = {
+        ...host, current: () => service.active,
+        reserve() {
+          if (spent) return false;
+          spent = true;
+          events.push('reserve');
+          return true;
+        },
+        withRefresh(_binding, _attempt, use) { use('old-refresh'); },
+        persist() {
+          events.push('persist');
+          if (mode === 'crash') throw new Error('interrupted');
+          if (mode === 'restart') service.revision++;
+          return mode !== 'persist';
+        },
+        publish() { events.push('publish'); return true; },
+      };
+      if (mode === 'family') service.family = 'new-family';
+      if (mode === 'generation') service.generation++;
+      if (mode === 'key') service.wrongKey = true;
+      let stop!: () => void;
+      let resume!: () => void;
+      const held = new Promise<void>(resolve => { stop = resolve; });
+      service.beforeAttest = () => new Promise<void>(resolve => { resume = resolve; stop(); });
+      const result = refresh(writer, binding, key);
+      await held;
+      expect(events).toEqual(['reserve', 'exchange', 'attest']);
+      expect(await refresh(writer, binding, key)).toBe('failed');
+      if (mode === 'revoke') service.active = false;
+      if (mode === 'expired') service.now += 15;
+      resume();
+      expect(await result).toBe(mode === 'success' ? 'updated' : 'failed');
+      const reached = ['success', 'persist', 'crash', 'restart'].includes(mode);
+      expect(events).toEqual(['reserve', 'exchange', 'attest', ...(reached ? ['persist'] : []),
+        ...(mode === 'success' ? ['publish'] : [])]);
+      // The durable reservation survives a fresh writer and refuses the old token.
+      expect(await refresh({ ...writer }, binding, key)).toBe('failed');
+      expect(sent).toHaveLength(5);
+    },
+  );
+
+  it.each(['success', 'repeat', 'changed-access', 'wrong-status'])(
+    'binds resource proof, body and one 401 retry for %s', async mode => {
+      const { host, target, service, registrations, keys, sent, proofs } = fixture();
+      expect(await connect(host, target, null)).toBe('connected');
+      service.challengeCount = mode === 'repeat' ? 2 : 1;
+      service.status = mode === 'wrong-status' ? 400 : 401;
+      let access = 'synthetic-access';
+      const ath = hash(access);
+      if (mode === 'changed-access') service.onChallenge = () => { access = 'replacement'; };
+      const delivered = vi.fn();
+      const sentOk = await keys[0].send({
+        host, lease: host.lease()!, now: host.now, current: () => true,
+        deadline: service.now + 15, signal: service.shutdown.signal,
+      }, {
+        kind: 'resource', target: registrations[0], ath, body: '{}', withAccess: use => use(access),
+      }, delivered);
+      expect(sentOk).toBe(mode === 'success');
+      expect(delivered).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+      expect(sent.slice(3)).toHaveLength(mode === 'success' || mode === 'repeat' ? 2 : 1);
+      for (const request of sent.slice(3)) {
+        expect(request).toMatchObject({ endpoint: pins.resource, body: '{}', authorization: 'DPoP synthetic-access' });
+      }
+      expect(proofs.slice(3).every(proof => proof.valid && proof.ath === ath)).toBe(true);
+      if (proofs[4]) {
+        expect(proofs[4].nonce).toBe(service.challenge);
+        expect(proofs[4].jti).not.toBe(proofs[3].jti);
+      }
+    },
+  );
+
   it('keeps reconnect unconfirmed on a definite service non-commit', async () => {
     const { target, host, service, registrations } = fixture();
     expect(await connect(host, target, null)).toBe('connected');
@@ -143,6 +322,7 @@ describe('installation authorization', () => {
         return true;
       },
       withRefresh(_binding, _attempt, use) { use('synthetic-refresh'); },
+      persist: () => true,
       publish() { published++; return true; },
     };
     let stop!: () => void;
@@ -157,8 +337,8 @@ describe('installation authorization', () => {
     resume();
     await pending;
     await refresh(writer, registrations[0], keys[0]);
-    expect(sent).toHaveLength(3);
-    expect(sent[2].body).toMatchObject({ grant_type: 'refresh_token', resource: pins.resource });
+    expect(sent).toHaveLength(mode === 'authorized' || mode === 'lost' ? 5 : 4);
+    expect(sent[3].body).toMatchObject({ grant_type: 'refresh_token', resource: pins.resource });
     expect(published).toBe(mode === 'authorized' ? 1 : 0);
   });
 
@@ -183,7 +363,7 @@ describe('installation authorization', () => {
       }
       resume();
       await pending;
-      expect(sent).toHaveLength(2);
+      expect(sent).toHaveLength(mode === 'authorized' ? 3 : 2);
       expect(registrations).toHaveLength(mode === 'authorized' ? 1 : 0);
       expect(events.at(-1)).toBe('closed');
     },
@@ -219,7 +399,7 @@ describe('installation authorization', () => {
   it('binds first, uses one exact redirect and ties S256 and DPoP to the new registration', async () => {
     const { host, target, events, sent, proofs, service, authorization, lateCallback, registrations } = fixture();
     expect(await connect(host, target, null)).toBe('connected');
-    expect(events).toEqual(['bind 127.0.0.1:0', 'register', 'authorize', 'exchange', 'closed']);
+    expect(events).toEqual(['bind 127.0.0.1:0', 'register', 'authorize', 'exchange', 'attest', 'closed']);
     expect(sent[0].body).toMatchObject({
       redirect_uris: ['http://127.0.0.1/oauth/callback'], installation_id: target.serviceId,
       token_endpoint_auth_method: 'none',
@@ -235,7 +415,8 @@ describe('installation authorization', () => {
     expect(auth.toString()).not.toContain(target.installationId);
     expect(auth.get('resource')).toBe(pins.resource);
     expect(exchange.resource).toBe(pins.resource);
-    expect(proofs.every(proof => proof.valid && !proof.ath && proof.jkt === auth.get('dpop_jkt'))).toBe(true);
+    expect(proofs.every(proof => proof.valid && proof.jkt === auth.get('dpop_jkt'))).toBe(true);
+    expect(proofs.map(p => p.ath)).toEqual([undefined, undefined, hash('synthetic-access')]);
     expect(registrations[0].jkt).toBe(proofs[0].jkt);
     expect(service.replayAccepted || lateCallback()).toBe(false);
   });
@@ -263,27 +444,60 @@ describe('installation authorization', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('uses separate clients and keys for each installation and generation', async () => {
-    const { host, target, registrations, service } = fixture();
+  it('rebinds only the approved installation with its recorded client, new key and fresh PKCE', async () => {
+    const { host, target, registrations, service, authorization, records, events } = fixture();
     const other = fixture();
     expect(await connect(host, target, null)).toBe('connected');
+    const first = authorization();
     service.target = other.target;
+    service.family = 'other-family';
     expect(await connect(host, other.target, null)).toBe('connected');
     service.target = { ...target, generation: 2 };
+    service.family = 'family-2';
+    service.generation = 2;
     expect(await connect(host, service.target, registrations[0])).toBe('connected');
     expect(new Set(registrations.map(row => row.jkt)).size).toBe(3);
-    expect(new Set(registrations.map(row => row.clientId)).size).toBe(3);
+    expect(new Set(registrations.map(row => row.clientId)).size).toBe(2);
+    expect(events.filter(event => event === 'register')).toHaveLength(2);
+    expect(records.get(other.target.installationId)).toBe(registrations[1]);
+    expect(registrations[2]).toMatchObject({
+      clientId: registrations[0].clientId, serviceGeneration: 2, familyId: 'family-2',
+    });
+    const current = authorization();
+    for (const name of ['agent_id', 'client_id', 'installation_id', 'resource']) {
+      expect(current.get(name)).toBe(first.get(name));
+    }
+    expect(current.get('prompt')).toBe('login');
+    expect(current.get('dpop_jkt')).not.toBe(first.get('dpop_jkt'));
+    expect(current.get('code_challenge')).not.toBe(first.get('code_challenge'));
+    expect(current.has('prior_generation') || current.has('prior_family_id')).toBe(false);
   });
 
-  it.each(['fresh_login', 'original_owner', 'consented', 'installation_id', 'prior_family_id',
-    'prior_generation', 'agent_id', 'resource', 'dpop_jkt', 'client_id'])(
-    'refuses rebind or lost-key recovery without fresh service proof of %s', async field => {
+  it.each(['prior_family_id', 'prior_generation'])('models rejection of unsupported %s at authorization', async field => {
+    const { host, target, registrations, sent } = fixture();
+    const original = host.open;
+    host.open = (url, signal) => {
+      url.searchParams.set(field, '1');
+      return original(url, signal);
+    };
+    expect(await connect(host, target, null)).toBe('failed');
+    expect(registrations).toHaveLength(0);
+    expect(sent.map(r => r.endpoint)).toEqual([pins.registration]);
+  });
+
+  it.each(['same', 'skipped', 'old-family', 'old-key', 'stale-prior', 'owner-denied'])(
+    'refuses a %s rebind without replacing the registration', async mode => {
       const { host, target, service, registrations } = fixture();
       expect(await connect(host, target, null)).toBe('connected');
-      service.mutateConsent = proof => ({ ...proof, [field]: false });
       service.target = { ...target, generation: 2 };
+      // Exactly one successor prevents silently adopting an intervening replacement.
+      service.generation = mode === 'same' ? 1 : mode === 'skipped' ? 3 : 2;
+      if (mode !== 'old-family') service.family = 'family-2';
+      if (mode === 'old-key') service.change = { cnf: { jkt: registrations[0].jkt } };
+      if (mode === 'owner-denied') service.denyOwner = true;
+      if (mode === 'stale-prior') service.currentPrior = false;
       expect(await connect(host, service.target, registrations[0])).toBe('failed');
-      expect(service.client).toBe(2);
+      expect(service.client).toBe(1);
       expect(registrations).toHaveLength(1);
     },
   );

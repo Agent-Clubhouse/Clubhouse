@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
-import { isRandomId, randomId, snapshotBinding, TYPES, type Binding } from './host-entry';
+import { isRandomId, randomId, snapshotBinding, snapshotTarget, TYPES, type Binding } from './host-entry';
 import { bounded, fenced, live, type Operation } from './oauth';
 
 type Json = Record<string, unknown>;
@@ -64,6 +64,7 @@ const coverage = ['codes', 'access', 'refresh', 'descendants', 'subscriptions'];
 
 export type Evidence =
   | { readonly result: 'verified' | 'mismatch'; readonly expiresAt: number }
+  | { readonly result: 'issued'; readonly binding: Binding; readonly expiresAt: number }
   | { readonly result: 'unknown' | 'stale' };
 
 export interface Challenge {
@@ -73,9 +74,16 @@ export interface Challenge {
   readonly issuedAt: number;
 }
 
+export type Registration = Omit<Binding, 'familyId' | 'serviceGeneration'>;
+interface IssuanceChallenge extends Omit<Challenge, 'binding' | 'requestId'> {
+  readonly binding: Registration;
+  readonly previous: Binding | null;
+  readonly requestId?: never;
+}
+
 /** One verifier per approved issuer. Key discovery is limited to the pinned metadata endpoint. */
 export class ServiceVerifier {
-  private readonly outstanding = new WeakSet<Challenge>();
+  private readonly outstanding = new WeakSet<Challenge | IssuanceChallenge>();
   private cache?: { endpoint: string; keys: Map<string, VerificationKey>; fetched: number };
   private lastRefresh = -Infinity;
   private refreshing = false;
@@ -84,6 +92,16 @@ export class ServiceVerifier {
 
   challenge(binding: Binding, now: number, requestId?: string): Challenge {
     const challenge = Object.freeze({ binding: snapshotBinding(binding), nonce: randomId(), requestId, issuedAt: now });
+    this.outstanding.add(challenge);
+    return challenge;
+  }
+
+  /** The service chooses the family. Never seed a new binding from the token response. */
+  issuance(input: Registration, previous: Binding | null, now: number): IssuanceChallenge {
+    const binding = Object.freeze({ ...snapshotTarget(input), clientId: input.clientId, jkt: input.jkt });
+    const challenge = Object.freeze({
+      binding, previous: previous && snapshotBinding(previous), nonce: randomId(), issuedAt: now,
+    });
     this.outstanding.add(challenge);
     return challenge;
   }
@@ -108,7 +126,7 @@ export class ServiceVerifier {
     }
   }
 
-  async verify(op: Operation, challenge: Challenge, compact: unknown): Promise<Evidence> {
+  async verify(op: Operation, challenge: Challenge | IssuanceChallenge, compact: unknown): Promise<Evidence> {
     const unknown = { result: 'unknown' } as const;
     try {
       if (!this.outstanding.delete(challenge) || !live(op)
@@ -135,12 +153,26 @@ export class ServiceVerifier {
       if (!exact(c, ['v', 'iss', 'aud', 'client_id', 'installation_id', 'agent_id', 'resource', 'family_id',
         'generation', 'cnf', 'nonce', 'iat', 'exp', 'jti', 'status', ...(receipt ? ['request_id', 'coverage', 'revoked_at'] : [])])
         || c.v !== 1 || c.iss !== b.pins.issuer || c.aud !== b.clientId || c.client_id !== b.clientId
-        || c.installation_id !== b.serviceId || c.resource !== b.pins.resource || c.family_id !== b.familyId
-        || c.generation !== b.serviceGeneration || !object(c.cnf) || !exact(c.cnf, ['jkt']) || c.cnf.jkt !== b.jkt
+        || c.installation_id !== b.serviceId || c.resource !== b.pins.resource
+        || !object(c.cnf) || !exact(c.cnf, ['jkt']) || c.cnf.jkt !== b.jkt
         || c.nonce !== nonce || typeof c.jti !== 'string' || !c.jti || c.status !== (receipt ? 'revoked' : 'active')
         || typeof c.iat !== 'number' || typeof c.exp !== 'number' || !Number.isSafeInteger(c.iat)
         || !Number.isSafeInteger(c.exp) || c.iat < issuedAt - 5 || c.iat > now + 5
         || c.exp <= c.iat || c.exp - c.iat > 60 || now < issuedAt || now >= issuedAt + 60) return unknown;
+      if ('previous' in challenge) {
+        const prior = challenge.previous;
+        if (receipt || typeof c.family_id !== 'string' || !c.family_id || typeof c.generation !== 'number'
+          || !Number.isSafeInteger(c.generation) || c.generation < 1
+          || (prior && (c.family_id === prior.familyId || c.generation !== prior.serviceGeneration + 1
+            || b.clientId !== prior.clientId || b.jkt === prior.jkt || b.installationId !== prior.installationId
+            || b.serviceId !== prior.serviceId || b.agentRef !== prior.agentRef || b.pins.resource !== prior.pins.resource))
+          || c.agent_id !== b.agentRef || c.exp <= now) return unknown;
+        return {
+          result: 'issued', expiresAt: Math.min(c.exp, issuedAt + 60),
+          binding: snapshotBinding({ ...b, familyId: c.family_id, serviceGeneration: c.generation }),
+        };
+      }
+      if (c.family_id !== challenge.binding.familyId || c.generation !== challenge.binding.serviceGeneration) return unknown;
       if (c.exp <= now) return { result: 'stale' };
       if (receipt) {
         const scopes = c.coverage;

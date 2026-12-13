@@ -78,7 +78,7 @@ export class InstallationIdentity {
         }, body => { signed = body; });
         if (!sent || !live(op)) return;
         const proof = await this.verifier.verify(op, challenge, signed);
-        if (!live(op)) return;
+        if (!live(op) || proof.result === 'issued') return;
         fenced(op, () => {
           this.transport = 'connected';
           this.state = proof.result === 'verified' ? 'match' : proof.result;
