@@ -121,9 +121,14 @@ function encode(value: Fields): string {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
+/** Valid only inside the synchronous delivery for this challenged token request. */
+export interface RefreshNonceRetry {
+  consume(): boolean;
+}
+
 type Post =
   | { kind: 'registration'; target: Target; body: Fields; authority: typeof issuance }
-  | { kind: 'token'; target: Target; submit: (send: (body: Fields) => void) => void; authority: typeof issuance }
+  | { kind: 'token'; target: Target; submit: (send: (body: Fields) => void, retry?: RefreshNonceRetry) => void; authority: typeof issuance }
   | { kind: 'resource'; target: Binding; ath: string; body: string; withAccess: (use: (access: string) => void) => void }
   | { kind: 'attest'; target: Registration; verifier: string; withAccess: (use: (access: string) => void) => void }
   | { kind: 'revoke'; target: Binding; verifier: string; requestId: string };
@@ -248,8 +253,19 @@ export class FamilyKey {
               }
             };
             try {
-              if (post.kind === 'token') post.submit(payload => dispatch(payload));
-              else post.withAccess(access => {
+              if (post.kind === 'token') {
+                let consumed = false;
+                const retry = attempt ? Object.freeze({
+                  consume() {
+                    if (!open || consumed || !nonce || !live(op)) return false;
+                    consumed = true;
+                    return true;
+                  },
+                }) : undefined;
+                post.submit(payload => {
+                  if (!retry || consumed) dispatch(payload);
+                }, retry);
+              } else post.withAccess(access => {
                 if (access && digest(access) === ath) dispatch(body, access);
               });
             } finally {
@@ -260,7 +276,12 @@ export class FamilyKey {
           });
           const reply = await bounded(op.signal, pending);
           if (!live(op) || op.now() >= deadline) return false;
-          if (reply.outcome === 'temporarily_unavailable' && reply.processed === false) {
+          if (post.kind === 'attest' && reply.status >= 500 && reply.status < 600
+            && (reply.outcome === 'failed' || reply.outcome === 'temporarily_unavailable')) {
+            if (unavailable) fenced(op, unavailable);
+            return false;
+          }
+          if (post.kind !== 'attest' && reply.outcome === 'temporarily_unavailable' && reply.processed === false) {
             if (unavailable) fenced(op, unavailable);
             return false;
           }
@@ -319,7 +340,7 @@ function record(value: unknown): value is Record<string, unknown> {
 const skew = 5;
 type Exchange =
   | { kind: 'login'; registration: Registration; previous: Binding | null }
-  | { kind: 'refresh'; binding: Binding };
+  | { kind: 'refresh'; binding: Binding; stage(access: string, refresh: string, until: number): boolean };
 
 /** The only authority of these transient buffers is a proof at the pinned endpoint.
  * The adapter must release its decoded response after delivery. JS strings cannot
@@ -352,9 +373,14 @@ async function exchange(
         || !Number.isSafeInteger(expires_in) || expires_in <= skew || !Number.isSafeInteger(start + expires_in)
         || typeof family_id !== 'string' || !family_id || typeof body.generation !== 'number'
         || !Number.isSafeInteger(body.generation) || body.generation < 1 || !live(op)) return;
+      expires = start + expires_in - skew;
+      // Still inside the token response writer. Only this attempt may attest the
+      // pending rotation. Neither the pending nor the spent version grants access.
+      if (expected.kind === 'refresh' && (family_id !== expected.binding.familyId
+        || body.generation !== expected.binding.serviceGeneration || op.now() >= expires || !live(op)
+        || expected.stage(access_token, refresh_token, expires) !== true || !live(op))) return;
       family = family_id;
       generation = body.generation;
-      expires = start + expires_in - skew;
       access = Buffer.from(access_token);
       refresh = Buffer.from(refresh_token);
     }, unavailable);
@@ -362,25 +388,35 @@ async function exchange(
       ...op, deadline: Math.min(op.deadline, expires), current: () => op.now() >= start && op.current(),
     };
     if (!sent || !access || !refresh || !live(proofOp)) return false;
-    const challenge = expected.kind === 'login'
-      ? verifier.issuance(expected.registration, expected.previous, op.now())
-      : verifier.challenge(expected.binding, op.now());
-    let signed: unknown;
-    const delivered = await key.send(proofOp, {
-      kind: 'attest', target, verifier: challenge.nonce,
-      withAccess(use) { if (access && live(proofOp)) use(access.toString()); },
-    }, body => { signed = body; });
-    if (!delivered || !live(proofOp)) return false;
-    const proof = await verifier.verify(proofOp, challenge, signed);
-    if (!live(proofOp)) return false;
-    const binding = expected.kind === 'login'
-      ? proof.result === 'issued' && proof.binding
-      : proof.result === 'verified' && expected.binding;
-    if (!binding || !('expiresAt' in proof) || family !== binding.familyId
-      || generation !== binding.serviceGeneration) return false;
-    const until = Math.min(expires, proof.expiresAt - skew);
-    return fenced(proofOp, () => !!access && !!refresh && op.now() < until
-      && commit(binding, access.toString(), refresh.toString(), until) === true);
+    // One new probe for an explicit service outage, with a new verifier nonce.
+    // The original deadline still applies. Never resubmit the token grant here.
+    for (let probe = 0; probe < 2; probe++) {
+      const challenge = expected.kind === 'login'
+        ? verifier.issuance(expected.registration, expected.previous, op.now())
+        : verifier.challenge(expected.binding, op.now());
+      let signed: unknown;
+      let unavailableProof = false;
+      const delivered = await key.send(proofOp, {
+        kind: 'attest', target, verifier: challenge.nonce,
+        withAccess(use) { if (access && live(proofOp)) use(access.toString()); },
+      }, body => { signed = body; }, () => { unavailableProof = true; });
+      if (!live(proofOp)) return false;
+      if (!delivered) {
+        if (expected.kind === 'refresh' && probe === 0 && unavailableProof) continue;
+        return false;
+      }
+      const proof = await verifier.verify(proofOp, challenge, signed);
+      if (!live(proofOp)) return false;
+      const binding = expected.kind === 'login'
+        ? proof.result === 'issued' && proof.binding
+        : proof.result === 'verified' && expected.binding;
+      if (!binding || !('expiresAt' in proof) || family !== binding.familyId
+        || generation !== binding.serviceGeneration) return false;
+      const until = Math.min(expires, proof.expiresAt - skew);
+      return fenced(proofOp, () => !!access && !!refresh && op.now() < until
+        && commit(binding, access.toString(), refresh.toString(), until) === true);
+    }
+    return false;
   } finally {
     op.signal.removeEventListener('abort', clear);
     clear();
@@ -457,10 +493,13 @@ export async function connect(
       await callback;
       if (!code || !live(op)) return;
       committed = await exchange(op, key, host.verifier, { kind: 'login', registration, previous },
-        send => send(Object.freeze({
-          grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirect,
-          resource: pins.resource, code_verifier: verifier,
-        })),
+        (send, retry) => {
+          if (retry && !retry.consume()) return;
+          send(Object.freeze({
+            grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirect,
+            resource: pins.resource, code_verifier: verifier,
+          }));
+        },
         (binding, access, refresh, until) => host.commit(binding, previous, key, access, refresh, until),
         unavailable);
     });
@@ -484,7 +523,11 @@ export interface RefreshHost extends AuthorityHost {
   current(binding: Binding, attempt: string): boolean;
   /** Durably spend this version and exclude other writers before sending. */
   reserve(binding: Binding, attempt: string): boolean;
-  withRefresh(binding: Binding, attempt: string, use: (token: string) => void): void;
+  /** A second delivery requires synchronous consumption by this attempt's vault writer. */
+  withRefresh(binding: Binding, attempt: string, use: (token: string) => void, retry?: RefreshNonceRetry): void;
+  /** Durably seal a pending pair for this attempt and launch only. Never issue a
+   * lease from it. Discard on denial or retirement. Restart requires reconnect. */
+  stage(binding: Binding, attempt: string, access: string, refresh: string, expiresAt: number): boolean;
   /** Durable CAS of rotated credentials and evidence for this exact attempt. A
    * pending or interrupted attempt cannot be used after restart. Require reconnect
    * if recovery cannot establish a fresh lease. Never roll back to a spent token. */
@@ -508,12 +551,15 @@ export async function refresh(host: RefreshHost, input: Binding, key: FamilyKey)
       deadline: host.now() + 15, signal: lifetime(host, AbortSignal.timeout(15_000)),
     };
     if (!fenced(op, () => host.reserve(binding, attempt))) return 'failed';
-    const published = await exchange(op, key, host.verifier, { kind: 'refresh', binding },
-      send => host.withRefresh(binding, attempt, token => {
+    const published = await exchange(op, key, host.verifier, {
+      kind: 'refresh', binding,
+      stage: (access, next, until) => host.stage(binding, attempt, access, next, until),
+    },
+      (send, retry) => host.withRefresh(binding, attempt, token => {
         if (token) send(Object.freeze({
           grant_type: 'refresh_token', client_id: binding.clientId, resource: binding.pins.resource, refresh_token: token,
         }));
-      }),
+      }, retry),
       (verified, access, next, until) => host.persist(verified, attempt, access, next, until) === true
         && live(op) && op.now() < until && host.publish(verified, attempt));
     return published && sameLease(host, op.lease) ? 'updated' : 'failed';
