@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './__fixtures__/annex-server-parent-mocks';
 import { EventEmitter } from 'events';
 import type { WebSocket } from 'ws';
-import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../shared/chat';
+import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventDraft } from '../../shared/chat';
 import type { AnnexPeer } from '../../shared/types';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
 import { _testing, resolveAnnexHttpRoute, start, stop } from './annex-server';
@@ -21,6 +21,9 @@ import { ChatAgentRuntime, registerChatRuntime, clearChatRuntimes } from './agen
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { captureInstallationOutput, onChatEvent, publishChatEvent, removeAllChatEventListeners } from './agent-runtime/chat-event-bus';
 import { appendChatEvent } from './agent-runtime/chat-transcript';
+import * as chatBus from './agent-runtime/chat-event-bus';
+import { createStatusBridge } from './agent-runtime/chat-status-bridge';
+import * as annexEvents from './annex-event-bus';
 import { appLog } from './log-service';
 
 // No listeners are bound. The real server registers its bus and WebSocket handlers in process.
@@ -137,6 +140,233 @@ afterEach(async () => {
   clearChatRuntimes();
   agentRegistry.untrack(agentId);
   vi.restoreAllMocks();
+});
+
+describe('runtime-generated installation events', () => {
+  it('scopes state, cached status text, queued echoes and queue changes together', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    _testing.detailedStatusCache.set(agentId, { state: 'working', message: text, timestamp: Date.now() });
+    driver.last.emit({ type: 'session_state', data: { state: 'running' } });
+    await vi.waitFor(() => expect(allowed.count('agent:status')).toBe(1));
+    await runtime.sendMessage(text, { source: 'mcp', delivery: 'queued', clientQueue: true });
+    await runtime.removeQueued();
+    const frames = allowed.frames.map(frame => JSON.parse(frame));
+    expect(frames.map(frame => frame.payload.event?.type ?? frame.type)).toEqual([
+      'session_state', 'agent:status', 'user_message', 'queue_state', 'queue_removed', 'queue_state',
+    ]);
+    expect(allowed.results()).toHaveLength(2);
+    expect(denied.frames).toEqual([]);
+    expect(replay.getEventsSince(0)?.every(event => event.payload === null)).toBe(true);
+  });
+
+  it('scopes runtime start facts, reissued questions and answers without a driver origin', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const drafts: ChatEventDraft[] = [
+      { type: 'session_started', data: { driver: driver.id, provider: driver.provider, cwd: projectPath,
+        resumed: false, nativeSessionId: text, capabilities: driver.capabilities } },
+      { type: 'question', data: { requestId: 'q', questions: [{ id: 'one', prompt: text, allowFreeText: true }] } },
+      { type: 'question_resolved', data: { requestId: 'q', answers: { one: text } } },
+      { type: 'permission_resolved', data: { requestId: text, decision: 'deny', by: 'user' } },
+    ];
+    const emitter = runtime as unknown as { emit(draft: ChatEventDraft): Promise<void> };
+    for (const draft of drafts) await emitter.emit(draft);
+    expect(allowed.results().map(frame => JSON.parse(frame).payload.event.type)).toEqual(drafts.map(draft => draft.type));
+    expect(denied.frames).toEqual([]);
+    expect(replay.getEventsSince(0)?.every(event => event.payload === null)).toBe(true);
+  });
+
+  it.each(['live', 'retired'])('captures notice viewers before append and rechecks ownership (%s)', async phase => {
+    const original = viewer('original'), revoked = viewer('revoked');
+    const entered = gate(), held = gate();
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { history.push(event); entered.release(); await held.wait; });
+    const pending = runtime.addNotice({ level: 'warn', code: 'queued_send_failed', message: text });
+    await entered.wait;
+    const late = viewer('late');
+    paired.delete('revoked');
+    owned = phase === 'live';
+    held.release();
+    await pending;
+    expect(original.results()).toHaveLength(owned ? 1 : 0);
+    expect([...late.frames, ...revoked.frames]).toEqual([]);
+    expect(JSON.stringify(replay.getEventsSince(0))).not.toContain(text);
+  });
+
+  function observeLifecycle() {
+    const plain: ChatEvent[] = [];
+    const terminal = vi.spyOn(chatBus, 'publishInstallationTerminal');
+    const bridge = createStatusBridge(vi.mocked(annexEvents.onHookEvent).mock.lastCall![0]);
+    onChatEvent(event => { plain.push(event); bridge(event); });
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const exited = new Promise<void>(resolve => runtime.onExit(() => resolve()));
+    const shared = async () => {
+      vi.mocked(projectStore.list).mockResolvedValue([]);
+      return JSON.stringify([plain, denied.frames, replay.getEventsSince(0), [..._testing.detailedStatusCache],
+        await _testing.buildSnapshot(), vi.mocked(appLog).mock.calls]);
+    };
+    return { plain, terminal, allowed, exited, shared };
+  }
+
+  it.each(['stream', 'reported', 'handoff', 'clear'])('keeps installation diagnostics content-free (%s)', async source => {
+    const { plain, terminal, allowed, exited, shared } = observeLifecycle();
+    if (source === 'stream') {
+      // Fulfill the pending iterator read first so the next read rejects.
+      driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+      driver.last.queue.fail(new Error(text));
+    } else if (source === 'reported') {
+      owned = false;
+      driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+      driver.last.exit();
+    } else if (source === 'handoff') {
+      await (runtime as unknown as { failAfterHandOff(session: unknown, error: unknown): Promise<void> })
+        .failAfterHandOff(driver.last, new Error(text));
+    } else {
+      vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error(text));
+      await expect(runtime.clearContext()).rejects.toThrow(text);
+    }
+    await exited;
+    await runtime.stop();
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ agentId, sessionId: runtime.getSessionId(),
+      generation: runtime.getRuntimeGeneration() }), 'error');
+    expect(terminal.mock.calls[0][0]?.isRuntime(runtime)).toBe(true);
+    expect(terminal.mock.calls[0][0]?.isRuntime({})).toBe(false);
+    expect(plain).toEqual([]);
+    expect(history.at(-2)).toMatchObject({ type: 'session_ended', data: { reason: 'error' } });
+    expect(history.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
+    expect(JSON.stringify([bus, history, allowed.frames, await runtime.readTranscript(), terminal.mock.calls])).not.toContain(text);
+    expect(await shared()).not.toContain(text);
+    if (source === 'stream') {
+      expect(allowed.frames.map(frame => JSON.parse(frame).payload.event.type)).toEqual(['error']);
+      expect(bus).toMatchObject([{ type: 'error', data: { code: 'driver_stream_failed', fatal: true } }]);
+    }
+  });
+
+  it('scopes live turns and tool status and reports retirement locally once', async () => {
+    const { plain, terminal, allowed, exited, shared } = observeLifecycle();
+    driver.last.emit({ type: 'turn_started', turnId: 'turn', data: { trigger: 'prompt', nativeTurnId: text } });
+    driver.last.emit({ type: 'tool_call', data: { toolCallId: text, title: text, toolName: text, kind: 'other', status: 'in_progress' } });
+    driver.last.emit({ type: 'tool_call_update', data: { toolCallId: text, status: 'failed', error: text } });
+    driver.last.emit({ type: 'turn_ended', turnId: 'turn', data: { stopReason: 'end_turn' } });
+    driver.last.exit();
+    await exited;
+    expect(allowed.results().length).toBeGreaterThan(0);
+    const states = allowed.frames.map(frame => JSON.parse(frame).payload.event)
+      .filter(event => event?.type === 'session_state').map(event => event.data.state);
+    expect(states).toEqual(['running', 'idle']);
+    expect(plain).toEqual([]);
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal.mock.calls[0][1]).toBe('sleeping');
+    expect(await shared()).not.toContain(text);
+  });
+
+  it.each(['revoke', 'generation', 'replace', 'stop'])('retires a captured failure before delivery (%s)', async change => {
+    const { plain, allowed, shared, exited } = observeLifecycle();
+    const entered = gate(), held = gate();
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { history.push(event); entered.release(); await held.wait; });
+    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+    driver.last.queue.fail(new Error(text));
+    await entered.wait;
+    if (change === 'revoke') owned = false;
+    if (change === 'generation') (runtime as unknown as { generation: number }).generation++;
+    const operation = change === 'replace' ? runtime.clearContext() : change === 'stop' ? runtime.stop() : exited;
+    held.release();
+    await operation;
+    await runtime.readTranscript();
+    expect(allowed.frames.some(frame => JSON.parse(frame).payload.event?.type === 'error')).toBe(false);
+    expect(plain).toEqual([]);
+    expect(await shared()).not.toContain(text);
+  });
+
+  it('keeps late driver output quiet after abandonment', async () => {
+    const { terminal, plain, shared } = observeLifecycle();
+    const session = driver.last;
+    vi.spyOn(session, 'close').mockResolvedValue(undefined);
+    await runtime.abandon();
+    session.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+    session.queue.fail(new Error(text));
+    await runtime.stop();
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(terminal.mock.calls[0][1]).toBe('ended');
+    expect(plain).toEqual([]);
+    expect(await shared()).not.toContain(text);
+  });
+
+  it.each(['stream', 'reported'])('preserves ordinary failure details (%s)', async source => {
+    const { terminal, plain, allowed } = observeLifecycle();
+    const ordinary = new ChatAgentRuntime({
+      agentId: 'ordinary', provider: driver.provider, driverId: driver.id, cwd: projectPath, level: 'ask', idleTimeoutMs: 0,
+      startSession: () => driver.start({ agentId: 'ordinary', provider: driver.provider, cwd: projectPath, binaryPath: 'fixture', level: 'ask' }),
+    });
+    await ordinary.start();
+    const exited = new Promise<void>(resolve => ordinary.onExit(() => resolve()));
+    if (source === 'stream') {
+      driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+      driver.last.queue.fail(new Error(text));
+    } else {
+      driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+      driver.last.exit();
+    }
+    await exited;
+    expect(terminal).not.toHaveBeenCalled();
+    expect(plain).toContainEqual(expect.objectContaining({ type: source === 'stream' ? 'error' : 'session_ended',
+      data: expect.objectContaining({ message: text }) }));
+    expect(plain.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
+    expect(JSON.stringify(history)).toContain(text);
+    expect(allowed.results().length).toBeGreaterThan(0);
+  });
+});
+
+describe('consecutive installation gaps', () => {
+  it.each(['allowed', 'excluded', 'offline'])('keeps one slot but advances every cursor (%s)', async access => {
+    const client = access === 'offline' ? undefined : viewer('original', access === 'allowed' ? 'controller' : 'satellite');
+    const cursors = Array.from({ length: 32 }, (_, index) => index + 1);
+    for (const seq of cursors) {
+      await runtime.addNotice({ level: 'info', code: 'update', message: text });
+      expect(replay.getLastSeq()).toBe(seq);
+    }
+    expect(client?.results().map(frame => JSON.parse(frame).seq) ?? []).toEqual(access === 'allowed' ? cursors : []);
+    expect(replay.getEventsSince(0)).toEqual([expect.objectContaining({ type: 'chat:event', payload: null, seq: cursors.length })]);
+    expect(replay.sizeInBytes()).toBe(Buffer.byteLength('null'));
+    expect(replay.getEventsSince(cursors.length)).toEqual([]);
+  });
+
+  it('keeps ordinary chat history between distinct gaps', async () => {
+    const notice = () => runtime.addNotice({ level: 'info', code: 'update', message: text });
+    await notice();
+    await notice();
+    const event: ChatEvent = { ...status(), agentId: 'ordinary', type: 'agent_message', data: { messageId: 'm', text: 'hello' } };
+    publishChatEvent(event);
+    await notice();
+    await notice();
+    expect(replay.getEventsSince(0)?.map(({ seq, payload }) => [seq, payload])).toEqual([
+      [2, null], [3, { agentId: 'ordinary', event }], [5, null],
+    ]);
+  });
+
+  it('signals both replay protocols inside a burst and rechecks access on transcript catch-up', async () => {
+    await runtime.addNotice({ level: 'info', code: 'update', message: 'first' });
+    const since = replay.getLastSeq();
+    await result();
+    await runtime.addNotice({ level: 'info', code: 'update', message: 'last' });
+    const cursor = replay.getLastSeq();
+    expect(replay.getEventsSince(since)).toEqual([expect.objectContaining({ seq: cursor, payload: null })]);
+    const fresh = viewer('returning');
+    vi.mocked(projectStore.list).mockResolvedValue([]);
+    _testing.wss!.emit('connection', fresh.ws);
+    await vi.waitFor(() => expect(fresh.count('snapshot')).toBe(1));
+    for (const type of ['replay', 'mobile:replay']) {
+      fresh.ws.emit('message', JSON.stringify({ type, since, epoch: _testing.mobileEpoch() }));
+    }
+    await vi.waitFor(() => expect(fresh.count('replay:gap')).toBe(2));
+    expect(fresh.count('replay:start')).toBe(0);
+    expect(fresh.results()).toHaveLength(0);
+    vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', path: projectPath, name: 'Project' }]);
+    expect((await chatPage('returning')).body).toContain(text);
+    paired.clear();
+    const refused = await chatPage('returning');
+    expect(refused.status).toBe(403);
+    expect(refused.body).not.toContain(text);
+  });
 });
 
 describe('installation chat output at the Annex boundary', () => {
