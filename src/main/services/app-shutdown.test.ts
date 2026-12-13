@@ -149,19 +149,26 @@ describe('app shutdown (#2053)', () => {
     expect(launchesOpen()).toBe(true);
   });
 
-  it('a spawn that was in flight is stopped too: the stop waits for it', async () => {
-    let finishSpawn: (() => void) | undefined;
-    mocks.spawnsSettled.mockImplementation(() => new Promise<void>((r) => { finishSpawn = () => { events.push('late-spawn-started'); r(); }; }));
-    const run = runAppShutdown('quit');
+  it('the coordinator waits for pre-existing mocked spawn settlement before stopping terminals', async () => {
+    let releaseSpawn!: () => void;
+    const spawnSettlement = new Promise<void>((resolve) => { releaseSpawn = resolve; })
+      .then(() => { events.push('late-spawn-started'); });
+    let run: Promise<void> | undefined;
     try {
+      // Every drain call observes the same work, created before shutdown starts.
+      mocks.spawnsSettled.mockReturnValue(spawnSettlement);
+      run = runAppShutdown('quit');
       // The drain has entered, but its in-flight spawn is still held.
       await vi.waitFor(() => expect(mocks.spawnsSettled).toHaveBeenCalledOnce());
       expect(events).toEqual(['chat-starts-cancelled']);
       expect(mocks.killAll).not.toHaveBeenCalled();
     } finally {
-      finishSpawn?.();
-      await run;
+      releaseSpawn();
+      // runTask races its work against a timeout; joining run alone cannot join
+      // a losing settlement operation. Drain both, without masking an assertion.
+      await Promise.allSettled([spawnSettlement, ...(run ? [run] : [])]);
     }
+    await run;
     expect(mocks.killAll).toHaveBeenCalledOnce();
     expect(events).toContain('late-spawn-started');
     expect(events).toContain('pty-stopped');
