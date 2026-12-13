@@ -613,7 +613,12 @@ describe('hook-server', () => {
       realRegistry.untrack('agent-1');
     });
 
-    it.each(['absent', 'replaced', 'nonce', 'missing nonce', 'chat', 'unknown'])('requires current ordinary permission admission (%s)', async change => {
+    it.each([
+      ['pty', 'absent'], ['pty', 'replaced'], ['pty', 'nonce'], ['pty', 'missing nonce'], ['pty', 'unknown'],
+      ['headless', 'absent'], ['headless', 'replaced'], ['headless', 'nonce'], ['headless', 'missing nonce'],
+      ['headless', 'unknown'], ['headless', 'runtime change'], ['chat', 'chat owner'],
+    ] as const)('requires current ordinary permission admission (%s, %s)', async (runtime, change) => {
+      realRegistry.setRuntime('agent-1', runtime);
       const canary = 'synthetic-hook-prompt';
       const telemetry = vi.spyOn(signals, 'recordHookEvent');
       const decisions = vi.spyOn(signals, 'recordPermission');
@@ -622,13 +627,13 @@ describe('hook-server', () => {
       const admission = vi.spyOn(installationDelivery, 'require');
       try {
         if (change === 'absent') realRegistry.untrack('agent-1');
-        if (change === 'chat') realRegistry.get('agent-1')!.runtime = 'chat';
         if (change === 'unknown') admission.mockImplementation(() => { throw new Error(canary); });
         mockResolveOrchestrator.mockImplementationOnce(async () => {
           await Promise.resolve();
           if (change === 'replaced') realRegistry.register('agent-1', { ...realRegistry.get('agent-1')! });
           if (change === 'nonce') realRegistry.get('agent-1')!.nonce = 'new';
           if (change === 'missing nonce') mockGetAgentNonce.mockReturnValue(undefined);
+          if (change === 'runtime change') realRegistry.setRuntime('agent-1', 'pty');
           return { id: 'claude-code', parseHookEvent: () => ({ kind: 'permission_request', toolName: canary, message: canary }) };
         });
         const response = await postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' },
@@ -666,7 +671,8 @@ describe('hook-server', () => {
       forgetHookTurn('agent-1');
     });
 
-    it('holds response for permission_request until decision is resolved with allow', async () => {
+    it.each(['pty', 'headless'] as const)('holds the %s permission_request until the queued decision resolves with allow', async runtime => {
+      realRegistry.setRuntime('agent-1', runtime);
       let resolveDecision!: (value: string) => void;
       const decisionPromise = new Promise<string>((resolve) => { resolveDecision = resolve; });
 

@@ -2696,11 +2696,11 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private ordinaryRefused = false;
 
-  /** Direct constructions also require the host's ordinary admission. */
+  /** Both the launch tag and current host admission must name an ordinary runtime. */
   private ordinaryPermissions(): boolean {
     const launch = this.opts.permissionLaunch;
     if (this.ordinaryRefused) return false;
-    if (!this.opts.installationOwnsOutput && (launch === undefined || (launch?.kind === 'ordinary' && launch.agentId === this.agentId))) {
+    if (!this.opts.installationOwnsOutput && launch?.kind === 'ordinary' && launch.agentId === this.agentId) {
       try { installationDelivery.require(this.agentId); return true; }
       catch { /* telemetry-exempt: admission unavailable for this runtime. */ }
     }

@@ -48,15 +48,16 @@ async function pending(ordinary: boolean) {
       { installationId: 'fixture', agentIncarnation: 'instance', enabled: true, generation: 1 },
     ] } },
   } as unknown as InstallationLaunch;
-  vi.spyOn(installationDelivery, 'require').mockImplementation((id, launch) => {
-    if (agentId !== id || launch !== (ordinary ? undefined : installation)) throw new Error(marker);
+  if (!ordinary) vi.spyOn(installationDelivery, 'require').mockImplementation((id, launch) => {
+    if (agentId !== id || launch !== installation) throw new Error(marker);
   });
   queue.onInstallationPermission(() => ({ readable: () => false, deliver: () => {} }));
   agentRegistry.register(agentId, { projectPath, nonce: 'fixture', runtime: 'chat', orchestrator: 'claude-code' });
   runtime = new ChatAgentRuntime({
     agentId, provider: driver.provider, driverId: driver.id, cwd: projectPath, level: 'ask', idleTimeoutMs: 0,
     startSession: () => driver.start({ agentId, provider: driver.provider, cwd: projectPath, binaryPath: 'fixture', level: 'ask' }),
-    ...(!ordinary && { permissionLaunch: { kind: 'installation' as const, agentId, installation }, installationOwnsOutput: installation.ownsOutput }),
+    permissionLaunch: ordinary ? { kind: 'ordinary', agentId } : { kind: 'installation', agentId, installation },
+    ...(!ordinary && { installationOwnsOutput: installation.ownsOutput }),
   });
   registerChatRuntime(runtime);
   await runtime.start();

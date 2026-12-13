@@ -72,6 +72,7 @@ function makeRuntime(driver: FakeChatDriver, extra: Partial<ConstructorParameter
   const onEnded = vi.fn();
   const runtime = new ChatAgentRuntime({
     agentId: 'agent-1',
+    permissionLaunch: { kind: 'ordinary', agentId: 'agent-1' },
     provider: 'claude-code',
     driverId: driver.id,
     cwd: '/repo',

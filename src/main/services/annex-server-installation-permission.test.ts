@@ -107,17 +107,20 @@ async function launch(mode: 'installation' | 'missing' | 'wrong' | 'unknown' | '
   const installation = Object.freeze({
     agentId, ownsOutput: () => owned, receipt: { session: 'fixture-session', launch: marker + 'launch', plan: { entries: [entry] } },
   }) as unknown as InstallationLaunch;
-  vi.spyOn(installationDelivery, 'require').mockImplementation((id, candidate) => {
-    if (id !== agentId || (mode === 'ordinary' ? candidate !== undefined : candidate !== installation || !owned)) throw new Error(secret);
-  });
+  if (mode !== 'unknown' && mode !== 'ordinary') {
+    vi.spyOn(installationDelivery, 'require').mockImplementation((id, candidate) => {
+      if (id !== agentId || candidate !== installation || !owned) throw new Error(secret);
+    });
+  }
   driver = new FakeChatDriver();
   runtime = new ChatAgentRuntime({
     agentId, provider: driver.provider, driverId: driver.id, cwd: projectPath, level: 'ask', idleTimeoutMs: 0,
     startSession: () => driver.start({ agentId, provider: driver.provider, cwd: projectPath, binaryPath: 'fixture', level: 'ask' }),
     ...(mode !== 'unknown' && mode !== 'ordinary' && { installationOwnsOutput: installation.ownsOutput }),
-    permissionLaunch: mode === 'missing' || mode === 'unknown' ? undefined
-      : mode === 'ordinary' ? { kind: 'ordinary', agentId }
-        : { kind: 'installation', agentId: mode === 'wrong' ? 'other' : agentId, installation },
+    ...(mode !== 'missing' && mode !== 'unknown' && {
+      permissionLaunch: mode === 'ordinary' ? { kind: 'ordinary' as const, agentId }
+        : { kind: 'installation' as const, agentId: mode === 'wrong' ? 'other' : agentId, installation },
+    }),
   });
   agentRegistry.register(agentId, { projectPath, runtime: 'chat', orchestrator: 'claude-code', nonce: secret });
   registerChatRuntime(runtime);
@@ -222,8 +225,10 @@ describe('per-agent installation permission prompts (off)', () => {
     expect(runtime.getPendingSnapshot().pendingPermissionIds).toEqual(['']);
     const page = await chatPage('reader');
     expect(page.status).toBe(200);
-    vi.mocked(projectStore.list).mockResolvedValue([]);
-    expect(clean(await _testing.buildSnapshot(), page.body)).not.toContain(live.requestId);
+    const snapshot = await _testing.buildSnapshot();
+    expect(snapshot.agents.project).toContainEqual(expect.objectContaining({ id: agentId, status: 'running', executionMode: 'chat' }));
+    expect(snapshot.pendingPermissions).toEqual([]);
+    expect(clean(snapshot, page.body)).not.toContain(live.requestId);
     expect(sharedContent()).not.toContain(live.requestId);
     driver.last.emit({ type: 'permission_resolved', data: { requestId: native, decision: 'cancelled', by: 'mode' } });
     await flush();
@@ -313,7 +318,24 @@ describe('per-agent installation permission prompts (off)', () => {
     expect(clean(fresh.frames, refused.body, replay.getEventsSince(since))).not.toContain(requestId);
   });
 
-  it.each(['missing', 'wrong', 'unknown', 'off'] as const)('requires a positively admitted launch (%s)', async mode => {
+  it('withholds requests and answers without launch metadata under the unwired policy', async () => {
+    await launch('unknown');
+    expect(vi.isMockFunction(installationDelivery.require)).toBe(false);
+    expect(() => installationDelivery.require(agentId)).not.toThrow();
+    const reader = viewer('reader');
+    await prompt();
+    expect(reader.prompts()).toEqual([]);
+    expect(queue.listPending()).toEqual([]);
+    expect(runtime.listPendingPermissions()).toEqual([]);
+    await expect(runtime.respondPermission(native, 'yes')).rejects.toThrow();
+    expect(driver.last.responses).toEqual([]);
+    driver.last.emit({ type: 'permission_resolved', data: { requestId: native, decision: 'cancelled', by: 'mode' } });
+    await flush();
+    clean(reader.frames);
+    sharedContent();
+  });
+
+  it.each(['missing', 'wrong', 'off'] as const)('requires a positively admitted launch (%s)', async mode => {
     await launch(mode === 'off' ? 'installation' : mode);
     if (mode === 'off') owned = false;
     const reader = viewer('reader');

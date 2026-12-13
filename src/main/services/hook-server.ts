@@ -441,7 +441,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const admitted = () => {
       try {
         installationDelivery.require(agentId);
-        return runtime === 'pty' && registration?.runtime === runtime && registration.projectPath === projectPath
+        return (runtime === 'pty' || runtime === 'headless')
+          && registration?.runtime === runtime && registration.projectPath === projectPath
           && !!nonce && registration.nonce === nonce && getAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
           && nonceMatches(req.headers['x-clubhouse-nonce'], nonce);
       } catch {
