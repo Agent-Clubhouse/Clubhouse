@@ -106,9 +106,9 @@ export function RemoteUpdatesSettingsView({
   const request = update?.request;
   const awaitingApproval = request?.state === 'pending_approval';
   const active = awaitingApproval || request?.state === 'waiting_for_idle' || request?.state === 'restarting';
-  // The status alone never authorizes a restart. Only show the host's matching Needs you row.
   const answered = awaitingApproval && answeredId === request.requestId;
-  const approval = connected && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
+  // A reopened connection retains the previous snapshot until the host sends a fresh one.
+  const approval = connected && satellite.snapshotReceipt && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
     && awaitingApproval && !answered && update?.state === 'ready' && update.availableVersion === request.version
     ? satellite.snapshot?.grantRequests?.find((row) =>
       !row.origin && row.projectId === APP_UPDATE_OWNER_PATH && row.agent.agentId === APP_UPDATE_OWNER_ID

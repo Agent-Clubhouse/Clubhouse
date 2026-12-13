@@ -537,6 +537,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       allowEffect: grantRequestAllowEffect({ kind: 'call', update }), answers: ['allow_once', 'decline'],
       requestedAt: '2026-12-12T10:00:00Z', expiresAt: '2026-12-13T10:00:00Z',
     };
+    let receipt = 0;
     function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] = 'pending_approval') {
       const appUpdate: AppUpdateStatus = {
         state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason: null, downloadProgress: 100,
@@ -544,13 +545,34 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       };
       useAnnexClientStore.setState((s) => ({
         satellites: s.satellites.map((sat) => sat.id === id
-          ? { ...sat, snapshot: { ...sat.snapshot!, appUpdate, grantRequests } } : sat),
+          ? { ...sat, snapshotReceipt: `receipt-${++receipt}`, snapshot: { ...sat.snapshot!, appUpdate, grantRequests } } : sat),
       }));
       return appUpdate;
     }
 
     beforeEach(() => {
       window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
+    });
+
+    it.each(['pending_approval', 'waiting_for_idle'] as const)('withholds a retained review until a fresh %s snapshot on reconnect', async (state) => {
+      publish('mini', [grant]);
+      render(<MainContentView />);
+      await screen.findByRole('button', { name: 'Restart now' });
+      const reconnect = (connection: 'disconnected' | 'connected') => useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => sat.id === 'mini'
+          ? { ...sat, state: connection, snapshotReceipt: undefined, connectionGeneration: 2 } : sat),
+      }));
+      act(() => reconnect('disconnected'));
+      act(() => reconnect('connected'));
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      act(() => { publish('mini', state === 'pending_approval' ? [grant] : [], state); });
+      if (state === 'pending_approval') {
+        expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      } else {
+        expect(screen.getByText('Waiting for idle agents')).toBeInTheDocument();
+        expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      }
+      expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -572,7 +594,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(remoteCommand).not.toHaveBeenCalled();
       // The receipt can arrive before the host's status. Keep the old card gone in the meantime.
       expect(screen.queryByText('Waiting for approval')).toBeNull();
-      act(() => publish('mini', [], state));
+      act(() => { publish('mini', [], state); });
       expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
       expect(screen.getByText(mode === 'when_idle' ? 'Waiting for idle agents' : 'Restarting')).toBeInTheDocument();
       if (mode === 'when_idle') {
@@ -595,7 +617,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       render(<MainContentView />);
       await screen.findByText('Waiting for approval');
       expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
-      act(() => publish('mini', [grant]));
+      act(() => { publish('mini', [grant]); });
       expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
       expect(window.clubhouse.dispatcher.answerRemoteApproval).not.toHaveBeenCalled();
     });
