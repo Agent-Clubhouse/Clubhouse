@@ -348,6 +348,7 @@ export function ChromeTitleBar() {
         )}
       </div>
 
+
       {/* At least 80px between the tabs and the breadcrumb stays empty and draggable. */}
       <div className="flex-shrink-0 w-[80px] self-stretch" />
 

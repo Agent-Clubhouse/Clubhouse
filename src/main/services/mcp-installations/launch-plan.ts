@@ -123,6 +123,7 @@ export interface InstallationLaunch {
   readonly receipt: InstallationReceipt;
   refuse(): never;
   check(): void;
+  ownsOutput(): boolean;
   route(provider: string, runtime: Runtime, incompatible: boolean): void;
   probe(binaryPath: string): Omit<ChatDriverProbe, 'capabilities'>;
   ordinary<T extends Part>(parts: readonly T[]): T[];
@@ -243,6 +244,17 @@ export class InstallationDelivery {
     };
     const launch: InstallationLaunch = Object.freeze({
       agentId, receipt, check, probe, refuse: reject, close,
+      ownsOutput: () => {
+        try {
+          check();
+          if (this.#live.get(agentId)?.pinned !== pinned || host.admitted(receipt) !== true) return false;
+          check();
+          return true;
+        } catch {
+          // telemetry-exempt: unavailable channel evidence suppresses output.
+          return false;
+        }
+      },
       route(provider: string, runtime: Runtime, incompatible: boolean) {
         check();
         try { verifyRoute(provider, runtime, incompatible); } catch {

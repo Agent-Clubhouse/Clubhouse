@@ -353,6 +353,12 @@ describe('buildCliSpawnEnv', () => {
     expect(buildCliSpawnEnv({ COPILOT_HOME: '/profile' }).COPILOT_HOME).toBe('/profile');
   });
 
+  it('keeps the app update switch out of agent and CLI environments, even from overrides', () => {
+    vi.mocked(execSync).mockImplementation(() => 'CLUBHOUSE_DISABLE_AUTO_UPDATE=1\n');
+    expect(getShellEnvironment().CLUBHOUSE_DISABLE_AUTO_UPDATE).toBeUndefined();
+    expect(buildCliSpawnEnv({ CLUBHOUSE_DISABLE_AUTO_UPDATE: '1' }).CLUBHOUSE_DISABLE_AUTO_UPDATE).toBeUndefined();
+  });
+
   it('strips nested-agent markers and never mutates the cached shell env', () => {
     vi.mocked(execSync).mockImplementation(() => 'HOME=/home/user\nCLAUDECODE=1\n');
     const env = buildCliSpawnEnv({ CLAUDE_CODE_ENTRYPOINT: 'cli' });
