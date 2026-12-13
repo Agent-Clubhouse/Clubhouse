@@ -22,7 +22,7 @@ const T0 = Date.parse('2026-11-08T10:00:00.000Z');
 
 const session = (extra: object = {}) => JSON.stringify({ t: 'session', v: 4, ts: '2026-11-08T10:00:00.000Z', appVersion: '1.0.0', platform: 'darwin', arch: 'arm64', uiChrome: 'v2', level: 'standard', scope: 'clubhouse', temporality: 'delta', ...extra });
 const span = JSON.stringify({ t: 'span', ts: '2026-11-08T10:00:01.000Z', name: 'clubhouse.annex.rest', traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: 'c'.repeat(16), startMs: T0, durationMs: 250, outcome: 'error', errorType: 'timeout', attrs: { 'clubhouse.audit.surface': 'ui', 'not.registered': 'x' } });
-const event = JSON.stringify({ t: 'event', ts: '2026-11-08T10:00:02.000Z', name: 'clubhouse.audit.setting', severity: 'warn', traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), attrs: { 'clubhouse.audit.outcome': 'refused' }, detail: { key: DETAIL_CANARY } });
+const event = JSON.stringify({ t: 'event', exportPolicy: 'exportable', ts: '2026-11-08T10:00:02.000Z', name: 'clubhouse.audit.setting', severity: 'warn', traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), attrs: { 'clubhouse.audit.outcome': 'refused' }, detail: { key: DETAIL_CANARY } });
 const exception = JSON.stringify({ t: 'exception', ts: '2026-11-08T10:00:03.000Z', type: 'TypeError', stack: 'TypeError\n    at f (/Users/sam/app.js:1:1)', attrs: { 'clubhouse.exception.origin': 'main', 'clubhouse.exception.handled': true } });
 const counter = (startMs: number, sum: number) => JSON.stringify({ t: 'metric', ts: 'x', name: 'clubhouse.app.sessions', kind: 'counter', startMs, durationMs: 60_000, attrs: { 'clubhouse.startup.kind': 'cold' }, sum });
 const gauge = JSON.stringify({ t: 'metric', ts: 'x', name: 'clubhouse.process.memory', kind: 'gauge', startMs: T0, durationMs: 60_000, attrs: {}, value: 512 });
@@ -155,7 +155,7 @@ describe('convertRecordLines (#2920)', () => {
 });
 
 describe('convertRecordLines: what each destination gets (#2920 review)', () => {
-  const report = JSON.stringify({ t: 'event', ts: '2026-11-08T10:00:05.000Z', name: 'clubhouse.feedback.submitted', severity: 'info', attrs: { 'feedback.report.id': '11111111-2222-4333-8444-555555555555' } });
+  const report = JSON.stringify({ t: 'event', exportPolicy: 'exportable', ts: '2026-11-08T10:00:05.000Z', name: 'clubhouse.feedback.submitted', severity: 'info', attrs: { 'feedback.report.id': '11111111-2222-4333-8444-555555555555' } });
 
   it('leaves out attributes only the developer destination may get, unless it is the developer destination', () => {
     const other = convertRecordLines([session(), report], { resource: () => resource, temporality: 'delta', scrub });
@@ -210,7 +210,7 @@ describe('convertRecordLines: what each destination gets (#2920 review)', () => 
     // A known event with an inherited severity name falls back to info.
     const odd = JSON.stringify({ ...JSON.parse(event), severity: 'constructor' });
     expect(convertRecordLines([session(), odd], { resource: () => resource, temporality: 'delta', scrub }).logs[0].severityText).toBe('INFO');
-    for (const v of [2, 5]) {
+    for (const v of [2, 6]) {
       expect(convertRecordLines([session({ v }), counter(T0, 1), event], { resource: () => resource, temporality: 'delta', scrub })).toMatchObject({ skipped: 2, logs: [] });
     }
   });
