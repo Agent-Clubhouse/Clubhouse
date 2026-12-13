@@ -460,6 +460,90 @@ describe('installation vault', () => {
     expect(b.events).toContain('use');
   });
 
+  it('redelivers once for a verified nonce challenge in the same reservation and erases both buffers', () => {
+    const { vault, provision, host, disk } = fixture();
+    const version = provision();
+    const deliveries: Uint8Array[] = [];
+    host.refresh = (target, attempt, bytes) => {
+      expect(target).toEqual(version);
+      expect(attempt).toBe(disk.head.attempt);
+      expect(bytes).toEqual(material(1).refresh);
+      deliveries.push(bytes);
+      return true;
+    };
+    const attempt = vault.beginRefresh(version);
+    const reserved = disk.head;
+    let challenges = 0;
+    host.consumeRefreshNonceChallenge = (target, current) => {
+      challenges++;
+      return isDeepStrictEqual(target, version) && current === attempt;
+    };
+    vault.retryRefreshNonce(version, attempt);
+    expect(deliveries).toHaveLength(2);
+    for (const bytes of deliveries) expect(bytes).toEqual(Buffer.alloc(bytes.length));
+    expect(disk.head).toBe(reserved);
+    expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+    expect(vault.beginRefresh(version)).toBe(attempt);
+    expect(challenges).toBe(1);
+    expect(deliveries).toHaveLength(2);
+    vault.use(vault.replace(version, { kind: 'refresh', attempt }, material(2)));
+  });
+
+  it('refuses unverified nonce retries and mismatched installation, generation or attempt before key access', () => {
+    const { vault, provision, host, events } = fixture();
+    const version = provision();
+    const attempt = vault.beginRefresh(version);
+    events.length = 0;
+    expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+    host.consumeRefreshNonceChallenge = () => false;
+    expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+    host.consumeRefreshNonceChallenge = () => true;
+    expect(() => vault.retryRefreshNonce({ ...version, installationId: second }, attempt)).toThrow(unavailable);
+    expect(() => vault.retryRefreshNonce({ ...version, generation: version.generation + 1 }, attempt)).toThrow(unavailable);
+    expect(() => vault.retryRefreshNonce(version, 'other' as typeof attempt)).toThrow(unavailable);
+    expect(events).not.toContain('key');
+    expect(events).not.toContain('refresh');
+  });
+
+  it.each(['commit', 'abort', 'disconnect', 'retire', 'replacement', 'close'] as const)(
+    'delivers nothing on a nonce retry after %s', outcome => {
+      const { vault, provision, host, events } = fixture();
+      const version = provision();
+      const controller = new AbortController();
+      const attempt = vault.beginRefresh(version, controller.signal);
+      host.consumeRefreshNonceChallenge = () => true;
+      let latest = version;
+      if (outcome === 'commit') latest = vault.replace(version, { kind: 'refresh', attempt }, material(2));
+      else if (outcome === 'abort') controller.abort();
+      else if (outcome === 'close') vault.close();
+      else {
+        latest = vault.deny(denial(version, outcome === 'retire' ? 'retire' : 'disconnect'));
+        if (outcome === 'replacement') {
+          latest = vault.replace(latest, { ...connect, family: rotate.family }, material(2));
+          vault.beginRefresh(latest);
+        }
+      }
+      events.length = 0;
+      expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+      expect(() => vault.retryRefreshNonce(latest, attempt)).toThrow(unavailable);
+      expect(events).not.toContain('key');
+      expect(events).not.toContain('refresh');
+    },
+  );
+
+  it('rechecks cancellation at the final nonce retry dispatch', () => {
+    const { vault, provision, host, events, hooks } = fixture();
+    const controller = new AbortController();
+    const version = provision();
+    const attempt = vault.beginRefresh(version, controller.signal);
+    events.length = 0;
+    host.consumeRefreshNonceChallenge = () => true;
+    hooks.step = name => { if (name === 'key') controller.abort(); };
+    expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+    expect(events).toContain('key');
+    expect(events).not.toContain('refresh');
+  });
+
   it('replays a retirement even after the old slots are restored', () => {
     const { vault, disk, provision, create, events } = fixture();
     const version = provision();
