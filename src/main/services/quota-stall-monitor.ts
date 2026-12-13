@@ -27,7 +27,6 @@ import {
 } from '../../shared/helper-auto-budget';
 import {
   antigravityAutoQuota,
-  antigravityGroupForModel,
   type QuotaView,
   type QuotaWindowName,
 } from '../../shared/helper-routing';
@@ -596,24 +595,13 @@ function handleAppEvent(event: AppEvent): void {
   }
 }
 
-function extractQuotaView(entry: unknown, model: string | undefined, now: number): QuotaView | undefined {
+function extractQuotaView(entry: unknown): QuotaView | undefined {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
   const candidate = 'quota' in entry ? (entry as { quota?: unknown }).quota : entry;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined;
   const q = candidate as Record<string, unknown>;
   if (typeof q.state !== 'string' || typeof q.source !== 'string') return undefined;
-  const quota = candidate as QuotaView;
-  // A mixed provider's display state describes its available pool. Restore
-  // the running model's reached evidence before both alert projections. A
-  // reached 5-hour bucket without a reset otherwise drops out behind weekly.
-  if (model && quota.state !== 'unknown' && quota.state !== 'exhausted'
-    && quota.unscopedLimitReached === false && Array.isArray(quota.buckets)) {
-    const group = antigravityGroupForModel(model, quota.buckets);
-    const reached = group && quota.buckets.find((b) => b.group === group && b.limitReached === true
-      && (b.resetsAt === null || Date.parse(b.resetsAt) > now));
-    if (reached) return { ...quota, state: 'exhausted', resetsAt: reached.resetsAt };
-  }
-  return quota;
+  return candidate as QuotaView;
 }
 
 function isRemoteAgentRunning(satellite: SatelliteConnection | null, agentId: string): boolean {
@@ -674,10 +662,10 @@ export function observeRemoteProviderQuotas(
 
       const provider = typeof agent.orchestrator === 'string' && agent.orchestrator ? agent.orchestrator : undefined;
       if (!provider) continue;
-      const model = typeof agent.model === 'string' && agent.model && agent.model !== 'default' ? agent.model : undefined;
-      const quota = extractQuotaView(providers[provider], model, now);
+      const quota = extractQuotaView(providers[provider]);
       if (!quota) continue;
 
+      const model = typeof agent.model === 'string' && agent.model && agent.model !== 'default' ? agent.model : undefined;
       const result = evaluateQuotaForAgent(provider, quota, now, {
         ...(model && { model }),
         nearLimitPercent: options.nearLimitPercent,

@@ -6,6 +6,7 @@ import {
   QUOTA_ALERT_VERSION,
   QuotaAlertTracker,
   evaluateQuotaForAgent,
+  extractReadableWindows,
   formatQuotaStallAlertBatch,
   isQuotaStallAlert,
   sanitizeAlertLabel,
@@ -126,6 +127,25 @@ describe('evaluateQuotaForAgent', () => {
       usedPercent: 97,
       resetsAt: IN_7D,
     });
+  });
+
+  it.each(['known', 'exhausted'] as const)('uses the same 5-hour key for detection and recovery on a %s provider view', (state) => {
+    const quota: QuotaView = {
+      state, source: 'cli_query', asOf: AS_OF, unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D },
+        { group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: IN_7D },
+        { group: 'Claude/GPT', bucket: '5-hour', window: '5h', usedPercent: 100, limitReached: true, resetsAt: null },
+      ],
+    };
+    const agent = { model: 'claude-sonnet-4-6' };
+    expect(evaluateQuotaForAgent('antigravity-cli', quota, NOW, agent)).toMatchObject({
+      kind: 'alert', state: 'exhausted', limitingWindow: 'fiveHour', usedPercent: 100, resetsAt: null,
+    });
+    expect(extractReadableWindows('antigravity-cli', quota, NOW, agent)).toEqual([
+      { windowName: 'weekly', usedPercent: 10, resetsAt: IN_7D, limitReached: false },
+      { windowName: 'fiveHour', usedPercent: 100, resetsAt: null, limitReached: true },
+    ]);
   });
 
   it('scopes Antigravity bucket groups by agent model family', () => {
