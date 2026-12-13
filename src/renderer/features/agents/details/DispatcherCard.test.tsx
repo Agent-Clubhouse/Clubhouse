@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { GrantAction, GrantTarget } from '../../../../shared/agent-grants';
 import type { AgentGrantsView, GrantChangeMode, GrantRow } from '../../../../shared/agent-grant-changes';
@@ -106,14 +106,21 @@ describe('the Dispatcher card (#3049)', () => {
   });
 
   it('Off: the header says not connected, and no card or permissions are read', async () => {
-    render(<Harness initial={false} />);
+    const effectsCommitted = vi.fn();
+    function OffHarness() {
+      useEffect(() => { effectsCommitted(); }, []);
+      return <Harness initial={false} />;
+    }
+    // The child's passive effects run before this marker. Awaited act also drains
+    // the promise-based bridge reads those effects would queue without their guards.
+    await act(async () => { render(<OffHarness />); });
+    expect(effectsCommitted).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('region', { name: 'Rosie' })).toBeInTheDocument();
     expect(screen.getByTestId('details-card-dispatcher-summary')).toHaveTextContent('not connected');
     expect(screen.getByTestId('dispatcher-card-switch')).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByTestId('dispatcher-card-switch')).toHaveAccessibleName('Connect epic-lead to Rosie');
     expect(screen.getByText('Turn this on so Rosie can message epic-lead and get its reports.')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-card-edit')).not.toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 0));
     expect(window.clubhouse.dispatcher.getAgentCard).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.getGrants).not.toHaveBeenCalled();
   });
