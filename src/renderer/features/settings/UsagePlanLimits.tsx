@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
+import { remoteQuotaGroupName } from '../annex/remote-quota-labels';
 import { SettingsField, SettingsSection } from './SettingsLayout';
 import type { ShownBar, ShownQuota, ShownQuotas } from './usage-quota-cache';
 import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText } from './usage-format';
@@ -57,29 +58,44 @@ function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now:
   );
 }
 
-function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuota; now: number }) {
+// A shared duration can put the host's bucket name in the label too. Keep
+// the original keys for grouping and projections, and render only public names.
+function remoteGroupBar(bar: ShownBar, group: string): ShownBar {
+  switch (bar.limitName) {
+    case 'weekly limit': return { ...bar, group, label: 'Weekly' };
+    case '5-hour limit': return { ...bar, group, label: '5-hour' };
+    case 'daily limit': return { ...bar, group, label: 'Daily' };
+    default: return { ...bar, group, label: 'Other limit', limitName: 'other limit' };
+  }
+}
+
+function PlanBars({ provider, shown, now, remote }: { provider: string; shown: ShownQuota; now: number; remote: boolean }) {
   const { ungrouped, groups } = groupPlanBars(shown.bars, now);
   return (
     <>
       {ungrouped.map((bar) => (
         <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
       ))}
-      {groups.map(({ group, bars }) => (
-        <div key={group}>
-          <div className="mt-2 text-ctp-subtext0">{group}</div>
-          {bars.map((bar) => (
-            <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
-          ))}
-        </div>
-      ))}
+      {groups.map(({ group, bars }, index) => {
+        const name = remote ? remoteQuotaGroupName(group, index) : group;
+        return (
+          <div key={group}>
+            <div className="mt-2 text-ctp-subtext0">{name}</div>
+            {bars.map((bar) => (
+              <PlanBar key={bar.key} provider={provider} bar={remote ? remoteGroupBar(bar, name) : bar} now={now} />
+            ))}
+          </div>
+        );
+      })}
     </>
   );
 }
 
-export function UsagePlanLimits({ quotas, refreshing, missed }: {
+export function UsagePlanLimits({ quotas, refreshing, missed, remote = false }: {
   quotas: ShownQuotas;
   refreshing: boolean;
   missed: ReadonlySet<string>;
+  remote?: boolean;
 }) {
   const now = useNow();
   return (
@@ -97,7 +113,7 @@ export function UsagePlanLimits({ quotas, refreshing, missed }: {
               </>
             )}
             help={shown
-              ? <PlanBars provider={p.name} shown={shown} now={now} />
+              ? <PlanBars provider={p.name} shown={shown} now={now} remote={remote} />
               : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown'}
             testId={`usage-quota-${p.id}`}
           />

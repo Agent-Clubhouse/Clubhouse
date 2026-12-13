@@ -1454,9 +1454,32 @@ describe('remote plan limits (#4674)', () => {
     expect(row()).toHaveTextContent(/15% left at reset/);
     const agy = screen.getByTestId('usage-quota-antigravity-cli');
     expect(within(agy).getByRole('meter', { name: /Gemini Models/ })).toHaveAttribute('aria-valuenow', '25');
-    expect(within(agy).getByRole('meter', { name: /Claude and GPT models/ })).toHaveAttribute('aria-valuetext', 'Limit reached');
-    expect(agy).toHaveTextContent(/Gemini Models.*25% remaining.*Claude and GPT models/);
+    expect(within(agy).getByRole('meter', { name: /Claude\/GPT/ })).toHaveAttribute('aria-valuetext', 'Limit reached');
+    expect(agy).toHaveTextContent(/Gemini Models.*25% remaining.*Claude\/GPT/);
     expect(within(agy).queryByRole('button')).toBeNull();
+  });
+
+  it('keeps paired groups distinct without exposing private names in headings, bucket labels or meters', async () => {
+    const data = summary();
+    data.providers.push({ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: {
+      state: 'known', source: 'cli_query', asOf: new Date().toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 0, resetsAt: null },
+        { group: 'PRIVATE_MODEL', bucket: 'PRIVATE_A', window: 'weekly', usedPercent: 25, resetsAt: null },
+        { group: 'PRIVATE_MODEL', bucket: 'PRIVATE_B', window: 'weekly', usedPercent: 40, resetsAt: null },
+        { group: 'PRIVATE_MODEL_2', bucket: 'PRIVATE_A', window: 'weekly', usedPercent: 70, resetsAt: null },
+      ],
+    } });
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => data);
+    render(<RemoteUsageSettingsView {...props} />);
+    await screen.findByRole('meter', { name: /Gemini Models/ });
+    const agy = screen.getByTestId('usage-quota-antigravity-cli');
+    expect(within(agy).getByText('Model group 2')).toBeVisible();
+    expect(within(agy).getByText('Model group 3')).toBeVisible();
+    const meters = within(agy).getAllByRole('meter', { name: /Model group 2 weekly limit/ });
+    expect(meters.map(m => m.getAttribute('aria-valuenow'))).toEqual(['75', '60']);
+    expect(within(agy).getByRole('meter', { name: /Model group 3 weekly limit/ })).toHaveAttribute('aria-valuenow', '30');
+    expect(agy.innerHTML).not.toContain('PRIVATE');
   });
 
   it('keeps dated visible bars after unknown and rejected refreshes, then replaces them on recovery', async () => {

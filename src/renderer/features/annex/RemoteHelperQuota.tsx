@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
-import { QUOTA_STATES, QUOTA_UNKNOWN_REASONS, QUOTA_SOURCES, routingLabel } from '../../../shared/helper-routing';
+import { antigravityBucketWindowName, QUOTA_STATES, QUOTA_UNKNOWN_REASONS, QUOTA_SOURCES, routingLabel } from '../../../shared/helper-routing';
+import { remoteQuotaGroupName } from './remote-quota-labels';
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function instant(value: unknown): string | null {
@@ -10,15 +11,34 @@ function instant(value: unknown): string | null {
   return new Date(value).toISOString();
 }
 interface Window { state: 'known' | 'missing' | 'invalid'; percent?: number | null; reset?: string | null; reached?: boolean }
-interface Row { provider: string; status: string; unknown: boolean; asOf: string | null; weekly: Window; fiveHour: Window; grouped?: boolean; exhausted?: boolean }
+interface Row { provider: string; status: string; unknown: boolean; asOf: string | null; weekly: Window; fiveHour: Window; grouped?: boolean; capacity?: 'available' | 'exhausted' }
 interface Snapshot { serverTime: string; rows: Row[] }
-function window(value: unknown): Window {
+function window(value: unknown, now: number): Window {
   if (value === undefined || value === null) return { state: 'missing' };
   if (!object(value) || !(value.usedPercent === null || typeof value.usedPercent === 'number' && Number.isFinite(value.usedPercent) && value.usedPercent >= 0 && value.usedPercent <= 100)
-    || !(value.resetsAt === null || instant(value.resetsAt)) || !(value.limitReached === undefined || typeof value.limitReached === 'boolean')) return { state: 'invalid' };
-  return { state: 'known', percent: value.usedPercent as number | null, reset: instant(value.resetsAt), reached: value.limitReached === true };
+    || !(value.limitReached === undefined || typeof value.limitReached === 'boolean')) return { state: 'invalid' };
+  const reset = instant(value.resetsAt);
+  if (value.resetsAt !== null && (!reset || Date.parse(reset) <= now)) return { state: 'invalid' };
+  return { state: 'known', percent: value.usedPercent, reset, reached: value.limitReached === true };
 }
-function quotaRow(provider: string, quota: unknown): Row {
+
+// Routing can omit a resetless window. The original buckets cover every pool,
+// so only a matching group and duration can fill its empty display cell.
+function displayWindow(quota: Record<string, unknown>, key: 'weekly' | 'fiveHour', now: number, group?: string): Window {
+  const direct = window(quota[key], now);
+  if (direct.state !== 'missing' || !group || !Array.isArray(quota.buckets)) return direct;
+  const kind = key === 'weekly' ? 'week' : '5h';
+  let best = direct;
+  for (const bucket of quota.buckets) {
+    if (!object(bucket) || bucket.group !== group || typeof bucket.window !== 'string' || antigravityBucketWindowName(bucket.window) !== kind) continue;
+    const candidate = window(bucket, now);
+    if (candidate.reached) return candidate;
+    if (best.state !== 'known' || (candidate.percent ?? -1) > (best.percent ?? -1)) best = candidate;
+  }
+  return best;
+}
+
+function quotaRow(provider: string, quota: unknown, now: number, group?: string): Row {
   const row: Row = { provider, status: 'Quota unavailable', unknown: true, asOf: null, weekly: { state: 'missing' }, fiveHour: { state: 'missing' } };
   if (!object(quota) || !(QUOTA_STATES as readonly unknown[]).includes(quota.state) || !(QUOTA_SOURCES as readonly unknown[]).includes(quota.source)
     || !(quota.asOf === null || instant(quota.asOf))) return row;
@@ -29,33 +49,45 @@ function quotaRow(provider: string, quota: unknown): Row {
     return row; // A stale/unknown reading never supplies displayed percentages or reset claims.
   }
   if (!row.asOf || quota.source === 'none') return row;
-  const weekly = window(quota.weekly);
-  const fiveHour = window(quota.fiveHour);
-  const exhausted = quota.state === 'exhausted';
-  const reset = exhausted && instant(quota.resetsAt);
+  const weekly = displayWindow(quota, 'weekly', now, group);
+  const fiveHour = displayWindow(quota, 'fiveHour', now, group);
+  if (group !== undefined) {
+    const reached = weekly.reached || fiveHour.reached;
+    const measured = weekly.percent != null || fiveHour.percent != null;
+    const capacity = reached ? 'exhausted' : measured && quota.state !== 'exhausted' ? 'available' : undefined;
+    const status = capacity ? routingLabel('quota', reached ? 'exhausted' : quota.state as string) : 'Quota unavailable';
+    return { ...row, unknown: false, status, capacity, weekly, fiveHour };
+  }
+  const reset = quota.state === 'exhausted' && instant(quota.resetsAt);
   let status = routingLabel('quota', quota.state as string);
-  if (reset && reset !== weekly.reset && reset !== fiveHour.reset) status += `. Resets ${reset}`;
-  return { ...row, status, unknown: false, exhausted, weekly, fiveHour };
+  if (reset && Date.parse(reset) <= now) status = 'Quota unavailable';
+  else if (reset && reset !== weekly.reset && reset !== fiveHour.reset) status += `. Resets ${reset}`;
+  return { ...row, status, unknown: false, weekly, fiveHour };
 }
 
 /** Closed display projection. Unknown fields, model window names and host label text never enter the view. */
 function snapshot(value: unknown): Snapshot | undefined {
   if (!object(value) || !instant(value.serverTime) || !object(value.providers) || Object.keys(value.providers).length > 32) return undefined;
-  return { serverTime: instant(value.serverTime)!, rows: Object.entries(value.providers).flatMap(([id, provider]) => {
+  const serverTime = instant(value.serverTime)!;
+  const now = Date.parse(serverTime);
+  return { serverTime, rows: Object.entries(value.providers).flatMap(([id, provider]) => {
     const quota = object(provider) ? provider.quota : undefined;
-    const row = quotaRow(providerDescriptor(id)?.displayName ?? 'Other provider', quota);
-    if (row.unknown || !object(provider) || !Array.isArray(provider.pools) || provider.pools.length > 32) return [row];
-    const groups = provider.pools.flatMap((pool, index) => {
-      if (!object(pool)) return [];
-      const name = pool.id === 'Gemini Models' ? 'Gemini Models'
-        : pool.id === 'Claude and GPT models' || pool.id === 'Claude/GPT' ? 'Claude/GPT' : `Model group ${index + 1}`;
-      return [quotaRow(name, pool.quota)];
+    const row = quotaRow(providerDescriptor(id)?.displayName ?? 'Other provider', quota, now);
+    if (row.unknown || !object(provider) || !Array.isArray(provider.pools)) return [row];
+    const groups = provider.pools.slice(0, 32).flatMap((pool, index) => {
+      if (!object(pool) || typeof pool.id !== 'string' || !pool.id) return [];
+      return [quotaRow(remoteQuotaGroupName(pool.id, index), pool.quota, now, pool.id)];
     });
     if (!groups.length) return [row];
     row.grouped = true;
-    if (object(quota) && quota.unscopedLimitReached === false && groups.some((group) => group.exhausted)
-      && groups.some((group) => !group.unknown && !group.exhausted)) row.status = 'Partially limited';
-    return [row, ...groups.filter((group) => !group.exhausted), ...groups.filter((group) => group.exhausted)];
+    const exhausted = groups.filter((group) => group.capacity === 'exhausted');
+    if (object(quota) && quota.unscopedLimitReached === false) {
+      const available = groups.some((group) => group.capacity === 'available');
+      if (available && exhausted.length) row.status = 'Partially limited';
+      else if (exhausted.length === provider.pools.length) row.status = routingLabel('quota', 'exhausted');
+      else if (!available || quota.state === 'exhausted') row.status = 'Quota unavailable';
+    }
+    return [row, ...groups.filter((group) => group.capacity !== 'exhausted'), ...exhausted];
   }) };
 }
 /** Local observation owner only, never execution authority. Each explicit GET gets one attempt. */
