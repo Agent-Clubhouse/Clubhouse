@@ -33,7 +33,7 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
 
 - **Plan limits** shows each plan's limits for Claude Code, Codex CLI and newer Antigravity CLIs (via the free `agy usage --json` command). Older Antigravity CLIs show unknown. Clubhouse can't read the plan for Copilot CLI.
   - Each limit is a bar filled to the percent remaining, with when it resets underneath. The tick on a bar is even pace: the share of the window still to go. Fill short of the tick means you're using the limit faster than that.
-  - When a CLI reports limits for several model groups, the page shows the group with the least remaining. **Show N other model groups** lists the rest.
+  - The model group with the least remaining appears first. If it has reached its limit, the other groups appear alongside it. Otherwise, select **Show N other model groups** to see the rest.
   - The page opens with the limits it last showed, marked with their age, and asks each CLI again.
   - With enough recent readings, a line says where the last 2 hours' or 24 hours' rate leads, such as "weekly limit reached ~2 days early" or "~20% left at reset".
 - **Tokens used** covers **Today** or the **Last 7 days**.

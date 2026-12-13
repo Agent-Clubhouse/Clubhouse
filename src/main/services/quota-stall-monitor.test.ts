@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
 import type { AutoBudgetSetting } from '../../shared/helper-auto-budget';
-import type { PlanQuotaReading, QuotaView } from '../../shared/helper-routing';
+import { antigravityAutoQuota, quotaPools, type PlanQuotaReading, type QuotaView } from '../../shared/helper-routing';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { QUOTA_ALERT_TAG, type QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { SatelliteConnection } from './annex-client';
 import type { AppEvent } from './app-event-bus';
@@ -19,7 +20,9 @@ import {
 } from './quota-stall-monitor';
 import {
   _resetProviderQuotaForTesting,
+  forceProviderQuota,
   isSyntheticQuotaReset,
+  maskSyntheticQuotaView,
   onProviderQuotaSignal,
   peekProviderQuota,
   readProviderQuota,
@@ -403,6 +406,82 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
 });
 
 describe('quota-stall-monitor (remote Annex forwarding & satellite observation)', () => {
+  function remotePoolHarness() {
+    const h = createHarness();
+    const provider = 'antigravity-cli';
+    let reached = false;
+    H.providers.set(provider, {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: '5-hour', window: '5h', asOf: h.now,
+          ...(reached ? { usedPercent: 100, limitReached: true } : { usedPercent: 5, resetsAt: IN_2H_MS }) },
+      ] }),
+    });
+    h.setSatellite({
+      id: 'fp-remote', alias: 'Laptop', icon: '', color: '', fingerprint: 'fp-remote', state: 'connected',
+      host: '10.0.0.2', mainPort: 7443, pairingPort: 7444, lastError: null,
+      snapshot: {
+        machine: { fingerprint: 'fp-remote', name: 'Laptop' },
+        projects: [{ id: 'project', name: 'Clubhouse' }],
+        agents: { project: [
+          { id: 'r-gemini', name: 'Gemini', kind: 'durable', status: 'running', orchestrator: provider, model: 'gemini-3-pro', projectId: 'project' },
+          { id: 'r-claude', name: 'Claude', kind: 'durable', status: 'running', orchestrator: provider, model: 'claude-sonnet-4-6', projectId: 'project' },
+        ] },
+        quickAgents: {}, theme: null, orchestrators: null, pendingPermissions: [], lastSeq: 1,
+      },
+    });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    async function observe(state: 'reached' | 'healthy') {
+      reached = state === 'reached';
+      await vi.advanceTimersByTimeAsync(1);
+      h.setNow(Date.now());
+      const { quota: raw, outcome } = await forceProviderQuota(provider);
+      expect(outcome).toBe('ok');
+      const pools = quotaPools(provider, raw, h.now);
+      const summary = mixedPoolSummary(provider, raw, h.now, pools)?.quota ?? antigravityAutoQuota(provider, raw, h.now);
+      const host = {
+        quota: maskSyntheticQuotaView(provider, summary),
+        pools: pools.map((p) => ({ ...p, quota: maskSyntheticQuotaView(provider, p.quota) })),
+      };
+      expect(host.quota.state).toBe('known');
+      if (reached) expect(host.quota.buckets).toContainEqual(expect.objectContaining({ group: 'Claude/GPT', limitReached: true, resetsAt: null }));
+      const payload = JSON.parse(JSON.stringify({ [provider]: host }));
+      h.emitRemoteHelperRouting('fp-remote', payload);
+      expect(payload[provider].quota.state).toBe('known');
+    }
+    return { observe, delivered: h.delivered };
+  }
+
+  it('cancels a pending remote 5-hour alert when a newer reading recovers before the flush', async () => {
+    const h = remotePoolHarness();
+    await h.observe('reached');
+    expect(getActiveQuotaStallAlerts()).toMatchObject([{ agent: { id: 'r-claude' }, limitingWindow: 'fiveHour' }]);
+    await h.observe('healthy');
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(0);
+    expect(getActiveQuotaStallAlerts()).toEqual([]);
+  });
+
+  it('re-arms a delivered Claude 5-hour alert after recovery without alerting healthy Gemini', async () => {
+    const h = remotePoolHarness();
+    await h.observe('reached');
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(1);
+    await h.observe('healthy');
+    expect(getActiveQuotaStallAlerts()).toEqual([]);
+    await h.observe('reached');
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(2);
+    for (const delivery of h.delivered) {
+      expect(parseBatch(delivery.text).alerts).toMatchObject([
+        { scope: 'remote', agent: { id: 'r-claude' }, provider: 'antigravity-cli', state: 'exhausted',
+          limitingWindow: 'fiveHour', usedPercent: 100, resetsAt: null },
+      ]);
+    }
+  });
+
   it('keeps local durable-agent alerts on this computer’s own Dispatcher (#5646)', async () => {
     const h = createHarness();
     h.setAgents([{ id: 'orch-b', name: 'MBP-Orchestrator', provider: 'codex-cli', projectName: 'Clubhouse', orchestrates: true }]);
@@ -1191,6 +1270,21 @@ describe('provider near-limit user alerts (independent of Auto routing and durab
 
     expect(h.notifications).toHaveLength(0);
     expect(h.telemetrySamples).toHaveLength(0);
+  });
+
+  it('names the exhausted group and its reset in a partial provider notification', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.setQuota('antigravity-cli', {
+      state: 'exhausted', source: 'cli_query', asOf: new Date(h.now).toISOString(), unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_ISO },
+        { group: 'Claude/GPT', bucket: 'weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: IN_7D_ISO },
+      ],
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: h.now });
+    expect(h.notifications).toMatchObject([{ title: 'Antigravity is partially limited', body: expect.stringMatching(/Limit reached for Claude\/GPT\. Resets /) }]);
   });
 
   it('notifies for Antigravity bucket-structured quota readings', () => {

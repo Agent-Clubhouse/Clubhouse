@@ -1,12 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
+import type { QuotaView } from '../../shared/helper-routing';
 
 const state = vi.hoisted(() => ({
   settings: { enableServer: true, networkEnabled: true, acceptHandoffs: true },
   projects: [] as Array<{ path: string }>, agents: [] as Array<{ id: string }>,
   runtimes: new Map<string, { isRunning(): boolean; getState(): string; getTurnState?(): string; hasPendingWork?(): boolean }>(),
-  quota: 'unknown', allowed: true, devices: [] as unknown[], post: vi.fn(),
+  quota: 'unknown', agy: undefined as QuotaView | undefined, allowed: true, devices: [] as unknown[], post: vi.fn(),
   agreed: new Set<string>(), agreedCalls: [] as Array<[string, string]>,
 }));
 const machine = Array(32).fill('aa').join(':');
@@ -19,7 +20,7 @@ vi.mock('./agent-config', () => ({ peekDurableConfigs: async () => state.agents 
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => new Map([...state.runtimes.keys()].map((id) => [id, {}])) } }));
 vi.mock('./headless-manager', () => ({ isHeadless: (id: string) => id === 'headless' }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => state.runtimes.get(id) }));
-vi.mock('./provider-quota', () => ({ peekProviderQuota: () => ({ state: state.quota }) }));
+vi.mock('./provider-quota', () => ({ peekProviderQuota: (id: string) => id === 'antigravity-cli' && state.agy ? state.agy : { state: state.quota } }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ holdsGrant: () => state.allowed }));
 vi.mock('./annex-control', () => ({
   peerAgreedFeature: (fingerprint: string, feature: string) => { state.agreedCalls.push([fingerprint, feature]); return state.agreed.has(fingerprint); },
@@ -33,6 +34,7 @@ beforeEach(() => {
   state.runtimes.clear();
   state.allowed = true;
   state.quota = 'unknown';
+  state.agy = undefined;
   state.agreed = new Set();
   state.agreedCalls = [];
 });
@@ -55,6 +57,23 @@ it.each([
 
 it('samples every tracked provider locally, Antigravity included', () => {
   expect(Object.keys(capacityProviders())).toEqual(['claude-code', 'copilot-cli', 'codex-cli', 'antigravity-cli']);
+});
+
+it('distinguishes mixed capacity from healthy and provider-wide exhaustion without a target model', () => {
+  const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+  state.agy = {
+    state: 'exhausted', source: 'cli_query', asOf: new Date().toISOString(), unscopedLimitReached: false,
+    buckets: [
+      { group: 'Claude/GPT', bucket: 'weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt },
+      { group: 'Gemini Models', bucket: 'weekly', window: 'weekly', usedPercent: 0, resetsAt },
+    ],
+  };
+  expect(capacityProviders()['antigravity-cli']).toBe('limited');
+  state.agy.unscopedLimitReached = true;
+  expect(capacityProviders()['antigravity-cli']).toBe('unavailable');
+  state.agy = { ...state.agy, state: 'known', unscopedLimitReached: false,
+    buckets: state.agy.buckets!.map((bucket) => ({ ...bucket, usedPercent: 10, limitReached: false })) };
+  expect(capacityProviders()['antigravity-cli']).toBe('available');
 });
 
 it('answers a peer without the capacity-providers feature with exactly the legacy keys', async () => {

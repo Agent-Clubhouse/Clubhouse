@@ -318,7 +318,9 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
                 </Button>
               </div>
               <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-quota`}>
-                {quotaLine(view.quota, settings!)} Limits for one model aren’t included.
+                {view.quota.state !== 'exhausted' && view.quota.state !== 'unknown' && view.pools?.some((pool) => pool.quota.state === 'exhausted')
+                  ? 'Partially limited. Quota is available for other model groups.'
+                  : `${quotaLine(view.quota, settings!)} Limits for one model aren’t included.`}
               </p>
               {view.pools?.map((pool) => (
                 <p key={pool.id} className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-pool`}>

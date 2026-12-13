@@ -63,15 +63,20 @@ export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: numbe
 
   let bestIndex = 0;
   let bestRemaining = Infinity;
+  let bestReached = false;
   for (let i = 0; i < groups.length; i++) {
     let min = Infinity;
+    let reached = false;
     for (const bar of groups[i].bars) {
       const remaining = remainingFill(bar, now);
       if (remaining !== null && remaining < min) min = remaining;
+      if (remaining === 0 && bar.limitReached) reached = true;
     }
-    if (min < bestRemaining) {
+    // A rounded 0% remaining can still have room. Show an explicit limit first.
+    if (min < bestRemaining || (min === bestRemaining && reached && !bestReached)) {
       bestRemaining = min;
       bestIndex = i;
+      bestReached = reached;
     }
   }
   return {

@@ -43,6 +43,7 @@ import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
+import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
 import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
@@ -697,8 +698,14 @@ export async function providerStartWarning(providerId: string): Promise<HelperSt
       };
     }
     if (entry.windows.length === 0) return undefined;
-    const { state, asOf } = classifyQuota(entry.windows, now);
+    const raw = viewOf(entry, now);
+    const { state, asOf } = raw;
     if (!asOf) return undefined;
+    const mixed = mixedPoolSummary(providerId, raw, now);
+    if (mixed) return {
+      code: 'quota_exhausted', asOf,
+      message: `${exhaustedPoolText(mixed.exhausted)} Other models on ${providerId} still have quota. The helper is started as asked.`,
+    };
     if (state === 'exhausted') return { code: 'quota_exhausted', asOf, message: `${providerId} reports its plan limit reached. The helper is started on it anyway, as asked, and may stop right away.` };
     if (state === 'near_limit') return { code: 'quota_near_limit', asOf, message: `${providerId} is close to its plan limit. The helper is started on it anyway, as asked.` };
     return undefined;

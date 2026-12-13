@@ -8,6 +8,8 @@
  */
 import {
   antigravityAutoQuota,
+  antigravityBucketWindowName,
+  antigravityGroupForModel,
   QUOTA_NEAR_LIMIT_PERCENT,
   type QuotaView,
   type QuotaWindowName,
@@ -152,6 +154,29 @@ function pickWindowView(view: QuotaView, windowName: QuotaWindowName | undefined
   return null;
 }
 
+/** Keep alert and recovery keys identical even when Auto omits a 5-hour
+ * reading without a reset in favor of a usable weekly window. */
+function projectAgentQuota(providerId: string, quota: QuotaView, now: number, model?: string): QuotaView {
+  // A mixed host summary may say available. Restore the running model's
+  // own reached evidence before projecting its windows.
+  const group = model && quota.state !== 'unknown' && quota.unscopedLimitReached === false
+    ? antigravityGroupForModel(model, quota.buckets) : undefined;
+  const reached = group && quota.buckets?.find((b) => b.group === group && b.limitReached === true
+    && (b.resetsAt === null || Date.parse(b.resetsAt) > now));
+  const evidence: QuotaView = reached && quota.state !== 'exhausted'
+    ? { ...quota, state: 'exhausted', resetsAt: reached.resetsAt } : quota;
+  const projected = antigravityAutoQuota(providerId, evidence, now, { model, group });
+  if (!reached || reached.resetsAt !== null || antigravityBucketWindowName(reached.window) !== '5h'
+    || projected.state !== 'exhausted' || projected.limitingWindow !== 'other') return projected;
+
+  // Replace only the generic fallback for this explicitly reached bucket.
+  const { otherWindows: _fallback, ...reading } = projected;
+  return {
+    ...reading, state: 'exhausted', limitingWindow: 'fiveHour', resetsAt: null,
+    fiveHour: { usedPercent: reached.usedPercent, limitReached: true, resetsAt: null },
+  };
+}
+
 interface CandidateWindow {
   windowName: QuotaWindowName | null;
   usedPercent: number | null;
@@ -176,7 +201,7 @@ export function evaluateQuotaForAgent(
   if (!quota || quota.state === 'unknown') return { kind: 'unknown' };
 
   const nearLimitPercent = clampThreshold(options.nearLimitPercent, DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT);
-  const projected = antigravityAutoQuota(providerId, quota, now, options.model ? { model: options.model } : {});
+  const projected = projectAgentQuota(providerId, quota, now, options.model);
   if (projected.state === 'unknown') return { kind: 'unknown' };
 
   const baseView = pickWindowView(projected, projected.limitingWindow);
@@ -271,7 +296,7 @@ export function extractReadableWindows(
   options: Pick<EvaluateQuotaOptions, 'model'> = {},
 ): ReadableQuotaWindow[] {
   if (!quota || quota.state === 'unknown') return [];
-  const projected = antigravityAutoQuota(providerId, quota, now, options.model ? { model: options.model } : {});
+  const projected = projectAgentQuota(providerId, quota, now, options.model);
   if (projected.state === 'unknown') return [];
 
   const out: ReadableQuotaWindow[] = [];
