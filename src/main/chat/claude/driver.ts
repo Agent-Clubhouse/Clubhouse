@@ -1,3 +1,4 @@
+import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { CLAUDE_WORKING_WINDOW_NOTE, type ContextLimits } from '../../../shared/context-window';
 import * as fsp from 'fs/promises';
@@ -1133,9 +1134,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           const error = s.error ? safeMcpErrorLine(s.error) : undefined;
           return { name: s.name, status: claudeMcpStatus(s.status), ...(error && { error }) };
         });
+        const installation = installationOf(this.opts);
         const inventory: ChatProviderInventory | undefined = ev.sessionId && ev.sessionId.length <= 512 ? {
           provider: 'claude-code', driver: this.driverId, source: 'system/init' as const,
-          nativeSessionId: ev.sessionId, skills: ev.skills ?? null, mcpTools: ev.mcpTools ?? null,
+          nativeSessionId: ev.sessionId, skills: ev.skills ?? null,
+          mcpTools: installation ? installation.inventory(ev.sessionId, ev.mcpTools ?? null) : ev.mcpTools ?? null,
         } : undefined;
         const inventoryKey = inventory && JSON.stringify(inventory);
         const inventoryChanged = !!inventoryKey && inventoryKey !== this.inventoryKey;
@@ -1542,6 +1545,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
 export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: ClaudeTransportLog): ClaudeTransportOptions {
   if (opts.extraArgs?.length) log?.('warn', '[claude-chat] extraArgs are not supported by the Claude transports', { extraArgs: opts.extraArgs });
   return {
+    ...carryInstallation(installationOf(opts)),
     binary: opts.binaryPath,
     cwd: opts.cwd,
     env: opts.env,
@@ -1623,6 +1627,9 @@ export class ClaudeChatDriver implements ChatDriver {
 
   async start(opts: ChatDriverStartOptions): Promise<ClaudeChatDriverSession> {
     throwIfStartAborted(opts.signal);
+    const installation = installationOf(opts);
+    installationDelivery.require(opts.agentId, installation);
+    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
     const session = new ClaudeChatDriverSession(this.id, transport, opts, this.deps.log);
     try {
