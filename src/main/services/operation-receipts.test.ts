@@ -82,14 +82,19 @@ describe('Git/delete operation ledger (mock effects only)', () => {
       now = 1001;
       expect(ledger.capabilities().epoch).toBe(epoch);
       expect(ledger.lookup('pair', epoch, ID, 'hash')).toMatchObject({ body: { state: 'unknown' } });
-      await execute();
+      const duplicate = await execute();
       check();
+      expect(duplicate).toMatchObject({ status: 202, body: { state: 'unknown' } });
       expect(effect).toHaveBeenCalledOnce();
       expect(admitted).toHaveLength(1);
+      expect(ledger.capabilities().epoch).toBe(epoch);
       release(reply);
       // The tracked chain includes the ledger's finally marking it settled.
       await admitted[0];
       check();
+      const expired = ledger.lookup('pair', epoch, ID, 'hash');
+      expect(expired).toMatchObject({ status: 200, body: { state: 'unknown' } });
+      expect(expired.body).not.toHaveProperty('response');
       const next = ledger.capabilities().epoch;
       expect(next).not.toBe(epoch);
       const stale = await execute();
