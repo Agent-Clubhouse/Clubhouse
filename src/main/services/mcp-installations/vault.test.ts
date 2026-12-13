@@ -531,6 +531,39 @@ describe('installation vault', () => {
     },
   );
 
+  it('commits an authorized refresh reply after a post-delivery abort and reopens cleanly', () => {
+    const { vault, provision, host, events, disk, create } = fixture();
+    const controller = new AbortController();
+    const version = provision();
+    const attempt = vault.beginRefresh(version, controller.signal);
+    controller.abort();
+    host.consumeRefreshNonceChallenge = () => true;
+    expect(() => vault.retryRefreshNonce(version, attempt)).toThrow(unavailable);
+    expect(events.filter(event => event === 'refresh')).toHaveLength(1);
+    const next = vault.replace(version, { kind: 'refresh', attempt }, material(2));
+    expect(next).toEqual({ ...version, vaultVersion: version.vaultVersion + 1 });
+    expect(disk.head.attempt).toBeNull();
+    vault.close();
+    expect(disk.clean).toBe(true);
+    const reopened = create();
+    expect(reopened.open()).toEqual(next);
+    expect(disk.starts.at(-1)).toBe(true);
+    host.use = (_version, bytes) => material(2).credential.equals(bytes);
+    reopened.use(next);
+  });
+
+  it('requires live publication authority even after the refresh signal is aborted', () => {
+    const { vault, provision, host, disk } = fixture();
+    const controller = new AbortController();
+    const version = provision();
+    const attempt = vault.beginRefresh(version, controller.signal);
+    controller.abort();
+    host.authorize = (_version, operation) => operation !== 'refresh';
+    expect(() => vault.replace(version, { kind: 'refresh', attempt }, material(2))).toThrow(unavailable);
+    expect(disk.head.attempt).toBe(attempt);
+    expect(disk.head.vaultVersion).toBe(version.vaultVersion);
+  });
+
   it('rechecks cancellation at the final nonce retry dispatch', () => {
     const { vault, provision, host, events, hooks } = fixture();
     const controller = new AbortController();

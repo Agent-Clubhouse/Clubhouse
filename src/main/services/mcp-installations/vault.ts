@@ -176,7 +176,6 @@ export class InstallationVault {
     requireVault(authorized);
     requireVault(this.#strong());
     verifyHead(writer, head);
-    if (head.attempt && this.#refresh?.signal?.aborted) throw stale;
     return { writer, head };
   }
 
@@ -296,6 +295,9 @@ export class InstallationVault {
         if (purpose === 'credential') {
           requireVault(this.#host.use(version, bytes));
         } else {
+          // Cancellation stops further sends. A reply already in flight still
+          // needs the live lease and exact reservation to publish its successor.
+          if (this.#refresh?.signal?.aborted) throw stale;
           requireVault(!!head.attempt && this.#host.refresh(version, head.attempt, bytes));
         }
       });
