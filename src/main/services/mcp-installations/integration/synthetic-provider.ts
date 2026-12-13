@@ -1,0 +1,448 @@
+import { createSecretKey, randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { InstallationId, InstallationRef } from '../../../../shared/mcp-installation';
+import { Admissions, refuse, type HostApproval, type PinnedInstallation } from '../admission';
+import { ServiceVerifier } from '../attestation';
+import { InstallationBroker } from '../broker';
+import { startInstallationQuery } from '../claude-query-adapter';
+import { randomId, snapshotTarget, type Binding, type Target } from '../host-entry';
+import { InstallationIdentity } from '../identity';
+import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type Transport } from '../oauth';
+import { revoke, type RevocationJob, type RevocationRecord } from '../revocation';
+import { matchesVersion, type VaultHead, type VaultVersion, type VaultWriter } from '../rollback';
+import type { Attempt } from '../rotation';
+import { InstallationVault, type VaultHost } from '../vault';
+import { latch, pause, pins, SyntheticService } from './synthetic-service';
+
+const ref = <K extends string>() => randomId() as InstallationRef<K>;
+
+export function initialHead(installationId: InstallationId): VaultHead {
+  return {
+    installationId, hostInstance: 'host', projectRegistration: 'project', agentIncarnation: randomId(), partId: 'part',
+    partRevision: 1, revision: 1, generation: 1, sequence: 1, vaultVersion: 0, family: null, journal: 'clean',
+    denial: null, digest: null, attempt: null, refreshTag: null, refreshRejected: false,
+  };
+}
+
+export interface Storage extends Pick<VaultHost, 'acquire' | 'backend'> {
+  snapshot(): string | null;
+  restore(slots: string | null): void;
+}
+
+// The witness survives a slot restore and the simulated writer's lifetime.
+export function memoryStore(head: VaultHead): Storage {
+  const key = createSecretKey(randomBytes(32));
+  const spent = new Set<string>();
+  let slots: string | null = null;
+  let held = false;
+  let clean = true;
+  return {
+    backend: { state: () => 'strong', withKey: (id, use) => {
+      if (id !== head.installationId) refuse();
+      use(key);
+    } },
+    snapshot: () => slots,
+    restore: value => { slots = value; },
+    acquire(id): VaultWriter {
+      if (held || id !== head.installationId) refuse();
+      const cleanStart = clean;
+      clean = false;
+      held = true;
+      let current = true;
+      return {
+        cleanStart, current: () => current, spent, readWitness: () => head, readSlots: () => slots,
+        advance(before, after, additions) {
+          if (!current || !isDeepStrictEqual(before, head) || after.sequence !== before.sequence + 1
+            || additions.some(tag => spent.has(tag))) return false;
+          additions.forEach(tag => spent.add(tag));
+          head = after;
+          return true;
+        },
+        replaceSlots(value) { slots = value; return true; },
+        release(ok) { clean = ok; held = current = false; },
+      };
+    },
+  };
+}
+
+interface Environment extends Pick<ConnectionHost, 'listener' | 'open' | 'now'> {
+  transport: Transport;
+  verifier: ServiceVerifier;
+  keys: Set<string>;
+  storage: Storage;
+}
+
+/** Host glue for the proof. Only synchronous broker callbacks touch decrypted slots. */
+export class ProofInstallation {
+  readonly events: string[] = [];
+  private vault: InstallationVault;
+  private version: VaultVersion;
+  private key?: FamilyKey;
+  private binding?: Binding;
+  private expiresAt = 0;
+  private identity?: InstallationIdentity;
+  private launch = randomId();
+  private access?: (bytes: Uint8Array) => void;
+  private submit?: (token: string) => void;
+  private attempt?: Attempt;
+  private job?: RevocationJob;
+  private record?: RevocationRecord;
+  private readonly env: Environment;
+  invalidateQuery?: () => void;
+
+  constructor(readonly target: Target, env: Environment) {
+    this.env = env;
+    this.boot();
+  }
+
+  get state() { return this.version; }
+  get health() { return this.identity?.status() ?? { identity: 'unknown', transport: 'offline' } as const; }
+  get status() {
+    if (this.quarantined) return 'blocked';
+    return this.ready ? 'ready' : 'needs_sign_in';
+  }
+  get nextAt() { return this.record?.nextAt; }
+  get quarantined() { return this.vault.quarantined; }
+  get ready() {
+    return !!this.key && !!this.binding && !this.job && !this.attempt && !this.quarantined
+      && this.env.now() < this.expiresAt && this.binding.generation === this.version.generation;
+  }
+
+  private fence() {
+    this.identity?.invalidate();
+    this.launch = randomId();
+    this.invalidateQuery?.();
+  }
+
+  private boot() {
+    const { installationId } = this.target;
+    const { storage } = this.env;
+    this.vault = new InstallationVault(installationId, {
+      backend: storage.backend, acquire: id => storage.acquire(id),
+      reset: () => { this.fence(); this.key = undefined; return true; },
+      verify: state => state.installationId === installationId && (!this.version || matchesVersion(this.version, state)),
+      replay: () => { this.events.push('replay'); return true; },
+      restoreFences: () => { this.events.push('fences'); return true; },
+      reconcileRemoval: () => false,
+      reconcile: () => { this.events.push('reconcile'); return true; },
+      invalidateLeases: () => { this.fence(); return true; },
+      invalidate: () => { this.fence(); return true; },
+      acknowledge: () => true, remove: () => true,
+      authorize: (v, op) => matchesVersion(this.version, v)
+        && (op !== 'use' || (this.ready && !!this.access))
+        && (op !== 'begin-refresh' || (this.ready && !!this.submit)),
+      use: (_, bytes) => {
+        if (!this.access) return false;
+        this.access(bytes);
+        return true;
+      },
+      refresh: (_, attempt, bytes) => {
+        if (!this.submit || this.attempt) return false;
+        this.attempt = attempt;
+        this.submit(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString());
+        return true;
+      },
+    });
+    this.version = this.vault.open();
+  }
+
+  restart(restore?: string | null) {
+    this.close();
+    if (restore !== undefined) this.env.storage.restore(restore);
+    this.boot();
+  }
+
+  close() {
+    this.fence();
+    this.key = undefined;
+    this.vault.close();
+  }
+
+  private host(generation: number): AuthorityHost {
+    const revision = this.version.revision + Math.max(0, generation - this.version.generation);
+    const host: AuthorityHost = {
+      now: this.env.now,
+      lease: () => ({ installationId: this.target.installationId, launch: this.launch, generation,
+        revision }),
+      write: (lease, effect) => {
+        if (!sameLease(host, lease) || this.quarantined) refuse();
+        return effect(this.env.transport);
+      },
+    };
+    return host;
+  }
+
+  async connect() {
+    const prior = this.binding ?? null;
+    const generation = this.version.generation + (prior ? 1 : 0);
+    const target = snapshotTarget({ ...this.target, generation });
+    this.fence();
+    this.key = undefined;
+    let approved = false;
+    const host = this.host(generation);
+    const result = await connect({
+      ...host, listener: this.env.listener, open: this.env.open,
+      current: (t, prev) => !this.quarantined && isDeepStrictEqual(t, target)
+        && isDeepStrictEqual(prev, this.binding ?? null),
+      approve: (_, __, jkt) => {
+        if (approved || this.env.keys.has(jkt)) return false;
+        approved = true;
+        this.env.keys.add(jkt);
+        return true;
+      },
+      commit: (binding, prev, key, access, token, expiry) => {
+        if (!approved || !isDeepStrictEqual(prev, prior) || key.jkt !== binding.jkt) return false;
+        this.version = this.vault.replace(this.version, {
+          kind: this.version.family ? 'rotate' : 'connect', family: ref<'family'>(),
+        }, { credential: Buffer.from(access), refresh: Buffer.from(token) });
+        if (this.version.generation !== binding.generation) refuse();
+        this.binding = binding;
+        this.key = key;
+        this.job = undefined;
+        this.record = undefined;
+        this.attempt = undefined;
+        this.expiresAt = expiry;
+        return true;
+      },
+    }, target, prior);
+    if (result === 'connected') this.newIdentity();
+    return result;
+  }
+
+  private newIdentity() {
+    this.identity = new InstallationIdentity(this.binding, {
+      ...this.host(this.version.generation),
+      current: b => this.ready && isDeepStrictEqual(b, this.binding),
+      useKey: (_, use) => use(this.key),
+      withAccess: (_, use) => this.consume(bytes => use(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString())),
+    }, this.env.verifier);
+  }
+
+  async verify() { return this.identity ? this.identity.verify() : this.health; }
+
+  consume(use: (bytes: Uint8Array) => void) {
+    if (this.access || !this.ready) refuse();
+    this.access = use;
+    try { this.vault.use(this.version); } finally { this.access = undefined; }
+  }
+
+  async refresh() {
+    if (!this.ready) refuse();
+    const prior = this.version;
+    let reservation: string | undefined;
+    const result = await refresh({
+      ...this.host(prior.generation),
+      current: (b, id) => !this.job && !!this.key && !this.quarantined && isDeepStrictEqual(b, this.binding)
+        && (!reservation || reservation === id),
+      reserve: (_, id) => {
+        if (reservation) return false;
+        reservation = id;
+        return true;
+      },
+      withRefresh: (_, id, send) => {
+        // The vault reserves and dispatches together. Never retain the token for a second proof.
+        if (this.attempt || this.submit || reservation !== id) refuse();
+        this.submit = send;
+        try { this.vault.beginRefresh(prior); } finally { this.submit = undefined; }
+      },
+      publish: (_, id, access, token, expiry) => {
+        if (!this.attempt || id !== reservation) return false;
+        this.version = this.vault.replace(prior, { kind: 'refresh', attempt: this.attempt },
+          { credential: Buffer.from(access), refresh: Buffer.from(token) });
+        this.attempt = undefined;
+        this.expiresAt = expiry;
+        return true;
+      },
+    }, this.binding, this.key);
+    if (result === 'updated') this.newIdentity();
+    return result;
+  }
+
+  deny(kind: 'disconnect' | 'retire' = 'disconnect') {
+    this.fence();
+    const job = { binding: this.binding, requestId: randomId(), deniedAt: this.env.now() };
+    this.version = this.vault.deny({ ...this.version, kind, transactionId: ref<'transaction'>() });
+    this.job = job;
+  }
+
+  async revoke() {
+    if (!this.job) refuse();
+    const result = await revoke(this.job, {
+      ...this.host(this.job.binding.generation),
+      current: j => isDeepStrictEqual(j, this.job) && !this.version.family,
+      useRetiredKey: async (_, use) => { if (this.key) await use(this.key); },
+      journal: {
+        read: id => this.record?.requestId === id ? this.record : null,
+        commit: (version, record) => {
+          if ((this.record?.version ?? null) !== version || record.requestId !== this.job.requestId) return false;
+          this.record = record;
+          return true;
+        },
+      },
+    }, this.env.verifier);
+    if (result.revocation === 'confirmed') this.key = undefined;
+    return result;
+  }
+}
+
+type Hook = (input: object) => Promise<{ decision?: string }>;
+type Handler = (args: object, extra: object) => Promise<{ isError: boolean }>;
+
+function simulate(broker: InstallationBroker, approval: HostApproval, service: SyntheticService) {
+  const { launch, session } = approval.receipt;
+  const { sinks } = service;
+  const opened = latch();
+  const late = latch();
+  const published: unknown[] = [];
+  const controller = new AbortController();
+  let handler: Handler;
+  let hook: Hook;
+  const sdk = {
+    tool(name: string, description: string, schema: object, invoke: Handler) {
+      handler = invoke;
+      sinks.record('tool', { name, description, schema });
+      return { name, description, schema };
+    },
+    createSdkMcpServer(server: object) {
+      sinks.record('server', server);
+      return { type: 'sdk', instance: {} };
+    },
+    query(input: { options: { env: object; hooks: { PreToolUse: { hooks: Hook[] }[] } } }) {
+      sinks.record('query', input);
+      sinks.record('environment', input.options.env);
+      hook = input.options.hooks.PreToolUse[0].hooks[0];
+      return {
+        close() { late.release(); },
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: session,
+            mcp_servers: [{ name: approval.alias, status: 'connected', source: 'sdk' }] };
+          await late.wait;
+          yield { type: 'user', session_id: session, message: 'late message' };
+        },
+      };
+    },
+  };
+  const run = startInstallationQuery(sdk as unknown as Parameters<typeof startInstallationQuery>[0], broker, {
+    launch, signal: controller.signal, binary: 'fixture', cwd: '.', prompt: 'run', model: 'fixture', env: {},
+    bridge: { command: 'fixture', args: ['bridge'] },
+    publish(message) {
+      published.push(message);
+      sinks.record('transcript', message);
+      opened.release();
+    },
+  });
+  return {
+    ...run, session, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
+    async invoke(id: number, sessionId: string = session) {
+      const input = { hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_input: {},
+        mcp_server: { source: 'sdk', name: approval.alias }, session_id: sessionId, tool_use_id: 'tool-' + id };
+      sinks.record('hook', input);
+      const decision = await hook(input);
+      sinks.record('decision', decision);
+      const result = await handler({}, { requestId: id, signal: controller.signal });
+      sinks.record('result', result);
+      return !result.isError;
+    },
+  };
+}
+
+export async function fixture(separateResources = false, createStore = memoryStore) {
+  const service = new SyntheticService();
+  const keys = new Set<string>();
+  const verifier = new ServiceVerifier(jkt => keys.has(jkt));
+  const stores = new Map<ProofInstallation, Storage>();
+  const provision = async () => {
+    const installationId = ref<'installation'>();
+    const storage = createStore(initialHead(installationId));
+    const resource = pins.resource + (separateResources ? '/' + randomId() : '');
+    const instance = new ProofInstallation(snapshotTarget({
+      installationId, agentRef: randomId(), serviceId: randomId(), generation: 1, lifecycleEpoch: 1,
+      pins: { ...pins, resource },
+    }), { transport: service, keys, verifier, now: service.now, storage, ...service.browser() });
+    stores.set(instance, storage);
+    if (await instance.connect() !== 'connected' || (await instance.verify()).identity !== 'match') refuse();
+    return instance;
+  };
+  const a = await provision();
+  const b = await provision();
+  const boot = ref<'boot'>();
+  const rows = new Map<string, { approval: HostApproval; instance: ProofInstallation }>();
+  const book = new Admissions({
+    read: launch => rows.get(launch)?.approval,
+    watch: (launch, close) => {
+      const { instance } = rows.get(launch);
+      instance.invalidateQuery = close;
+      return () => { instance.invalidateQuery = undefined; rows.delete(launch); };
+    },
+  }, boot);
+  const lookup = (pin: PinnedInstallation) => rows.get(pin.launch)?.instance ?? refuse();
+  const holds = new Map<ProofInstallation, { stage: string; gate: ReturnType<typeof pause> }>();
+  const resumed: string[] = [];
+  const released: string[] = [];
+  const broker = new InstallationBroker(book, {
+    authority: {
+      active(pin) {
+        const instance = lookup(pin);
+        return instance.ready && instance.health.identity === 'match'
+          && pin.entry.installationId === instance.target.installationId && pin.entry.generation === instance.state.generation
+          && pin.entry.revision === instance.state.revision;
+      },
+      async prepare(pin) {
+        const instance = lookup(pin);
+        const { serviceId } = instance.target;
+        const hold = holds.get(instance);
+        if (hold?.stage === 'dispatch') {
+          await hold.gate.hold();
+          resumed.push(instance.target.serviceId);
+        }
+        return {
+          registration: pin.registration, resource: pin.resource, recipient: pin.recipient,
+          write: (request, bytes) => service.write(serviceId, request, bytes),
+          async close() {
+            if (hold?.stage === 'publication') {
+              await hold.gate.hold();
+              resumed.push(serviceId);
+            }
+            released.push(serviceId);
+          },
+        };
+      },
+    },
+    vault: {
+      async withAccess(pin, _signal, consume) {
+        const instance = lookup(pin);
+        instance.consume(consume);
+      },
+    },
+  });
+
+  function start(instance: ProofInstallation, routeApproved = true) {
+    const { installationId, hostInstance, projectRegistration, agentIncarnation, partId, partRevision, revision, generation }
+      = instance.state;
+    const launch = ref<'launch'>();
+    const approval: HostApproval = {
+      receipt: { launch, session: ref<'session'>(), plan: {
+        version: 1, epoch: { boot, policy: 1, authorization: 1 },
+        provider: 'claude-code' as InstallationRef<'provider'>, driver: 'claude_agent_sdk' as InstallationRef<'driver'>,
+        mode: 'chat', adapterBuild: ref<'build'>(), launchPolicyRevision: 1,
+        entries: [{ installationId, hostInstance, projectRegistration, agentIncarnation, partId, partRevision,
+          revision, generation, enabled: true, appliedRevision: revision, brokerPolicyVersion: 1, profileRevision: 1 }],
+      } },
+      alias: 'example', platform: 'darwin', start: 'fresh', routeApproved,
+      registration: ref<'registration'>(), resource: ref<'resource'>(), binding: ref<'binding'>(), recipient: ref<'recipient'>(),
+      tools: [{ name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true }],
+    };
+    rows.set(launch, { approval, instance });
+    return simulate(broker, approval, service);
+  }
+
+  return {
+    a, b, stores, service, start, resumed, released,
+    hold(instance: ProofInstallation, stage: 'dispatch' | 'publication') {
+      const gate = pause();
+      holds.set(instance, { stage, gate });
+      return gate;
+    },
+    shutdown() { book.shutdown(); },
+  };
+}

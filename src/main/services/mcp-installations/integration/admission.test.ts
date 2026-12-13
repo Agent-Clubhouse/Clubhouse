@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { fixture } from './synthetic-provider';
+
+describe('host fences with a simulated provider', () => {
+  it('keeps a disabled route out of provider construction', async () => {
+    const { a, start, service } = await fixture();
+    expect(() => start(a, false)).toThrow();
+    expect(service.sinks.observed).toEqual([]);
+  });
+
+  for (const stage of ['dispatch', 'publication'] as const) {
+    it('allows a live continuation before ' + stage, async () => {
+      const { a, start, hold, service } = await fixture();
+      const query = start(a);
+      await query.opened;
+      const gate = hold(a, stage);
+      const result = query.invoke(1);
+      await gate.entered;
+      expect(service.dispatches.length).toBe(stage === 'dispatch' ? 0 : 1);
+      gate.resume();
+      expect(await result).toBe(true);
+      expect(service.effects).toEqual([a.target.agentRef]);
+      query.close();
+      await query.done;
+    });
+
+    it.each(['retire', 'revoke', 'replace', 'restart', 'shutdown'])(
+      '%s while held before ' + stage + ' fences the resumed handler and late transcript',
+      async change => {
+        const { a, b, service, start, hold, resumed, released, shutdown } = await fixture();
+        const query = start(a);
+        const other = start(b);
+        await Promise.all([query.opened, other.opened]);
+        const gate = hold(a, stage);
+        const result = query.invoke(1);
+        await gate.entered;
+        const before = stage === 'dispatch' ? [] : [a.target.serviceId];
+        expect(service.dispatches).toEqual(before);
+        expect(await other.invoke(1)).toBe(true);
+        let replacement: ReturnType<typeof start> | undefined;
+        if (change === 'replace') {
+          const generation = a.state.generation;
+          expect(await a.connect()).toBe('connected');
+          expect(a.state.generation).toBeGreaterThan(generation);
+          expect((await a.verify()).identity).toBe('match');
+          replacement = start(a);
+          await replacement.opened;
+        } else if (change === 'revoke') {
+          a.deny();
+          expect((await a.revoke()).revocation).toBe('confirmed');
+        } else if (change === 'retire') a.deny('retire');
+        else if (change === 'restart') a.restart();
+        else shutdown();
+        gate.resume();
+        expect(await result).toBe(false);
+        await query.done;
+        // Cancellation may finish the waiter first. Drain the independently resumed work too.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(resumed).toEqual([a.target.serviceId]);
+        expect(released).toContain(a.target.serviceId);
+        expect(service.dispatches).toEqual([...before, b.target.serviceId]);
+        expect(service.effects).toEqual(stage === 'dispatch'
+          ? [b.target.agentRef] : [a.target.agentRef, b.target.agentRef]);
+        expect(query.published).toHaveLength(1);
+        if (replacement) {
+          expect(replacement.published).toHaveLength(1);
+          expect(await replacement.invoke(1)).toBe(true);
+          replacement.close();
+          await replacement.done;
+        }
+        other.close();
+        await other.done;
+      },
+    );
+  }
+});
