@@ -82,10 +82,13 @@ import { appLog } from '../log-service';
 import { ChatMediaPolicy } from './chat-media';
 import { withSentFileAttachments } from './chat-sent-files';
 import { isConcealedTool } from './concealed-tools';
+import { installTelemetryExportChatDisplay, TelemetryExportToolDisplay } from './telemetry-export-tool-display';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
 import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
 import { isSlashMessage, takesVoiceTranscript, VoiceCallContextQueue, voiceCallBlocks, type VoiceCallContext } from './voice-call-transcript';
+
+installTelemetryExportChatDisplay();
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -421,6 +424,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private emitChain: Promise<void> = Promise.resolve();
   /** Tool calls this agent never shows (concealed-tools), so their updates are dropped too. */
   private readonly concealedToolCalls = new Set<string>();
+  private readonly telemetryExportDisplay = new TelemetryExportToolDisplay();
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly stateListeners = new Set<(state: ChatSessionState) => void>();
@@ -596,7 +600,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (this.session !== session) break;
         // The runtime wrote this run's session_started; a driver's own start
         // carries facts learned at its handshake, written as session_info.
-        const draft = incoming.type === 'session_started' ? startFacts(incoming.data) : incoming;
+        let draft = incoming.type === 'session_started' ? startFacts(incoming.data) : incoming;
         if (!draft) continue;
         if (draft.type === 'session_ended') {
           reported = draft.data;
@@ -611,6 +615,9 @@ export class ChatAgentRuntime implements AgentRuntime {
           ? this.beginTurnPublication(session) : undefined;
         try {
           await this.observe(draft);
+          // Observation retains native settlement identities. Only the display
+          // copy reaches transcript, listeners and the mirrored prompt below.
+          draft = this.telemetryExportDisplay.project(draft);
           if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
@@ -2685,6 +2692,9 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private recordPermissionRequest(data: ChatEventDataMap['permission_request'], turnId?: string): void {
+    // IDs and option kinds survive projection, so native settlement is unchanged.
+    const display = this.telemetryExportDisplay.project({ type: 'permission_request', data });
+    if (display.type === 'permission_request') data = display.data;
     if (!this.permissions.has(data.requestId)) {
       this.permissions.set(data.requestId, {
         chatRequestId: data.requestId,
@@ -2735,15 +2745,16 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       await session.respondPermission(requestId, optionId, extras);
     } catch (err) {
+      const failure = this.telemetryExportDisplay.permissionError(requestId, err);
       if (!this.isSameLiveSession(session)) {
         if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
-        throw err;
+        throw failure;
       }
       undo();
       release?.();
       // Reopen for another answer, unless the provider closed it meanwhile or the session was retired/replaced.
       if (!(await this.settleClosedInFlight(requestId, session)) && this.isSameLiveSession(session)) pending.settled = false;
-      throw err;
+      throw failure;
     }
     if (!this.isSameLiveSession(session)) {
       if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
@@ -2934,6 +2945,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emit(draft: ChatEventDraft): Promise<void> {
+    draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
       // history and queued bubbles, even when supplied by an injection caller.
@@ -3134,8 +3146,9 @@ export class ChatAgentRuntime implements AgentRuntime {
             pending.settled = false;
           }
         }
+        const failure = this.telemetryExportDisplay.permissionError(chatRequestId, err);
         appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
-          meta: { agentId: this.agentId, requestId: chatRequestId, error: err instanceof Error ? err.message : String(err) },
+          meta: { agentId: this.agentId, requestId: chatRequestId, error: failure instanceof Error ? failure.message : String(failure) },
         });
       }
     });

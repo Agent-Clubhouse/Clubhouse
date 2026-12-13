@@ -316,6 +316,8 @@ describe('tool grant declarations (#2967)', () => {
       set_theme: settings.app.write on app
       get_voice_settings: settings.app.read on app
       update_voice_settings: settings.app.write on app
+      get_telemetry_export: settings.app.read on app
+      update_telemetry_export: settings.app.write on app
       scribe_record_episode: agent.observe on app
       scribe_emit_finding: agent.observe on app
       scribe_update_finding: agent.observe on app

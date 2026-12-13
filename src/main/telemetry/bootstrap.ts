@@ -56,15 +56,20 @@ import { getFramebriarTelemetrySource } from './destinations/framebriar-source';
 import { recordingLevel } from './filters';
 import type { TelemetryLevel } from '../../shared/telemetry/attributes';
 import { TELEMETRY_CONSENT_VERSION, type TelemetryDestinationKind } from '../../shared/telemetry/settings-types';
+import { assertTelemetryMutation, currentBoundTelemetryOperation, telemetryLogicalCommit, telemetryTargetFingerprint, withTelemetryMutation, type BoundTelemetryOperation, type TelemetryMutationToken } from './mutation-lock';
+import type { SettingsCommitPrecondition } from '../services/settings-store';
+import type { DestinationExporters } from './destinations/types';
 import { previousSessionVersion, setStartupKind } from './lifecycle';
 
 const LOG_NS = 'core:telemetry';
 
 
 let starting: Promise<boolean> | null = null;
+let scheduledStart: Promise<boolean> | null = null;
 let pruneTimer: NodeJS.Timeout | null = null;
 /** Destinations exporting in the current runtime. */
 let activeDestinations: Array<{ id: string; kind: TelemetryDestinationKind }> = [];
+let activeTargets = new Map<string, string>();
 /** Per destination id: why it could not start this time. */
 let destinationStartErrors = new Map<string, string>();
 
@@ -181,12 +186,12 @@ export function checkConfirmedHost(confirmedHost: string | undefined, host: stri
   return 'refuse';
 }
 
-async function ensureIdentity(settings: TelemetrySettings): Promise<TelemetryIdentity & Pick<TelemetrySettings, 'hashSaltSince'>> {
+async function ensureIdentity(settings: TelemetrySettings, precondition?: SettingsCommitPrecondition): Promise<TelemetryIdentity & Pick<TelemetrySettings, 'hashSaltSince'>> {
   if (isValidIdentity(settings)) return { installId: settings.installId, hashSalt: settings.hashSalt, hashSaltSince: settings.hashSaltSince };
   // The local record's salt carries over (#2920): what's recorded keeps its hashes.
   let adoptedSince: number | undefined;
   const identity = await adoptIdentity(async (identity, hashSaltSince) => {
-    await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince }));
+    await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince }), precondition);
     adoptedSince = hashSaltSince;
   });
   return { ...identity, hashSaltSince: adoptedSince };
@@ -207,8 +212,8 @@ function stopOfflinePrune(): void {
   pruneTimer = null;
 }
 
-async function start(): Promise<boolean> {
-  if (!isTelemetryConfigured()) {
+async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperation): Promise<boolean> {
+  if (!isTelemetryConfigured(bound?.settings)) {
     abortPending();
     return false;
   }
@@ -216,14 +221,17 @@ async function start(): Promise<boolean> {
   try {
     // safeStorage (the secret store) only works once the app is ready.
     await app.whenReady();
-    await migrateLegacySecrets().catch((err) => {
+    await migrateLegacySecrets(token).catch((err) => {
       appLog(LOG_NS, 'warn', 'Could not move the Phase 1 telemetry secret to secure storage', {
-        meta: { error: err instanceof Error ? err.message : String(err) },
+        meta: { error: bound ? 'bound_migration_failed' : err instanceof Error ? err.message : String(err) },
       });
     });
-    const settings = getTelemetrySettings();
+    const settings = bound?.settings ?? structuredClone(getTelemetrySettings());
     const replayEvidence = captureReplaySettings(settings);
-    const secrets = await readSecrets();
+    const secrets = bound?.secrets ?? await readSecrets();
+    const check = () => { assertTelemetryMutation(token); bound?.check(); };
+    const precondition: SettingsCommitPrecondition = { telemetryMutation: token, prepare: async () => {}, check,
+      logicalCommit: commit => telemetryLogicalCommit(token, check, commit) };
     const errors = new Map<string, string>();
     const ctx = { offlineDir: getOfflineDir(), reservedPorts: clubhousePorts };
     // Each enabled destination starts on its own: one that is misconfigured
@@ -243,7 +251,9 @@ async function start(): Promise<boolean> {
         return null;
       }
       try {
-        const exporters = await adapter.createExporters(config, entry, ctx);
+        check();
+        const exporters = guardBoundExporters(await adapter.createExporters(config, entry, ctx), bound);
+        check();
         return {
           id: entry.id,
           kind: entry.kind,
@@ -256,7 +266,7 @@ async function start(): Promise<boolean> {
       } catch (err) {
         errors.set(entry.id, 'This destination failed to start. See the local log for details.');
         appLog(LOG_NS, 'warn', 'Telemetry destination failed to start', {
-          meta: { destination: entry.id, error: err instanceof Error ? err.message : String(err) },
+          meta: { destination: entry.id, error: bound ? 'bound_destination_start_failed' : err instanceof Error ? err.message : String(err) },
         });
         return null;
       }
@@ -265,7 +275,7 @@ async function start(): Promise<boolean> {
     destinationStartErrors = errors;
     let resolvedSettings = settings;
     for (const { id, host } of adopt) {
-      await updateTelemetrySettings((s) => withDestination(s, id, (d) => ({ ...d, confirmedHost: host })));
+      await updateTelemetrySettings((s) => withDestination(s, id, (d) => ({ ...d, confirmedHost: host })), precondition);
       resolvedSettings = withDestination(resolvedSettings, id, (d) => ({ ...d, confirmedHost: host }));
     }
     if (destinations.length === 0) {
@@ -273,7 +283,7 @@ async function start(): Promise<boolean> {
       abortPending();
       return false;
     }
-    const identity = await ensureIdentity(settings);
+    const identity = await ensureIdentity(settings, precondition);
     // Fold in only the writes this startup acknowledged. Generation and overlap
     // evidence still comes from before the first settings/credential wait.
     resolvedSettings = { ...resolvedSettings, ...identity };
@@ -288,6 +298,7 @@ async function start(): Promise<boolean> {
       username = undefined;
     }
 
+    check();
     const runtime = startSdk({
       level,
       sampleRate: normalizeSampleRate(settings.sampleRate),
@@ -307,11 +318,13 @@ async function start(): Promise<boolean> {
         annexRole: annexRole(),
         uiChrome: uiChrome(),
       }),
-      diagLog: (lvl, message) => appLog(LOG_NS, lvl, `OpenTelemetry: ${message}`),
-      exportLog: (lvl, message, meta) => appLog(LOG_NS, lvl, message, { meta }),
+      diagLog: (lvl, message) => appLog(LOG_NS, lvl, bound ? 'OpenTelemetry: bound export status' : `OpenTelemetry: ${message}`),
+      exportLog: (lvl, message, meta) => appLog(LOG_NS, lvl, bound ? 'Bound telemetry export status' : message, bound ? undefined : { meta }),
     });
     rememberReplayRuntime(runtime, replayEvidence, resolvedSettings);
     activeDestinations = destinations.map((d) => ({ id: d.id, kind: d.kind as TelemetryDestinationKind }));
+    const resourceSettings = { ...settings, ...identity, hashSaltSince: getTelemetrySettings().hashSaltSince };
+    activeTargets = new Map(enabled.filter(d => d.kind !== 'framebriar').map(d => [d.id, targetFingerprint(d.id, resourceSettings, secrets)]));
     // Signals held for Framebriar go to Framebriar only, not to a destination the user turned on meanwhile.
     if (framebriarHoldTimer && !destinations.some((d) => d.kind === 'framebriar')) abortPending();
     endFramebriarHold();
@@ -326,10 +339,46 @@ async function start(): Promise<boolean> {
     lastStartError = 'Telemetry failed to start. See the local log for details.';
     abortPending();
     appLog(LOG_NS, 'warn', 'Telemetry unavailable: SDK failed to start', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
+      meta: { error: bound ? 'bound_start_failed' : err instanceof Error ? err.message : String(err) },
     });
     return false;
   }
+}
+
+function targetFingerprint(id: string, settings: TelemetrySettings, secrets: import('./secret-store').TelemetrySecrets): string {
+  const entry = findDestination(settings, id);
+  if (!entry) return '';
+  const resolved = resolveEntry(entry, settings, secrets);
+  if (!resolved.config || !resolved.validation.ok) return '';
+  return telemetryTargetFingerprint([entry.kind, resolved.validation.url.href, resolved.config, entry.level, entry.preset, settings.sampleRate,
+    settings.installId, settings.hashSalt, settings.hashSaltSince]);
+}
+
+/** Read-only evidence: a prior runtime's health must not validate a newer target. */
+export function currentExportTargetMatches(id: string, settings: TelemetrySettings, secrets: import('./secret-store').TelemetrySecrets): boolean {
+  const target = targetFingerprint(id, settings, secrets);
+  return !!target && activeTargets.get(id) === target;
+}
+
+/** Constructors capture the immutable target; the export call checks the live operation before dispatch. */
+function guardBoundExporters(exporters: DestinationExporters, bound?: BoundTelemetryOperation): DestinationExporters {
+  if (!bound) return exporters;
+  const protect = <T extends object>(exporter: T): T => new Proxy(exporter, { get(target, key) {
+    const value = Reflect.get(target, key);
+    if (key === 'export' && typeof value === 'function') return (...args: unknown[]) => {
+      try {
+        if (!bound.finished) { assertTelemetryMutation(bound.token); bound.check(); }
+        else if (!bound.accepted) throw new Error('Telemetry export operation did not complete.');
+      } catch {
+        const callback = args[1];
+        if (typeof callback === 'function') callback({ code: 1, error: new Error('Telemetry export configuration is no longer current.') });
+        return;
+      }
+      return Reflect.apply(value, target, args);
+    };
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  return { spanExporter: protect(exporters.spanExporter), metricExporter: protect(exporters.metricExporter), logExporter: protect(exporters.logExporter) };
 }
 
 /**
@@ -426,9 +475,7 @@ export function initTelemetry(): void {
     return;
   }
   beginPending();
-  starting = start().finally(() => {
-    starting = null;
-  });
+  void enableTelemetry();
 }
 
 /**
@@ -527,15 +574,20 @@ export function recordAppSession(): void {
 
 /** Runtime enable (no restart needed). Resolves true once exporting. */
 export async function enableTelemetry(): Promise<boolean> {
-  if (getRuntime()) return true;
-  if (starting) return starting;
-  beginPending();
-  starting = start().finally(() => {
-    starting = null;
-  });
-  const ok = await starting;
-  if (ok) emitEnabled();
-  return ok;
+  const bound = currentBoundTelemetryOperation();
+  const pending = withTelemetryMutation('runtime', async token => {
+    if (getRuntime()) return true;
+    if (starting) return starting;
+    beginPending();
+    starting = start(token, bound).finally(() => {
+      starting = null;
+    });
+    const ok = await starting;
+    if (ok) emitEnabled();
+    return ok;
+  }, bound?.token);
+  scheduledStart = pending;
+  try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
 }
 
 /** `clubhouse.telemetry.enabled`, once per active destination kind (spec §6.11). */
@@ -562,6 +614,7 @@ async function stopRuntime({ emitDisabled, clearOffline }: { emitDisabled: boole
   abortPending();
   stopOfflinePrune();
   activeDestinations = [];
+  activeTargets = new Map();
   if (clearOffline) await deleteOfflineData().catch(() => {});
 }
 
@@ -572,31 +625,39 @@ async function stopRuntime({ emitDisabled, clearOffline }: { emitDisabled: boole
  * another (spec §6.8).
  */
 export async function restartTelemetry({ clearOffline = false } = {}): Promise<boolean> {
-  await stopRuntime({ emitDisabled: false, clearOffline });
-  if (!isTelemetryConfigured()) return false;
-  beginPending();
-  starting = start().finally(() => {
-    starting = null;
-  });
-  const ok = await starting;
-  if (ok) emitEnabled();
-  return ok;
+  const bound = currentBoundTelemetryOperation();
+  const pending = withTelemetryMutation('runtime', async token => {
+    await stopRuntime({ emitDisabled: false, clearOffline });
+    if (!isTelemetryConfigured(bound?.settings)) return false;
+    beginPending();
+    starting = start(token, bound).finally(() => {
+      starting = null;
+    });
+    const ok = await starting;
+    if (ok) emitEnabled();
+    return ok;
+  }, bound?.token);
+  scheduledStart = pending;
+  try { return await pending; } finally { if (scheduledStart === pending) scheduledStart = null; }
 }
 
 export async function disableTelemetry({ deleteLocalData = false } = {}): Promise<void> {
-  await stopRuntime({ emitDisabled: true, clearOffline: true });
-  if (deleteLocalData) {
-    await updateTelemetrySettings((s) => {
-      const next = { ...s };
-      delete next.installId;
-      delete next.hashSalt;
-      delete next.hashSaltSince;
-      return next;
-    });
-    deleteLocalSalt();
-    // The running local recorder still holds the deleted salt.
-    await restartLocalRecording();
-  }
+  const bound = currentBoundTelemetryOperation();
+  return withTelemetryMutation('runtime', async token => {
+    await stopRuntime({ emitDisabled: true, clearOffline: true });
+    if (deleteLocalData) {
+      await updateTelemetrySettings((s) => {
+        const next = { ...s };
+        delete next.installId;
+        delete next.hashSalt;
+        delete next.hashSaltSince;
+        return next;
+      }, { telemetryMutation: token, prepare: async () => {}, check: () => assertTelemetryMutation(token) });
+      deleteLocalSalt();
+      // The running local recorder still holds the deleted salt.
+      await restartLocalRecording();
+    }
+  }, bound?.token);
 }
 
 export interface TestEventResult {
@@ -615,20 +676,32 @@ export interface TestEventResult {
  */
 export async function sendTestEvent(destinationId: string, timeoutMs = 10_000, binding?: ReplayDestinationBinding): Promise<TestEventResult> {
   if (binding && (binding.destinationId !== destinationId || !binding.isCurrent())) return { ok: false, reason: 'not_enabled' };
-  if (starting) await starting;
-  const rt = binding?.runtime ?? getRuntime();
-  const target = activeDestinations.find((d) => d.id === destinationId);
-  if (!rt || !target || (binding && !binding.isCurrent())) return { ok: false, reason: 'not_enabled' };
-  // Ids are the kinds today, so the registry's destination enum carries the id.
-  const attrs = [ATTR.telemetryDestination(target.id as TelemetryDestinationKind)];
-  const t0 = Date.now();
-  // Straight to the runtime: a destination check must work under either
-  // parity policy, even with local recording off.
-  rt.flow('clubhouse.telemetry.test', { attrs }, (): void => undefined);
-  rt.event('clubhouse.telemetry.test', attrs);
-  await rt.forceFlush(timeoutMs);
-  const exports = rt.recentExports(t0).filter((r) => r.signal !== 'metrics' && r.destination === destinationId);
-  return { ok: exports.length > 0 && exports.every((r) => r.ok), latencyMs: Date.now() - t0, exports };
+  const bound = currentBoundTelemetryOperation();
+  return withTelemetryMutation('runtime', async token => {
+    if (starting) await starting;
+    const rt = binding?.runtime ?? getRuntime();
+    const target = activeDestinations.find((d) => d.id === destinationId);
+    if (!rt || !target || (binding && !binding.isCurrent())) return { ok: false, reason: 'not_enabled' };
+    if (bound) {
+      // A first startup may establish identity through its existing fenced save.
+      // Otherwise the immutable snapshot's identity must match the actual runtime.
+      const established = getTelemetrySettings();
+      const expected = isValidIdentity(bound.settings) ? bound.settings : { ...bound.settings, installId: established.installId, hashSalt: established.hashSalt, hashSaltSince: established.hashSaltSince };
+      if (activeTargets.get(destinationId) !== targetFingerprint(destinationId, expected, bound.secrets)) return { ok: false, reason: 'not_enabled' };
+    }
+    // Ids are the kinds today, so the registry's destination enum carries the id.
+    const attrs = [ATTR.telemetryDestination(target.id as TelemetryDestinationKind)];
+    const t0 = Date.now();
+    // Straight to the runtime: a destination check must work under either
+    // parity policy, even with local recording off.
+    assertTelemetryMutation(token); bound?.check();
+    rt.flow('clubhouse.telemetry.test', { attrs }, (): void => undefined);
+    rt.event('clubhouse.telemetry.test', attrs);
+    await rt.forceFlush(timeoutMs);
+    assertTelemetryMutation(token); bound?.check();
+    const exports = rt.recentExports(t0).filter((r) => r.signal !== 'metrics' && r.destination === destinationId);
+    return { ok: exports.length > 0 && exports.every((r) => r.ok), latencyMs: Date.now() - t0, exports };
+  }, bound?.token);
 }
 
 /**
@@ -759,6 +832,7 @@ export function bindReplayDestination(destinationId: string): ReplayDestinationB
 
 /** Resolves when an in-flight startup finishes (tests, test event). */
 export async function whenStarted(): Promise<boolean> {
+  if (scheduledStart) return scheduledStart;
   if (starting) return starting;
   return getRuntime() !== null;
 }
