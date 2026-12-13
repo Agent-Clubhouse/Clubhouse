@@ -38,8 +38,10 @@ export function publishChatEvent(event: ChatEvent, stale?: () => boolean, delive
   for (const listener of listeners) {
     if (stale?.()) return;
     try {
-      if (stale && captures.has(listener)) deliveries?.get(listener)?.(event);
-      else listener(event);
+      if (stale) {
+        // Installation output has no ordinary fallback, even if capture failed or was declined.
+        if (captures.has(listener)) deliveries?.get(listener)?.(event);
+      } else listener(event);
     } catch {
       // A failing consumer must not break the runtime or other consumers.
     }

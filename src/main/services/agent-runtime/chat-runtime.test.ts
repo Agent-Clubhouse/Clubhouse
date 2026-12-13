@@ -3891,7 +3891,8 @@ describe('ChatAgentRuntime', () => {
         seen.push(name);
         if (mode === name) owned = false;
       };
-      const off = [onChatEvent(record('bus')), onChatEvent(record('bus2')),
+      const bus = (name: string) => onChatEvent(record(name), () => record(name));
+      const off = [bus('bus'), bus('bus2'), onChatEvent(record('ordinary-only')),
         runtime.onEvent(record('local')), runtime.onEvent(record('local2'))];
       let entered!: () => void, release!: () => void;
       const waiting = new Promise<void>(resolve => { entered = resolve; });
@@ -3906,7 +3907,7 @@ describe('ChatAgentRuntime', () => {
         await runtime.readTranscript();
         expect(transcript.filter(event => event.type === 'agent_message')).toHaveLength(1);
         const expected: Record<string, string[]> = {
-          ordinary: ['bus', 'bus2', 'local', 'local2'], live: ['local', 'local2', 'bus', 'bus2'],
+          ordinary: ['bus', 'bus2', 'ordinary-only', 'local', 'local2'], live: ['local', 'local2', 'bus', 'bus2'],
           append: [], generation: [], local: ['local'], bus: ['local', 'local2', 'bus'],
         };
         expect(seen).toEqual(expected[mode]);
