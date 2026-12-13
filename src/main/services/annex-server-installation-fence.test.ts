@@ -172,6 +172,7 @@ describe('installation chat output at the Annex boundary', () => {
       expect(bus.some(event => event.type === 'tool_call_update')).toBe(true);
       expect(original.frames).toEqual([]);
       expect(late.frames).toEqual([]);
+      expect(replay.getEventsSince(0)).toEqual([expect.objectContaining({ type: 'chat:event', payload: null })]);
     });
 
   it('cannot redirect a captured delivery to a different agent or session', () => {
@@ -270,15 +271,24 @@ describe('installation chat output at the Annex boundary', () => {
     expect(refused.body).not.toContain(text);
   });
 
-  it('keeps a content-free gap for both replay protocols and resumes at a fresh snapshot cursor', async () => {
+  it('records only a gap when the last viewer is lost at broadcast', () => {
     const client = viewer('original');
+    _testing.pushChatStatus(status(), new Map([[client.ws, () => false]]));
+    expect(client.frames).toEqual([]);
+    expect(replay.getEventsSince(0)).toEqual([expect.objectContaining({ type: 'chat:event', payload: null })]);
+  });
+
+  it.each(['allowed', 'excluded', 'offline'])('forces a gap and a fresh cursor for both replay protocols (%s)', async access => {
+    const client = access === 'offline' ? undefined : viewer('original', access === 'allowed' ? 'controller' : 'satellite');
     const since = replay.getLastSeq();
     await result();
-    expect(client.results()).toHaveLength(1);
+    expect(client?.results() ?? []).toHaveLength(access === 'allowed' ? 1 : 0);
+    if (client) _testing.wss!.clients.delete(client.ws);
     const cursor = replay.getLastSeq();
+    expect(cursor).toBe(since + 1);
     expect(replay.getEventsSince(since)).toEqual([expect.objectContaining({ type: 'chat:event', payload: null, seq: cursor })]);
     vi.mocked(projectStore.list).mockResolvedValue([]);
-    const fresh = viewer('fresh');
+    const fresh = viewer('original');
     _testing.wss!.emit('connection', fresh.ws);
     await vi.waitFor(() => expect(fresh.count('snapshot')).toBe(1));
     const snapshot = fresh.frames.map(frame => JSON.parse(frame)).find(frame => frame.type === 'snapshot');

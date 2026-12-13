@@ -2417,14 +2417,21 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
 function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
   const { agentId, sessionId } = origin;
   const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  if (!server) return;
+  // Account for missed live output at publication even if every socket was
+  // excluded at capture. Never carry an old cursor into a restarted server.
+  const gap = () => {
+    if (wss === server && generation === serverGeneration) eventReplay.pushEvent('chat:event', null);
+  };
+  if (!server.clients.size) return gap;
   const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
-  if (!server?.clients.size || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
-    || registration?.runtime !== 'chat' || !registration.nonce) return;
+  if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
+    || registration?.runtime !== 'chat' || !registration.nonce) return gap;
   const { nonce, projectPath } = registration;
   const projects = projectStore.projectRegistryMutationState();
   const native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
   const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
-  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return;
+  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return gap;
   const identity = heldAgentIdentityKey(durable);
   const readable = () => {
     const now = projectStore.projectRegistryMutationState();
@@ -2448,11 +2455,11 @@ function captureInstallationChat(origin: InstallationOutput): ChatEventListener 
       && pairing.current() && controlStillAllowed(ws) && readable();
     if (current()) audience.set(ws, current);
   }
-  if (!audience.size) return;
+  if (!audience.size) return gap;
   return event => {
     if (event.agentId === agentId && event.sessionId === sessionId && [...audience.values()].some(current => current())) {
       publishAnnexChat(event, audience);
-    }
+    } else gap();
   };
 }
 
@@ -2468,6 +2475,10 @@ function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
 
 /** Broadcast a message and push it to the replay buffer. */
 function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
+  if (audience && ![...audience.values()].some(current => current())) {
+    if (wss) eventReplay.pushEvent('chat:event', null);
+    return;
+  }
   const tc = validatedTraceparent(type === 'chat:event' ? context : context ?? currentRequestTraceparent());
   // Serialized once, here, because a frame's size decides what's kept for replay as well as what's sent.
   const { payload: bounded, json: boundedJson } = boundEventPayload(type, payload);
@@ -2476,7 +2487,6 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string, au
   const kept = omitted ?? bounded;
   const json = omitted ? JSON.stringify(omitted) : boundedJson;
   // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
-  if (audience && ![...audience.values()].some(current => current())) return;
   const seq = audience ? eventReplay.pushEvent('chat:event', null) : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
   broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience);
 }
