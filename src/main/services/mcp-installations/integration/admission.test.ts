@@ -8,15 +8,40 @@ describe('host fences with a simulated provider', () => {
     expect(service.sinks.observed).toEqual([]);
   });
 
+  it.each(['failed', 'expired'] as const)('rejects a %s probe before opening or constructing an SDK query', async fault => {
+    const { a, start, service, observations } = await fixture();
+    expect(() => start(a, true, fault)).toThrow();
+    expect(observations).toEqual(['probe']);
+    expect(service.sinks.observed).toEqual([]);
+    const live = start(a);
+    await live.opened;
+    expect(observations.slice(1, 5)).toEqual(['probe', 'probe', 'open', 'matched']);
+    expect(service.sinks.observed).toContain('query');
+    live.close();
+    await live.done;
+  });
+
+  it('refuses a substituted entry at admission under the same launch and session', async () => {
+    const { a, start, observations, service } = await fixture();
+    expect(() => start(a, true, 'substituted')).toThrow();
+    expect(observations).toEqual(['probe', 'probe', 'open', 'substitution']);
+    expect(service.sinks.observed).toEqual(['launch options']);
+    expect(service.dispatches).toHaveLength(0);
+  });
+
   it('rejects an alias collision and filters inventory to the admitted launch', async () => {
-    const { a, start, service } = await fixture();
-    expect(() => start(a, true, true)).toThrow();
+    const { a, b, start, service } = await fixture();
+    expect(() => start(a, true, 'collision')).toThrow();
     expect(service.sinks.observed).toEqual([]);
     const query = start(a);
     await query.opened;
     const names = ['mcp__example__lookup', 'mcp__example__unreviewed'];
     expect(query.inventory(query.session, names)).toEqual([names[0]]);
-    expect(query.inventory('wrong', names)).toEqual([]);
+    const other = start(b);
+    await other.opened;
+    expect(query.inventory(other.session, names)).toEqual([]);
+    other.close();
+    await other.done;
     query.close();
     await query.done;
     expect(() => query.inventory(query.session, names)).toThrow();

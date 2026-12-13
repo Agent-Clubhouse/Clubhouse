@@ -395,7 +395,13 @@ type Hook = (input: object) => Promise<{ decision?: string }>;
 type ToolResult = { isError: boolean; content: { type: string; text: string }[] };
 type Handler = (args: object, extra: object) => Promise<ToolResult>;
 
-function simulate(broker: InstallationBroker, approval: HostApproval, service: SyntheticService, collision: boolean) {
+type DeliveryCase = 'eligible' | 'collision' | 'expired' | 'failed' | 'substituted';
+type Receipt = HostApproval['receipt'];
+
+function simulate(
+  broker: InstallationBroker, approval: HostApproval, service: SyntheticService, scenario: DeliveryCase,
+  observations: string[], deliver: (receipt: Receipt) => void,
+) {
   const { session } = approval.receipt;
   const { sinks } = service;
   const opened = latch();
@@ -444,16 +450,22 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
     read: () => ({
       kind: 'applied', receipt: approval.receipt, alias: approval.alias, tools: ['lookup'],
       inventory: { native: [], project: [], agent: [], global: [], plugin: [], file: [], wrapper: [],
-        sdk: collision ? [{ alias: approval.alias, access: 'independent' }] : [] },
+        sdk: [{ alias: scenario === 'collision' ? approval.alias : 'unrelated', access: 'independent' }] },
     }),
     enabled: () => approval.routeApproved,
     owns: (id, project) => id === agent && project === 'project',
     binaryIdentity: () => 'fixture',
-    evidence: receipt => ({ receipt, binaryPath: 'fixture', identity: 'fixture', expiresAt: performance.now() + 10000,
-      result: { handshakeOk: true, cliVersion: 'fixture' } }),
+    evidence() {
+      observations.push('probe');
+      return { receipt: approval.receipt, binaryPath: 'fixture', identity: 'fixture',
+        expiresAt: scenario === 'expired' ? 0 : performance.now() + 10000,
+        result: { handshakeOk: scenario !== 'failed', cliVersion: 'fixture' } };
+    },
     admitted: receipt => !!peer && !!published.length && !controller.signal.aborted && receipt.session === session,
     retire: () => controller.abort(),
     open(receipt, source, prompt, options) {
+      observations.push('open');
+      deliver(receipt);
       if (source !== provider || receipt.session !== options.sessionId || !options.strictMcpConfig
         || options.persistSession !== false || options.settingSources?.length !== 0) refuse();
       sinks.record('launch options', options);
@@ -509,9 +521,22 @@ export async function fixture(separateResources = false, createStore = memorySto
   const a = await provision();
   const b = await provision();
   const boot = ref<'boot'>();
-  const rows = new Map<string, { approval: HostApproval; instance: ProofInstallation }>();
+  const observations: string[] = [];
+  const rows = new Map<string, { approval: HostApproval; instance: ProofInstallation; delivered?: Receipt }>();
   const book = new Admissions({
-    read: launch => rows.get(launch)?.approval,
+    read(launch) {
+      const row = rows.get(launch);
+      if (!row?.delivered) return;
+      const { delivered, approval } = row;
+      if (![delivered, delivered.plan, delivered.plan.epoch, delivered.plan.entries,
+        delivered.plan.entries[0]].every(Object.isFrozen)) refuse();
+      if (!isDeepStrictEqual(delivered, approval.receipt)) {
+        observations.push('substitution');
+        refuse();
+      }
+      observations.push('matched');
+      return { ...approval, receipt: delivered };
+    },
     watch: (launch, close) => {
       const { instance } = rows.get(launch);
       instance.invalidateQuery = close;
@@ -579,7 +604,7 @@ export async function fixture(separateResources = false, createStore = memorySto
     },
   });
 
-  function start(instance: ProofInstallation, routeApproved = true, collision = false) {
+  function start(instance: ProofInstallation, routeApproved = true, scenario: DeliveryCase = 'eligible') {
     const { installationId, hostInstance, projectRegistration, agentIncarnation, partId, partRevision, revision, generation }
       = instance.state;
     const launch = ref<'launch'>();
@@ -596,11 +621,20 @@ export async function fixture(separateResources = false, createStore = memorySto
       tools: [{ name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true }],
     };
     rows.set(launch, { approval, instance });
-    return simulate(broker, approval, service, collision);
+    return simulate(broker, approval, service, scenario, observations, delivered => {
+      const row = rows.get(launch);
+      row.delivered = delivered;
+      if (scenario === 'substituted') {
+        const { receipt } = approval;
+        const { plan } = receipt;
+        const entries = [{ ...plan.entries[0], profileRevision: 2 }];
+        row.approval = { ...approval, receipt: { ...receipt, plan: { ...plan, entries } } };
+      }
+    });
   }
 
   return {
-    a, b, stores, service, start, resumed, released,
+    a, b, stores, service, start, resumed, released, observations,
     hold(instance: ProofInstallation, stage: 'dispatch' | 'publication') {
       const gate = pause();
       holds.set(instance, { stage, gate });
