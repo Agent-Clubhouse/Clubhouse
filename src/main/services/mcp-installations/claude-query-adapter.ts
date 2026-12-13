@@ -2,9 +2,14 @@ import type {
   McpStdioServerConfig, Options, Query, SDKMessage, SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { InstallationReceipt } from '../../../shared/mcp-installation';
+import { createHash } from 'node:crypto';
+import { z } from 'zod/v4';
 import { refuse } from './admission';
 import type { InstallationBroker } from './broker';
-import { emptyArguments, RequestIds } from './method-policy';
+import {
+  argumentDigest, dataRecord, projectResult, RequestIds, snapshotArguments,
+  type CheckedArguments, type ProjectedResult, type ToolMethod, type ValueSchema,
+} from './method-policy';
 
 type Sdk = Pick<typeof import('@anthropic-ai/claude-agent-sdk'), 'query' | 'createSdkMcpServer' | 'tool'>;
 
@@ -22,8 +27,87 @@ export interface FreshChat {
   readonly publish: (message: SDKMessage) => void;
 }
 
-function result(ok: boolean) {
-  return { isError: !ok, content: [{ type: 'text' as const, text: ok ? 'Completed' : 'Unavailable' }] };
+function result(projected?: ProjectedResult) {
+  return { isError: !projected, content: projected
+    ? projected.content.map(({ type, text }) => ({ type, text }))
+    : [{ type: 'text' as const, text: 'Unavailable' }] };
+}
+
+/** The SDK takes a raw field map. Validate the original hook object too,
+ * before any SDK parsing could discard an undeclared field.
+ */
+function validator(schema: ValueSchema): z.ZodType {
+  switch (schema.type) {
+    case 'string': return z.string().min(1).max(schema.maxLength);
+    case 'integer': return z.int().min(schema.min).max(schema.max);
+    case 'boolean': return z.boolean();
+    case 'array': return z.array(validator(schema.items)).min(1).max(schema.maxItems);
+    case 'object': return z.strictObject(shape(schema.fields));
+  }
+}
+
+function shape(specs: ToolMethod['schema']['fields']) {
+  const fields: Record<string, z.ZodType> = {};
+  for (const field of specs) {
+    const value = validator(field.value);
+    fields[field.name] = field.optional ? value.optional() : value;
+  }
+  return fields;
+}
+
+/** A transport request ID is distinct from a model tool-use ID. */
+function matchesUse(extra: object, expected: string) {
+  const metadata = (extra as { _meta?: unknown })._meta;
+  for (const source of [extra, metadata]) {
+    if (!source || typeof source !== 'object') continue;
+    for (const key of ['tool_use_id', 'toolUseID', 'toolUseId']) {
+      if (key in source && Reflect.get(source, key) !== expected) return false;
+    }
+  }
+  return true;
+}
+
+type Published = { method: ToolMethod; digest: string };
+const resultDigest = (result: ProjectedResult) => createHash('sha256').update(JSON.stringify(result.content)).digest('hex');
+
+/** An approved business result may enter this agent's normal transcript.
+ * Never carry provider result metadata, raw service envelopes or unapproved
+ * call arguments into history. A recorded digest cannot authorize a call.
+ */
+function transcript(message: SDKMessage, prefix: string, published: Map<string, Published>): SDKMessage | undefined {
+  if (message.type !== 'user' && message.type !== 'assistant') return message;
+  const body = message.message;
+  const blocks: unknown = body?.content;
+  if (!Array.isArray(blocks)) return message;
+  if (blocks.length > 64) refuse();
+  if (message.type === 'assistant') {
+    const content = blocks.map(block => {
+      if (!block || typeof block !== 'object' || typeof block.name !== 'string' || !block.name.startsWith(prefix)) return block;
+      return { type: 'tool_use', name: block.name, id: block.id, input: {} };
+    });
+    return { ...message, message: { ...body, content } } as SDKMessage;
+  }
+  if (!blocks.some(block => block?.type === 'tool_result')) return message;
+  const content: { type: 'tool_result'; tool_use_id: string; content: ProjectedResult['content'] }[] = [];
+  let bytes = 0;
+  for (const item of blocks) {
+    const block = dataRecord(item);
+    if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+    const id = block.tool_use_id;
+    const proof = published.get(id);
+    published.delete(id);
+    if (!proof || block.is_error) continue;
+    if (content.length === 8) refuse();
+    const raw = typeof block.content === 'string' ? [{ type: 'text', text: block.content }] : block.content;
+    const projected = projectResult(proof.method.projection, raw);
+    if (resultDigest(projected) !== proof.digest) refuse();
+    for (const part of projected.content) bytes += Buffer.byteLength(part.text);
+    if (bytes > 16384) refuse();
+    content.push({ type: 'tool_result', tool_use_id: id, content: projected.content });
+  }
+  if (!content.length) return undefined;
+  return { type: 'user', session_id: message.session_id, parent_tool_use_id: null,
+    message: { role: 'user', content } } as unknown as SDKMessage;
 }
 
 /** Isolated construction site. The host must keep the production route disabled
@@ -47,29 +131,43 @@ export function startInstallationQuery(sdk: Sdk, broker: InstallationBroker, cha
     const publish = chat.publish;
     const prefix = 'mcp__' + alias + '__';
     const ids = new RequestIds();
-    const pending = new Set<string>();
-    const definitions = tools.map(name => sdk.tool(name, 'Reviewed installation operation', {}, async (args, extra) => {
-      try {
-        // The provider owns the callback. Request numbers are local replay
-        // keys only. No field supplied by a tool selects the channel.
-        if (!pending.delete(name) || !query || !extra || typeof extra !== 'object') return result(false);
-        const { requestId, signal } = extra as { requestId?: unknown; signal?: AbortSignal };
-        if (!(signal instanceof AbortSignal)) return result(false);
-        const peer = query;
-        // Resolve the tool result inside the writer's final publication turn.
-        // The later transcript event crosses its own delivery fence below.
-        return new Promise<ReturnType<typeof result>>(resolve => {
-          const invocation = { peer, session, tool: name, requestId, args, signal };
-          const failed = () => resolve(result(false));
-          void broker.call(channel, invocation, () => resolve(result(true))).then(ok => {
-            if (!ok) failed();
-          }, failed);
-        });
-      } catch {
-        // telemetry-exempt: never expose a raw error through a tool result.
-        return result(false);
-      }
-    }));
+    // One outstanding approval per name. A failed match also consumes it.
+    const pending = new Map<string, { id: string; digest: string; snapshot: CheckedArguments; expires: number }>();
+    const published = new Map<string, Published>();
+    channel.signal.addEventListener('abort', () => { pending.clear(); published.clear(); }, { once: true });
+    const definitions = channel.pin.methods.map(method => sdk.tool(method.name, 'Reviewed installation operation',
+      shape(method.schema.fields), (args, extra) => {
+        const { name } = method;
+        const approved = pending.get(name);
+        pending.delete(name);
+        const denied = () => Promise.resolve(result());
+        try {
+          // The provider owns the callback. Request numbers are local replay
+          // keys only. No field supplied by a tool selects the channel.
+          if (!approved || !query || !extra || typeof extra !== 'object' || !matchesUse(extra, approved.id)) return denied();
+          const { requestId, signal } = extra as { requestId?: unknown; signal?: AbortSignal };
+          if (!(signal instanceof AbortSignal) || signal.aborted) return denied();
+          const snapshot = snapshotArguments(method, args);
+          if (argumentDigest(snapshot) !== approved.digest || snapshot.json !== approved.snapshot.json
+            || performance.now() >= approved.expires) return denied();
+          const peer = query;
+          // Resolve the tool result inside the writer's final publication turn.
+          // The later transcript event crosses its own delivery fence below.
+          return new Promise<ReturnType<typeof result>>(resolve => {
+            const invocation = { peer, session, tool: name, requestId, args: approved.snapshot.args, signal };
+            const failed = () => resolve(result());
+            void broker.call(channel, invocation, projected => {
+              published.set(approved.id, { method, digest: resultDigest(projected) });
+              resolve(result(projected));
+            }).then(ok => {
+              if (!ok) failed();
+            }, failed);
+          });
+        } catch {
+          // telemetry-exempt: never expose a raw error through a tool result.
+          return denied();
+        }
+      }));
     channel.checkPending();
     const server = sdk.createSdkMcpServer({ name: alias, tools: definitions });
     const options: Options & { mcpServersDelivery: 'argv' } = {
@@ -92,11 +190,13 @@ export function startInstallationQuery(sdk: Sdk, broker: InstallationBroker, cha
           if (input.hook_event_name !== 'PreToolUse' || !input.tool_name.startsWith(prefix)) return {};
           const name = input.tool_name.slice(prefix.length);
           try {
-            if (input.agent_id !== undefined || input.mcp_server?.source !== 'sdk'
-              || input.mcp_server.name !== alias || !emptyArguments(input.tool_input)) refuse();
+            const method = channel.pin.methods.find(candidate => candidate.name === name);
+            if (!method || input.agent_id !== undefined || input.mcp_server?.source !== 'sdk'
+              || input.mcp_server.name !== alias || typeof input.tool_use_id !== 'string') refuse();
+            const snapshot = snapshotArguments(method, input.tool_input);
             channel.commit(query, input.session_id, name, () => {
               if (pending.has(name) || !ids.take(input.tool_use_id)) refuse();
-              pending.add(name);
+              pending.set(name, { id: input.tool_use_id, digest: argumentDigest(snapshot), snapshot, expires: performance.now() + 30_000 });
             });
             return {};
           } catch {
@@ -124,7 +224,8 @@ export function startInstallationQuery(sdk: Sdk, broker: InstallationBroker, cha
             channel.bind(peer, message.session_id);
           }
           if (!('session_id' in message)) continue;
-          broker.deliver(channel, peer, message.session_id, null, () => publish(message));
+          const event = transcript(message, prefix, published);
+          if (event) broker.deliver(channel, peer, message.session_id, null, () => publish(event));
         }
       } catch {
         // telemetry-exempt: this boundary reports only the closed session.

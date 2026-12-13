@@ -1,5 +1,5 @@
 import { refuse, type Admission, type Admissions } from './admission';
-import { emptyArguments, RequestIds } from './method-policy';
+import { RequestIds, snapshotArguments, type ProjectedResult } from './method-policy';
 import { exchange, type BrokerPorts } from './transport';
 
 export interface ToolInvocation {
@@ -38,12 +38,15 @@ export class InstallationBroker {
     channel.commit(peer, session, tool, publish);
   }
 
-  async call(channel: Admission, input: ToolInvocation, publish: () => void): Promise<boolean> {
+  async call(channel: Admission, input: ToolInvocation, publish: (result: ProjectedResult) => void): Promise<boolean> {
     try {
       const { peer, session, requestId, tool, args, signal: caller } = input;
-      if (!this.admissions.owns(channel) || !emptyArguments(args) || typeof tool !== 'string' || caller.aborted) return false;
+      if (!this.admissions.owns(channel) || typeof tool !== 'string' || caller.aborted) return false;
       const { pin } = channel;
-      const keys = ['installation:' + pin.entry.installationId, 'registration:' + pin.registration];
+      const method = pin.methods.find(candidate => candidate.name === tool);
+      if (!method) return false;
+      const snapshot = snapshotArguments(method, args);
+      const keys = ['installation:' + pin.entry.installationId, 'registration:' + pin.registration, 'family:' + pin.family];
       const ids = this.#seen.get(channel) ?? new RequestIds();
       this.#seen.set(channel, ids);
       const cancel = new AbortController();
@@ -69,11 +72,11 @@ export class InstallationBroker {
       });
       const run = async () => {
         try {
-          await exchange(this.ports, pin, tool, signal, guard, () => {
+          const result = await exchange(this.ports, pin, method, snapshot, signal, guard, () => {
             quarantined = true;
             channel.close();
           });
-          guard(publish);
+          guard(() => publish(result));
           return true;
         } catch {
           // telemetry-exempt: upstream exceptions may contain authentication data.

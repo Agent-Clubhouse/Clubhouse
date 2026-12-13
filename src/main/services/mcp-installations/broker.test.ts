@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationRef } from '../../../shared/mcp-installation';
 import { Admissions, type HostApproval } from './admission';
 import { InstallationBroker, type ToolInvocation } from './broker';
-import type { Guard, PreparedCall } from './transport';
+import type { Guard, PreparedCall, ServiceRequest } from './transport';
 
 function latch() {
   let release: () => void;
@@ -28,14 +28,20 @@ function fixture(hold = '') {
   const boot = 'boot' as InstallationRef<'boot'>;
   const launch = 'launch' as InstallationRef<'launch'>;
   const epoch = { boot, policy: 1, authorization: 1 };
-  const tool = { name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true };
+  const tool = { name: 'lookup', grant: 'allow', schema: { type: 'object', version: 1, additionalProperties: false, fields: [
+      { name: 'filter', optional: true, value: { type: 'object', additionalProperties: false, fields: [
+        { name: 'tags', value: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 64 } } },
+        { name: 'limit', value: { type: 'integer', min: 1, max: 20 } },
+        { name: 'active', optional: true, value: { type: 'boolean' } },
+      ] } },
+    ] }, projection: { version: 1, type: 'text', maxItems: 2, maxItemBytes: 128, maxBytes: 160 }, actor: true, target: true, action: true, serviceScope: true };
   const policy = {
     receipt: { launch, session: 'session', plan: {
       version: 1, epoch, provider: 'claude-code', driver: 'claude_agent_sdk',
       mode: 'chat', adapterBuild: 'build', launchPolicyRevision: 1, entries: [entry],
     } },
     platform: 'darwin', start: 'fresh', routeApproved: true, alias: 'example',
-    recipient: 'recipient', registration: 'registration', resource: 'resource', binding: 'binding', tools: [tool],
+    recipient: 'recipient', registration: 'registration', resource: 'resource', binding: 'binding', family: 'family-1', tools: [tool],
   };
   let retire: () => void;
   const race = { retireOnRead: false };
@@ -52,6 +58,7 @@ function fixture(hold = '') {
   channel.bind(peer, 'session');
   const caller = new AbortController();
   const writes: string[] = [];
+  const requests: ServiceRequest[] = [];
   const publications: string[] = [];
   const state = { live: true, beforeSend: () => {}, resumed: false, streamResumed: false, connections: 0, chunks: 0,
     handoff: undefined as Guard | undefined };
@@ -65,13 +72,16 @@ function fixture(hold = '') {
           recipient: pin.recipient, registration: pin.registration, resource: pin.resource,
           write(request, _bytes, _signal, guard) {
             state.handoff = guard;
-            guard(() => writes.push(request.tool));
+            guard(() => {
+              requests.push(request);
+              writes.push(request.tool);
+            });
             return (async function* () {
               state.chunks++;
               yield { id: request.id, kind: 'progress' };
               await checkpoint('stream');
               state.streamResumed = true;
-              yield { id: request.id, kind: 'complete' };
+              yield { id: request.id, kind: 'complete', content: [{ type: 'text', text: 'Two matches' }] };
               state.chunks++;
             })();
           },
@@ -95,14 +105,70 @@ function fixture(hold = '') {
   });
   const call = (changes: Partial<ToolInvocation> = {}) => broker.call(channel, {
     peer, session: 'session', requestId: 1, tool: 'lookup', args: {}, signal: caller.signal, ...changes,
-  }, () => { publications.push('delivered'); });
-  return { call, abort, caller, held: held.wait, resume: resume.release, cleaned: cleaned.wait, state, writes,
+  }, result => { publications.push(result.content[0].text); });
+  return { call, abort, caller, held: held.wait, resume: resume.release, cleaned: cleaned.wait, state, writes, requests,
     publications, book, channel, retire: () => retire(), policy, entry, tool, epoch, broker, race, peer };
 }
 
 afterEach(() => { vi.useRealTimers(); });
 
 describe('broker effect fences', () => {
+  it('commits the original immutable input after a held acquisition, even if the caller edits and replaces it', async () => {
+    const f = fixture('access');
+    const input = { filter: { tags: ['blue'], limit: 2 } };
+    const pending = f.call({ args: input });
+    await f.held;
+    input.filter.tags[0] = 'red';
+    input.filter = { limit: 7, tags: ['yellow'] };
+    f.resume();
+    expect(await pending).toBe(true);
+    expect(f.requests).toHaveLength(1);
+    const request = f.requests[0];
+    expect(request.argumentsJson).toBe('{"filter":{"limit":2,"tags":["blue"]}}');
+    expect(request.arguments).toEqual({ filter: { tags: ['blue'], limit: 2 } });
+    expect(Object.isFrozen(request)).toBe(true);
+    expect(Object.isFrozen(request.arguments)).toBe(true);
+    expect(Object.isFrozen((request.arguments.filter as typeof input.filter).tags)).toBe(true);
+    expect(Object.isFrozen(request.projection)).toBe(true);
+    expect(f.publications).toEqual(['Two matches']);
+    f.book.shutdown();
+  });
+
+  it('independently checks the complete input before preparing a connection', async () => {
+    const f = fixture();
+    const getter = vi.fn();
+    const valid = { tags: ['blue'], limit: 2 };
+    const hidden = Object.defineProperty({}, 'filter', { get: getter, enumerable: true });
+    for (const args of [hidden, { [Symbol()]: 1 }, Object.create({ filter: valid }), new Proxy({}, {}),
+      { filter: { ...valid, extra: true } }, { filter: { ...valid, tags: Array(1) } },
+      { filter: { ...valid, tags: ['x'.repeat(65)] } }, { filter: { ...valid, tags: Array(5).fill('blue') } },
+      { filter: { ...valid, active: 1 } }, { filter: { tags: ['blue'] } },
+      ...[null, 21, NaN, -0, 2.1, '2', false].map(limit => ({ filter: { ...valid, limit } })),
+    ]) expect(await f.call({ args })).toBe(false);
+    expect(getter).not.toHaveBeenCalled();
+    expect(f.state.connections).toBe(0);
+    expect(f.requests).toEqual([]);
+    expect(f.publications).toEqual([]);
+    f.book.shutdown();
+  });
+
+  it.each(['schema', 'projection', 'family', 'profile', 'bounds'])('refuses %s drift before dispatch', async change => {
+    const f = fixture('access');
+    const pending = f.call({ args: { filter: { tags: ['blue'], limit: 2 } } });
+    await f.held;
+    if (change === 'schema') f.tool.schema.version++;
+    if (change === 'projection') f.tool.projection.version++;
+    if (change === 'family') f.policy.family = 'next';
+    if (change === 'profile') f.entry.profileRevision++;
+    if (change === 'bounds') f.tool.projection.maxItems++;
+    f.resume();
+    await pending;
+    await f.cleaned;
+    expect(f.requests).toEqual([]);
+    expect(f.publications).toEqual([]);
+    f.book.shutdown();
+  });
+
   it('keeps transcripts available during identity refresh while enforcing ownership and lease', async () => {
     const f = fixture();
     const publish = vi.fn();
@@ -147,7 +213,7 @@ describe('broker effect fences', () => {
     expect(await first).toBe(true);
     expect(await f.call()).toBe(false);
     expect(f.writes).toEqual(['lookup']);
-    expect(f.publications).toEqual(['delivered']);
+    expect(f.publications).toEqual(['Two matches']);
     f.book.shutdown();
   });
 
@@ -260,13 +326,19 @@ describe('broker effect fences', () => {
     }
   });
 
-  it('rejects a generation swap after the final frame even without a cancellation event', async () => {
+  it.each(['generation', 'session', 'revocation', 'cancel', 'projection'])('blocks %s after the final frame', async change => {
     const f = fixture('publication');
     const pending = f.call();
     await f.held;
-    f.entry.generation++;
+    if (change === 'generation') f.entry.generation++;
+    if (change === 'session') f.policy.receipt.session = 'new';
+    if (change === 'revocation') f.tool.actor = false;
+    if (change === 'cancel') f.caller.abort();
+    if (change === 'projection') f.tool.projection.version++;
     f.resume();
     await pending;
+    await f.cleaned;
+    await new Promise<void>(resolve => setImmediate(resolve));
     expect(f.writes).toEqual(['lookup']);
     expect(f.publications).toEqual([]);
     f.book.shutdown();
