@@ -778,6 +778,9 @@ async function runChatStart(
       provider: provider.id,
       driverId: driver.id,
       cwd: params.cwd,
+      permissionLaunch: params.installation
+        ? Object.freeze({ kind: 'installation' as const, agentId: params.agentId, installation: params.installation })
+        : Object.freeze({ kind: 'ordinary' as const, agentId: params.agentId }),
       ...(params.installation && { installationOwnsOutput: params.installation.ownsOutput }),
       richMedia: () => isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG),
       // Read from the env the CLI runs with: COPILOT_HOME moves it.
