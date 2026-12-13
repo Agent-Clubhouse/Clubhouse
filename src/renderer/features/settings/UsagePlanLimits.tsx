@@ -58,8 +58,10 @@ function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now:
 }
 
 function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuota; now: number }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState<boolean>();
   const { ungrouped, limiting, others } = groupPlanBars(shown.bars, now);
+  // When the tightest group is out, show the other groups alongside it.
+  const open = expanded ?? limiting?.bars.some((bar) => bar.limitReached && remainingFill(bar, now) === 0) ?? false;
   const toggleLabel = others.length === 1 ? '1 other model group' : `${others.length} other model groups`;
   return (
     <>
@@ -79,12 +81,12 @@ function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuot
           <button
             type="button"
             className="text-xs text-ctp-accent hover:underline"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
+            aria-expanded={open}
+            onClick={() => setExpanded(!open)}
           >
-            {expanded ? `Hide ${toggleLabel}` : `Show ${toggleLabel}`}
+            {open ? `Hide ${toggleLabel}` : `Show ${toggleLabel}`}
           </button>
-          {expanded && others.map((group) => (
+          {open && others.map((group) => (
             <div key={group.group}>
               <div className="mt-2 text-ctp-subtext0">{group.group}</div>
               {group.bars.map((bar) => (

@@ -18,6 +18,20 @@ function window(value: unknown): Window {
     || !(value.resetsAt === null || instant(value.resetsAt)) || !(value.limitReached === undefined || typeof value.limitReached === 'boolean')) return { state: 'invalid' };
   return { state: 'known', percent: value.usedPercent as number | null, reset: instant(value.resetsAt), reached: value.limitReached === true };
 }
+/** Only public family names can appear here, never arbitrary host labels. */
+function partialStatus(pools: unknown): string | undefined {
+  if (!Array.isArray(pools) || pools.length > 32) return;
+  const limits = pools.flatMap((pool) => {
+    if (!object(pool) || !object(pool.quota) || pool.quota.state !== 'exhausted'
+      || !instant(pool.quota.asOf) || pool.quota.source !== 'cli_query') return [];
+    const name = pool.id === 'Gemini Models' ? 'Gemini Models'
+      : pool.id === 'Claude and GPT models' || pool.id === 'Claude/GPT' ? 'Claude/GPT' : 'one model group';
+    const reset = instant(pool.quota.resetsAt);
+    return [`Limit reached for ${name}.${reset ? ` Resets ${reset}.` : ''}`];
+  });
+  if (limits.length) return `Partially limited. ${limits.join(' ')}`;
+}
+
 /** Closed display projection. Unknown fields, model window names and host label text never enter the view. */
 function snapshot(value: unknown): Snapshot | undefined {
   if (!object(value) || !instant(value.serverTime) || !object(value.providers) || Object.keys(value.providers).length > 32) return undefined;
@@ -33,7 +47,9 @@ function snapshot(value: unknown): Snapshot | undefined {
       return row; // A stale/unknown reading never supplies displayed percentages or reset claims.
     }
     if (!row.asOf || quota.source === 'none') return row;
-    return { ...row, status: routingLabel('quota', quota.state as string), unknown: false, weekly: window(quota.weekly), fiveHour: window(quota.fiveHour) };
+    const partial = quota.state !== 'exhausted' && quota.unscopedLimitReached === false && object(provider)
+      ? partialStatus(provider.pools) : undefined;
+    return { ...row, status: partial ?? routingLabel('quota', quota.state as string), unknown: false, weekly: window(quota.weekly), fiveHour: window(quota.fiveHour) };
   }) };
 }
 /** Local observation owner only, never execution authority. Each explicit GET gets one attempt. */

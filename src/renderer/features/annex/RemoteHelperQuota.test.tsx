@@ -13,6 +13,20 @@ function Harness({ context = 'host', payload = data(), connected = true }: { con
 function show(payload: unknown) { render(<Harness payload={payload} />); fireEvent.click(screen.getByText('Read')); }
 
 describe('remote helper quota', () => {
+  it('reports partial availability and named resets without displaying arbitrary host labels', () => {
+    const exhausted = { state: 'exhausted', source: 'cli_query', asOf: time, resetsAt: reset };
+    show({ serverTime: time, providers: { 'antigravity-cli': {
+      quota: { ...quota(), unscopedLimitReached: false },
+      pools: [
+        { id: 'Gemini Models', quota: quota() },
+        { id: 'Claude and GPT models', quota: exhausted },
+        { id: 'PRIVATE_POOL', quota: { ...exhausted, resetsAt: 'PRIVATE_RESET' } },
+      ],
+    } } });
+    expect(screen.getByRole('table')).toHaveTextContent(`Partially limited. Limit reached for Claude/GPT. Resets ${reset}`);
+    expect(screen.getByRole('table')).not.toHaveTextContent('PRIVATE');
+  });
+
   it('shows reported percentages, including a real zero, and absolute host timestamps in plain rows', () => {
     show(data());
     const table = screen.getByRole('table', { name: 'Helper provider quota on Office' });

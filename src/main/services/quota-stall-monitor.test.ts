@@ -1193,6 +1193,21 @@ describe('provider near-limit user alerts (independent of Auto routing and durab
     expect(h.telemetrySamples).toHaveLength(0);
   });
 
+  it('names the exhausted group and its reset in a partial provider notification', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.setQuota('antigravity-cli', {
+      state: 'exhausted', source: 'cli_query', asOf: new Date(h.now).toISOString(), unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_ISO },
+        { group: 'Claude/GPT', bucket: 'weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: IN_7D_ISO },
+      ],
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: h.now });
+    expect(h.notifications).toMatchObject([{ title: 'Antigravity is partially limited', body: expect.stringMatching(/Limit reached for Claude\/GPT\. Resets /) }]);
+  });
+
   it('notifies for Antigravity bucket-structured quota readings', () => {
     const h = createHarness();
     h.setAgents([]);

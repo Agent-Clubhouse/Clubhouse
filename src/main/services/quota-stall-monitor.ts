@@ -67,6 +67,7 @@ import { appLog } from './log-service';
 import * as notificationService from './notification-service';
 import { getAutoBudgetSetting } from './orchestration-settings';
 import { recordQuotaSample } from '../telemetry/helper-usage';
+import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
 import {
   classifyStartFailure,
   isSyntheticQuotaReset,
@@ -536,7 +537,11 @@ function evaluateProviderNearLimitForUser(providerId: string, now: number): void
   const notifSettings = deps.getNotificationSettings();
   if (!notifSettings.enabled) return;
 
-  const { title, body } = formatProviderNearLimitNotification({
+  const mixed = mixedPoolSummary(providerId, quota, now);
+  const { title, body } = mixed ? {
+    title: `${providerDisplayName(providerId)} is partially limited`,
+    body: exhaustedPoolText(mixed.exhausted),
+  } : formatProviderNearLimitNotification({
     providerId,
     state: result.state,
     limitingWindow: result.limitingWindow,

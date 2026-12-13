@@ -1994,6 +1994,32 @@ describe('Auto (#2671)', () => {
       W.quota.set('claude-code', claudeAt(60));
     });
 
+    it('reports partial availability without a provider-wide reset or any change to Auto evidence', async () => {
+      const raw = mixedGroupQuota();
+      W.quota.set('antigravity-cli', raw);
+      const view = (await readHelperRouting()).providers['antigravity-cli'];
+      expect(view.quota.state).toBe('known');
+      expect(view.quota.resetsAt).toBeUndefined();
+      expect(view.quota.limitingWindow).toBeUndefined();
+      expect(view).toMatchObject({ pools: [
+        { id: 'Gemini Models', quota: { state: 'known', weekly: { usedPercent: 0 } } },
+        { id: PARTNER, quota: { state: 'exhausted', resetsAt: raw.resetsAt } },
+      ] });
+      expect(raw.state).toBe('exhausted');
+    });
+
+    it('still reports exhaustion when every pool is out or the failure is unscoped', async () => {
+      const raw = mixedGroupQuota();
+      for (const quota of [
+        { ...raw, buckets: raw.buckets!.map((b) => ({ ...b, limitReached: true, usedPercent: 100 })) },
+        { ...raw, unscopedLimitReached: true },
+        { ...raw, unscopedLimitReached: undefined },
+      ]) {
+        W.quota.set('antigravity-cli', quota);
+        expect((await readHelperRouting()).providers['antigravity-cli'].quota.state).toBe('exhausted');
+      }
+    });
+
     it.each([false, true])('picks healthy Gemini while the partner pool is exhausted (budget: %s, #5760)', async (budget) => {
       W.enabled = ['antigravity-cli'];
       if (budget) W.budget = defaultAutoBudgetPolicy();

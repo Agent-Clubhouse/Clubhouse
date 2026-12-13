@@ -235,6 +235,16 @@ describe('UsageSettingsView', () => {
       expect(screen.queryByRole('button', { name: /other model group/i })).toBeNull();
     });
 
+    it('shows the group with room beside a reached limit without requiring a click', async () => {
+      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: iso(86_400_000) },
+        { group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: iso(86_400_000) },
+      ] } }] }));
+      await screen.findByText('100% remaining');
+      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).toMatch(/Claude\/GPTWeeklyLimit reached.*Resets .*Gemini ModelsWeekly100% remaining/);
+      expect(screen.getByRole('button', { name: 'Hide 1 other model group' })).toHaveAttribute('aria-expanded', 'true');
+    });
+
     it('shows only the limiting model group by default and reveals other groups on click', async () => {
       mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
         { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: iso(86_400_000) },

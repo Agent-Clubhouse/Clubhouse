@@ -18,6 +18,7 @@ import { getLogDir } from '../telemetry/local-control';
 import { appLog } from './log-service';
 import * as logSettings from './log-settings';
 import { forceProviderQuota, peekQuotaWindowTimes, readProviderQuota } from './provider-quota';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { quotaHistory } from './quota-history';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -107,7 +108,8 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
     known.add(d.id);
     const row = byProvider.rows.find((r) => r.provider === d.id);
     const quotaKind = d.helperRouting.quota;
-    const quota = quotaKind === 'reader' ? await readQuota(d.id).catch((): undefined => undefined) : undefined;
+    const raw = quotaKind === 'reader' ? await readQuota(d.id).catch((): undefined => undefined) : undefined;
+    const quota = raw && (mixedPoolSummary(d.id, raw, deps.now ?? Date.now())?.quota ?? raw);
     const { provider: _p, ...usage } = row ?? {};
     const bars = quotaBars(quota);
     // Taken straight after the read, so they are the times of the windows it answered with.

@@ -68,6 +68,7 @@ import { helperPresetsChanged } from '../telemetry/feature-events';
 import { appLog } from './log-service';
 import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, peekProviderQuota, peekQuotaCalibrationPlan, readProviderQuota, recheckProviderQuotaCooldown } from './provider-quota';
 import { setRoutingPolicyListener } from './helper-routing-changes';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
 import { peekHelperCalibrationModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
@@ -1506,13 +1507,15 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
     const outcome = [...(listFailed ? ['list_failed'] : []), ...(quotaProblem ? [quotaProblem] : [])].join('+') || 'ok';
     appLog('core:mcp', 'info', 'Helper presets: asked a CLI again', { meta: { provider, source: listSource, models: modelCount, outcome } });
   }
+  const now = Date.now();
+  const pools = quotaPools(provider, quota, now);
   return {
     autoEligible: true,
     autoCandidate: isAutoCandidateProvider(provider),
     enabled: enabledList.length === 0 || enabledList.includes(provider),
     available,
-    quota: antigravityAutoQuota(provider, quota),
-    ...((() => { const pools = quotaPools(provider, quota); return pools.length > 0 ? { pools } : {}; })()),
+    quota: mixedPoolSummary(provider, quota, now, pools)?.quota ?? antigravityAutoQuota(provider, quota, now),
+    ...(pools.length > 0 && { pools }),
     choices,
     cells: Object.fromEntries(AUTO_LEVELS.map((level, i) => [level, cells[i]])) as Record<AutoLevel, PresetCellView>,
   };
@@ -1533,7 +1536,9 @@ export async function readHelperRouting(options: { projectPath?: string; autoCon
   visibleProviders.forEach((p, i) => { providers[p] = views[i]; });
   for (const other of getAllProviders()) {
     if (!isPresetProvider(other.id)) {
-      providers[other.id] = { autoEligible: false, reason: 'auto_not_supported', quota: await readProviderQuota(other.id), cells: null };
+      const raw = await readProviderQuota(other.id);
+      const quota = mixedPoolSummary(other.id, raw, Date.now())?.quota ?? raw;
+      providers[other.id] = { autoEligible: false, reason: 'auto_not_supported', quota, cells: null };
     }
   }
   if (!options.projectPath) {
