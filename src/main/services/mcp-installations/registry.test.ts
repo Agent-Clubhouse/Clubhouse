@@ -10,7 +10,7 @@ import { InstallationRegistry, type RegistryRow } from './registry';
 const target: InstallationTarget = {
   hostInstance: 'host', projectRegistration: 'registration', agentIncarnation: 'incarnation', partId: 'part',
 };
-const part = { partId: target.partId, revision: 1, alias: 'example' };
+const part = { partId: target.partId, lifecycleEpoch: 1, revision: 1, alias: 'example' };
 const owner: OwnerSnapshot = { ...target, kind: 'durable', parts: [part], otherAliases: [] };
 const settings: InstallationSettings = {
   profile: 'default' as InstallationRef<'profile'>, profileRevision: 1, overrides: null, stdio: [],
@@ -59,7 +59,7 @@ describe('installation reservations', () => {
   });
 
   it('accepts one change at a base revision and refuses stale or foreign writes', async () => {
-    const { registry, reserve } = fixture();
+    const { registry, reserve, store } = fixture();
     const base = registry.create(reserve());
     const change = localChange(base);
     const results = await Promise.allSettled([change, base].map(next =>
@@ -69,6 +69,7 @@ describe('installation reservations', () => {
     rejects(() => registry.compareAndSwap(base, base), 'conflict');
     rejects(() => registry.retire(base), 'conflict');
     registry.retire(registry.lookup(target)!);
+    store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 2 }] }];
     const fresh = registry.create(reserve('replacement'));
     rejects(() => registry.compareAndSwap(fresh, change), 'conflict');
     rejects(() => registry.compareAndSwap(base, change), 'conflict');
@@ -175,20 +176,43 @@ describe('local ownership and lifecycle', () => {
     expect(registry.create(reserve('new', recreated)).installationId).not.toBe(pending.installationId);
   });
 
-  it('retires on detach and gives each reattachment or reinstall a fresh identity', () => {
+  it('fences failed removal until fresh lifecycle evidence permits reinstall', () => {
     const { registry, reserve, store } = fixture();
     const original = registry.create(reserve());
     store.evidence = { kind: 'missing' };
     registry.retire(original);
+    store.evidence = optedIn;
+    rejects(() => reserve('during-removal'), 'conflict');
     store.owners = [{ ...owner, parts: [] }];
     rejects(() => reserve('detached'), 'assignment');
     store.owners = [owner];
-    store.evidence = optedIn;
+    rejects(() => reserve('unchanged'), 'conflict');
+    store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 2 }] }];
     const reattached = registry.create(reserve('reattached'));
     rejects(() => registry.retire(original), 'conflict');
     registry.retire(reattached);
+    rejects(() => reserve('reinstalled'), 'conflict');
+    store.owners = [owner];
+    rejects(() => reserve('older'), 'conflict');
+    store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 3 }] }];
     const reinstalled = registry.create(reserve('reinstalled'));
     expect(new Set([original, reattached, reinstalled].map(row => row.installationId)).size).toBe(3);
+  });
+
+  it('blocks pending creates across reattachment but allows a fresh request after abandonment', () => {
+    const { registry, reserve, store } = fixture();
+    const pending = reserve();
+    registry.retire(pending);
+    rejects(() => reserve('during-removal'), 'conflict');
+    store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 2 }] }];
+    rejects(() => registry.create(pending), 'conflict');
+    const second = reserve('second');
+    store.owners = [{ ...owner, parts: [{ ...part, lifecycleEpoch: 3 }] }];
+    rejects(() => registry.create(second), 'conflict');
+    registry.abandonReservations();
+    const abandoned = reserve('abandoned');
+    registry.abandonReservations();
+    expect(registry.create(reserve('fresh')).installationId).not.toBe(abandoned.installationId);
   });
 });
 

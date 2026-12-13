@@ -19,6 +19,7 @@ export interface RegistryRow extends InstallationVersion, LocalInstallationState
   readonly state: 'reserved' | 'created';
   readonly requestId: InstallationRef<'request'>;
   readonly policyEpoch: number;
+  readonly lifecycleEpoch: number;
   readonly alias: string;
 }
 
@@ -73,6 +74,7 @@ export class InstallationRegistry {
   private readonly requests = new Set<InstallationRef<'request'>>();
   private readonly bindings = new Set<InstallationRef<'binding'>>();
   private readonly approvals = new Set<InstallationRef<'approval'>>();
+  private readonly retiredThrough = new Map<string, number>();
   private readonly disposed = new Set<string>();
   private readonly unregistered = new Set<string>();
 
@@ -94,10 +96,13 @@ export class InstallationRegistry {
     const policyEpoch = requireOptIn(this.inputs.optIn(identity), this.inputs.readerVersion);
     const key = targetKey(identity);
     const row = this.rows.get(key);
-    if (row && (row.policyEpoch !== policyEpoch || row.partRevision !== part.revision || row.alias !== part.alias)) {
+    const { lifecycleEpoch } = part;
+    if (lifecycleEpoch <= (this.retiredThrough.get(key) ?? 0)) throw new InstallationError('conflict');
+    if (row && (row.lifecycleEpoch !== lifecycleEpoch || row.policyEpoch !== policyEpoch
+      || row.partRevision !== part.revision || row.alias !== part.alias)) {
       throw new InstallationError('conflict');
     }
-    return { row, key, identity, partRevision: part.revision, alias: part.alias, policyEpoch };
+    return { row, key, identity, partRevision: part.revision, alias: part.alias, policyEpoch, lifecycleEpoch };
   }
 
   lookup(target: InstallationTarget): RegistryRow | undefined {
@@ -105,7 +110,7 @@ export class InstallationRegistry {
   }
 
   reserve(target: InstallationTarget, requestId: RegistryRow['requestId'], settings: InstallationSettings): RegistryRow {
-    const { row, key, identity, partRevision, alias, policyEpoch } = this.resolve(target);
+    const { row, key, identity, partRevision, alias, policyEpoch, lifecycleEpoch } = this.resolve(target);
     const snapshot = snapshotSettings(settings);
     if (row) {
       if (row.state === 'reserved' && row.requestId === requestId
@@ -117,7 +122,7 @@ export class InstallationRegistry {
     const installationId = (this.inputs.newId ?? randomUUID)() as InstallationId;
     if (this.issued.has(installationId)) throw new InstallationError('id-collision');
     const reserved: RegistryRow = Object.freeze({
-      ...identity, partRevision, alias, policyEpoch, installationId, requestId,
+      ...identity, partRevision, alias, policyEpoch, lifecycleEpoch, installationId, requestId,
       state: 'reserved', revision: 0, generation: 0,
       settings: snapshot, binding: null, approval: null,
     });
@@ -155,7 +160,9 @@ export class InstallationRegistry {
     const current = this.lookup(expected);
     if (!current || current.installationId !== expected.installationId || current.revision !== expected.revision
       || current.generation !== expected.generation || current.policyEpoch !== expected.policyEpoch
-      || current.partRevision !== expected.partRevision) throw new InstallationError('conflict');
+      || current.partRevision !== expected.partRevision || current.lifecycleEpoch !== expected.lifecycleEpoch) {
+      throw new InstallationError('conflict');
+    }
     return current;
   }
 
@@ -164,20 +171,22 @@ export class InstallationRegistry {
     return row;
   }
 
-  /** Detach, uninstall or abandon. No ledger or catalog read may prevent a fence. */
+  /** Fence the assignment before external removal, even if the catalog is unavailable. */
   retire(expected: RegistryRow): void {
     const key = targetKey(expected);
     const current = this.rows.get(key);
     if (!current || current.installationId !== expected.installationId || current.revision !== expected.revision) {
       throw new InstallationError('conflict');
     }
+    this.retiredThrough.set(key, current.lifecycleEpoch);
     this.rows.delete(key);
     // Retain issued IDs and request IDs for the lifetime of the store.
   }
 
+  /** Abandon only the request and its ID. The assignment itself remains valid. */
   abandonReservations(): void {
-    for (const row of this.rows.values()) {
-      if (row.state === 'reserved') this.retire(row);
+    for (const [key, row] of this.rows) {
+      if (row.state === 'reserved') this.rows.delete(key);
     }
   }
 

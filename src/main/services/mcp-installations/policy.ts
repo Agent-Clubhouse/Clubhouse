@@ -10,6 +10,8 @@ export type OptInEvidence =
 
 export interface AssignedPart {
   readonly partId: string;
+  /** Monotonic per target. Advance only on confirmed reattachment or reconciliation. */
+  readonly lifecycleEpoch: number;
   readonly revision: number;
   readonly alias: string;
 }
@@ -49,7 +51,8 @@ export function resolveAssignment(target: InstallationTarget, owners: readonly O
   const { parts, otherAliases } = matches[0];
   const ids = new Set<string>();
   for (const part of parts) {
-    if (!part.partId.trim() || ids.has(part.partId) || !Number.isSafeInteger(part.revision) || part.revision < 1) {
+    if (!part.partId.trim() || ids.has(part.partId) || !Number.isSafeInteger(part.revision) || part.revision < 1
+      || !Number.isSafeInteger(part.lifecycleEpoch) || part.lifecycleEpoch < 1) {
       throw new InstallationError('assignment');
     }
     ids.add(part.partId);
