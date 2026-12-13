@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationRef } from '../../../shared/mcp-installation';
 import { Admissions, type HostApproval } from './admission';
 import { InstallationBroker, type ToolInvocation } from './broker';
-import type { PreparedCall } from './transport';
+import type { Guard, PreparedCall } from './transport';
 
 function latch() {
   let release: () => void;
@@ -53,7 +53,8 @@ function fixture(hold = '') {
   const caller = new AbortController();
   const writes: string[] = [];
   const publications: string[] = [];
-  const state = { live: true, beforeSend: () => {}, resumed: false, streamResumed: false, connections: 0, chunks: 0 };
+  const state = { live: true, beforeSend: () => {}, resumed: false, streamResumed: false, connections: 0, chunks: 0,
+    handoff: undefined as Guard | undefined };
   const broker = new InstallationBroker(book, {
     authority: {
       active: () => state.live,
@@ -62,8 +63,9 @@ function fixture(hold = '') {
         await checkpoint('prepare');
         const call: PreparedCall = {
           recipient: pin.recipient, registration: pin.registration, resource: pin.resource,
-          write(request) {
-            writes.push(request.tool);
+          write(request, _bytes, _signal, guard) {
+            state.handoff = guard;
+            guard(() => writes.push(request.tool));
             return (async function* () {
               state.chunks++;
               yield { id: request.id, kind: 'progress' };
@@ -82,6 +84,7 @@ function fixture(hold = '') {
       },
     },
     vault: {
+      use(_pin, use) { use(new Uint8Array([7])); },
       async withAccess(_pin, _signal, use) {
         await checkpoint('access');
         state.resumed = true;
@@ -100,6 +103,40 @@ function fixture(hold = '') {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('broker effect fences', () => {
+  it('keeps transcripts available during identity refresh while enforcing ownership and lease', async () => {
+    const f = fixture();
+    const publish = vi.fn();
+    f.state.live = false;
+    const transcript = () => f.broker.deliver(f.channel, f.peer, 'session', null, publish);
+    transcript();
+    expect(() => f.broker.deliver(f.channel, {}, 'session', null, publish)).toThrow();
+    expect(() => f.broker.deliver(f.channel, f.peer, 'session', 'lookup', publish)).toThrow();
+    expect(await f.call()).toBe(false);
+    expect(f.writes).toEqual([]);
+    f.retire();
+    expect(transcript).toThrow();
+    expect(publish).toHaveBeenCalledOnce();
+    f.book.shutdown();
+  });
+
+  it.each(['retirement', 'generation', 'identity'])('blocks a delayed handoff after %s', async reason => {
+    const f = fixture('stream');
+    const result = f.call();
+    await f.held;
+    const guard = f.state.handoff;
+    expect(guard).toBeTypeOf('function');
+    if (reason === 'retirement') f.retire();
+    else if (reason === 'generation') f.entry.generation++;
+    else f.state.live = false;
+    expect(() => guard(() => f.writes.push('late'))).toThrow();
+    f.resume();
+    await result;
+    await f.cleaned;
+    expect(f.writes).toEqual(['lookup']);
+    expect(f.publications).toEqual([]);
+    f.book.shutdown();
+  });
+
   it('accepts one authorized request, without reusing a live connection or replaying an ID', async () => {
     const f = fixture('access');
     const first = f.call();

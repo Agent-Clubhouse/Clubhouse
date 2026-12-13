@@ -34,7 +34,7 @@ export class InstallationBroker {
   }
 
   deliver(channel: Admission, peer: object, session: string, tool: string | null, publish: () => void): void {
-    if (!this.admissions.owns(channel) || this.ports.authority.active(channel.pin) !== true) refuse();
+    if (!this.admissions.owns(channel) || (tool !== null && this.ports.authority.active(channel.pin) !== true)) refuse();
     channel.commit(peer, session, tool, publish);
   }
 
