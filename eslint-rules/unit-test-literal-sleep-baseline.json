@@ -75,7 +75,6 @@
     "src/main/telemetry/local-recorder.test.ts": 2,
     "src/main/telemetry/sdk.test.ts": 1,
     "src/renderer/chrome/projectStateSync.test.ts": 1,
-    "src/renderer/features/agents/AgentSettingsView.drafts.test.tsx": 1,
     "src/renderer/features/agents/AgentSettingsView.reads.test.tsx": 1,
     "src/renderer/features/agents/AgentSettingsView.saves.test.tsx": 1,
     "src/renderer/features/agents/SleepingAgent.test.tsx": 3,
