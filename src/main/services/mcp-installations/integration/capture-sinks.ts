@@ -19,6 +19,20 @@ export class CaptureSinks {
   record(sink: string, value: unknown) {
     // Snapshot before a mutable argument can be cleared. Include errors and non-enumerables.
     const samples = this.samples.get(sink) ?? [];
+    // Buffer.toJSON runs before a replacer, so inspect original byte views first.
+    const visited = new WeakSet<object>();
+    const visit = (item: unknown) => {
+      if (!item || typeof item !== 'object' || visited.has(item)) return;
+      visited.add(item);
+      if (ArrayBuffer.isView(item)) {
+        samples.push(Buffer.from(item.buffer, item.byteOffset, item.byteLength).toString());
+        return;
+      }
+      for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(item))) {
+        if ('value' in descriptor) visit(descriptor.value);
+      }
+    };
+    visit(value);
     samples.push(inspect(value, {
       depth: null, maxArrayLength: null, maxStringLength: null, showHidden: true, customInspect: false,
     }));

@@ -5,8 +5,30 @@ import { VaultOSKey } from '../vault-os-key';
 import { VaultSlotStore } from '../vault-slot-store';
 import { VaultWitness } from '../vault-witness';
 import { describe, expect, it } from 'vitest';
-import { fixture } from './synthetic-provider';
+import { fixture, type ProofInstallation } from './synthetic-provider';
 import { pause } from './synthetic-service';
+
+function denyAndReopen(instance: ProofInstallation) {
+  const { installationId, hostInstance, projectRegistration, agentIncarnation, partId, partRevision, generation, revision }
+    = instance.state;
+  const transactionId = instance.deny();
+  const priorBoot = instance.events;
+  instance.restart();
+  expect(instance.events).not.toBe(priorBoot);
+  expect(instance.events).toEqual(['replay', 'fences', 'reconcile']);
+  expect(instance.reconciledDenial).toEqual({ installationId, hostInstance, projectRegistration, agentIncarnation,
+    partId, partRevision, generation, revision, transactionId, kind: 'disconnect' });
+  expect(instance.state.generation).toBe(generation + 1);
+  expect(instance.state.family).toBeNull();
+}
+
+function reopenRefreshed(instance: ProofInstallation) {
+  const refreshed = instance.state;
+  instance.restart();
+  expect(instance.state).toEqual(refreshed);
+  expect(instance.quarantined).toBe(false);
+  expect(instance.status).toBe('needs_sign_in');
+}
 
 describe('vault and service recovery', () => {
   it('requires fresh authorization after losing the signer even with intact slots', async () => {
@@ -25,9 +47,7 @@ describe('vault and service recovery', () => {
 
   it('replays denial before reconciliation and leaves lost-key revocation unconfirmed', async () => {
     const { a, service } = await fixture();
-    a.deny();
-    a.restart();
-    expect(a.events.slice(-3)).toEqual(['replay', 'fences', 'reconcile']);
+    denyAndReopen(a);
     expect(a.status).toBe('needs_sign_in');
     expect((await a.revoke()).revocation).toBe('unconfirmed');
     expect(service.attempts).toHaveLength(0);
@@ -38,6 +58,7 @@ describe('vault and service recovery', () => {
     const snapshot = stores.get(a).snapshot();
     expect(snapshot !== null).toBe(true);
     expect(await a.refresh()).toBe('updated');
+    reopenRefreshed(a);
     expect(() => a.restart(snapshot)).toThrow();
     expect(a.status).toBe('blocked');
     expect(() => start(a)).toThrow();
@@ -125,11 +146,10 @@ it.skipIf(process.platform === 'win32')('reopens the file-backed installation an
     const snapshot = stores.get(a).snapshot();
     expect(snapshot !== null).toBe(true);
     expect(await a.refresh()).toBe('updated');
+    reopenRefreshed(a);
     expect(() => a.restart(snapshot)).toThrow();
     expect(a.status).toBe('blocked');
-    b.deny();
-    b.restart();
-    expect(b.events.slice(-3)).toEqual(['replay', 'fences', 'reconcile']);
+    denyAndReopen(b);
     expect((await b.revoke()).revocation).toBe('unconfirmed');
   } finally {
     pair?.a.close();

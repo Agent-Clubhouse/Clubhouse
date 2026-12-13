@@ -72,9 +72,10 @@ describe('per-agent MCP installations with a simulated provider', () => {
     expect((await a.verify()).identity).toBe('match');
   });
 
-  it('withholds confirmation on a signed but incomplete receipt and avoids replay', async () => {
+  it.each(['incomplete', 'corrupted'])('does not confirm or replay a %s receipt', async fault => {
     const { a, service } = await fixture();
-    service.omitDescendants = true;
+    service.omitDescendants = fault === 'incomplete';
+    service.corruptReceipt = fault === 'corrupted';
     a.deny();
     expect((await a.revoke()).revocation).toBe('unconfirmed');
     expect(service.revoked.size).toBe(1);

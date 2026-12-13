@@ -103,6 +103,8 @@ export class SyntheticService implements Transport {
   challengeRefresh = false;
   refreshRequests = 0;
   omitDescendants = false;
+  corruptReceipt = false;
+  readonly injections: string[] = [];
   swapAgent?: string;
   responseHold?: ReturnType<typeof pause>;
   fault?: 'exception' | 'frame';
@@ -215,6 +217,12 @@ export class SyntheticService implements Transport {
         ...common, status: 'revoked', nonce: job.nonce, request_id: job.request_id, revoked_at: this.time, coverage,
       });
     }
+    if (!attest && this.corruptReceipt) {
+      const [header, payload, signature] = compact.split('.');
+      const bytes = Buffer.from(signature, 'base64url');
+      bytes[0] ^= 1;
+      compact = [header, payload, bytes.toString('base64url')].join('.');
+    }
     this.sinks.mark(compact);
     return success(compact);
   }
@@ -254,11 +262,23 @@ export class SyntheticService implements Transport {
     const access = Buffer.from(bytes).toString();
     check(family && request.tool === 'lookup' && this.tokens.get(family.family_id)?.access === access);
     const { fault } = this;
-    if (fault === 'exception') throw new Error(access);
+    const injected = (value: string) => {
+      check(value === this.tokens.get(family.family_id)?.access && value.length > 0);
+      this.injections.push(fault);
+    };
+    if (fault === 'exception') {
+      const error = new Error(access);
+      injected(error.message);
+      throw error;
+    }
     this.effects.push(family.agent_id);
     return (async function* () {
       yield { id: request.id, kind: 'progress' };
-      yield { id: request.id, kind: 'complete', ...(fault === 'frame' && { detail: access }) };
+      if (fault === 'frame') {
+        const message = { id: request.id, kind: 'complete', detail: access };
+        injected(message.detail);
+        yield message;
+      } else yield { id: request.id, kind: 'complete' };
     })();
   }
 }

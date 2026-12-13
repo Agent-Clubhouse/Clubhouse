@@ -36,6 +36,9 @@ describe('host fences with a simulated provider', () => {
       expect(service.dispatches.length).toBe(stage === 'dispatch' ? 0 : 1);
       gate.resume();
       expect(await result).toBe(true);
+      expect(query.results).toEqual([{ isError: false, content: [{ type: 'text', text: 'Completed' }] }]);
+      expect(query.attempts).toEqual([query.frame]);
+      expect(query.published.slice(1)).toEqual([query.frame]);
       expect(service.effects).toEqual([a.target.agentRef]);
       query.close();
       await query.done;
@@ -78,9 +81,14 @@ describe('host fences with a simulated provider', () => {
         expect(service.dispatches).toEqual([...before, b.target.serviceId]);
         expect(service.effects).toEqual(stage === 'dispatch'
           ? [b.target.agentRef] : [a.target.agentRef, b.target.agentRef]);
-        expect(query.published).toHaveLength(1);
+        expect(query.results).toEqual([{ isError: true, content: [{ type: 'text', text: 'Unavailable' }] }]);
+        expect(query.attempts).toEqual([query.frame, query.frame]);
+        expect(query.published.slice(1)).toEqual([query.frame]);
+        expect(other.published.slice(1)).toEqual([other.frame]);
         if (replacement) {
-          expect(replacement.published).toHaveLength(1);
+          expect(replacement.attempts).toEqual([replacement.frame]);
+          expect(replacement.results).toEqual([]);
+          expect(replacement.published.slice(1)).toEqual([replacement.frame]);
           expect(await replacement.invoke(1)).toBe(true);
           replacement.close();
           await replacement.done;

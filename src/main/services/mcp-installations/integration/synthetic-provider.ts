@@ -1,6 +1,6 @@
 import { createSecretKey, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { InstallationId, InstallationRef } from '../../../../shared/mcp-installation';
+import type { InstallationDenial, InstallationId, InstallationRef } from '../../../../shared/mcp-installation';
 import { Admissions, refuse, type HostApproval, type PinnedInstallation } from '../admission';
 import { ServiceVerifier } from '../attestation';
 import { InstallationBroker } from '../broker';
@@ -74,7 +74,9 @@ interface Environment extends Pick<ConnectionHost, 'listener' | 'open' | 'now'> 
 
 /** Host glue for the proof. Only synchronous broker callbacks touch decrypted slots. */
 export class ProofInstallation {
-  readonly events: string[] = [];
+  events: string[] = [];
+  reconciledDenial: InstallationDenial | null = null;
+  private readonly jobs = new Map<string, RevocationJob>();
   private vault: InstallationVault;
   private version: VaultVersion;
   private key?: FamilyKey;
@@ -118,14 +120,30 @@ export class ProofInstallation {
   private boot() {
     const { installationId } = this.target;
     const { storage } = this.env;
+    this.events = [];
+    this.reconciledDenial = null;
+    this.job = undefined;
+    let restored: InstallationDenial | null = null;
+    let fences = false;
     this.vault = new InstallationVault(installationId, {
       backend: storage.backend, acquire: id => storage.acquire(id),
       reset: () => { this.fence(); this.key = undefined; return true; },
       verify: state => state.installationId === installationId && (!this.version || matchesVersion(this.version, state)),
-      replay: () => { this.events.push('replay'); return true; },
-      restoreFences: () => { this.events.push('fences'); return true; },
+      replay: denial => {
+        if (fences || restored || denial.installationId !== installationId) return false;
+        restored = Object.freeze({ ...denial });
+        this.events.push('replay');
+        return true;
+      },
+      restoreFences: () => { fences = true; this.events.push('fences'); return true; },
       reconcileRemoval: () => false,
-      reconcile: () => { this.events.push('reconcile'); return true; },
+      reconcile: state => {
+        if (!fences || !isDeepStrictEqual(restored, state.denial)
+          || (restored && state.generation <= restored.generation)) return false;
+        this.reconciledDenial = restored;
+        this.events.push('reconcile');
+        return true;
+      },
       invalidateLeases: () => { this.fence(); return true; },
       invalidate: () => { this.fence(); return true; },
       acknowledge: () => true, remove: () => true,
@@ -150,6 +168,9 @@ export class ProofInstallation {
       },
     });
     this.version = this.vault.open();
+    if (this.reconciledDenial && !this.version.family) {
+      this.job = this.jobs.get(this.reconciledDenial.transactionId);
+    }
   }
 
   restart(restore?: string | null) {
@@ -287,8 +308,11 @@ export class ProofInstallation {
   deny(kind: 'disconnect' | 'retire' = 'disconnect') {
     this.fence();
     const job = { binding: this.binding, requestId: randomId(), deniedAt: this.env.now() };
-    this.version = this.vault.deny({ ...this.version, kind, transactionId: ref<'transaction'>() });
+    const transactionId = ref<'transaction'>();
+    this.version = this.vault.deny({ ...this.version, kind, transactionId });
+    this.jobs.set(transactionId, job);
     this.job = job;
+    return transactionId;
   }
 
   async revoke() {
@@ -312,7 +336,8 @@ export class ProofInstallation {
 }
 
 type Hook = (input: object) => Promise<{ decision?: string }>;
-type Handler = (args: object, extra: object) => Promise<{ isError: boolean }>;
+type ToolResult = { isError: boolean; content: { type: string; text: string }[] };
+type Handler = (args: object, extra: object) => Promise<ToolResult>;
 
 function simulate(broker: InstallationBroker, approval: HostApproval, service: SyntheticService) {
   const { launch, session } = approval.receipt;
@@ -320,6 +345,9 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
   const opened = latch();
   const late = latch();
   const published: unknown[] = [];
+  const attempts: object[] = [];
+  const results: ToolResult[] = [];
+  const frame = { type: 'user', session_id: session, message: 'frame-' + session };
   const controller = new AbortController();
   let handler: Handler;
   let hook: Hook;
@@ -342,8 +370,11 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
         async *[Symbol.asyncIterator]() {
           yield { type: 'system', subtype: 'init', session_id: session,
             mcp_servers: [{ name: approval.alias, status: 'connected', source: 'sdk' }] };
+          attempts.push(frame);
+          yield frame;
           await late.wait;
-          yield { type: 'user', session_id: session, message: 'late message' };
+          attempts.push(frame);
+          yield frame;
         },
       };
     },
@@ -354,11 +385,11 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
     publish(message) {
       published.push(message);
       sinks.record('transcript', message);
-      opened.release();
+      if (message.type === 'user') opened.release();
     },
   });
   return {
-    ...run, session, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
+    ...run, session, frame, attempts, results, published, opened: Promise.race([opened.wait, run.done.then(refuse)]),
     async invoke(id: number, sessionId: string = session) {
       const input = { hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_input: {},
         mcp_server: { source: 'sdk', name: approval.alias }, session_id: sessionId, tool_use_id: 'tool-' + id };
@@ -366,14 +397,14 @@ function simulate(broker: InstallationBroker, approval: HostApproval, service: S
       const decision = await hook(input);
       sinks.record('decision', decision);
       const result = await handler({}, { requestId: id, signal: controller.signal });
+      results.push(result);
       sinks.record('result', result);
       return !result.isError;
     },
   };
 }
 
-export async function fixture(separateResources = false, createStore = memoryStore) {
-  const service = new SyntheticService();
+export async function fixture(separateResources = false, createStore = memoryStore, service = new SyntheticService()) {
   const keys = new Set<string>();
   const verifier = new ServiceVerifier(jkt => keys.has(jkt));
   const stores = new Map<ProofInstallation, Storage>();

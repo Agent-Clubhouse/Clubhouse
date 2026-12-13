@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CaptureSinks } from './capture-sinks';
-import { fixture } from './synthetic-provider';
+import { fixture, memoryStore } from './synthetic-provider';
+import { SyntheticService } from './synthetic-service';
 
 describe('controlled output captures', () => {
   it('detects plain, encoded, binary and diagnostic canaries without reporting values', () => {
@@ -10,22 +11,27 @@ describe('controlled output captures', () => {
     sinks.record('raw', { nested: [marker] });
     sinks.record('encoded', encodeURIComponent(marker));
     sinks.record('binary', new TextEncoder().encode(marker));
+    sinks.record('nested', { parts: [{ data: Buffer.from(marker) }] });
     sinks.record('error', new Error(Buffer.from(marker).toString('base64url')));
-    expect(sinks.leaks()).toEqual(['raw', 'encoded', 'binary', 'error']);
+    expect(sinks.leaks()).toEqual(['raw', 'encoded', 'binary', 'nested', 'error']);
   });
 
   it.each(['exception', 'frame'] as const)('contains a service %s carrying the access value', async fault => {
-    const { a, b, service, start, stores } = await fixture();
+    const service = new SyntheticService();
     const { sinks } = service;
     const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map(method =>
       vi.spyOn(console, method).mockImplementation((...args) => sinks.record('console', args)));
     try {
+      const { a, b, start, stores } = await fixture(false, memoryStore, service);
       const first = start(a);
       const second = start(b);
       await Promise.all([first.opened, second.opened]);
       expect(await first.invoke(1)).toBe(true);
+      expect(await second.invoke(2)).toBe(true);
       service.fault = fault;
-      expect(await second.invoke(1)).toBe(false);
+      expect(await second.invoke(3)).toBe(false);
+      expect(service.injections).toEqual([fault]);
+      sinks.record('second session', [second.results, second.published, await b.verify(), stores.get(b).snapshot()]);
       sinks.record('status', await a.verify());
       sinks.record('slots', stores.get(a).snapshot());
       a.deny();
@@ -38,7 +44,7 @@ describe('controlled output captures', () => {
       spies.forEach(spy => spy.mockRestore());
     }
     expect(sinks.observed).toEqual(expect.arrayContaining([
-      'tool', 'server', 'query', 'environment', 'hook', 'decision', 'result', 'transcript', 'status', 'slots', 'revocation',
+      'tool', 'server', 'query', 'environment', 'hook', 'decision', 'result', 'transcript', 'second session', 'status', 'slots', 'revocation',
     ]));
     expect(sinks.leaks()).toEqual([]);
   });
