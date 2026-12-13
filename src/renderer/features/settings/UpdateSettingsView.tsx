@@ -23,7 +23,12 @@ export function UpdateSettingsView() {
   return (
     <SettingsPage title="Updates" description="Automatic update checks and downloads.">
       <div className="mt-[22px]">
-        <SettingsField label="Automatic updates" help="Check for updates every 4 hours and download in the background.">
+        <SettingsField
+          label="Automatic updates"
+          help={status.autoUpdatesDisabledForLaunch
+            ? 'Automatic updates are off for this launch.'
+            : 'Check for updates every 4 hours and download in the background.'}
+        >
           <Toggle
             aria-label="Automatic updates"
             checked={settings.autoUpdate}
