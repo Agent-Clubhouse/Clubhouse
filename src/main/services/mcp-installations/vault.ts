@@ -30,7 +30,8 @@ export class RefreshNotRotatedError extends Error {
 }
 
 type Purpose = keyof CredentialInput;
-type Operation = Rotation['kind'] | 'use' | 'begin-refresh';
+type Dispatch = 'use' | 'begin-refresh' | 'retry-refresh-nonce';
+type Operation = Rotation['kind'] | Dispatch;
 const stale = Symbol('stale');
 const notRotated = Symbol('refresh_not_rotated');
 
@@ -45,6 +46,9 @@ export interface VaultHost extends RecoveryHost, DenialEffects {
   /** Fixed broker entry points. Consume synchronously. Buffers expire on return. */
   use(version: VaultVersion, credential: Uint8Array): boolean;
   refresh(version: VaultVersion, attempt: Attempt, refresh: Uint8Array): boolean;
+  /** Consume the authenticated, unprocessed DPoP nonce challenge for this
+   * live request under the transport fence. Absence disables redelivery. */
+  consumeRefreshNonceChallenge?(version: VaultVersion, attempt: Attempt): boolean;
 }
 
 function context(version: VaultVersion, purpose: Purpose): Buffer {
@@ -82,6 +86,8 @@ export class InstallationVault {
   #busy = false;
   #blocked = true;
   #denyOnly = false;
+  // An unfinished durable reservation is fenced on boot. No retry survives it.
+  #refresh: { attempt: Attempt; signal?: AbortSignal; retried: boolean } | undefined;
   #host: VaultHost;
   #id: InstallationId;
 
@@ -146,6 +152,7 @@ export class InstallationVault {
     const clean = !this.#blocked && this.#head?.attempt === null;
     this.#blocked = true;
     this.#denyOnly = false;
+    this.#refresh = undefined;
     this.#writer = undefined;
     this.#head = undefined;
     writer?.release(clean);
@@ -169,6 +176,7 @@ export class InstallationVault {
     requireVault(authorized);
     requireVault(this.#strong());
     verifyHead(writer, head);
+    if (head.attempt && this.#refresh?.signal?.aborted) throw stale;
     return { writer, head };
   }
 
@@ -230,6 +238,7 @@ export class InstallationVault {
           });
           this.#head = publishRotation(writer, head, next, { slots, tags }, this.#strong);
         });
+        this.#refresh = undefined;
         if (this.#head?.refreshRejected) throw notRotated;
         return next;
       } finally {
@@ -246,29 +255,44 @@ export class InstallationVault {
       const { head, writer } = this.#check(expected, 'use');
       if (head.refreshRejected) throw notRotated;
       if (head.journal !== 'clean' || head.attempt !== null || head.digest === null) throw stale;
-      this.#dispatch(writer, head, 'credential');
+      this.#dispatch(writer, head, 'use');
     });
   }
 
-  beginRefresh(expected: VaultVersion): Attempt {
+  beginRefresh(expected: VaultVersion, signal?: AbortSignal): Attempt {
     return this.#run(() => {
       const { head, writer } = this.#check(expected, 'begin-refresh');
+      if (signal?.aborted) throw stale;
       if (head.refreshRejected) throw notRotated;
       if (head.attempt !== null) return head.attempt;
       const reserved = this.#head = reserveRefresh(writer, head, expected);
       requireVault(!!reserved.attempt);
-      this.#dispatch(writer, reserved, 'refresh');
+      this.#refresh = { attempt: reserved.attempt, signal, retried: false };
+      this.#dispatch(writer, reserved, 'begin-refresh');
       return reserved.attempt;
     });
   }
 
-  #dispatch(writer: VaultWriter, head: VaultHead, purpose: Purpose): void {
+  retryRefreshNonce(expected: VaultVersion, attempt: Attempt): void {
+    this.#run(() => {
+      const pending = this.#refresh;
+      if (!pending || pending.attempt !== attempt || pending.retried || pending.signal?.aborted) throw stale;
+      const { head, writer } = this.#check(expected, 'retry-refresh-nonce');
+      if (head.attempt !== attempt || head.journal !== 'clean'
+        || this.#host.consumeRefreshNonceChallenge?.(vaultVersion(head), attempt) !== true) throw stale;
+      pending.retried = true;
+      this.#dispatch(writer, head, 'retry-refresh-nonce');
+    });
+  }
+
+  #dispatch(writer: VaultWriter, head: VaultHead, operation: Dispatch): void {
+    const purpose = operation === 'use' ? 'credential' : 'refresh';
     const version = vaultVersion(head);
     this.#withKey(key => {
       const slots = verifiedSlots(writer, head);
       requireVault(slots !== null);
       consume(key, version, purpose, slots, bytes => {
-        this.#check(head, purpose === 'credential' ? 'use' : 'begin-refresh');
+        this.#check(head, operation);
         if (purpose === 'credential') {
           requireVault(this.#host.use(version, bytes));
         } else {
@@ -291,6 +315,7 @@ export class InstallationVault {
       if (this.#host.authorizeDenial && this.#host.authorizeDenial(intent) !== true) throw stale;
       const wasBlocked = this.#blocked;
       this.#blocked = true;
+      this.#refresh = undefined;
       const head = readHead(writer, this.#id);
       this.#head = recordDenial(writer, head, intent, this.#host);
       this.#blocked = wasBlocked;
