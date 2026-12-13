@@ -3,7 +3,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { refuse, type PinnedInstallation } from './admission';
 import { isRandomId, snapshotBinding, type Binding } from './host-entry';
 import type { AccessHost, InstallationIdentity } from './identity';
-import { projectResult, snapshotArguments, type ProjectedResult } from './method-policy';
+import {
+  projectResult, projectStructuredResult, snapshotArguments, structuredLimits,
+  type ProjectedResult, type StructuredProjection, type ToolArguments, type ToolValue, type ValueSchema,
+} from './method-policy';
 import {
   bounded, capture, fenced, lifetime, live, sameLease,
   type FamilyKey, type Operation, type Transport,
@@ -52,8 +55,8 @@ class Projection {
   }
 }
 
-// Consume one Unicode scalar per step. The grammar below has fixed depth and
-// field counts. Never build an arbitrary response tree or accumulate raw JSON.
+// Consume one Unicode scalar per step. Only the envelope and reviewed schemas
+// drive the grammar. Never build an arbitrary tree or accumulate raw JSON.
 type Reader<T> = Generator<void, T, string>;
 const space = (c: string) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
 
@@ -87,25 +90,35 @@ function* escapeChar(): Reader<string> {
   return String.fromCharCode(first, second);
 }
 
-function* stringValue(remaining: number): Reader<string> {
-  if ((yield* next()) !== '"') refuse();
-  let value = '';
+function* stringBody(remaining: number, accept: (scalar: string) => void): Reader<void> {
   for (;;) {
     const c = yield;
-    if (c === '"') return value;
+    if (c === '"') return;
     if (c.charCodeAt(0) < 32) refuse();
     const scalar = c === '\\' ? yield* escapeChar() : c;
     remaining -= Buffer.byteLength(scalar);
     if (remaining < 0) refuse();
-    value += scalar;
+    accept(scalar);
   }
+}
+
+function* stringValue(remaining: number, first?: string, maxLength = remaining): Reader<string> {
+  if ((first ?? (yield* next())) !== '"') refuse();
+  let value = '';
+  yield* stringBody(remaining, scalar => {
+    if (value.length + scalar.length > maxLength) refuse();
+    value += scalar;
+  });
+  return value;
 }
 
 function* fields(schema: Record<string, () => Reader<void>>, optional?: string): Reader<void> {
   if ((yield* next()) !== '{') refuse();
   const seen = new Set<string>();
+  const names = Object.keys(schema);
+  const maxKeyBytes = Math.max(16, ...names.map(name => name.length));
   for (;;) {
-    const key = yield* stringValue(16);
+    const key = yield* stringValue(maxKeyBytes);
     if (!Object.prototype.hasOwnProperty.call(schema, key) || seen.has(key) || (yield* next()) !== ':') refuse();
     seen.add(key);
     yield* schema[key]();
@@ -113,7 +126,114 @@ function* fields(schema: Record<string, () => Reader<void>>, optional?: string):
     if (delimiter === '}') break;
     if (delimiter !== ',') refuse();
   }
-  if (Object.keys(schema).some(key => key !== optional && !seen.has(key))) refuse();
+  if (names.some(key => key !== optional && !seen.has(key))) refuse();
+}
+
+/** Parse only declared fields. Each child also returns its delimiter because
+ * a JSON integer ends at the first non-digit. Depth includes the root. */
+function* structuredObject(schema: StructuredProjection['schema']): Reader<ToolArguments> {
+  let keys = 0;
+  let values = 1;
+
+  function* object(spec: Extract<ValueSchema, { type: 'object' }>, depth: number): Reader<ToolArguments> {
+    const record: Record<string, ToolValue> = Object.create(null);
+    let c = yield* next();
+    if (c !== '}') {
+      for (;;) {
+        if (++keys > structuredLimits.maxKeys) refuse();
+        const key = yield* stringValue(structuredLimits.maxKeyBytes, c);
+        const field = spec.fields.find(item => item.name === key);
+        if (!field || key in record || (yield* next()) !== ':') refuse();
+        const { value, delimiter } = yield* child(field.value, depth + 1, yield* next());
+        record[key] = value;
+        if (delimiter === '}') break;
+        if (delimiter !== ',') refuse();
+        c = yield* next();
+      }
+    }
+    if (spec.fields.some(field => !field.optional && !(field.name in record))) refuse();
+    return record;
+  }
+
+  function* child(spec: ValueSchema, depth: number, first: string): Reader<{ value: ToolValue; delimiter: string }> {
+    if (depth > structuredLimits.maxDepth || ++values > structuredLimits.maxValues) refuse();
+    let value: ToolValue;
+    switch (spec.type) {
+      case 'object':
+        if (first !== '{') refuse();
+        value = yield* object(spec, depth);
+        break;
+      case 'array': {
+        if (first !== '[') refuse();
+        const items: ToolValue[] = [];
+        let c = yield* next();
+        if (c !== ']') {
+          for (;;) {
+            if (items.length >= spec.maxItems) refuse();
+            const item = yield* child(spec.items, depth + 1, c);
+            items.push(item.value);
+            if (item.delimiter === ']') break;
+            if (item.delimiter !== ',') refuse();
+            c = yield* next();
+          }
+        }
+        value = items;
+        break;
+      }
+      case 'string':
+        value = yield* stringValue(structuredLimits.maxStringBytes, first, spec.maxLength);
+        break;
+      case 'boolean':
+        if (first !== 't' && first !== 'f') refuse();
+        value = first === 't';
+        for (const c of value ? 'rue' : 'alse') if ((yield) !== c) refuse();
+        break;
+      case 'integer': {
+        // Require an exact safe integer literal, with no rounding or -0.
+        let c = first;
+        if (c === '-') c = yield;
+        if (!/^\d$/.test(c) || (first === '-' && c === '0')) refuse();
+        let n = Number(c);
+        c = yield;
+        while (/^\d$/.test(c)) {
+          if (!n) refuse();
+          n = n * 10 + Number(c);
+          if (!Number.isSafeInteger(n)) refuse();
+          c = yield;
+        }
+        value = first === '-' ? -n : n;
+        if (value < spec.min || value > spec.max) refuse();
+        return { value, delimiter: space(c) ? yield* next() : c };
+      }
+    }
+    return { value, delimiter: yield* next() };
+  }
+
+  if ((yield* next()) !== '{') refuse();
+  return yield* object(schema, 1);
+}
+
+/** Drive the same reader from wire scalars or the decoded text block. Charge
+ * syntax, whitespace and escapes before forwarding each scalar. No JSON.parse
+ * of the mirror, which would buffer text and silently collapse duplicate keys. */
+function* structuredCopy(profile: StructuredProjection, textBytes?: number): Reader<ToolArguments> {
+  const parser = structuredObject(profile.schema);
+  let state = parser.next();
+  let remaining: number = structuredLimits.maxBytes;
+  const accept = (c: string) => {
+    remaining -= Buffer.byteLength(c);
+    if (remaining < 0) refuse();
+    if (!state.done) state = parser.next(c);
+    else if (!space(c)) refuse();
+  };
+  if (textBytes === undefined) {
+    while (!state.done) accept(yield);
+  } else {
+    if ((yield* next()) !== '"') refuse();
+    yield* stringBody(textBytes, accept);
+    if (!state.done) refuse();
+  }
+  return state.value;
 }
 
 function literal(value: string) {
@@ -129,9 +249,20 @@ function* parseReply(status: number, id: string, limits: Limits): Reader<Parsed>
     return { error };
   }
   const content: Content[number][] = [];
+  const profile = Object.prototype.hasOwnProperty.call(limits, 'structured') ? limits.structured : undefined;
+  let structured: ToolArguments | undefined;
+  let mirror: ToolArguments | undefined;
   let remaining = limits.maxBytes;
   function* blocks(): Reader<void> {
     if ((yield* next()) !== '[') refuse();
+    if (profile) {
+      yield* fields({
+        type: literal('text'),
+        *text() { mirror = yield* structuredCopy(profile, Math.min(limits.maxItemBytes, remaining)); },
+      });
+      if ((yield* next()) !== ']') refuse();
+      return;
+    }
     for (;;) {
       if (content.length >= limits.maxItems) refuse();
       let text = '';
@@ -152,6 +283,9 @@ function* parseReply(status: number, id: string, limits: Limits): Reader<Parsed>
     *result() {
       yield* fields({
         content: blocks,
+        ...(profile && {
+          *structuredContent() { structured = yield* structuredCopy(profile); },
+        }),
         *isError(): Reader<void> {
           if ((yield* next()) !== 'f') refuse();
           for (const c of 'alse') if ((yield) !== c) refuse();
@@ -159,6 +293,10 @@ function* parseReply(status: number, id: string, limits: Limits): Reader<Parsed>
       }, 'isError');
     },
   });
+  if (profile) {
+    if (!structured || !mirror || !isDeepStrictEqual(structured, mirror)) refuse();
+    return projectStructuredResult(limits, structured);
+  }
   return projectResult(limits, content);
 }
 

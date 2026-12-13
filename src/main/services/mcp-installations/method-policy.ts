@@ -15,12 +15,26 @@ interface ObjectSchema {
   readonly fields: readonly { readonly name: string; readonly optional?: boolean; readonly value: ValueSchema }[];
 }
 
+type VersionedSchema = ObjectSchema & { readonly version: number };
+
+/** A structured profile requires both representations of the same result.
+ * Only these required top-level sources can contribute to the text sent on. */
+export interface StructuredProjection {
+  readonly schema: VersionedSchema;
+  readonly fields: readonly {
+    readonly name: string;
+    readonly source: string;
+    readonly kind: 'integer' | 'boolean' | 'count';
+  }[];
+}
+
 export interface ToolMethod {
   readonly name: string;
-  readonly schema: ObjectSchema & { readonly version: number };
+  readonly schema: VersionedSchema;
   readonly projection: {
     readonly version: number; readonly type: 'text';
     readonly maxItems: number; readonly maxItemBytes: number; readonly maxBytes: number;
+    readonly structured?: StructuredProjection;
   };
 }
 
@@ -39,6 +53,11 @@ export type ProjectedResult = { readonly content: readonly { readonly type: 'tex
 const maxDepth = 6;
 const maxValues = 128;
 const maxBytes = 8192;
+
+/** Per representation, in addition to the schema and the text block limits. */
+export const structuredLimits = Object.freeze({
+  maxDepth, maxValues, maxKeys: 64, maxKeyBytes: 32, maxStringBytes: 4096, maxBytes: 8192,
+});
 
 function invalid(): never {
   throw new Error('Unsupported tool data');
@@ -89,7 +108,11 @@ const routing = new Set(['recipient', 'registration', 'binding', 'endpoint', 're
   'installation', 'installationid', 'session', 'sessionid', 'launch', 'generation', 'transport', 'issuer', 'method',
   'identity', 'identityid', 'accountid', 'groupid', 'family', 'familyid', 'proof', 'dpop', 'callback', 'authority']);
 
-function schemaSnapshot(root: ToolMethod['schema']): ToolMethod['schema'] {
+function fieldName(name: string) {
+  return publicName(name) && !isSecretKey(name) && !routing.has(name.replace(/_/g, ''));
+}
+
+function schemaSnapshot(root: VersionedSchema): VersionedSchema {
   let count = 0;
   const copy = (schema: ValueSchema, depth: number): ValueSchema => {
     if (depth > maxDepth || ++count > maxValues) invalid();
@@ -116,7 +139,7 @@ function schemaSnapshot(root: ToolMethod['schema']): ToolMethod['schema'] {
         const fields = schema.fields.map(field => {
           exact(field, own(field, 'optional') ? ['name', 'value', 'optional'] : ['name', 'value']);
           const { name, optional = false } = field;
-          if (!publicName(name) || isSecretKey(name) || routing.has(name.replace(/_/g, '')) || typeof optional !== 'boolean') invalid();
+          if (!fieldName(name) || typeof optional !== 'boolean') invalid();
           return Object.freeze({ name, optional, value: copy(field.value, depth + 1) });
         }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
         if (new Set(fields.map(f => f.name)).size !== fields.length) invalid();
@@ -130,6 +153,24 @@ function schemaSnapshot(root: ToolMethod['schema']): ToolMethod['schema'] {
   return Object.freeze({ ...schema, version: bound(root.version) });
 }
 
+function structuredSnapshot(input: StructuredProjection): StructuredProjection {
+  exact(input, ['schema', 'fields']);
+  const schema = schemaSnapshot(input.schema);
+  if (!list(input.fields, 16).length) invalid();
+  const names = new Set<string>();
+  const fields = input.fields.map(field => {
+    exact(field, ['name', 'source', 'kind']);
+    const { name, source, kind } = field;
+    const from = schema.fields.find(item => item.name === source);
+    if (!fieldName(name) || names.has(name) || !from || from.optional
+      || (kind !== 'integer' && kind !== 'boolean' && kind !== 'count')
+      || from.value.type !== (kind === 'count' ? 'array' : kind)) invalid();
+    names.add(name);
+    return Object.freeze({ name, source, kind });
+  });
+  return Object.freeze({ schema, fields: Object.freeze(fields) });
+}
+
 /** Resolve the local grant for this installation and resource. Discovery never supplies a profile. */
 export function permittedMethods(manifest: readonly ReviewedTool[]): readonly ToolMethod[] {
   list(manifest, 64);
@@ -141,13 +182,15 @@ export function permittedMethods(manifest: readonly ReviewedTool[]): readonly To
     if (!publicName(name) || names.has(name)) invalid();
     names.add(name);
     if (grant !== 'allow' || actor !== true || target !== true || action !== true || serviceScope !== true) continue;
-    exact(projection, ['version', 'type', 'maxItems', 'maxItemBytes', 'maxBytes']);
+    const structured = own(dataRecord(projection), 'structured');
+    exact(projection, ['version', 'type', 'maxItems', 'maxItemBytes', 'maxBytes', ...(structured ? ['structured'] : [])]);
     if (projection.type !== 'text') invalid();
     allowed.push(Object.freeze({
       name, schema: schemaSnapshot(schema),
       projection: Object.freeze({ version: bound(projection.version), type: 'text',
         maxItems: bound(projection.maxItems, 8), maxItemBytes: bound(projection.maxItemBytes, 4096),
-        maxBytes: bound(projection.maxBytes, 16384) }),
+        maxBytes: bound(projection.maxBytes, 16384),
+        ...(structured && { structured: structuredSnapshot(projection.structured) }) }),
     }));
   }
   return Object.freeze(allowed.sort((a, b) => a.name < b.name ? -1 : 1));
@@ -253,6 +296,21 @@ export function projectResult(limits: ToolMethod['projection'], raw: unknown): P
   const joined = content.map(block => block.text).join('');
   if (containsControl(joined)) invalid();
   return Object.freeze({ content: Object.freeze(content) });
+}
+
+/** Called only after streaming schema validation of both copies. Never
+ * serialize either input, even if all its fields were selected. */
+export function projectStructuredResult(limits: ToolMethod['projection'], result: ToolArguments): ProjectedResult {
+  if (!own(limits, 'structured') || !limits.structured) invalid();
+  const output: Record<string, number | boolean> = Object.create(null);
+  for (const { name, source, kind } of limits.structured.fields) {
+    const value = result[source];
+    if (kind === 'count' && Array.isArray(value)) output[name] = value.length;
+    else if (kind === 'integer' && typeof value === 'number') output[name] = value;
+    else if (kind === 'boolean' && typeof value === 'boolean') output[name] = value;
+    else invalid();
+  }
+  return projectResult(limits, [{ type: 'text', text: JSON.stringify(output) }]);
 }
 
 /** Bound replay memory without evicting a still usable request ID. */

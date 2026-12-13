@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import { refuse, type PinnedInstallation } from './admission';
 import { randomId } from './host-entry';
-import { permittedMethods, projectResult, snapshotArguments } from './method-policy';
+import { permittedMethods, projectResult, snapshotArguments, type StructuredProjection } from './method-policy';
 import { FamilyKey, type Transport } from './oauth';
 import { createServiceTransport, type ServiceRoute } from './service-transport';
 import { exchange, type VaultPort } from './transport';
@@ -39,9 +39,10 @@ function success(id: string, ...text: string[]) {
 
 const defaults = { maxItems: 8, maxItemBytes: 4096, maxBytes: 16384 };
 const input = () => ({ filter: { tags: ['alpha', 'beta'], include: true }, limit: 3 });
-async function fixture(limits = defaults) {
+async function fixture(limits: typeof defaults & { structured?: StructuredProjection } = defaults) {
+  const name = limits.structured ? 'synthetic_tiles' : 'lookup';
   const [method] = permittedMethods([{
-    name: 'lookup', grant: 'allow', actor: true, target: true, action: true, serviceScope: true,
+    name, grant: 'allow', actor: true, target: true, action: true, serviceScope: true,
     projection: { version: 1, type: 'text', ...limits },
     schema: {
       type: 'object', version: 2, additionalProperties: false, fields: [
@@ -59,7 +60,7 @@ async function fixture(limits = defaults) {
   };
   const pin = {
     entry, launch: 'launch', recipient: 'peer', resource: 'resource', registration: 'registration',
-    binding: 'binding', tools: ['lookup'], methods: [method], session: 'session', family: 'family-ref', epoch: { boot: 'boot' },
+    binding: 'binding', tools: [name], methods: [method], session: 'session', family: 'family-ref', epoch: { boot: 'boot' },
   } as unknown as PinnedInstallation;
   const pins = {
     issuer, resource: endpoint, registration: issuer + '/register', authorization: issuer + '/authorize',
@@ -145,6 +146,217 @@ async function fixture(limits = defaults) {
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+function tilePolicy(): StructuredProjection {
+  return {
+    schema: {
+      version: 1, type: 'object', additionalProperties: false, fields: [
+        { name: 'pips', value: { type: 'integer', min: -20, max: 20 } },
+        { name: 'glowing', value: { type: 'boolean' } },
+        { name: 'etching', value: { type: 'string', maxLength: 4096 } },
+        { name: 'tiles', value: { type: 'array', maxItems: 32, items: {
+          type: 'object', additionalProperties: false, fields: [
+            { name: 'glyph', value: { type: 'string', maxLength: 24 } },
+            { name: 'mark', optional: true, value: { type: 'boolean' } },
+            { name: 'bands', optional: true, value: { type: 'array', maxItems: 32,
+              items: { type: 'array', maxItems: 32, items: { type: 'boolean' } } } },
+          ],
+        } } },
+      ],
+    },
+    fields: [
+      { name: 'dots', source: 'pips', kind: 'integer' },
+      { name: 'lit', source: 'glowing', kind: 'boolean' },
+      { name: 'tile_count', source: 'tiles', kind: 'count' },
+    ],
+  };
+}
+
+const etching = 'synthetic-unpublished-etching';
+const sample = () => ({
+  pips: -12, glowing: false, etching, tiles: [{ glyph: '🌱', bands: [[true, false]] }, { glyph: 'unpublished-glyph' }],
+});
+
+function tileReply(id: string, result: unknown) {
+  return response(200, JSON.stringify({ jsonrpc: '2.0', id, result }));
+}
+
+describe('reviewed structured installation results', () => {
+  it('pins the closed schema and projects only the declared scalar fields and count', async () => {
+    const structured = tilePolicy();
+    const f = await fixture({ ...defaults, structured });
+    const pinned = f.method.projection.structured;
+    expect(Object.isFrozen(pinned.fields[0])).toBe(true);
+    expect(Object.isFrozen(pinned.schema.fields[0].value)).toBe(true);
+    Object.assign(structured.fields[0], { source: 'etching' });
+    Object.assign(structured.schema.fields[0].value, { min: 0 });
+    f.state.reply = async id => {
+      const structuredContent = sample();
+      const { tiles, etching, glowing, pips } = structuredContent;
+      // Different key order, escapes and whitespace still denote the same tree.
+      const text = JSON.stringify({ tiles, etching, glowing, pips }, null, 2).replace('🌱', '\\ud83c\\udf31');
+      const result = { content: [textBlock(text)], isError: false, structuredContent };
+      const bytes = Buffer.from(JSON.stringify({ id, result, jsonrpc: '2.0' }));
+      return response(200, new ReadableStream({
+        start(controller) {
+          for (let i = 0; i < bytes.length; i += 5) controller.enqueue(bytes.subarray(i, i + 5));
+          controller.close();
+        },
+      }));
+    };
+    await f.run();
+    expect(f.publish.mock.calls).toEqual([[[textBlock('{"dots":-12,"lit":false,"tile_count":2}')]]]);
+    expect(JSON.stringify(f.publish.mock.calls)).not.toContain(etching);
+    expect(JSON.stringify(f.dispatches[0].init.body)).not.toContain('tile_count');
+  });
+
+  it('handles an empty array, zero and structuredContent first without isError', async () => {
+    const f = await fixture({ ...defaults, structured: tilePolicy() });
+    f.state.reply = async id => {
+      const structuredContent = { ...sample(), tiles: [] as const, pips: 0, glowing: true };
+      return tileReply(id, { structuredContent, content: [textBlock(JSON.stringify(structuredContent))] });
+    };
+    await f.run();
+    expect(f.publish.mock.calls).toEqual([[[textBlock('{"dots":0,"lit":true,"tile_count":0}')]]]);
+  });
+
+  it('accepts the exact structured byte and aggregate key limits', async () => {
+    const f = await fixture({ ...defaults, structured: tilePolicy() });
+    f.state.reply = async id => {
+      const tiles = Array.from({ length: 30 }, () => ({ glyph: 'a', mark: true }));
+      const text = JSON.stringify({ ...sample(), tiles });
+      const content = JSON.stringify([textBlock(text)]);
+      const padded = text.padStart(8192);
+      return response(200, '{"jsonrpc":"2.0","id":"' + id + '","result":{"content":' + content
+        + ',"structuredContent":' + padded + '}}');
+    };
+    await f.run();
+    expect(f.publish.mock.calls).toEqual([[[textBlock('{"dots":-12,"lit":false,"tile_count":30}')]]]);
+  });
+
+  it('applies the text limit to the projection even when both inputs fit', async () => {
+    const policy = tilePolicy();
+    const fields = Array.from({ length: 8 }, (_, i) => ({ ...policy.fields[0], name: 'synthetic_tile_dots_' + i }));
+    const structuredContent = sample();
+    const text = JSON.stringify(structuredContent);
+    const f = await fixture({ ...defaults, structured: { ...policy, fields }, maxItemBytes: Buffer.byteLength(text) });
+    f.state.reply = async id => tileReply(id, { structuredContent, content: [textBlock(text)] });
+    await f.stop(1);
+  });
+
+  it('screens the projected block for reflected values and emits no diagnostics', async () => {
+    const f = await fixture({ ...defaults, structured: tilePolicy() });
+    const logs = (['log', 'warn', 'error', 'info', 'debug'] as const).map(name => vi.spyOn(console, name).mockImplementation(() => {}));
+    f.state.reply = async id => {
+      const structuredContent = sample();
+      const reply = tileReply(id, { structuredContent, content: [textBlock(JSON.stringify(structuredContent))] });
+      // This literal occurs only in the projection.
+      reply.headers.set('Set-Cookie', 'a=tile_count; Secure');
+      return reply;
+    };
+    await f.stop(1);
+    expect(logs.every(log => !log.mock.calls.length)).toBe(true);
+  });
+
+  it.each(['unknown', 'nested unknown', 'missing', 'wrong type', 'range', 'fraction', 'non-object',
+    '__proto__', 'constructor', 'prototype', 'duplicate', 'mirror duplicate', 'mismatch', 'array order',
+    'malformed text', 'extra item', 'missing content', 'missing structured', 'unreviewed', 'isError'])(
+    'refuses %s without publishing or disclosing either raw copy', async mode => {
+      const f = await fixture(mode === 'unreviewed' ? defaults : { ...defaults, structured: tilePolicy() });
+      f.state.reply = async id => {
+        const original = sample();
+        let structuredContent: unknown = original;
+        switch (mode) {
+          case 'unknown': structuredContent = { ...original, stray: etching }; break;
+          case 'nested unknown': structuredContent = { ...original, tiles: [{ glyph: 'a', stray: true }] }; break;
+          case 'missing': structuredContent = { ...original, etching: undefined }; break;
+          case 'wrong type': structuredContent = { ...original, glowing: 'false' }; break;
+          case 'range': structuredContent = { ...original, pips: 21 }; break;
+          case 'fraction': structuredContent = { ...original, pips: 1.5 }; break;
+          case 'non-object': structuredContent = [original]; break;
+          case '__proto__': case 'constructor': case 'prototype':
+            structuredContent = { ...original, tiles: [{ glyph: 'a', [mode]: {} }] };
+            break;
+        }
+        let text = JSON.stringify(structuredContent);
+        if (mode === 'mismatch') text = JSON.stringify({ ...original, etching: 'different' });
+        if (mode === 'array order') text = JSON.stringify({ ...original, tiles: [...original.tiles].reverse() });
+        if (mode === 'malformed text') text += '{}';
+        const duplicate = text.replace('"pips":', '"p\\u0069ps":-12,"pips":');
+        const content = [textBlock(mode === 'mirror duplicate' ? duplicate : text)];
+        if (mode === 'extra item') content.push(textBlock(text));
+        if (mode === 'duplicate') {
+          const wire = JSON.stringify({ jsonrpc: '2.0', id, result: { structuredContent, content } });
+          return response(200, wire.replace(text, duplicate));
+        }
+        if (mode === 'missing content') return tileReply(id, { structuredContent });
+        if (mode === 'missing structured') return tileReply(id, { content });
+        return tileReply(id, { structuredContent, content, isError: mode === 'isError' });
+      };
+      const pending = f.run();
+      await f.stop(1, pending);
+      const error = await pending.catch((reason: Error) => reason);
+      expect(String(error)).toBe('Error: Installation unavailable');
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(etching);
+    },
+  );
+
+  it.each(['depth', 'key count', 'value count', 'string bytes', 'field length', 'wire bytes', 'mirror depth', 'mirror bytes'])(
+    'cancels at the structured %s limit before requesting another chunk', async mode => {
+      const f = await fixture({ ...defaults, structured: tilePolicy() });
+      const cancel = vi.fn();
+      let pulls = 0;
+      f.state.reply = async id => {
+        const prefix = '{"jsonrpc":"2.0","id":"' + id + '","result":{';
+        const deep = '{"tiles":[{"bands":[[[';
+        let partial = prefix + '"structuredContent":';
+        switch (mode) {
+          case 'depth': partial += deep; break;
+          case 'key count': partial += '{"tiles":[' + '{"glyph":"a","mark":true},'.repeat(31) + '{"glyph":"a","'; break;
+          case 'value count': partial += '{"tiles":[{"bands":[' + ('[' + 'true,'.repeat(31) + 'true],').repeat(4); break;
+          case 'string bytes': partial += '{"etching":"' + 'é'.repeat(2049); break;
+          case 'field length': partial += '{"tiles":[{"glyph":"' + 'a'.repeat(25); break;
+          case 'wire bytes': partial += '{"etching":"' + '\\u0061'.repeat(1366); break;
+          case 'mirror depth':
+          case 'mirror bytes': {
+            const text = mode === 'mirror depth' ? deep : '{"etching":"' + 'a'.repeat(4096);
+            partial = prefix + '"content":[{"type":"text","text":' + JSON.stringify(text).slice(0, -1);
+            break;
+          }
+        }
+        return response(200, new ReadableStream({
+          pull(controller) {
+            if (++pulls === 1) controller.enqueue(Buffer.from(partial));
+            else controller.close();
+          },
+          cancel,
+        }, { highWaterMark: 0 }));
+      };
+      await f.stop(1);
+      expect(pulls).toBe(1);
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['open', 'prototype', 'unknown source', 'optional source', 'raw string', 'wrong kind', 'duplicate',
+    'empty', 'unknown option', 'unsafe output'])('refuses an invalid structured policy (%s)', async mode => {
+    const structured = tilePolicy();
+    const field = structured.fields[0];
+    switch (mode) {
+      case 'open': Object.assign(structured.schema, { additionalProperties: true }); break;
+      case 'prototype': Object.assign(structured.schema.fields[2], { name: '__proto__' }); break;
+      case 'unknown source': Object.assign(field, { source: 'other' }); break;
+      case 'optional source': Object.assign(structured.schema.fields[0], { optional: true }); break;
+      case 'raw string': Object.assign(field, { kind: 'string', source: 'etching' }); break;
+      case 'wrong kind': Object.assign(field, { kind: 'count' }); break;
+      case 'duplicate': Object.assign(field, { name: structured.fields[1].name }); break;
+      case 'empty': Object.assign(structured, { fields: [] }); break;
+      case 'unknown option': Object.assign(structured, { passthrough: true }); break;
+      case 'unsafe output': Object.assign(field, { name: 'constructor' }); break;
+    }
+    await expect(fixture({ ...defaults, structured })).rejects.toThrow('Unsupported tool data');
+  });
+});
 
 describe('installation service transport', () => {
   it('delivers only the projected business text from a matched direct result', async () => {
