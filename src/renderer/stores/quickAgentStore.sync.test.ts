@@ -7,17 +7,16 @@ import type { CompletedQuickAgent } from '../../shared/types';
 /** A fake main: hydrate and op calls resolve when the test says, broadcasts are pushed by hand. */
 function fakeMain(owner?: SyncCase) {
   let onChange: ((change: FinishedQuickAgentsChange) => void) | null = null;
-  const hydrates: Array<{ legacy: FinishedQuickAgents; resolve: (s: FinishedQuickAgents) => void; reject: (e: unknown) => void }> = [];
+  const hydrates: Array<{ legacy: FinishedQuickAgents; promise: Promise<FinishedQuickAgents>; resolve: (s: FinishedQuickAgents) => void; reject: (e: unknown) => void }> = [];
   const ops: Array<{ clientId: string; seq: number; op: FinishedQuickAgentOp; resolve: () => void; reject: (e: unknown) => void }> = [];
   const api: FinishedQuickAgentsApi = {
     hydrate: vi.fn((legacy) => {
       owner?.check();
-      let release!: () => void;
-      const promise = new Promise<FinishedQuickAgents>((resolve, reject) => {
-        release = () => resolve({});
-        hydrates.push({ legacy, resolve: (value) => { owner?.check(); resolve(value); }, reject: (error) => { owner?.check(); reject(error); } });
-      });
-      owner?.track(promise, release);
+      let complete!: (value: FinishedQuickAgents) => void;
+      let refuse!: (error: unknown) => void;
+      const promise = new Promise<FinishedQuickAgents>((resolve, reject) => { complete = resolve; refuse = reject; });
+      hydrates.push({ legacy, promise, resolve: (value) => { owner?.check(); complete(value); }, reject: (error) => { owner?.check(); refuse(error); } });
+      owner?.track(promise, () => complete({}));
       return promise;
     }),
     apply: vi.fn((clientId, seq, op) => {
@@ -48,6 +47,7 @@ class SyncCase {
   primary?: { error: unknown };
   restores: Array<() => void> = [];
   private finishing?: Promise<void>;
+  private expectedRefusal?: { promise: Promise<FinishedQuickAgents>; reason: unknown };
   private work: Array<{ promise: Promise<unknown>; release: () => void }> = [];
 
   constructor(readonly signal: AbortSignal) {}
@@ -59,6 +59,11 @@ class SyncCase {
 
   track(promise: Promise<unknown>, release: () => void) {
     this.work.push({ promise, release });
+  }
+
+  expectHydrationRefusal(promise: Promise<FinishedQuickAgents>, reason: unknown) {
+    this.check();
+    this.expectedRefusal = { promise, reason };
   }
 
   observeReplacement() {
@@ -101,7 +106,10 @@ class SyncCase {
     // closing before assertions and again before its next synchronous actions.
     attempt(() => connectFinishedQuickSync(undefined));
     for (const operation of this.work) attempt(operation.release);
-    if (this.body) await Promise.allSettled([this.body]);
+    if (this.body) {
+      const [result] = await Promise.allSettled([this.body]);
+      if (result.status === 'rejected') this.primary ??= { error: result.reason };
+    }
     // The real sync registered its synchronous .then consumers before these
     // joins. No cache writes or consumer actions are detached from those callbacks.
     let joined = 0;
@@ -109,7 +117,15 @@ class SyncCase {
       const batch = this.work.slice(joined);
       joined = this.work.length;
       for (const operation of batch) attempt(operation.release);
-      await Promise.allSettled(batch.map((operation) => operation.promise));
+      const results = await Promise.allSettled(batch.map((operation) => operation.promise));
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'rejected') continue;
+        // Only this exact refused hydrate/value pair is intentional. Do not
+        // swallow any apply rejection, or a different reason on that hydrate.
+        const expected = this.expectedRefusal;
+        if (expected && expected.promise === batch[index].promise && Object.is(expected.reason, result.reason)) continue;
+        failure ??= { error: result.reason };
+      }
     }
     for (const restore of this.restores) attempt(restore);
     this.finished = true;
@@ -233,7 +249,9 @@ describe('quickAgentStore with the main-process sync (#2467)', () => {
     const log = vi.spyOn(rendererLogger, 'rendererLog').mockImplementation(() => {});
     owner.restores.push(() => log.mockRestore());
     const errorIndex = log.mock.calls.length;
-    main.hydrates[0].reject(new Error('no handler'));
+    const unavailable = new Error('no handler');
+    owner.expectHydrationRefusal(main.hydrates[0].promise, unavailable);
+    main.hydrates[0].reject(unavailable);
     await owner.until(() => {
       expect(log.mock.calls.length).toBeGreaterThan(errorIndex);
       expect(log.mock.calls[errorIndex]).toEqual(['store:quickAgent', 'warn', 'Finished quick agents could not sync with main', { meta: { error: 'no handler' } }]);
