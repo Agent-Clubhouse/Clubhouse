@@ -123,7 +123,7 @@ export function WidgetPicker({
     <div className="flex flex-col h-full p-2 gap-0.5" data-testid={testId}>
       {onBack && <PickerBack onBack={onBack} label={backLabel} />}
       {total > 0 && (
-        <label className="mb-1.5 h-7 px-2 rounded-md border border-surface-1 bg-ctp-base flex items-center gap-1.5 text-ctp-overlay1 focus-within:border-surface-2">
+        <label className="mb-1.5 h-7 px-2 rounded-md border border-surface-1 bg-ctp-base flex items-center gap-1.5 text-ctp-overlay1 focus-within:border-ctp-accent focus-within:ring-1 focus-within:ring-ctp-accent/30">
           {SearchIcon}
           <input
             type="text"

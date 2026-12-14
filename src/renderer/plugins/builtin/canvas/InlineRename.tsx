@@ -61,7 +61,7 @@ export function InlineRename({ value, onCommit }: InlineRenameProps) {
         onBlur={handleCommit}
         onKeyDown={handleKeyDown}
         onMouseDown={(e) => e.stopPropagation()}
-        className="text-[13px] text-ctp-text bg-surface-0 border border-surface-2 rounded px-1 py-0 outline-none flex-1 min-w-0"
+        className="text-[13px] text-ctp-text bg-surface-0 border border-surface-2 rounded px-1 py-0 focus-ring flex-1 min-w-0"
         data-testid="inline-rename-input"
       />
     );

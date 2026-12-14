@@ -205,10 +205,10 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
           onChange={(e) => setPlanText(e.target.value)}
           rows={Math.min(14, Math.max(4, planText.split('\n').length + 1))}
           aria-label="Edit the plan"
-          className="w-full resize-y rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-[12px] text-ctp-text focus:outline-none focus:border-ctp-accent/60"
+          className="w-full resize-y rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-2 font-mono text-xs text-ctp-text focus-ring-dim"
         />
       ) : null}
-      <div className="flex items-center gap-2 text-[12px] text-ctp-overlay1">
+      <div className="flex items-center gap-2 text-xs text-ctp-overlay1">
         <button
           type="button"
           disabled={answered}
@@ -233,7 +233,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       }}
       placeholder={plan ? `${reject!.label}, and tell ${agentName} what to change…` : `${reject!.label}, and tell ${agentName} what to do instead…`}
       aria-label={`${reject!.label} with a message`}
-      className="ml-5 min-w-0 h-[30px] rounded-md border border-dashed border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-solid focus:border-ctp-accent/60 disabled:opacity-50"
+      className="ml-5 min-w-0 h-[30px] rounded-md border border-dashed border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:border-solid focus-ring-dim disabled:opacity-50"
       data-testid="chat-permission-feedback"
     />
   );
@@ -271,7 +271,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   // constant height: the message field (when the provider takes one) and the Allow and Decline row, plus notes while
   // there are any. Every other option the provider offers is in full at the end of the body, directly above the
   // footer, so what an "always allow" grants is always readable by scrolling, and it never moves Allow.
-  const notes = planNotes && <div className="pl-5 flex flex-wrap items-center gap-2 text-[12px] text-ctp-overlay1" data-testid="chat-permission-notes">{planNotes}</div>;
+  const notes = planNotes && <div className="pl-5 flex flex-wrap items-center gap-2 text-xs text-ctp-overlay1" data-testid="chat-permission-notes">{planNotes}</div>;
   return (
     <div {...rootProps} className={`${rootClass.replace('gap-2', 'gap-1.5')} min-h-0`}>
       <div className="min-h-[48px] max-h-[calc(min(40vh,320px)-6rem)] flex flex-col gap-2 overflow-y-auto" data-testid="chat-permission-body">
@@ -479,7 +479,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft,
             onKeyDown={(e) => { if (e.key === 'Enter' && complete) { e.preventDefault(); submit(); } }}
             placeholder={q.options?.length ? 'Or type an answer…' : 'Type an answer…'}
             aria-label={`Answer: ${shortName(q.prompt)}`}
-            className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-ctp-accent/60"
+            className="ml-5 min-w-0 h-[30px] rounded-md border border-surface-1 bg-transparent px-2.5 text-[12.5px] text-ctp-text placeholder:text-ctp-overlay0 focus-ring-dim"
           />
         )}
       </div>
@@ -499,7 +499,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft,
       {/* The questions scroll; the send row below them stays in view. */}
       <div className={`min-h-0 overflow-y-auto flex flex-col gap-3 px-3.5 pt-3 ${single ? 'pb-3' : 'pb-1'}`} data-testid="chat-question-body">
         {request.routedTo && (
-          <p className="text-[12px] text-ctp-subtext0" data-testid="chat-question-routed">
+          <p className="text-xs text-ctp-subtext0" data-testid="chat-question-routed">
             Sent to {request.routedTo.name} to answer. You can answer here instead.
           </p>
         )}
@@ -535,16 +535,16 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft,
                 type="button"
                 disabled={current === 0}
                 onClick={() => setCurrent((i) => Math.max(i - 1, 0))}
-                className="h-7 px-2 rounded-md text-[12px] text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0/60 disabled:opacity-40 disabled:hover:bg-transparent"
+                className="h-7 px-2 rounded-md text-xs text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0/60 disabled:opacity-40 disabled:hover:bg-transparent"
               >
                 Previous
               </button>
-              <span className="text-[12px] text-ctp-overlay1 tabular-nums" data-testid="chat-question-step">{current + 1} of {count}</span>
+              <span className="text-xs text-ctp-overlay1 tabular-nums" data-testid="chat-question-step">{current + 1} of {count}</span>
               <button
                 type="button"
                 disabled={current >= count - 1}
                 onClick={() => setCurrent((i) => Math.min(i + 1, count - 1))}
-                className="h-7 px-2 rounded-md text-[12px] text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0/60 disabled:opacity-40 disabled:hover:bg-transparent"
+                className="h-7 px-2 rounded-md text-xs text-ctp-subtext0 hover:text-ctp-text hover:bg-surface-0/60 disabled:opacity-40 disabled:hover:bg-transparent"
               >
                 Next
               </button>
@@ -555,7 +555,7 @@ export function QuestionCard({ request, onAnswer, busy, autoFocus = true, draft,
             disabled={!complete || sent}
             onClick={(e) => { if (!isRepeatClick(e)) submit(); }}
             onKeyDown={swallowHeldKey}
-            className="ml-auto h-7 px-3 rounded-md bg-ctp-accent text-ctp-on-accent text-[12px] font-medium disabled:opacity-40"
+            className="ml-auto h-7 px-3 rounded-md bg-ctp-accent text-ctp-on-accent text-xs font-medium disabled:opacity-40"
           >
             Send answer
           </button>

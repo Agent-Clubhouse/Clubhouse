@@ -300,7 +300,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-shrink-0 text-ctp-overlay1">
               <circle cx="6" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><circle cx="18" cy="7" r="2" /><path d="M6 7v10M18 9c0 5-6 4-12 8" />
             </svg>
-            <span className="truncate font-mono text-[12px]" data-testid="review-branch">{branch?.branch ?? info?.branch ?? '…'}</span>
+            <span className="truncate font-mono text-xs" data-testid="review-branch">{branch?.branch ?? info?.branch ?? '…'}</span>
           </div>
           <div className="text-xs text-ctp-overlay1" data-testid="review-ahead">
             {root ? 'Project root' : branch?.noBase ? 'No main or master branch to compare with' : `${ahead} ${ahead === 1 ? 'commit' : 'commits'} ahead of ${base}`}
@@ -345,7 +345,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
                   placeholder="Commit message"
                   aria-label="Commit message"
                   rows={2}
-                  className="resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-overlay0 focus:outline-none focus:border-ctp-accent/60"
+                  className="resize-none rounded-md border border-surface-1 bg-ctp-crust px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-overlay0 focus-ring-dim"
                   data-testid="review-commit-message"
                 />
                 <div className="flex gap-1.5">
