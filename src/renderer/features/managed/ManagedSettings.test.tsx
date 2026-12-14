@@ -4,7 +4,6 @@ import type { ManagedPartConsumer, ManagedPartSummary, ManagedTemplate } from '.
 import { HELPER_ROUTING_LABELS } from '../../../shared/helper-routing';
 import { HelpersSettingsView } from '../settings/HelpersSettingsView';
 import { SmartSelectionSettingsView } from '../settings/SmartSelectionSettingsView';
-import { useUIStore } from '../../stores/uiStore';
 import { PartLibraryView } from './PartLibraryView';
 import { TemplatesSettingsView } from './TemplatesSettingsView';
 import { changeText, noteText } from './TemplatePushDialog';
@@ -414,14 +413,6 @@ describe('Helpers page with managed agents', () => {
     expect(select.value).toBe('qa');
     expect(screen.queryByTestId('helper-presets-auto')).toBeNull();
     expect(screen.queryByTestId('helper-presets-footer')).toBeNull();
-  });
-
-  it('explains orchestration and opens Smart routing from the Helpers page (#3926)', () => {
-    render(<HelpersSettingsView />);
-    expect(screen.getByText(/Turn on orchestration in the agent's own settings, on its Helpers page/)).toBeTruthy();
-    expect(screen.getByText('Templates can turn it on for the agents made from them.')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('helpers-open-smart-selection'));
-    expect(useUIStore.getState().settingsSubPage).toBe('smart-selection');
   });
 
   it('shows Smart routing and the difficulty presets on its page (#3186)', async () => {

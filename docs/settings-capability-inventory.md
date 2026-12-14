@@ -308,9 +308,9 @@ patches section) are not part of it and stay unclassified.
 
 ### Helpers (`app.helpers`)
 
-This review lists every component in `HelpersSettingsView.tsx`. The
-paired-host view the Computer select switches to (`RemoteHelpersSettingsView`)
-is in its own file and stays unclassified here.
+This review lists every component in `HelpersSettingsView.tsx` and
+`OrchestrationIntro.tsx`. The paired-host view the Computer select switches to
+(`RemoteHelpersSettingsView`) is in its own file and stays unclassified here.
 
 - Default helper template and Let orchestrators choose helper templates are
   saved in the managed-agents `state.json` (`defaultHelperTemplateId`,
@@ -326,10 +326,12 @@ is in its own file and stays unclassified here.
 - Deleted helpers without an orchestrator lists deleted helpers whose
   orchestrator is gone. Remove and Clear all ask first, then remove those
   records. They are local only.
-- The Orchestration section at the top explains that orchestration is turned on
-  in each agent's own Helpers page (with its per-agent helper limit) and that
-  templates can turn it on, with an Open Smart routing button. The former
-  `managed-orchestration` page id stays an alias that opens Helpers (#3926).
+- The Orchestration section (`OrchestrationIntro.tsx`, rendered at the top of
+  both `HelpersSettingsView` and `RemoteHelpersSettingsView`) explains that
+  orchestration is turned on in each agent's own Helpers page (with its
+  per-agent helper limit) and that templates can turn it on, with an Open Smart
+  routing button. The former `managed-orchestration` page id stays an alias
+  that opens Helpers (#3926).
 
 ### Smart routing (`app.smart-selection`)
 

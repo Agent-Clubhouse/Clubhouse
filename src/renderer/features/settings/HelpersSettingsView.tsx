@@ -21,8 +21,8 @@ import { parseHelperCount, useGlobalHelperCap } from '../agents/helpers/orchestr
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useUIStore } from '../../stores/uiStore';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { OrchestrationIntro } from './OrchestrationIntro';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 
 interface OrphanRow {
@@ -147,7 +147,6 @@ export function HelpersSettingsView({ hideComputerSelect = false }: { hideComput
 }
 
 function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }) {
-  const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
   const { cap, loaded } = useGlobalHelperCap();
   const [draft, setDraft] = useState('');
   const [capError, setCapError] = useState<string | null>(null);
@@ -242,18 +241,7 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       description="Limits for agents that orchestrate helpers. Each agent’s own switches are in its Orchestration card and on its Helpers settings page."
       testId="helpers-settings"
     >
-      <SettingsSection title="Orchestration">
-        <SettingsBlock className="flex flex-col gap-2">
-          <p className="text-[13px] text-ctp-subtext1">
-            Any agent can start helpers. Turn on orchestration in the agent&apos;s own settings, on its Helpers page, and set how many helpers it may run.
-          </p>
-          <p className={settingsHelp}>Templates can turn it on for the agents made from them.</p>
-          <div className="flex items-center gap-3 pt-1">
-            <p className={`${settingsHelp} flex-1 min-w-0`}>Smart routing and the difficulty presets are on the Smart routing page.</p>
-            <Button onClick={() => setSettingsSubPage('smart-selection')} data-testid="helpers-open-smart-selection">Open Smart routing</Button>
-          </div>
-        </SettingsBlock>
-      </SettingsSection>
+      <OrchestrationIntro />
 
       <SettingsSection title="Limits">
         <SettingsField

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useUIStore } from '../../stores/uiStore';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import type { RemoteHelperSettings, HelperSettingsReceipt } from '../../../shared/remote-helper-settings';
 
@@ -134,4 +135,14 @@ it('keeps a newer unknown operation through a retired late reply and remount, re
   expect(window.clubhouse.annexClient.helperSettingsOutcome).toHaveBeenLastCalledWith(host, newer.operation);
   expect(window.clubhouse.annexClient.helperSettingsSubmit).toHaveBeenCalledTimes(2);
   expect(window.clubhouse.annexClient.helperSettingsAdmission).toHaveBeenCalledTimes(2);
+});
+it('shows the Orchestration intro and links to Smart routing on a paired host (#3926)', async () => {
+  useUIStore.setState({ settingsSubPage: 'helpers' });
+  open();
+  await waitFor(() => expect(screen.getByLabelText('Default helper template')).toHaveValue('host-default'));
+  expect(screen.getByRole('heading', { name: 'Orchestration' })).toBeInTheDocument();
+  expect(screen.getByText(/Any agent can start helpers\. Turn on orchestration in the agent's own settings, on its Helpers page, and set how many helpers it may run\./)).toBeInTheDocument();
+  expect(screen.getByText('Templates can turn it on for the agents made from them.')).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('helpers-open-smart-selection'));
+  expect(useUIStore.getState().settingsSubPage).toBe('smart-selection');
 });
