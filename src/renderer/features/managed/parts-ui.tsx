@@ -1,3 +1,4 @@
+import { initialsTextColor } from '../../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import { WILDCARDS } from './managedApi';
 import { Button } from '../../components/Button';
@@ -16,7 +17,7 @@ export function AgentDot({ name, color }: { name: string; color: string }) {
   const hex = AGENT_COLORS.find((c) => c.id === color)?.hex ?? color;
   const initials = name.split('-').filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('');
   return (
-    <span aria-hidden className="w-[18px] h-[18px] rounded-full flex-shrink-0 flex items-center justify-center text-[8px] font-bold text-white" style={{ background: hex }}>
+    <span aria-hidden className="w-[18px] h-[18px] rounded-full flex-shrink-0 flex items-center justify-center text-[8px] font-bold" style={{ background: hex, color: initialsTextColor(hex) }}>
       {initials}
     </span>
   );
