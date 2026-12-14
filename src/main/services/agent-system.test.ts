@@ -35,11 +35,13 @@ vi.mock('./config-pipeline', () => ({
 const mockPtySpawn = vi.fn();
 const mockPtyGracefulKill = vi.fn();
 const mockPtyIsRunning = vi.fn(() => false);
+const mockPtyHasPendingCommand = vi.fn((_agentId?: string) => false);
 const mockPtyProcessIdentity = vi.fn((): string | undefined => undefined);
 vi.mock('./pty-manager', () => ({
   spawn: (...args: unknown[]) => mockPtySpawn(...args),
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
+  hasPendingCommand: (...args: unknown[]) => mockPtyHasPendingCommand(...(args as [string?])),
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));
 
@@ -433,6 +435,7 @@ describe('agent-system', () => {
   beforeAll(() => { mkdirSync(app.getPath('userData'), { recursive: true }); });
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPtyHasPendingCommand.mockReset().mockReturnValue(false);
     mockManagedProviderStartGuard.mockReset().mockResolvedValue(() => {});
     clearQuickAgentRuns();
     resetAppEventBus();
@@ -766,6 +769,27 @@ describe('agent-system', () => {
         expect(states).toEqual([false]);
         expect(mockPtySpawn).toHaveBeenCalledTimes(1);
       } finally { offBad(); off(); }
+    });
+
+    it('keeps isAgentStarting true and defers input-ready while a PTY launch command is pending (#5341)', async () => {
+      const { isAgentStarting } = await import('./agent-system');
+      const ready: string[] = [];
+      const off = onAgentInputReady(id => { ready.push(id); });
+      mockPtySpawn.mockImplementationOnce(async () => {
+        mockPtyIsRunning.mockReturnValue(true);
+        mockPtyHasPendingCommand.mockReturnValue(true);
+      });
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+        expect(isAgentStarting('agent-1')).toBe(true);
+        expect(ready).toEqual([]);
+        mockPtyHasPendingCommand.mockReturnValue(false);
+        expect(isAgentStarting('agent-1')).toBe(false);
+      } finally {
+        off();
+        mockPtyIsRunning.mockReturnValue(false);
+        mockPtyHasPendingCommand.mockReturnValue(false);
+      }
     });
 
     describe('one start per agent (#3879)', () => {
@@ -3504,6 +3528,31 @@ describe('agent-system', () => {
       expect(agentRegistry.get('agent-1')).toBeUndefined();
       await wake('working again');
       expect(manager.isRunning('agent-1')).toBe(true);
+    });
+
+    it('stays starting after spawnAgent returns until the real PTY flushes its pending command (#5341)', async () => {
+      const { isAgentStarting } = await import('./agent-system');
+      mockPtyIsRunning.mockImplementation(((id: string) => manager.isRunning(id)) as never);
+      mockPtyHasPendingCommand.mockImplementation((id?: string) => !!id && manager.hasPendingCommand(id));
+      const ready: string[] = [];
+      const off = onAgentInputReady(id => { if (id === 'agent-1') ready.push(id); });
+      const proc = { pid: 5341, onData: vi.fn(), onExit: vi.fn(), write: vi.fn(), resize: vi.fn(), kill: vi.fn() };
+      mockNodePtySpawn.mockReturnValueOnce(proc);
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+        expect(manager.isRunning('agent-1')).toBe(true);
+        expect(manager.hasPendingCommand('agent-1')).toBe(true);
+        expect(isAgentStarting('agent-1')).toBe(true);
+        expect(ready).toEqual([]);
+        proc.onData.mock.calls[0][0]('$ ');
+        expect(manager.hasPendingCommand('agent-1')).toBe(false);
+        expect(isAgentStarting('agent-1')).toBe(false);
+        expect(ready).toEqual(['agent-1']);
+      } finally {
+        off();
+        mockPtyIsRunning.mockReset().mockReturnValue(false);
+        mockPtyHasPendingCommand.mockReset().mockReturnValue(false);
+      }
     });
 
     it("saves a replaced run's session id and leaves the new run's registration and config alone", async () => {

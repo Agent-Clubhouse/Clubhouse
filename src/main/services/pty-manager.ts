@@ -25,6 +25,7 @@ import { PtyInputModeTracker } from '../../shared/pty-input-modes';
 import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
 import { assertAgentWorkOpen } from './launch-gate';
 import { registerShellSessionLookup } from './pty-shell-sessions';
+import { publishAgentInputReady } from './agent-input-ready';
 
 /** Pattern matching common API key environment variable names. */
 const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AZURE_OPENAI_API_KEY|MISTRAL_API_KEY|COHERE_API_KEY|HUGGING_FACE_TOKEN|HF_TOKEN)$/;
@@ -237,6 +238,7 @@ function flushPendingCommand(session: ManagedSession): boolean {
     // prompt echo of the exec command are wiped before the agent starts.
     session.process.write(`printf '\\033[2J\\033[H'; ${cmd}\n`);
   }
+  publishAgentInputReady(session.agentId);
   return true;
 }
 
@@ -522,6 +524,12 @@ export function stopCreatedProcessIfCurrent(agentId: string, identity: string): 
 /** Whether an agent's PTY is still alive after a graceful kill began. */
 export function isStopping(agentId: string): boolean {
   return sessions.get(agentId)?.killing === true;
+}
+
+/** Whether an agent's PTY shell is still waiting to launch its CLI command. */
+export function hasPendingCommand(agentId: string): boolean {
+  const session = sessions.get(agentId);
+  return !!session && !session.killing && !!session.pendingCommand;
 }
 
 function cleanupSession(agentId: string): void {

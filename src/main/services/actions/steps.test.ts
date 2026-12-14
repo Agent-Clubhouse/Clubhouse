@@ -183,18 +183,18 @@ describe('step runner', () => {
   it('waits until a running PTY agent is input-ready before delivering during a start', async () => {
     vi.useFakeTimers();
     try {
-      let readiness: 'sleeping' | 'starting' | 'stopping' | 'running' = 'starting';
+      let pendingCommand = true;
       const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
       runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
       const d = deps({
         isRunning: () => false,
         wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })),
-        inputReadiness: () => readiness,
+        inputReadiness: () => (pendingCommand ? 'starting' : 'running'),
       });
       const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
       await vi.advanceTimersByTimeAsync(500);
       expect(sendMessage).not.toHaveBeenCalled();
-      readiness = 'running';
+      pendingCommand = false;
       await vi.advanceTimersByTimeAsync(100);
       expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
       expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -202,17 +202,17 @@ describe('step runner', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('waits until an already-running PTY agent that is still starting becomes input-ready', async () => {
+  it('waits when lifecycle is complete but a PTY launch command is still pending, then sends once when flushed', async () => {
     vi.useFakeTimers();
     try {
-      let readiness: 'sleeping' | 'starting' | 'stopping' | 'running' = 'starting';
+      let pendingCommand = true;
       const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
       runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
-      const d = deps({ inputReadiness: () => readiness });
+      const d = deps({ inputReadiness: () => (pendingCommand ? 'starting' : 'running') });
       const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
       await vi.advanceTimersByTimeAsync(500);
       expect(sendMessage).not.toHaveBeenCalled();
-      readiness = 'running';
+      pendingCommand = false;
       await vi.advanceTimersByTimeAsync(100);
       expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
       expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -221,22 +221,87 @@ describe('step runner', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('fails at the deadline when a running PTY agent never becomes input-ready', async () => {
+  it('does not send early on the already_running wake race when an unready native PTY becomes live', async () => {
+    vi.useFakeTimers();
+    try {
+      let live = false;
+      let pendingCommand = true;
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      const wake = vi.fn(async () => {
+        live = true;
+        runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+        return { ok: true, status: 'starting', messageDelivered: false, text: '{}' };
+      });
+      const d = deps({
+        isRunning: () => live,
+        wake,
+        inputReadiness: () => (!live ? 'sleeping' : pendingCommand ? 'starting' : 'running'),
+      });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(sendMessage).not.toHaveBeenCalled();
+      pendingCommand = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not send early when an unready native PTY becomes live during the 250 ms stopping retry', async () => {
+    vi.useFakeTimers();
+    try {
+      let live = false;
+      let pendingCommand = true;
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      const wake = vi.fn<StepDeps['wake']>()
+        .mockResolvedValueOnce({ ok: true, status: 'stopping', messageDelivered: false, text: '{}' })
+        .mockImplementationOnce(async () => {
+          live = true;
+          runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+          return { ok: true, status: 'starting', messageDelivered: false, text: '{}' };
+        });
+      const d = deps({
+        isRunning: () => live,
+        wake,
+        inputReadiness: () => (!live ? 'sleeping' : pendingCommand ? 'starting' : 'running'),
+      });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(250 + 500);
+      expect(wake).toHaveBeenCalledTimes(2);
+      expect(sendMessage).not.toHaveBeenCalled();
+      pendingCommand = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['during a wake', 'on an already-live PTY'] as const)('does not time out early and fails at 120 s when a PTY command is never flushed (%s)', async (mode) => {
     vi.useFakeTimers();
     try {
       const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
       runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
       const d = deps({
-        isRunning: () => false,
+        isRunning: () => mode === 'on an already-live PTY',
         wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })),
         inputReadiness: () => 'starting',
       });
+      let settled = false;
       const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
-      await vi.advanceTimersByTimeAsync(120_000);
+      void pending.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(settled).toBe(false);
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(await pending).toMatchObject({
         outcome: 'failed',
         detail: 'Couldn’t deliver the message: pm was already starting. Timed out after 2 minutes waiting for it to run.',
       });
+      expect(settled).toBe(true);
       expect(sendMessage).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }

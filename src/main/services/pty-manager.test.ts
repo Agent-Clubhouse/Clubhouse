@@ -99,7 +99,8 @@ import type { TelemetryRuntime } from '../telemetry/types';
 // But the module has state (Maps), so we need to handle that.
 // We'll use dynamic imports or reset between tests.
 
-import { getBuffer, getBufferSnapshot, getSerializedBuffer, getSerializedBufferSnapshot, getLastActivity, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
+import { getBuffer, getBufferSnapshot, getSerializedBuffer, getSerializedBufferSnapshot, getLastActivity, hasPendingCommand, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
+import { onAgentInputReady } from './agent-input-ready';
 import { broadcastToAllWindows, flushPendingFor } from '../util/ipc-broadcast';
 import * as annexEventBus from './annex-event-bus';
 import { getShellCwd } from './pty-manager';
@@ -2549,4 +2550,60 @@ describe('managed PTY creation and truthful cleanup', () => {
     expect(isRunning('managed-policy')).toBe(false);
   });
 
+});
+
+describe('hasPendingCommand (#5341)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRealpath.mockImplementation((p: string) => Promise.resolve(p));
+    mockStat.mockResolvedValue({ isDirectory: () => true });
+  });
+
+  it('is true after spawn until first shell output flushes the launch command', async () => {
+    const ready: string[] = [];
+    const off = onAgentInputReady((id) => { ready.push(id); });
+    try {
+      await spawn('pending-on-data', '/test', '/usr/local/bin/claude', []);
+      expect(isRunning('pending-on-data')).toBe(true);
+      expect(hasPendingCommand('pending-on-data')).toBe(true);
+      expect(ready).toEqual([]);
+      const onData = mockProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+      onData('$ ');
+      expect(hasPendingCommand('pending-on-data')).toBe(false);
+      expect(ready).toEqual(['pending-on-data']);
+    } finally {
+      off();
+      kill('pending-on-data');
+    }
+  });
+
+  it('clears when resize flushes the launch command', async () => {
+    const ready: string[] = [];
+    const off = onAgentInputReady((id) => { ready.push(id); });
+    try {
+      await spawn('pending-resize', '/test', '/usr/local/bin/claude', []);
+      expect(hasPendingCommand('pending-resize')).toBe(true);
+      resize('pending-resize', 100, 30);
+      expect(hasPendingCommand('pending-resize')).toBe(false);
+      expect(ready).toEqual(['pending-resize']);
+    } finally {
+      off();
+      kill('pending-resize');
+    }
+  });
+
+  it('is false for unknown ids, plain shells, and stopping sessions', async () => {
+    try {
+      expect(hasPendingCommand('unknown-agent')).toBe(false);
+      await spawnShell('plain-shell-pending', '/test');
+      expect(hasPendingCommand('plain-shell-pending')).toBe(false);
+      await spawn('stopping-pending', '/test', '/usr/local/bin/claude', []);
+      expect(hasPendingCommand('stopping-pending')).toBe(true);
+      gracefulKill('stopping-pending');
+      expect(hasPendingCommand('stopping-pending')).toBe(false);
+    } finally {
+      killShell('plain-shell-pending');
+      kill('stopping-pending');
+    }
+  });
 });
