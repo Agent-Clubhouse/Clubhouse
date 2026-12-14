@@ -303,7 +303,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/WhatsNewSettingsView.tsx","sha256":"76b9a054ac0cf82282c9cc3b048110cdc6e380b71407f6f03112899874b8853f"},
     {"file":"src/renderer/features/settings/annexStatusFixtures.test-helper.ts","sha256":"5e48b60d825c32c4e63175822d93cdeefcac37157c1978cb2c86f28df69ac84b"},
     {"file":"src/renderer/features/settings/annexStatusPresentation.ts","sha256":"f6ffff738a482745a85d09672fabc970e577a163aaeb3bb8a3d7e593022b1aeb"},
-    {"file":"src/renderer/features/settings/helper-auto-pick.ts","sha256":"f785861b2ad96da8b9970a0dd45e2fccceaee1c73195c6d77869bc3edc00e52a"},
+    {"file":"src/renderer/features/settings/helper-auto-pick.ts","sha256":"ac5e798962d4ba59ebdc2bbd0dbe8f479b9206396f9ac99df93d3bd4b9b2c39f"},
     {"file":"src/renderer/features/settings/remoteCapabilityReasons.ts","sha256":"c407e00dd7c089f0209ccbe25621c7b864d29190d27a398c1839dbd59dab49e7"},
     {"file":"src/renderer/features/settings/settingsHostStore.ts","sha256":"d9bff0b641f9b75ea5e7cc714707346731185cbc7df1626b7c76de03b2b8bc04"},
     {"file":"src/renderer/features/settings/theme-picker.ts","sha256":"7c05b290dee64849221ba8df566db9c4950652a6e7d81ea837fed7ae790277c5"},
