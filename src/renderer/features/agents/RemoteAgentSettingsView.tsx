@@ -10,6 +10,7 @@ import { useRemoteComputerName } from './useRemoteComputerName';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { requestCloseAgentSettings, useAgentSettingsPages } from './agentSettingsPages';
 import { Button } from '../../components/Button';
+import { Toggle } from '../../components/Toggle';
 import { Field, inputClass, PageTitle, SectionHeading, selectClass } from './agentSettingsUi';
 import { RemoteAgentHelperTemplate } from './RemoteAgentHelperTemplate';
 import { ExecutionPolicyFields } from './ExecutionPolicyFields';
@@ -223,8 +224,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   return <div className="p-6 overflow-y-auto h-full" data-testid="remote-agent-settings">
     <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={sharedBusy} onClick={requestCloseAgentSettings}>Close</Button>} />
     <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath="" />
-    {error && <p role="alert" className="text-sm text-ctp-error my-3">{error}</p>}
-    {notice && <p role="status" className="text-sm text-ctp-subtext0 my-3">{notice}</p>}
+    {error && <p role="alert" className="text-xs text-ctp-error my-3">{error}</p>}
+    {notice && <p role="status" className="text-xs text-ctp-overlay1 my-3">{notice}</p>}
     {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={sharedBusy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
       <p className="text-xs text-ctp-subtext0 my-3">Only fields allowed by the host can be edited. Settings marked for next wake do not change the current run.</p>
       {keys.map((key) => {
@@ -248,9 +249,20 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       <RemoteAgentIcon agent={agent} disabled={sharedBusy || dirty || providerDirty || skillsDirty || mcpDirty || permissionsDirty} />
       {baseline.orchestration && <>
         <SectionHeading title="Helpers" sub="Host policy. Editing a field sets an agent override." />
-        {(['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'] as const).map((key) => <Field key={key} label={{ orchestrate: 'Let this agent manage helpers', crossProjectHelpers: 'Cross-project helpers', connectToDispatcher: 'Connect to Dispatcher' }[key]} htmlFor={`remote-helper-${key}`}>
-          <input type="checkbox" id={`remote-helper-${key}`} checked={helperDraft[key] === true} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, [key]: event.target.checked }))} />
-        </Field>)}
+        {(['orchestrate', 'crossProjectHelpers', 'connectToDispatcher'] as const).map((key) => {
+          const label = { orchestrate: 'Let this agent manage helpers', crossProjectHelpers: 'Cross-project helpers', connectToDispatcher: 'Connect to Dispatcher' }[key];
+          return (
+            <Field key={key} label={label} htmlFor={`remote-helper-${key}`}>
+              <Toggle
+                id={`remote-helper-${key}`}
+                checked={helperDraft[key] === true}
+                disabled={sharedBusy}
+                onChange={(next) => setHelperDraft((value) => ({ ...value, [key]: next }))}
+                aria-label={label}
+              />
+            </Field>
+          );
+        })}
         <Field label="Helper access" htmlFor="remote-helper-access"><select id="remote-helper-access" className={selectClass} value={String(helperDraft.access)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, access: event.target.value }))}>{baseline.orchestration.accessLevels.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
         <Field label="Helper approvals" htmlFor="remote-helper-control"><select id="remote-helper-control" className={selectClass} value={String(helperDraft.control)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, control: event.target.value }))}>{baseline.orchestration.controls.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select></Field>
         <Field label="Helpers at once" htmlFor="remote-helper-max"><input type="number" min={1} max={baseline.orchestration.maxHelpersCap} id="remote-helper-max" className={inputClass} value={Number(helperDraft.maxHelpers)} disabled={sharedBusy} onChange={(event) => setHelperDraft((value) => ({ ...value, maxHelpers: Number(event.target.value) }))} /></Field>

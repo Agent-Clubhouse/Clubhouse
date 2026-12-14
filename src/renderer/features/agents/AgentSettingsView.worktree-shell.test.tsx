@@ -59,7 +59,7 @@ async function settingsReady(agent: Agent) {
   });
   // General renders this control in both layouts. It stays disabled until the
   // current agent's config read succeeds; unmanaged new chrome omits Instructions.
-  await waitFor(() => expect(screen.getByRole('checkbox', { name: /Enable Auto provider routing/ })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('switch', { name: /Auto provider routing/ })).toBeEnabled());
 }
 
 /** The view as the main panel mounts it: one per agent. */

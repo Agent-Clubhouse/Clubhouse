@@ -45,8 +45,8 @@ describe('AutoRoutingSection minimal Settings UI (#4766 PR 2)', () => {
   it('defaults to off and saves opt-in Auto routing with provider order and level when toggled on', async () => {
     render(<Harness />);
 
-    const toggle = screen.getByLabelText(/Auto provider routing/i) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
+    const toggle = screen.getByRole('switch', { name: /Auto provider routing/i });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     fireEvent.click(toggle);
 
@@ -97,8 +97,8 @@ describe('AutoRoutingSection minimal Settings UI (#4766 PR 2)', () => {
       expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ level: 'hard' }));
     });
 
-    // Pause Auto switching
-    fireEvent.click(screen.getByLabelText(/Pause Auto switching/i));
+    // Pause switching
+    fireEvent.click(screen.getByRole('switch', { name: /Pause switching/i }));
     await waitFor(() => {
       expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ paused: true }));
     });

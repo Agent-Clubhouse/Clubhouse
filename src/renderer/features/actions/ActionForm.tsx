@@ -44,6 +44,7 @@ import { accessLabel } from '../../../shared/agent-access';
 import { HELPER_DIFFICULTIES, isHelperDifficulty } from '../../../shared/helper-routing';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
+import { Toggle } from '../../components/Toggle';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useAnnexStore } from '../../stores/annexStore';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
@@ -207,7 +208,7 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
           </Field>
           <Field label="Keep only the latest queued message" htmlFor={`${uid}-latest`}
             help="A newer queued message from this action replaces its older messages. Other actions and your messages are unchanged.">
-            <input id={`${uid}-latest`} type="checkbox" checked={step.latestOnly ?? false} onChange={(e) => set({ latestOnly: e.target.checked })} />
+            <Toggle id={`${uid}-latest`} checked={step.latestOnly ?? false} onChange={(v) => set({ latestOnly: v })} aria-label="Keep only the latest queued message" />
           </Field>
           <Field label="Maximum queue wait (minutes, optional)" htmlFor={`${uid}-max-wait`}
             help="An undelivered message is removed when this time passes and recorded as expired in history. Applies if steering falls back to queue too.">
@@ -560,7 +561,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
             </Field>
             <Field label="Once per calendar day" htmlFor={`${uid}-once-per-day`}
               help="Moving the clock back doesn't give an extra run. Only started runs use the day, including Run now and failed runs.">
-              <input id={`${uid}-once-per-day`} type="checkbox" checked={draft.oncePerDay} onChange={(e) => set({ oncePerDay: e.target.checked })} />
+              <Toggle id={`${uid}-once-per-day`} checked={draft.oncePerDay} onChange={(v) => set({ oncePerDay: v })} aria-label="Once per calendar day" />
             </Field>
           </>
         )}
