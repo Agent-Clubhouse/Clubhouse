@@ -237,7 +237,7 @@ describe('DeleteAgentDialog', () => {
 
   it('closes dialog on Escape key', () => {
     render(<DeleteAgentDialog />);
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(mockCloseDeleteDialog).toHaveBeenCalled();
   });
 
@@ -246,6 +246,30 @@ describe('DeleteAgentDialog', () => {
     const backdrop = document.body.querySelector('.fixed.inset-0');
     fireEvent.click(backdrop!);
     expect(mockCloseDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('blocks dismissal via Escape, backdrop, Close and Cancel while delete is busy', async () => {
+    let finishDelete!: (result: { ok: boolean; message?: string }) => void;
+    mockExecuteDelete.mockImplementationOnce(
+      () => new Promise((resolve) => { finishDelete = resolve; }),
+    );
+    render(<DeleteAgentDialog />);
+    await waitFor(() => screen.getByText(/Delete bold-falcon/));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(mockExecuteDelete).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(document.body.querySelector('.fixed.inset-0')!);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishDelete({ ok: false, message: 'cancelled' });
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(mockCloseDeleteDialog).toHaveBeenCalledTimes(1);
   });
 
   describe('an orchestrator with helpers (#2224)', () => {

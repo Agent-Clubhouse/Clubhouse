@@ -1,13 +1,14 @@
 import { useOperationReceipt } from '../../utils/use-operation-receipt';
 import { useRemoteComputerName } from './useRemoteComputerName';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
+import { Button } from '../../components/Button';
+import { Modal } from '../../components/Modal';
 import { Spinner } from '../../components/Spinner';
 import { describeHelperBlock, listLiveHelpers } from '../../stores/agent/agentLifecycleSlice';
 import { RemoteDeletePatchDialog } from './RemoteDeletePatchDialog';
@@ -184,14 +185,6 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     fetchStatus();
   }, [fetchStatus]);
 
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeDeleteDialog();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [closeDeleteDialog]);
-
   if (!agent || (!activeProject && !isRemote)) return null;
 
   const handleExecute = async (mode: DeleteMode, choice: HelperDeleteChoice | null = helperChoice) => {
@@ -274,106 +267,88 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     }
   };
 
+  const isBusy = executing || receipt.blocked;
   const shownHelperCount = isRemote ? (remoteHelperCount || helperCount || allHelperCount) : (helperCount || allHelperCount);
   if (!loading && shownHelperCount > 0 && !helperChoice) {
-    return createPortal(
-      // eslint-disable-next-line no-restricted-syntax -- The helper-cleanup choice retains its existing portaled confirmation overlay.
-      <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
-        <div
-          className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[440px] shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-          data-testid="delete-agent-helpers-step"
-        >
-          <h2 className="text-base font-semibold text-ctp-text mb-2">
-            Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
-          </h2>
-          <p className="text-sm text-ctp-subtext0 mb-3">
-            {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
-          </p>
-          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-            {receipt.message}
-            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-          </div>}
-          {error && (
-            <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-              {error}
-            </div>
-          )}
-          <div className="space-y-1.5 mb-3">
-            {HELPER_OPTIONS.map((opt) => (
-              <button
-                key={opt.choice}
-                onClick={() => chooseHelpers(opt.choice)}
-                disabled={executing || receipt.blocked}
-                data-testid={`delete-agent-helpers-${opt.choice}`}
-                className="w-full text-left px-3 py-2.5 rounded-lg border border-surface-0 hover:border-surface-2 hover:bg-surface-0 transition-colors cursor-pointer"
-              >
-                <div className="text-sm font-medium text-ctp-text">{opt.label}</div>
-                <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
-              </button>
-            ))}
+    return (
+      <Modal
+        open
+        onClose={closeDeleteDialog}
+        busy={isBusy}
+        title={`Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`}
+        width="w-[440px]"
+        testId="delete-agent-helpers-step"
+        footer={(dismiss) => (
+          <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+            Cancel
+          </Button>
+        )}
+      >
+        <p className="text-sm text-ctp-subtext0 mb-3">
+          {agent.name} has {shownHelperCount === 1 ? '1 helper' : `${shownHelperCount} helpers`}. Choose what happens to {shownHelperCount === 1 ? 'it' : 'them'} first.
+        </p>
+        {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+          {receipt.message}
+          {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+        </div>}
+        {error && (
+          <div role="alert" className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
+            {error}
           </div>
-          <div className="flex justify-end">
+        )}
+        <div className="space-y-1.5">
+          {HELPER_OPTIONS.map((opt) => (
             <button
-              onClick={closeDeleteDialog}
-              className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                hover:bg-surface-2 cursor-pointer"
+              key={opt.choice}
+              type="button"
+              onClick={() => chooseHelpers(opt.choice)}
+              disabled={isBusy}
+              data-testid={`delete-agent-helpers-${opt.choice}`}
+              className="w-full text-left px-3 py-2.5 rounded-lg border border-surface-0 hover:border-surface-2 hover:bg-surface-0 transition-colors cursor-pointer"
             >
-              Cancel
+              <div className="text-sm font-medium text-ctp-text">{opt.label}</div>
+              <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
             </button>
-          </div>
+          ))}
         </div>
-      </div>,
-      document.body
+      </Modal>
     );
   }
 
   // Non-worktree agents get a simple unregister dialog
   if (!agent.worktreePath) {
-    return createPortal(
-      // eslint-disable-next-line no-restricted-syntax -- Non-worktree unregister confirmation retains its existing portaled overlay.
-      <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
-        <div
-          className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[400px] shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <h2 className="text-base font-semibold text-ctp-text mb-2">
-            Remove {agent.name}{computerName ? ` on ${computerName}` : ''}?
-          </h2>
-          <p className="text-sm text-ctp-subtext0 mb-4">
-            This agent has no worktree. It will be removed from the sidebar.
-          </p>
-          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
-            {receipt.message}
-            {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
-          </div>}
-          {error && (
-            <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-              {error}
-            </div>
-          )}
-          <div className="flex justify-end gap-2">
-            <button
-              onClick={closeDeleteDialog}
-              disabled={executing || receipt.blocked}
-              className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                hover:bg-surface-2 cursor-pointer disabled:opacity-50"
-            >
+    return (
+      <Modal
+        open
+        onClose={closeDeleteDialog}
+        busy={isBusy}
+        title={`Remove ${agent.name}${computerName ? ` on ${computerName}` : ''}?`}
+        width="w-[400px]"
+        footer={(dismiss) => (
+          <>
+            <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
               Cancel
-            </button>
-            <button
-              onClick={() => handleExecute('unregister')}
-              disabled={executing || receipt.blocked}
-              className="px-4 py-1.5 text-xs rounded bg-ctp-error/80 text-white
-                hover:bg-ctp-error cursor-pointer font-medium disabled:opacity-50 flex items-center gap-1.5"
-            >
+            </Button>
+            <Button kind="danger-solid" onClick={() => handleExecute('unregister')} disabled={isBusy}>
               {executing && <Spinner size="xs" />}
               Remove
-            </button>
+            </Button>
+          </>
+        )}
+      >
+        <p className="text-sm text-ctp-subtext0">
+          This agent has no worktree. It will be removed from the sidebar.
+        </p>
+        {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mt-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+          {receipt.message}
+          {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
+        </div>}
+        {error && (
+          <div role="alert" className="mt-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
+            {error}
           </div>
-        </div>
-      </div>,
-      document.body
+        )}
+      </Modal>
     );
   }
 
@@ -391,182 +366,157 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
 
   const handleSimpleDelete = () => handleExecute('force');
   const handleLeaveFiles = () => handleExecute('unregister');
+  const dialogTitle = `Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`;
 
-  return createPortal(
-    // eslint-disable-next-line no-restricted-syntax -- Worktree removal choices retain their existing portaled confirmation overlay.
-    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
-      <div
-        className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[480px] shadow-2xl max-h-[80vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {loading ? (
-          <div className="flex items-center justify-center py-8">
-            <Spinner />
-          </div>
-        ) : !isDirty ? (
-          /* Clean state — simple confirmation */
-          <>
-            <h2 className="text-base font-semibold text-ctp-text mb-2">
-              Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
-            </h2>
-            {/* Git's own output stays in the tooltip. */}
-            <p className="text-sm text-ctp-subtext0 mb-4" title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
-              {checkFailed
-                ? `Couldn't check ${agent.name}'s ${worktreeMissing ? 'branch' : 'worktree'} for unsaved work, because ${worktreeMissing ? 'its worktree folder is missing and git couldn\'t read the branch' : 'git couldn\'t read it'}. It can't be deleted until the check runs. Leave files keeps everything on disk.`
-                : worktreeMissing
-                ? 'Its worktree folder is already gone. This will remove its branch. No unpushed commits detected.'
-                : status?.isValid
-                ? 'This will remove the worktree and branch. No uncommitted changes detected.'
-                : 'This agent\'s worktree could not be inspected. It may have already been removed.'}
-            </p>
+  return (
+    <Modal
+      open
+      onClose={closeDeleteDialog}
+      busy={isBusy}
+      title={loading ? undefined : dialogTitle}
+      aria-label={loading ? dialogTitle : undefined}
+      width="w-[480px]"
+      footer={loading ? undefined : !isDirty ? (dismiss) => (
+        <>
+          <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+            Cancel
+          </Button>
+          <Button kind="ghost" onClick={handleLeaveFiles} disabled={isBusy}>
+            Leave files
+          </Button>
+          {!checkFailed && (
+            <Button kind="danger-solid" onClick={handleSimpleDelete} disabled={isBusy}>
+              {executing && <Spinner size="xs" />}
+              Delete
+            </Button>
+          )}
+        </>
+      ) : (dismiss) => (
+        <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+          Cancel
+        </Button>
+      )}
+    >
+      {loading ? (
+        <div className="flex items-center justify-center py-8">
+          <Spinner />
+        </div>
+      ) : !isDirty ? (
+        /* Clean state — simple confirmation */
+        <>
+          {/* Git's own output stays in the tooltip. */}
+          <p className="text-sm text-ctp-subtext0" title={checkFailed ? status!.checkError : undefined} data-testid="delete-check-note">
+            {checkFailed
+              ? `Couldn't check ${agent.name}'s ${worktreeMissing ? 'branch' : 'worktree'} for unsaved work, because ${worktreeMissing ? 'its worktree folder is missing and git couldn\'t read the branch' : 'git couldn\'t read it'}. It can't be deleted until the check runs. Leave files keeps everything on disk.`
+              : worktreeMissing
+              ? 'Its worktree folder is already gone. This will remove its branch. No unpushed commits detected.'
+              : status?.isValid
+              ? 'This will remove the worktree and branch. No uncommitted changes detected.'
+              : 'This agent\'s worktree could not be inspected. It may have already been removed.'}
+          </p>
 
-            {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mt-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
             {receipt.message}
             {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
           </div>}
           {error && (
-              <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-                {error}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={closeDeleteDialog}
-                disabled={executing || receipt.blocked}
-                className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                  hover:bg-surface-2 cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleLeaveFiles}
-                disabled={executing || receipt.blocked}
-                className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                  hover:bg-surface-2 cursor-pointer disabled:opacity-50"
-              >
-                Leave files
-              </button>
-              {!checkFailed && (
-                <button
-                  onClick={handleSimpleDelete}
-                  disabled={executing || receipt.blocked}
-                  className="px-4 py-1.5 text-xs rounded bg-ctp-error/80 text-white
-                    hover:bg-ctp-error cursor-pointer font-medium disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  {executing && <Spinner size="xs" />}
-                  Delete
-                </button>
-              )}
+            <div role="alert" className="mt-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
+              {error}
             </div>
-          </>
-        ) : (
-          /* Dirty state — show changes and options */
-          <>
-            <h2 className="text-base font-semibold text-ctp-text mb-1">
-              Delete {agent.name}{computerName ? ` on ${computerName}` : ''}?
-            </h2>
-            <p className="text-xs text-ctp-subtext0 mb-3" data-testid="delete-dirty-note">
-              {worktreeMissing
-                ? `Its worktree folder is missing, but its branch ${status.branch} has commits that deleting it would lose. Leave files keeps the branch.`
-                : `This agent has unsaved work. Choose how to handle it${!status.hasRemote ? ' (local only — no remote)' : ''}.`}
-            </p>
+          )}
+        </>
+      ) : (
+        /* Dirty state — show changes and options */
+        <>
+          <p className="text-xs text-ctp-subtext0 mb-3" data-testid="delete-dirty-note">
+            {worktreeMissing
+              ? `Its worktree folder is missing, but its branch ${status.branch} has commits that deleting it would lose. Leave files keeps the branch.`
+              : `This agent has unsaved work. Choose how to handle it${!status.hasRemote ? ' (local only — no remote)' : ''}.`}
+          </p>
 
-            {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
+          {((receipt.message && !error && receipt.message !== 'cancelled') || receipt.pending) && <div role="status" className="mb-3 text-xs text-ctp-warning" data-testid="delete-operation-outcome">
             {receipt.message}
             {receipt.pending && <button type="button" className="ml-2 underline" disabled={receipt.busy} onClick={() => { void receipt.check(); }}>Check outcome</button>}
           </div>}
           {error && (
-              <div className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
-                {error}
+            <div role="alert" className="mb-3 px-3 py-2 rounded bg-ctp-error/10 border border-ctp-error/30 text-ctp-error text-xs">
+              {error}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {/* Uncommitted files */}
+            {status.uncommittedFiles.length > 0 && (
+              <div>
+                <div className="text-xs font-semibold text-ctp-overlay1 mb-1.5">
+                  Uncommitted changes ({status.uncommittedFiles.length})
+                </div>
+                <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
+                  {status.uncommittedFiles.map((f) => {
+                    const badge = STATUS_BADGE[f.status] || { label: f.status, cls: 'bg-surface-1 text-ctp-subtext1' };
+                    return (
+                      <div key={f.path} className="flex items-center gap-2 text-xs">
+                        <span className={`px-1 py-0.5 rounded text-xs font-mono font-bold ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <span className="text-ctp-subtext1 truncate">{f.path}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto min-h-0 mb-3 space-y-3">
-              {/* Uncommitted files */}
-              {status.uncommittedFiles.length > 0 && (
-                <div>
-                  <div className="text-xs font-semibold text-ctp-subtext0 uppercase tracking-wider mb-1.5">
-                    Uncommitted changes ({status.uncommittedFiles.length})
-                  </div>
-                  <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
-                    {status.uncommittedFiles.map((f) => {
-                      const badge = STATUS_BADGE[f.status] || { label: f.status, cls: 'bg-gray-500/20 text-gray-300' };
-                      return (
-                        <div key={f.path} className="flex items-center gap-2 text-xs">
-                          <span className={`px-1 py-0.5 rounded text-xs font-mono font-bold ${badge.cls}`}>
-                            {badge.label}
-                          </span>
-                          <span className="text-ctp-subtext1 truncate">{f.path}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
+            {/* Unpushed commits */}
+            {status.unpushedCommits.length > 0 && (
+              <div>
+                <div className="text-xs font-semibold text-ctp-overlay1 mb-1.5">
+                  Unpushed commits ({status.unpushedCommits.length})
                 </div>
-              )}
-
-              {/* Unpushed commits */}
-              {status.unpushedCommits.length > 0 && (
-                <div>
-                  <div className="text-xs font-semibold text-ctp-subtext0 uppercase tracking-wider mb-1.5">
-                    Unpushed commits ({status.unpushedCommits.length})
-                  </div>
-                  <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
-                    {status.unpushedCommits.map((c) => (
-                      <div key={c.hash} className="flex items-center gap-2 text-xs">
-                        <span className="text-ctp-peach font-mono flex-shrink-0">{c.shortHash}</span>
-                        <span className="text-ctp-subtext1 truncate">{c.subject}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Legacy modes keep their existing path; remote save-patch uses its own reviewed controller below. */}
-              <div className="space-y-1.5">
-                {dirtyOptions.map((opt) => (
-                  <button
-                    key={opt.mode}
-                    onClick={() => handleExecute(opt.mode)}
-                    disabled={executing || receipt.blocked || patchActive || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
-                    className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
-                      opt.destructive
-                        ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
-                        : 'border-surface-0 hover:border-surface-2 hover:bg-surface-0'
-                    }`}
-                  >
-                    <span className="text-base flex-shrink-0 mt-0.5">{opt.icon}</span>
-                    <div className="min-w-0">
-                      <div className={`text-sm font-medium ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'}`}>
-                        {opt.label}
-                      </div>
-                      <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
-                      {opt.mode === 'save-patch' && !isRemote && <LegacyIgnoredNotice preview={localPreview.preview} error={localPreview.error} />}
+                <div className="max-h-[120px] overflow-y-auto bg-surface-0 rounded border border-surface-0 p-2 space-y-0.5">
+                  {status.unpushedCommits.map((c) => (
+                    <div key={c.hash} className="flex items-center gap-2 text-xs">
+                      <span className="text-ctp-peach font-mono flex-shrink-0">{c.shortHash}</span>
+                      <span className="text-ctp-subtext1 truncate">{c.subject}</span>
                     </div>
-                    {executing && (
-                      <Spinner size="xs" className="mt-1" />
-                    )}
-                  </button>
-                ))}
+                  ))}
+                </div>
               </div>
-              {isRemote && remoteTargetValid && agent.worktreePath && <RemoteDeletePatchDialog host={remoteParts!.satelliteId} hostName={computerName ?? 'another computer'}
-                projectId={remoteProjectParts!.agentId} agentId={remoteParts!.agentId} originalDialogId={deleteDialogAgent!} worktreePath={agent.worktreePath} activeChanged={setPatchActive} blocked={executing || receipt.blocked} />}
-            </div>
+            )}
 
-            <div className="flex justify-end">
-              <button
-                onClick={closeDeleteDialog}
-                disabled={executing || receipt.blocked}
-                className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-subtext1
-                  hover:bg-surface-2 cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
+            {/* Legacy modes keep their existing path; remote save-patch uses its own reviewed controller below. */}
+            <div className="space-y-1.5">
+              {dirtyOptions.map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => handleExecute(opt.mode)}
+                  disabled={isBusy || patchActive || opt.mode === 'save-patch' && !isRemote && !localPreview.preview}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 flex items-start gap-3 ${
+                    opt.destructive
+                      ? 'border-ctp-error/20 hover:border-ctp-error/40 hover:bg-ctp-error/5'
+                      : 'border-surface-0 hover:border-surface-2 hover:bg-surface-0'
+                  }`}
+                >
+                  <span className="text-base flex-shrink-0 mt-0.5">{opt.icon}</span>
+                  <div className="min-w-0">
+                    <div className={`text-sm font-medium ${opt.destructive ? 'text-ctp-error' : 'text-ctp-text'}`}>
+                      {opt.label}
+                    </div>
+                    <div className="text-xs text-ctp-subtext0 mt-0.5">{opt.description}</div>
+                    {opt.mode === 'save-patch' && !isRemote && <LegacyIgnoredNotice preview={localPreview.preview} error={localPreview.error} />}
+                  </div>
+                  {executing && (
+                    <Spinner size="xs" className="mt-1" />
+                  )}
+                </button>
+              ))}
             </div>
-          </>
-        )}
-      </div>
-    </div>,
-    document.body
+            {isRemote && remoteTargetValid && agent.worktreePath && <RemoteDeletePatchDialog host={remoteParts!.satelliteId} hostName={computerName ?? 'another computer'}
+              projectId={remoteProjectParts!.agentId} agentId={remoteParts!.agentId} originalDialogId={deleteDialogAgent!} worktreePath={agent.worktreePath} activeChanged={setPatchActive} blocked={isBusy} />}
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
