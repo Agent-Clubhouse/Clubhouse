@@ -19,12 +19,14 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
   const fence = () => { if (closed) throw closedError; };
   const held = { release: undefined as { completions: number; calls: number } | undefined };
   // Every started operation is retained raw. `forwarded` marks work whose rejection the body itself observes.
-  const operations: { promise: Promise<unknown>; forwarded: boolean }[] = [];
+  const operations: { promise: Promise<unknown>; forwarded: boolean; rejectedAt?: number }[] = [];
+  let order = 0;
+  let bodySettledAt = Infinity;
   const own = <T>(work: Promise<T>): Promise<T> => { operations.push({ promise: work, forwarded: false }); return work; };
   const forward = <T>(work: Promise<T>): Promise<T> => {
-    const operation = { promise: work as Promise<unknown>, forwarded: false };
+    const operation: (typeof operations)[number] = { promise: work as Promise<unknown>, forwarded: false };
     operations.push(operation);
-    return work.catch((reason: unknown) => { operation.forwarded = true; throw reason; });
+    return work.catch((reason: unknown) => { operation.forwarded = true; operation.rejectedAt = ++order; throw reason; });
   };
   let completions = 0;
   // The effect stays unfinished until the case has completed a pending original-host GET. Production catches
@@ -98,8 +100,9 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
       operations.forEach((operation, index) => {
         const outcome = settled[index];
         if (outcome.status !== 'rejected' || outcome.reason === closedError) return;
-        // Drop only the one forwarded rejection that became the body's failure; independent rejections keep their own entry.
-        if (bodyAlreadyReported && operation.forwarded && Object.is(outcome.reason, (bodyOutcome as PromiseRejectedResult).reason)) { bodyAlreadyReported = false; return; }
+        // Drop only the one forwarded rejection that reached the body before it settled. A lookup that lost the fixture's
+      // race rejects after the body, so it keeps its own entry even when it carries the same value.
+        if (bodyAlreadyReported && operation.forwarded && operation.rejectedAt! < bodySettledAt && Object.is(outcome.reason, (bodyOutcome as PromiseRejectedResult).reason)) { bodyAlreadyReported = false; return; }
         others.push(outcome.reason);
       });
       return { body: bodyOutcome, others };
@@ -117,9 +120,11 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
     if (late.length) throw new AggregateError(late, 'Case work failed after the test ended');
   });
   const body = run();
+  void body.then(() => { bodySettledAt = ++order; }, () => { bodySettledAt = ++order; });
   await Promise.allSettled([body]);
   const drained = await finish();
-  if (!claimReport()) return;
+  // After an abort this continuation is abandoned by Vitest; only the live hook may report.
+  if (signal.aborted || !claimReport()) return;
   if (drained.body.status === 'rejected') {
     if (drained.others.length) throw new AggregateError([drained.body.reason, ...drained.others], 'Case failed and cleanup left diagnostics');
     throw drained.body.reason;
