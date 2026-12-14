@@ -14,7 +14,7 @@ import { ATTR } from '../../shared/telemetry/attributes';
 import { IPC } from '../../shared/ipc-channels';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import type { TelemetryRuntime } from '../telemetry/types';
-import type { FreeAgentPermissionMode } from '../../shared/types';
+import type { FreeAgentPermissionMode, SpawnMode } from '../../shared/types';
 import { mcpCallAccess } from './clubhouse-mcp/mcp-call-gate';
 import { launchAccessFor, providerAccessLevel, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
 
@@ -23,7 +23,9 @@ const mockSnapshotFile = vi.fn();
 const mockRestoreForAgent = vi.fn();
 const mockGetHooksConfigPath = vi.fn(() => '/project/.claude/settings.local.json');
 const mockStripClubhouseHooksFromFile = vi.fn(async () => false);
+const mockPreserveUnchangedSnapshot = vi.fn(async (..._args: unknown[]) => {});
 vi.mock('./config-pipeline', () => ({
+  preserveUnchangedSnapshot: (...args: unknown[]) => mockPreserveUnchangedSnapshot(...args),
   stripClubhouseHooksFromFile: (...args: unknown[]) => mockStripClubhouseHooksFromFile(...args),
   snapshotFile: (...args: unknown[]) => mockSnapshotFile(...args),
   restoreForAgent: (...args: unknown[]) => mockRestoreForAgent(...args),
@@ -66,7 +68,7 @@ vi.mock('./headless-manager', () => ({
 }));
 
 // Mock headless-settings
-const mockGetSpawnMode = vi.fn(() => 'interactive' as const);
+const mockGetSpawnMode = vi.fn((..._args: unknown[]): SpawnMode => 'interactive');
 vi.mock('./headless-settings', () => ({
   getSpawnMode: (...args: unknown[]) => mockGetSpawnMode(...args),
 }));
@@ -313,7 +315,7 @@ const mockCopilotProvider = {
 // Mocks for the MCP bridge/injection path exercised when mcpPort > 0.
 // Default to the real module's "not started" rejection so existing tests
 // (which don't care about MCP injection) keep seeing mcpPort stay 0.
-const mockMcpWaitReady = vi.fn(() => Promise.reject(new Error('MCP bridge server not started')));
+const mockMcpWaitReady = vi.fn((..._args: unknown[]): Promise<number> => Promise.reject(new Error('MCP bridge server not started')));
 vi.mock('./clubhouse-mcp/bridge-server', () => ({
   waitReady: (...args: unknown[]) => mockMcpWaitReady(...args),
   NONCE_HEADER: 'X-Clubhouse-Nonce',
@@ -3667,18 +3669,24 @@ describe('agent-system', () => {
     it('awaits both hooks and MCP snapshotFile promises before writing hooks or injecting MCP (#4475)', async () => {
       mockMcpWaitReady.mockResolvedValueOnce(23456);
       const events: string[] = [];
+      let markHooksStarted!: () => void;
+      const hooksStarted = new Promise<void>((resolve) => { markHooksStarted = resolve; });
       let resolveHooksSnapshot!: () => void;
       const hooksSnapshot = new Promise<void>((resolve) => { resolveHooksSnapshot = resolve; });
+      let markMcpStarted!: () => void;
+      const mcpStarted = new Promise<void>((resolve) => { markMcpStarted = resolve; });
       let resolveMcpSnapshot!: () => void;
       const mcpSnapshot = new Promise<void>((resolve) => { resolveMcpSnapshot = resolve; });
 
       mockSnapshotFile
         .mockImplementationOnce((_agentId: string, file: string) => {
           events.push(`snapshot:start:${path.basename(file)}`);
+          markHooksStarted();
           return hooksSnapshot.then(() => { events.push(`snapshot:done:${path.basename(file)}`); });
         })
         .mockImplementationOnce((_agentId: string, file: string) => {
           events.push(`snapshot:start:${path.basename(file)}`);
+          markMcpStarted();
           return mcpSnapshot.then(() => { events.push(`snapshot:done:${path.basename(file)}`); });
         });
       mockProvider.writeHooksConfig.mockImplementationOnce(() => {
@@ -3698,15 +3706,17 @@ describe('agent-system', () => {
       });
 
       try {
-        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(1));
-        await new Promise((resolve) => setImmediate(resolve));
+        await hooksStarted;
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(mockSnapshotFile).toHaveBeenCalledTimes(1);
         expect(mockSnapshotFile).toHaveBeenNthCalledWith(1, 'agent-1', '/project/.claude/settings.local.json');
         expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
         expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
 
         resolveHooksSnapshot();
-        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(2));
-        await new Promise((resolve) => setImmediate(resolve));
+        await mcpStarted;
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(mockSnapshotFile).toHaveBeenCalledTimes(2);
         expect(mockSnapshotFile).toHaveBeenNthCalledWith(2, 'agent-1', path.join('/project', '.mcp.json'));
         expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
         expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
@@ -3722,6 +3732,66 @@ describe('agent-system', () => {
       expect(events.indexOf('snapshot:done:.mcp.json')).toBeLessThan(events.indexOf('injectMcp'));
     });
 
+    it('releases the hooks snapshot without rewriting untouched files when the MCP snapshot rejects (#4475)', async () => {
+      const mcpError = new Error('mcp snapshot failed');
+      const cleanupOrder: string[] = [];
+      mockMcpWaitReady.mockImplementation(() => Promise.resolve(23456));
+      mockSnapshotFile
+        .mockImplementationOnce(() => Promise.resolve())
+        .mockImplementationOnce(() => Promise.reject(mcpError));
+      mockPreserveUnchangedSnapshot.mockImplementationOnce(async () => {
+        cleanupOrder.push('preserve');
+      });
+      mockRestoreForAgent.mockImplementationOnce(async () => {
+        cleanupOrder.push('restore');
+      });
+
+      try {
+        await expect(spawnAgent({
+          agentId: 'agent-1',
+          projectPath: '/project',
+          cwd: '/project',
+          kind: 'durable',
+        })).rejects.toBe(mcpError);
+      } finally {
+        mockMcpWaitReady.mockImplementation(() => Promise.reject(new Error('MCP bridge server not started')));
+      }
+
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+      expect(mockPreserveUnchangedSnapshot).toHaveBeenCalledWith('/project/.claude/settings.local.json');
+      expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+      expect(cleanupOrder).toEqual(['preserve', 'restore']);
+    });
+
+    it('does not mask the original MCP snapshot error if releasing the hooks snapshot also fails (#4475)', async () => {
+      const mcpError = new Error('mcp snapshot failed');
+      mockMcpWaitReady.mockImplementation(() => Promise.resolve(23456));
+      mockSnapshotFile
+        .mockImplementationOnce(() => Promise.resolve())
+        .mockImplementationOnce(() => Promise.reject(mcpError));
+      mockPreserveUnchangedSnapshot.mockRejectedValueOnce(new Error('preserve failed'));
+      mockRestoreForAgent.mockRejectedValueOnce(new Error('restore failed'));
+
+      try {
+        await expect(spawnAgent({
+          agentId: 'agent-1',
+          projectPath: '/project',
+          cwd: '/project',
+          kind: 'durable',
+        })).rejects.toBe(mcpError);
+      } finally {
+        mockMcpWaitReady.mockImplementation(() => Promise.reject(new Error('MCP bridge server not started')));
+      }
+
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+      expect(mockPreserveUnchangedSnapshot).toHaveBeenCalledWith('/project/.claude/settings.local.json');
+      expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+    });
+
     it('awaits MCP snapshotFile before injecting MCP on headless spawn (#4475)', async () => {
       mockGetSpawnMode.mockReturnValueOnce('headless');
       mockMcpWaitReady.mockResolvedValueOnce(23456);
@@ -3734,10 +3804,13 @@ describe('agent-system', () => {
       }));
 
       const events: string[] = [];
+      let markMcpStarted!: () => void;
+      const mcpStarted = new Promise<void>((resolve) => { markMcpStarted = resolve; });
       let resolveMcpSnapshot!: () => void;
       const mcpSnapshot = new Promise<void>((resolve) => { resolveMcpSnapshot = resolve; });
       mockSnapshotFile.mockImplementationOnce(() => {
         events.push('snapshot:start');
+        markMcpStarted();
         return mcpSnapshot.then(() => { events.push('snapshot:done'); });
       });
       mockInjectClubhouseMcp.mockImplementationOnce(() => {
@@ -3745,22 +3818,26 @@ describe('agent-system', () => {
         return Promise.resolve();
       });
 
-      const pending = spawnAgent({
-        agentId: 'agent-1',
-        projectPath: '/project',
-        cwd: '/project/wt',
-        kind: 'quick',
-        mission: 'do thing',
-      });
-
       try {
-        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(1));
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', path.join('/project/wt', '.mcp.json'));
-        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+        const pending = spawnAgent({
+          agentId: 'agent-1',
+          projectPath: '/project',
+          cwd: '/project/wt',
+          kind: 'quick',
+          mission: 'do thing',
+        });
+
+        try {
+          await mcpStarted;
+          for (let i = 0; i < 6; i++) await Promise.resolve();
+          expect(mockSnapshotFile).toHaveBeenCalledTimes(1);
+          expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', path.join('/project/wt', '.mcp.json'));
+          expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+        } finally {
+          resolveMcpSnapshot();
+          await pending;
+        }
       } finally {
-        resolveMcpSnapshot();
-        await pending;
         delete headlessProvider.buildHeadlessCommand;
       }
 

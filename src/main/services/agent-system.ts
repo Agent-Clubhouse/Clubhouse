@@ -1524,8 +1524,10 @@ async function spawnPtyAgent(
   const hookConfigPath = configPipeline.getHooksConfigPath(provider, params.cwd);
   // Hooks that go in as launch flags (Codex) leave no file to restore, and a
   // snapshot would put back the old entries writeHooksConfig strips.
+  let hooksSnapshotted = false;
   if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
     await configPipeline.snapshotFile(params.agentId, hookConfigPath);
+    hooksSnapshotted = true;
   }
 
   // Snapshot MCP config before injection so we can restore on exit.
@@ -1534,30 +1536,48 @@ async function spawnPtyAgent(
   // Reused below to resolve the project's MCP servers with agent-scoped
   // wildcards applied — fetch it once.
   let durableConfig: Awaited<ReturnType<typeof getDurableConfig>> | undefined;
-  if (params.kind === 'durable') {
-    try {
-      durableConfig = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
-    } catch (err) {
-      appLog('core:agent', 'error', 'Could not verify saved execution settings during terminal preparation', {
-        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
-      });
-      throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
-    }
-  }
   // A TOML CLI (Codex) takes the bridge only as launch flags (buildMcpArgs),
   // as in chat. Writing it into .codex/config.toml too only made a folder
   // Codex asks the user to trust (#1728).
   const injectMcpFile = provider.conventions.settingsFormat !== 'toml';
-  if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
-    await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged).catch(async (err) => {
+  try {
+    if (params.kind === 'durable') {
+      try {
+        durableConfig = await getDurableConfig(params.projectPath, params.agentId, { forLaunch: true });
+      } catch (err) {
+        appLog('core:agent', 'error', 'Could not verify saved execution settings during terminal preparation', {
+          meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
+        });
+        throw tagError(new Error('Cannot verify the saved execution policy. Open this agent’s Settings and choose Restore saved backup, or repair .clubhouse/agents.json before starting it.'), 'preflight_failed');
+      }
+    }
+    if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
+      await refuseAntigravityMcpCollisions(params.projectPath, durableConfig, quickManaged);
+    }
+    if (injectMcpFile) {
+      await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    }
+  } catch (err) {
+    if (hooksSnapshotted && hookConfigPath) {
       // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
-      if (hookConfigPath) await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
-      await configPipeline.restoreForAgent(params.agentId);
-      throw err;
-    });
-  }
-  if (injectMcpFile) {
-    await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+      try {
+        await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
+      } catch (cleanupErr) {
+        // telemetry-exempt: never mask the original preparation failure with a cleanup error.
+        appLog('core:agent', 'warn', 'Failed to mark hooks snapshot unchanged after terminal preparation error', {
+          meta: { agentId: params.agentId, error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr) },
+        });
+      }
+      try {
+        await configPipeline.restoreForAgent(params.agentId);
+      } catch (cleanupErr) {
+        // telemetry-exempt: never mask the original preparation failure with a cleanup error.
+        appLog('core:agent', 'warn', 'Failed to release hooks snapshot after terminal preparation error', {
+          meta: { agentId: params.agentId, error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr) },
+        });
+      }
+    }
+    throw err;
   }
 
   // Resolve the free-agent permission mode (auto vs skip-all) from settings,

@@ -102,7 +102,7 @@ import type { TelemetryRuntime } from '../../telemetry/types';
 import type { OrchestratorProvider } from '../../orchestrators';
 import { getShellEnvironment } from '../../util/shell';
 import { injectClubhouseMcp, buildClubhouseMcpDef } from '../clubhouse-mcp/injection';
-import { snapshotFile } from '../config-pipeline';
+import { snapshotFile, restoreForAgent } from '../config-pipeline';
 import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -244,10 +244,13 @@ describe('chat spawn', () => {
     const driver = new FakeChatDriver();
     registerChatDriver(driver);
     const events: string[] = [];
+    let markSnapshotStarted!: () => void;
+    const snapshotStarted = new Promise<void>((resolve) => { markSnapshotStarted = resolve; });
     let resolveSnapshot!: () => void;
     const snapshotGate = new Promise<void>((resolve) => { resolveSnapshot = resolve; });
     vi.mocked(snapshotFile).mockImplementationOnce(() => {
       events.push('snapshot:start');
+      markSnapshotStarted();
       return snapshotGate.then(() => { events.push('snapshot:done'); });
     });
     vi.mocked(injectClubhouseMcp).mockImplementationOnce(async () => {
@@ -257,20 +260,94 @@ describe('chat spawn', () => {
     const pending = tryStartChatAgent(params, provider, undefined, null);
     let outcome: Awaited<ReturnType<typeof tryStartChatAgent>> | undefined;
     try {
-      await vi.waitFor(() => expect(snapshotFile).toHaveBeenCalledTimes(1));
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await snapshotStarted;
+      for (let i = 0; i < 6; i++) await Promise.resolve();
       expect(snapshotFile).toHaveBeenCalledWith(params.agentId, path.join(params.cwd, '.mcp.json'));
       expect(injectClubhouseMcp).not.toHaveBeenCalled();
     } finally {
       resolveSnapshot();
-      outcome = await pending;
-      await getAgentRuntime(params.agentId)?.stop();
-      await whenSessionCapturesSettled();
+      try {
+        outcome = await pending;
+      } finally {
+        await getAgentRuntime(params.agentId)?.stop();
+        await whenSessionCapturesSettled();
+      }
     }
 
     expect(outcome).toBe('chat');
     expect(injectClubhouseMcp).toHaveBeenCalledTimes(1);
     expect(events).toEqual(['snapshot:start', 'snapshot:done', 'injectMcp']);
+  });
+
+  it('returns cancelled immediately when cancelled while MCP snapshotFile is held (#4475)', async () => {
+    const driver = new FakeChatDriver();
+    const driverStart = vi.spyOn(driver, 'start');
+    registerChatDriver(driver);
+    let markSnapshotStarted!: () => void;
+    const snapshotStarted = new Promise<void>((resolve) => { markSnapshotStarted = resolve; });
+    vi.mocked(snapshotFile).mockImplementationOnce(() => {
+      markSnapshotStarted();
+      return new Promise<void>(() => { /* held behind mutex */ });
+    });
+
+    const facts: ChatStartFacts = { attempts: [] };
+    const pending = tryStartChatAgent(params, provider, undefined, null, undefined, facts);
+    await snapshotStarted;
+    expect(await cancelChatStart(params.agentId)).toBe(true);
+    const outcome = await pending;
+    await whenSessionCapturesSettled();
+
+    expect(outcome).toBe('cancelled');
+    expect(facts.reason).toBe('killed');
+    expect(hasChatStartInFlight(params.agentId)).toBe(false);
+    expect(restoreForAgent).toHaveBeenCalledWith(params.agentId);
+    expect(waitMcpBridgeReady).not.toHaveBeenCalled();
+    expect(injectClubhouseMcp).not.toHaveBeenCalled();
+    expect(driverStart).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolve', 'reject'] as const)('ignores late snapshot %s after cancel without error path, bridge start or injection (#4475)', async (settlement) => {
+    const driver = new FakeChatDriver();
+    const driverStart = vi.spyOn(driver, 'start');
+    registerChatDriver(driver);
+    let markSnapshotStarted!: () => void;
+    const snapshotStarted = new Promise<void>((resolve) => { markSnapshotStarted = resolve; });
+    let resolveSnapshot!: () => void;
+    let rejectSnapshot!: (err: Error) => void;
+    const snapshotGate = new Promise<void>((resolve, reject) => {
+      resolveSnapshot = resolve;
+      rejectSnapshot = reject;
+    });
+    vi.mocked(snapshotFile).mockImplementationOnce(() => {
+      markSnapshotStarted();
+      return snapshotGate;
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const facts: ChatStartFacts = { attempts: [] };
+    try {
+      const pending = tryStartChatAgent(params, provider, undefined, null, undefined, facts);
+      await snapshotStarted;
+      expect(await cancelChatStart(params.agentId)).toBe(true);
+      await expect(pending).resolves.toBe('cancelled');
+
+      if (settlement === 'resolve') resolveSnapshot();
+      else rejectSnapshot(new Error('late snapshot failure'));
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      await whenSessionCapturesSettled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    expect(unhandled).toEqual([]);
+    expect(facts.reason).toBe('killed');
+    expect(hasChatStartInFlight(params.agentId)).toBe(false);
+    expect(waitMcpBridgeReady).not.toHaveBeenCalled();
+    expect(injectClubhouseMcp).not.toHaveBeenCalled();
+    expect(driverStart).not.toHaveBeenCalled();
   });
 
   it('refuses an initial mission after creation when its scoped input authority retires, with no fallback replay', async () => {
