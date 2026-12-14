@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { AnnexOperationClient } from '../../src/main/services/annex-operation-client';
 import { OperationReceipts, operationIntentHash } from '../../src/main/services/operation-receipts';
 import { OPERATION_CAPABILITIES_PATH, OPERATION_RECEIPT_PATH, type OperationOutcome } from '../../src/shared/operation-receipt';
@@ -10,27 +10,90 @@ const pending = (): OperationOutcome => ({ ok: false, message: 'Original pending
 
 it('reconciles an instrumented effect delayed beyond the real 250ms handoff by original-host GETs only', async () => {
   const receipts = new OperationReceipts();
+  const closedError = new Error('Operation receipt fixture case closed');
+  let closed = false;
+  let open!: () => void;
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  const held = { admitted: undefined as Promise<void> | undefined, release: undefined as { completions: number; calls: number } | undefined };
+  const started: Promise<unknown>[] = [];
+  const own = <T>(work: Promise<T>): Promise<T> => { started.push(work); return work; };
+  let completions = 0;
+  // The effect stays unfinished until the case has completed a pending original-host GET.
   const effect = vi.fn(async () => {
-    await new Promise(resolve => setTimeout(resolve, 400));
+    await gate;
+    completions++;
     return { status: 200, body: { ok: true, marker: 'mock-effect-completed' } };
   });
-  const request = vi.fn(async (machine: string, method: 'GET' | 'POST', url: string, body?: Record<string, unknown>) => {
+  const handle = async (machine: string, method: 'GET' | 'POST', url: string, body?: Record<string, unknown>) => {
+    if (closed) throw closedError;
     expect(machine).toBe(host);
     if (url === OPERATION_CAPABILITIES_PATH) return { status: 200, body: receipts.capabilities() };
-    if (method === 'POST') return receipts.execute('original-pairing', body!._operationReceipt, operationIntentHash(url, body!), effect);
+    if (method === 'POST') return receipts.execute('original-pairing', body!._operationReceipt, operationIntentHash(url, body!), effect, work => { held.admitted = work; });
     const query = new URL(url, 'https://fixture').searchParams;
     expect(url.startsWith(`${OPERATION_RECEIPT_PATH}?`)).toBe(true);
     expect(query.get('intentId')).toBe(id);
     return receipts.lookup('original-pairing', query.get('epoch'), query.get('intentId'), query.get('intentHash'));
-  });
+  };
+  const request = vi.fn((machine: string, method: 'GET' | 'POST', url: string, body?: Record<string, unknown>) => own(handle(machine, method, url, body)));
   const client = new AnnexOperationClient({ trust: () => 'original-pairing', request }, Date.now, () => id);
-  const original = await client.send(host, '/api/v1/projects/inert/git/push', { branch: 'inert' });
-  expect(original).toMatchObject({ operationReceipt: { id, host, state: 'pending', lookup: 'available' } });
-  const before = request.mock.calls.length;
-  expect(await originalOperationResult(original, host, (machine, handle) => client.lookup(machine, handle))).toEqual({ ok: true, marker: 'mock-effect-completed' });
-  expect(effect).toHaveBeenCalledOnce();
-  expect(request.mock.calls.filter(call => call[1] === 'POST')).toHaveLength(1);
-  expect(request.mock.calls.slice(before).every(call => call[0] === host && call[1] === 'GET' && call[2].startsWith(OPERATION_RECEIPT_PATH))).toBe(true);
+  const reads: unknown[] = [];
+  const lookup = async (machine: string, handleId: string): Promise<unknown> => {
+    if (closed) throw closedError;
+    const result = await client.lookup(machine, handleId);
+    reads.push(result);
+    // Release only after the first original-host GET has completed; its content is asserted outside this callback.
+    if (!held.release) { held.release = { completions, calls: request.mock.calls.length }; open(); }
+    return result;
+  };
+  const isReceiptGet = (call: readonly unknown[]) => call[0] === host && call[1] === 'GET' && String(call[2]).startsWith(OPERATION_RECEIPT_PATH);
+  const run = async () => {
+    const original = await own(client.send(host, '/api/v1/projects/inert/git/push', { branch: 'inert' }));
+    expect(original).toMatchObject({ operationReceipt: { id, host, state: 'pending', lookup: 'available' } });
+    const before = request.mock.calls.length;
+    const result = await originalOperationResult(original, host, (machine, handleId) => own(lookup(machine, handleId)));
+    expect(result).toEqual({ ok: true, marker: 'mock-effect-completed' });
+    const released = held.release;
+    expect(released).toEqual({ completions: 0, calls: expect.any(Number) });
+    expect(reads[0]).toMatchObject({ ok: false, operationReceipt: { id, host, state: 'pending', lookup: 'available' } });
+    expect(reads.at(-1)).toEqual(result);
+    const calls = request.mock.calls;
+    expect(calls.slice(before, released!.calls).filter(isReceiptGet)).toHaveLength(1);
+    expect(calls.slice(released!.calls).some(isReceiptGet)).toBe(true);
+    expect(effect).toHaveBeenCalledOnce();
+    expect(completions).toBe(1);
+    expect(calls.filter(call => call[1] === 'POST')).toHaveLength(1);
+    expect(calls.slice(before).every(isReceiptGet)).toBe(true);
+  };
+  // Close, release and join the actual body plus every started request/lookup/send and the admitted effect.
+  const finish = async (body: Promise<void>, primary: { error: unknown } | undefined): Promise<unknown[]> => {
+    closed = true;
+    open();
+    let seen = -1;
+    let outcomes: PromiseSettledResult<unknown>[] = [];
+    while (seen !== started.length) {
+      seen = started.length;
+      outcomes = await Promise.allSettled([...started, ...(held.admitted ? [held.admitted] : []), body]);
+    }
+    const diagnostics: unknown[] = [];
+    for (const outcome of outcomes.slice(0, -1)) {
+      if (outcome.status !== 'rejected' || outcome.reason === closedError) continue;
+      const reason: unknown = outcome.reason;
+      if (primary && reason !== undefined && reason !== null && reason === primary.error) continue;
+      diagnostics.push(reason);
+    }
+    return diagnostics;
+  };
+  const body = run();
+  let joined: Promise<unknown[]> | undefined;
+  // A Vitest timeout abandons this body, so also release and join at test end without hiding that timeout.
+  onTestFinished(async () => { await (joined ?? finish(body, undefined)); });
+  let primary: { error: unknown } | undefined;
+  try { await body; } catch (error) { primary = { error }; }
+  joined = finish(body, primary);
+  const diagnostics = await joined;
+  if (primary && diagnostics.length) throw new AggregateError([primary.error, ...diagnostics], 'Case failed and cleanup left diagnostics');
+  if (primary) throw primary.error;
+  if (diagnostics.length) throw new AggregateError(diagnostics, 'Cleanup left unexpected rejected work');
 });
 
 it.each(['not-sent', 'unavailable', 'wrong-host', 'wrong-id', 'unknown', 'expired', 'malformed', 'deadline'] as const)('fails truthfully on %s without another mutation', async fault => {
