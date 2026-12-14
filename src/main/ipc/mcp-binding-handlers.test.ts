@@ -806,15 +806,10 @@ describe('startMcpBridge', () => {
     vi.mocked(bridgeServer.start).mockRejectedValueOnce(error);
 
     startMcpBridge();
-    // Wait for the async catch to fire
-    await vi.waitFor(() => {
-      expect(bridgeServer.start).toHaveBeenCalledTimes(1);
-    });
-    // Allow the promise rejection to settle
-    await new Promise((r) => setTimeout(r, 0));
+    expect(bridgeServer.start).toHaveBeenCalledTimes(1);
 
     // The dead server is closed and its subscriptions dropped before the retry.
-    expect(bridgeServer.stop).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(bridgeServer.stop).toHaveBeenCalledTimes(1));
     // Now a retry should work because bridgeStarted was reset
     vi.mocked(bridgeServer.start).mockResolvedValueOnce(0 as any);
     startMcpBridge();
