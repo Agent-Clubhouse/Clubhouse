@@ -56,6 +56,39 @@ export function loadUnitTestLiteralSleepBaseline(baselinePath = BASELINE_URL) {
   return parseUnitTestLiteralSleepBaseline(readFileSync(baselinePath, 'utf8'));
 }
 
+// Characters a flat-config `files` pattern would read as glob syntax (including extglob prefixes).
+const GLOB_CHARACTER = /[*?[\]{}()!+@]/;
+
+/**
+ * Split a validated baseline into the option scopes the ESLint config applies (#4524).
+ *
+ * ESLint reuses a cached result only when the file content and the file's resolved config
+ * (rule options included) are unchanged. Passing the whole baseline to every unit test
+ * would invalidate all of them on any row edit, so each ordinary row gets its own scope
+ * holding only that row, and the rule's own lookup (own property, default zero) is unchanged.
+ * A row whose literal path contains glob syntax cannot be matched exactly by a pattern, and
+ * backslash escapes are unavailable for Windows paths, so those rows share one scope whose
+ * patterns replace each glob character with `?`. That scope may also match a sibling file, which
+ * is harmless: the rule looks up its own path in the scope and finds no row (allowance zero).
+ * Ordinary exact scopes come last so an exact row always wins over a wildcard match.
+ * @param {Record<string, number>} baseline already validated by parseUnitTestLiteralSleepBaseline
+ * @returns {{ files: string[], baseline: Record<string, number> }[]}
+ */
+export function unitTestLiteralSleepBaselineScopes(baseline) {
+  const globRows = {};
+  const exact = [];
+  for (const [file, count] of Object.entries(baseline)) {
+    if (GLOB_CHARACTER.test(file)) globRows[file] = count;
+    else exact.push({ files: [file], baseline: { [file]: count } });
+  }
+  const wildcard = new RegExp(GLOB_CHARACTER.source, 'g');
+  const globFiles = Object.keys(globRows);
+  return [
+    ...(globFiles.length ? [{ files: globFiles.map(file => file.replace(wildcard, '?')), baseline: globRows }] : []),
+    ...exact,
+  ];
+}
+
 const unwrap = node => (
   node && ['TSAsExpression', 'TSTypeAssertion', 'TSNonNullExpression', 'TSSatisfiesExpression'].includes(node.type)
     ? unwrap(node.expression)
@@ -77,8 +110,9 @@ function findVariable(scope, name) {
  * first parameter of a built-in `new Promise(...)` executor, under any parameter name
  * (`resolve`, `r`, `res`). It is purely syntactic: it cannot tell a real sleep
  * from a call that a fake-timer test advances, and it does not follow helpers,
- * constants or wrapped callbacks. Passing the reviewed per-file baseline via
- * rule options makes ESLint's content cache invalidate when any budget changes.
+ * constants or wrapped callbacks. The reviewed baseline reaches the rule through its
+ * options, scoped per file by unitTestLiteralSleepBaselineScopes, so ESLint's content
+ * cache invalidates exactly the files whose budget changed.
  * @param {{ root?: string }} [options]
  * @returns {import('eslint').Rule.RuleModule}
  */
