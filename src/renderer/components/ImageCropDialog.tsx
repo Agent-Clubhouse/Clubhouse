@@ -1,4 +1,6 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
+import { Modal } from './Modal';
+import { Button } from './Button';
 
 interface ImageCropDialogProps {
   imageDataUrl: string;
@@ -27,6 +29,8 @@ export function ImageCropDialog({
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
+  const suppressBackdropDismissRef = useRef(false);
+  const clearSuppressTimerRef = useRef<number | null>(null);
 
   // Load image
   useEffect(() => {
@@ -116,6 +120,11 @@ export function ImageCropDialog({
   // Handle mouse drag
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (clearSuppressTimerRef.current !== null) {
+      window.clearTimeout(clearSuppressTimerRef.current);
+      clearSuppressTimerRef.current = null;
+    }
+    suppressBackdropDismissRef.current = true;
     setDragging(true);
     dragStart.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
   };
@@ -131,7 +140,45 @@ export function ImageCropDialog({
     [dragging, zoom, image, clampOffset],
   );
 
-  const handleMouseUp = useCallback(() => setDragging(false), []);
+  const handleMouseUp = useCallback(() => {
+    setDragging(false);
+    // A drag that ends outside the modal fires a click on the backdrop right
+    // after mouseup; suppress that single backdrop dismissal until the next tick.
+    if (clearSuppressTimerRef.current !== null) {
+      window.clearTimeout(clearSuppressTimerRef.current);
+    }
+    clearSuppressTimerRef.current = window.setTimeout(() => {
+      suppressBackdropDismissRef.current = false;
+      clearSuppressTimerRef.current = null;
+    }, 0);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        suppressBackdropDismissRef.current = false;
+      }
+    };
+    document.addEventListener('keydown', onKeyDownCapture, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDownCapture, true);
+      if (clearSuppressTimerRef.current !== null) {
+        window.clearTimeout(clearSuppressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleDismiss = useCallback(() => {
+    if (suppressBackdropDismissRef.current) {
+      suppressBackdropDismissRef.current = false;
+      if (clearSuppressTimerRef.current !== null) {
+        window.clearTimeout(clearSuppressTimerRef.current);
+        clearSuppressTimerRef.current = null;
+      }
+      return;
+    }
+    onCancel();
+  }, [onCancel]);
 
   useEffect(() => {
     if (dragging) {
@@ -205,28 +252,28 @@ export function ImageCropDialog({
     onConfirm(outCanvas.toDataURL('image/png'));
   };
 
-  // Close on Escape
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onCancel]);
-
   const canvasSize = CROP_AREA_SIZE + 80; // Extra padding around crop area
 
   return (
-    // eslint-disable-next-line no-restricted-syntax -- The cropper retains its draggable canvas inside the existing dismissible overlay.
-    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/70" onClick={onCancel}>
-      <div
-        className="bg-ctp-base rounded-xl border border-surface-2 shadow-2xl p-5 flex flex-col items-center gap-4"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="text-sm font-semibold text-ctp-text">
-          Position your image
-        </h3>
-
+    <Modal
+      open
+      onClose={onCancel}
+      onDismiss={handleDismiss}
+      backdrop="heavy"
+      title="Position your image"
+      width="w-auto"
+      footer={
+        <>
+          <Button kind="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button kind="primary" onClick={handleConfirm} disabled={!image}>
+            Apply
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col items-center gap-4">
         {/* Canvas area */}
         <canvas
           ref={canvasRef}
@@ -259,26 +306,7 @@ export function ImageCropDialog({
             <path d="M11 8v6" />
           </svg>
         </div>
-
-        {/* Action buttons */}
-        <div className="flex gap-3 w-full">
-          <button
-            onClick={onCancel}
-            className="flex-1 px-4 py-2 text-sm rounded-lg bg-surface-0 border border-surface-2
-              text-ctp-subtext0 hover:bg-surface-1 hover:text-ctp-text cursor-pointer transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleConfirm}
-            disabled={!image}
-            className="flex-1 px-4 py-2 text-sm rounded-lg bg-ctp-accent text-ctp-on-accent
-              hover:bg-ctp-accent/80 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            Apply
-          </button>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

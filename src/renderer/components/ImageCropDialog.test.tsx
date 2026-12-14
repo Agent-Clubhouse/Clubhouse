@@ -70,7 +70,7 @@ describe('ImageCropDialog', () => {
   });
 
   it('renders a canvas element', () => {
-    const { container } = render(
+    render(
       <ImageCropDialog
         imageDataUrl={RED_PIXEL_DATA_URL}
         maskShape="square"
@@ -79,7 +79,7 @@ describe('ImageCropDialog', () => {
       />,
     );
 
-    const canvas = container.querySelector('canvas');
+    const canvas = screen.getByRole('dialog', { name: 'Position your image' }).querySelector('canvas');
     expect(canvas).toBeInTheDocument();
   });
 
@@ -109,13 +109,13 @@ describe('ImageCropDialog', () => {
       />,
     );
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
   it('calls onCancel when backdrop is clicked', () => {
     const onCancel = vi.fn();
-    const { container } = render(
+    render(
       <ImageCropDialog
         imageDataUrl={RED_PIXEL_DATA_URL}
         maskShape="circle"
@@ -124,9 +124,37 @@ describe('ImageCropDialog', () => {
       />,
     );
 
-    // Click the backdrop (outermost fixed div)
-    const backdrop = container.querySelector('.fixed.inset-0');
-    if (backdrop) fireEvent.click(backdrop);
+    // Click the backdrop (outermost fixed div portaled to document.body)
+    const backdrop = screen.getByRole('dialog', { name: 'Position your image' }).parentElement;
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop!);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call onCancel when a canvas drag ends on the backdrop', () => {
+    const onCancel = vi.fn();
+    render(
+      <ImageCropDialog
+        imageDataUrl={RED_PIXEL_DATA_URL}
+        maskShape="circle"
+        onConfirm={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Position your image' });
+    const canvas = dialog.querySelector('canvas')!;
+    const backdrop = dialog.parentElement!;
+
+    fireEvent.mouseDown(canvas, { clientX: 50, clientY: 50 });
+    fireEvent.mouseMove(window, { clientX: 20, clientY: 20 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(backdrop);
+
+    expect(onCancel).not.toHaveBeenCalled();
+
+    // A subsequent normal backdrop click still dismisses the dialog.
+    fireEvent.click(backdrop);
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
@@ -166,7 +194,7 @@ describe('ImageCropDialog', () => {
   });
 
   it('renders a zoom slider', () => {
-    const { container } = render(
+    render(
       <ImageCropDialog
         imageDataUrl={RED_PIXEL_DATA_URL}
         maskShape="circle"
@@ -175,7 +203,7 @@ describe('ImageCropDialog', () => {
       />,
     );
 
-    const slider = container.querySelector('input[type="range"]');
+    const slider = screen.getByRole('slider');
     expect(slider).toBeInTheDocument();
   });
 });
