@@ -63,7 +63,7 @@ export const ZoneCard = React.memo(function ZoneCard({ zone, dragOffset, onRenam
         ...(dragOffset && {
           transform: `translate(${dragOffset.dx}px, ${dragOffset.dy}px)`,
           willChange: 'transform',
-          boxShadow: 'var(--shadow-elevation), 0 4px 12px rgba(0, 0, 0, 0.4), 0 0 0 2px rgb(var(--ctp-accent))',
+          boxShadow: 'var(--shadow-elevation), 0 0 0 2px rgb(var(--ctp-accent))',
         }),
       }}
       data-testid={`zone-card-${zone.id}`}
