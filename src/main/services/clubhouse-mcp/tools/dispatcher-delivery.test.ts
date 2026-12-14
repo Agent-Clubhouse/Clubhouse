@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/clubhouse-test' },
@@ -120,14 +120,39 @@ describe('messages to the Dispatcher (#3037)', () => {
       running = true;
       const order: string[] = [];
       mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); });
-      const { hold, release } = held(order, 'resolve');
-      const delivery = deliverToDispatcher(request());
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(mocks.sendMessage).not.toHaveBeenCalled();
-      release();
-      await expect(hold).resolves.toBe('stopped');
-      await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
-      expect(order).toEqual(['hold', 'release', 'delivered']);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered!: () => void;
+      const inHold = new Promise<void>((resolve) => { entered = resolve; });
+      let hold: Promise<string> | undefined;
+      let delivery: ReturnType<typeof deliverToDispatcher> | undefined;
+      let body: Promise<void> | undefined;
+      // However this case ends, release the hold first, then join its actual body, hold and delivery:
+      // nothing outlives it to call the shared mocks in a later case.
+      onTestFinished(async () => {
+        release();
+        await Promise.allSettled([body, hold, delivery]);
+      });
+      body = (async () => {
+        // The real hold and delivery are registered in one stack, before the hold's own entry signal is awaited.
+        hold = holdDispatcherDeliveries('disp', async () => {
+          order.push('hold');
+          entered();
+          await gate;
+          order.push('release');
+          return 'stopped';
+        });
+        delivery = deliverToDispatcher(request());
+        await inHold;
+        // The hold is running and the delivery queued behind it. Its send follows synchronously once it
+        // runs (nothing is awaited first), so a delivery that did not wait would already have sent.
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+        release();
+        await expect(hold).resolves.toBe('stopped');
+        await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
+        expect(order).toEqual(['hold', 'release', 'delivered']);
+      })();
+      await body;
     });
 
     it('a hold that throws rejects to its caller, and the waiting message is still delivered after it', async () => {
