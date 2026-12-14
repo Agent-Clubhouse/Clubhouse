@@ -376,7 +376,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/session-settings.ts","sha256":"6bed70a9d06d9c57ee6ad09ff08ada00aaa3250b320f162d1761305ff54d7c43"},
     {"file":"src/main/services/free-agent-settings.ts","sha256":"424520754d969a03de9c81883045f631cf24e92487c5869bd6a2b3b255c2a12d"},
     {"file":"src/main/services/chat-runtime-settings.ts","sha256":"d952e7d7acefb47364a54f67d18c3c14829306226805e934eaf398faab12d54c"},
-    {"file":"src/main/services/source-control-settings.ts","sha256":"94f6650edb8651297e08cd9f83d206074110543ecbaa76ef045529e68f1cb3f7"},
+    {"file":"src/main/services/source-control-settings.ts","sha256":"c74764d1d5f5835cf47751d60caf41d47aaf14b44d09d5c892eb447dcbd3ad74"},
     {"file":"src/main/services/update-settings.ts","sha256":"cd413e51de0e7b1bfd523de5f3289d9f916eacd1d83b335ecc4adb9e89053388"},
     {"file":"src/main/services/update-settings-control.ts","sha256":"9f5ba3e56d1e1c79ec5e6462e2897b6c611b1f4cb48681142f9ca4d5db863098"},
     {"file":"src/main/services/theme-service.ts","sha256":"ec91a5d0520e4eec8e28318990b6a7954c3de67c866586e6003f6b521d92901a"},

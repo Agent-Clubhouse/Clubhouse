@@ -5,7 +5,8 @@
  * (#2901). The startup pass copies the value there once; until then the old
  * value is read from clubhouse-mode-settings.json
  * (managed-agents/legacy-migration). The app-wide Settings row was removed
- * in #4747, while the store, read path, and resolution order remain.
+ * in #4747, and then the generic settings channels only it used; the store,
+ * the startup copy and the resolution order remain.
  */
 import { createSettingsStore } from './settings-store';
 import { readLegacyClubhouseModeSettings } from './managed-agents/legacy-migration';
@@ -16,7 +17,6 @@ export type { SourceControlSettings };
 
 const PROVIDERS: readonly SourceControlProvider[] = ['github', 'azure-devops'];
 
-/** Also behind the generic settings bridge (settings-handlers.ts). */
 export const sourceControlSettingsStore = createSettingsStore<SourceControlSettings>(
   SOURCE_CONTROL_SETTINGS.filename,
   {},
