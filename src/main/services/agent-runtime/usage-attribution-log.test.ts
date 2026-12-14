@@ -197,7 +197,8 @@ describe('usage attribution log', () => {
   it('names the project by id and never writes a path', async () => {
     _resetUsageAttributionForTesting();
     let restoreList: (() => void) | undefined;
-    let failure: { error: unknown } | undefined;
+    let bodyFailure: { error: unknown } | undefined;
+    let cleanupFailure: { error: unknown } | undefined;
     try {
       registry.known = { projectPath: '/Users/someone/src/app', parentAgentId: 'orch' };
       vi.mocked(appLog).mockClear();
@@ -218,17 +219,20 @@ describe('usage attribution log', () => {
         for (const value of Object.values(meta)) if (typeof value === 'string') expect(value).not.toMatch(/^(\/|[A-Za-z]:[\\/]|~)/);
       }
     } catch (error) {
-      failure = { error };
-      throw error;
+      bodyFailure = { error };
     } finally {
       registry.known = undefined;
       try {
         restoreList?.();
       } catch (error) {
-        if (failure) throw new AggregateError([failure.error, error], 'Project read test and spy cleanup failed');
-        throw error;
+        cleanupFailure = { error };
       }
     }
+    if (bodyFailure && cleanupFailure) {
+      throw new AggregateError([bodyFailure.error, cleanupFailure.error], 'Project read test and spy cleanup failed');
+    }
+    if (bodyFailure) throw bodyFailure.error;
+    if (cleanupFailure) throw cleanupFailure.error;
   });
 
   it('leaves the project out, without failing, when the agent record has no project path', () => {
