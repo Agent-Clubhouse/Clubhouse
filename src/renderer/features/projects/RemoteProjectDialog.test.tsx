@@ -180,3 +180,16 @@ it('uses danger-solid for close confirmation and shared Tooltip without native t
   expect(screen.getByRole('button', { name: 'Indigo' })).not.toHaveAttribute('title');
   expect(screen.getByRole('button', { name: 'Remove icon' })).toHaveAttribute('data-kind', 'quiet');
 });
+
+it('asks before Escape drops a typed path, and Keep editing keeps it', async () => {
+  const onDismiss = vi.fn();
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={onDismiss} />);
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/typed/on/host' } });
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(onDismiss).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+  expect(screen.getByLabelText('Absolute folder path')).toHaveValue('/typed/on/host');
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+});

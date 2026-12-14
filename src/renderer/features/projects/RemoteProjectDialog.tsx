@@ -71,12 +71,16 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
     }
     finally { setBusy(false); }
   };
+  // Unsent edits: anything the next request would carry beyond its ids. Ask before Esc, backdrop, X or Done drops them.
+  const edited = mode === 'add' ? !!path.trim() || !!name.trim() : mode === 'close' ? force : Object.keys(build(operationId).input).some(k => k !== 'operationId' && k !== 'projectId');
+  const dirty = edited && !locked && !(submitted && result?.status !== 'refused');
   const field = `w-full ${settingsInput}`;
   const title = `${mode === 'add' ? 'Add project' : mode === 'close' ? 'Close project' : 'Project settings'} on ${computer}`;
   return <Modal
     open
     onClose={onDismiss}
     busy={busy}
+    dirty={dirty}
     title={title}
     width="w-full max-w-xl"
     footer={dismiss => <>
