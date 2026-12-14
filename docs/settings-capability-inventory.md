@@ -94,7 +94,7 @@ The review covers the controls in `AppAgentSettings`:
 - The per-CLI enable toggle, View and Hook server rows
 - CLI availability, which is a non-persisted status
 
-`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row was removed, while the store, the read and the resolution order are unchanged.
+`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row and its unused `source_control` settings channels were removed, while the store, the startup copy and the resolution order are unchanged.
 
 Each row names its persisted file and field, default, inheritance, lifecycle,
 local write channel, audit key and revision behavior. Its remote reads are the
