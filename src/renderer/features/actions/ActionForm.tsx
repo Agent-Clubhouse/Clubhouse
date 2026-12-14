@@ -183,7 +183,7 @@ function StepEditor({ index, step, onChange, onRemove, agents, projects, canRemo
           </div>
         </>
       )}
-      {step.kind !== 'sleep' && (
+      {step.kind !== 'sleep' && step.kind !== 'group_post' && step.kind !== 'group_tap' && (
         <Field
           label={step.kind === 'wake' ? 'Task (optional)' : step.kind === 'notify' ? 'Notice text' : step.kind === 'message' ? 'Message' : step.kind === 'quick' ? 'Task' : 'Prompt'}
           htmlFor={`${uid}-text`}
