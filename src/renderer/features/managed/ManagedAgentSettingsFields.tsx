@@ -30,7 +30,7 @@ function useLiveSetting(projectPath: string, agentId: string) {
     const load = () => {
       window.clubhouse.agent.getDurableConfig(projectPath, agentId)
         .then((c) => { if (!cancelled) setConfig(c ?? null); })
-        .catch(() => { /* telemetry-exempt: the rows stay disabled until a read works */ });
+        .catch(() => { /* telemetry-exempt: a failed first read keeps the rows disabled; a failed refresh keeps the last config read */ });
     };
     load();
     const off = managed().onChanged(load);
