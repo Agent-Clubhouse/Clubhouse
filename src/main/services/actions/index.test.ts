@@ -57,7 +57,7 @@ vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get
 vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
 vi.mock('../clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
-vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
+vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/tools/dispatcher-delivery', () => {
   h.deliver = vi.fn(async () => ({ delivered: true, woke: false }));
   return { deliverToDispatcher: h.deliver, dispatcherInboxId: (id: string) => id };

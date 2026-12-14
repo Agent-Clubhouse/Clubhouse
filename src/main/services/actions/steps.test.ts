@@ -180,6 +180,87 @@ describe('step runner', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('waits until a running PTY agent is input-ready before delivering during a start', async () => {
+    vi.useFakeTimers();
+    try {
+      let readiness: 'sleeping' | 'starting' | 'stopping' | 'running' = 'starting';
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+      const d = deps({
+        isRunning: () => false,
+        wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })),
+        inputReadiness: () => readiness,
+      });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessage).not.toHaveBeenCalled();
+      readiness = 'running';
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('waits until an already-running PTY agent that is still starting becomes input-ready', async () => {
+    vi.useFakeTimers();
+    try {
+      let readiness: 'sleeping' | 'starting' | 'stopping' | 'running' = 'starting';
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+      const d = deps({ inputReadiness: () => readiness });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessage).not.toHaveBeenCalled();
+      readiness = 'running';
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(d.wake).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('fails at the deadline when a running PTY agent never becomes input-ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      runtimes.set('pm', { kind: 'pty', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+      const d = deps({
+        isRunning: () => false,
+        wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })),
+        inputReadiness: () => 'starting',
+      });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await pending).toMatchObject({
+        outcome: 'failed',
+        detail: 'Couldn’t deliver the message: pm was already starting. Timed out after 2 minutes waiting for it to run.',
+      });
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('leaves the chat runtime delivery path unchanged when inputReadiness is not running', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      const inputReadiness = vi.fn((): 'starting' => 'starting');
+      runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+      const d = deps({
+        isRunning: () => false,
+        wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })),
+        inputReadiness,
+      });
+      expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(await createStepRunner(deps({ inputReadiness })).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+      expect(inputReadiness).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['running', 'already_running'])('accepts wake status %s with a delivered mission', async (status) => {
     const d = deps({ wake: vi.fn(async () => ({ ok: true, status, messageDelivered: true, text: '{}' })) });
     expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'done' });
