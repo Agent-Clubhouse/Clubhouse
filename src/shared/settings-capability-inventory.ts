@@ -169,7 +169,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/conventionLabels.ts","sha256":"d32ee0ea1cb12ea98a5b83f9772a40fe9c2998bbff956b14bc3af20a211af7f8"},
     {"file":"src/renderer/features/agents/settings/joinNames.ts","sha256":"84665ae262fa1202316adc28b17f79703e9c2323a6c7687467cefe1ba14bebaf"},
     {"file":"src/renderer/features/agents/settings/pageSubtitles.tsx","sha256":"6a727322dce0436e547e662b64da1df846204de849e5d3e11133b73ec9f694fe"},
-    {"file":"src/renderer/features/agents/settings/useManagedSetup.ts","sha256":"48e7107be78f04355f7639010e15176e7d77ad8cf278a0cebf50c52febf62cb7"},
+    {"file":"src/renderer/features/agents/settings/useManagedSetup.ts","sha256":"1976bc7380ea9c168ab2dee2101fa5a91e76eea96f9dee1b05e4c11211c3cbed"},
     {"file":"src/renderer/features/agents/settings/useSaveBar.ts","sha256":"a46a0c95b56aaccd350daad5de11febdc1a6c1079c0986210bde8aaac13a5bf2"},
     {"file":"src/renderer/features/agents/settings/useSettingsPageRouting.ts","sha256":"0faf1e424f3e56cc0b57109eff07b2102ba6861f4baaeb770c13943da93b1fd8"},
     {"file":"src/renderer/features/agents/settings/GeneralPage.tsx","sha256":"c5edd45fa106d720f4bf77871398d18cab20fd70e5a4332aa34eaf0167b11bba"},
