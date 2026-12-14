@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   base: '',
   running: new Set<string>(),
   toChat: [] as Array<{ id: string; text: string }>,
+  /** Each outcome the Dispatcher dispatched to the chat in the current case, kept to join and inspect. */
+  deliveries: [] as Array<Promise<ChannelResult>>,
   handlers: new Map<string, (agentId: string, args: Record<string, unknown>) => Promise<unknown>>(),
 }));
 
@@ -47,6 +49,18 @@ vi.mock('../agent-system', () => ({
 vi.mock('../clubhouse-mcp/tools/helper-delivery', () => ({
   deliverNow: vi.fn(async (id: string, text: string) => { h.toChat.push({ id, text }); return 'delivered'; }),
 }));
+vi.mock('./dispatcher-channel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dispatcher-channel')>();
+  return {
+    ...actual,
+    // Transparent: the caller gets the real dispatch, and the case keeps it to join.
+    deliverUpdateToChat: (message: Parameters<typeof actual.deliverUpdateToChat>[0]) => {
+      const dispatch = actual.deliverUpdateToChat(message);
+      h.deliveries.push(dispatch);
+      return dispatch;
+    },
+  };
+});
 vi.mock('../clubhouse-mcp/tool-registry', () => ({
   registerGlobalTool: (name: string, _def: unknown, handler: (agentId: string, args: Record<string, unknown>) => Promise<unknown>) => {
     h.handlers.set(name, handler);
@@ -56,7 +70,7 @@ vi.mock('../clubhouse-mcp/tool-registry', () => ({
 import { publishChatEvent, removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import type { ChatEvent, ChatEventDataMap } from '../../../shared/chat';
 import { registerDispatcherChatTools } from '../clubhouse-mcp/tools/dispatcher-chat-tools';
-import { _resetDispatcherChannelForTesting, setChatDelivery } from './dispatcher-channel';
+import { _resetDispatcherChannelForTesting, setChatDelivery, type ChannelResult } from './dispatcher-channel';
 import { installRequestTracking, requestEndedMessage } from './dispatcher-request-outcomes';
 import { _resetDispatcherRequestsForTesting, getRequest, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
 
@@ -74,7 +88,18 @@ async function startWork(request: string, extra: Record<string, unknown> = {}): 
 }
 
 const idIn = (text: string) => /Request (req_\w+)/.exec(text)?.[1] ?? '';
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * The chat is running, so an outcome reaches it synchronously as the event is
+ * published: the dispatch is recorded and its message is already in `toChat`.
+ */
+function expectDispatched(count: number): void {
+  expect(h.deliveries).toHaveLength(count);
+  expect(h.toChat).toHaveLength(count);
+}
+/** Joins every dispatch of the case: the real settlement of what the chat was told. */
+const settleDeliveries = () => Promise.allSettled(h.deliveries);
+const DELIVERED = { status: 'fulfilled', value: { outcome: 'delivered' } } as const;
 
 let stop: () => void;
 
@@ -84,14 +109,20 @@ beforeEach(async () => {
   _resetDispatcherChannelForTesting();
   h.running = new Set(['chat', 'coordinator']);
   h.toChat = [];
+  h.deliveries = [];
   h.handlers.clear();
   registerDispatcherChatTools();
   stop = installRequestTracking();
 });
 
-afterEach(() => {
+afterEach(async () => {
   stop();
   removeAllChatEventListeners();
+  // The next case does not start until this case's dispatches have settled, so none outlives it.
+  const settled = await settleDeliveries();
+  h.deliveries = [];
+  // No case expects a refused or failed dispatch; after cleanup, report one and keep any earlier failure.
+  expect(settled.filter((result) => result.status !== 'fulfilled' || result.value.outcome !== 'delivered')).toEqual([]);
 });
 
 describe('a request whose turn fails after it was accepted (#3237)', () => {
@@ -105,7 +136,8 @@ describe('a request whose turn fails after it was accepted (#3237)', () => {
     publish('coordinator', 'turn_started', { trigger: 'prompt' });
     publish('coordinator', 'error', { code: 'provider_error', message: 'Model overloaded', fatal: false } as ChatEventDataMap['error']);
     publish('coordinator', 'turn_ended', { stopReason: 'error' });
-    await settle();
+    expectDispatched(1);
+    expect(await settleDeliveries()).toEqual([DELIVERED]);
 
     expect(getRequest(id)?.status).toBe('failed');
     expect(requestsUnderWay()).toBe(0);
@@ -118,7 +150,8 @@ describe('a request whose turn fails after it was accepted (#3237)', () => {
     const id = idIn(await startWork('Tag 1.0 on main.'));
     publish('coordinator', 'turn_started', { trigger: 'prompt' });
     publish('coordinator', 'turn_ended', { stopReason: 'error' });
-    await settle();
+    expectDispatched(1);
+    expect(await settleDeliveries()).toEqual([DELIVERED]);
     const retry = await startWork('Tag 1.0 on main.', { request_id: id });
     expect(retry).toBe(`Request ${id} is under way again. Its outcome will come back here as a message from Clubhouse, whether it worked, failed or was stopped.`);
     expect(getRequest(id)?.status).toBe('under_way');
@@ -133,7 +166,8 @@ describe('a request whose turn fails after it was accepted (#3237)', () => {
     const id = idIn(await startWork('Tag 1.0 on main.'));
     publish('coordinator', 'turn_started', { trigger: 'prompt' });
     publish('coordinator', 'turn_ended', { stopReason: 'cancelled' });
-    await settle();
+    expectDispatched(1);
+    expect(await settleDeliveries()).toEqual([DELIVERED]);
     expect(h.toChat[0].text).toContain(`Request ${id} was stopped before it finished.`);
   });
 
@@ -143,9 +177,17 @@ describe('a request whose turn fails after it was accepted (#3237)', () => {
     publish('chat', 'turn_ended', { stopReason: 'error' });
     publish('webapp-lead', 'turn_started', { trigger: 'prompt' });
     publish('webapp-lead', 'turn_ended', { stopReason: 'error' });
-    await settle();
     expect(getRequest(id)?.status).toBe('under_way');
     expect(h.toChat).toEqual([]);
+    expect(h.deliveries).toHaveLength(0);
+
+    // The Dispatcher's own failing turn is the control: only its outcome reaches the chat.
+    publish('coordinator', 'turn_started', { trigger: 'prompt' });
+    publish('coordinator', 'turn_ended', { stopReason: 'error' });
+    expectDispatched(1);
+    expect(await settleDeliveries()).toEqual([DELIVERED]);
+    expect(getRequest(id)?.status).toBe('failed');
+    expect(h.toChat).toEqual([{ id: 'chat', text: requestEndedMessage({ id }, 'failed').text }]);
   });
 
   it('refuses a request_id that isn\'t one', async () => {
@@ -188,7 +230,8 @@ describe('steps done (#3241)', () => {
     noteRequestDone(id, ['Cloned acme/web into ~/src/web']);
     publish('coordinator', 'turn_started', { trigger: 'prompt' });
     publish('coordinator', 'turn_ended', { stopReason: 'error' });
-    await settle();
+    expectDispatched(1);
+    expect(await settleDeliveries()).toEqual([DELIVERED]);
     expect(h.toChat[0].text).toContain('These parts are done, and a retry won\'t repeat them:\n- Cloned acme/web into ~/src/web');
   });
 });
