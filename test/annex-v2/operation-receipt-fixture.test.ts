@@ -8,27 +8,37 @@ const host = 'original-host';
 const id = '00000000-0000-4000-8000-000000000001';
 const pending = (): OperationOutcome => ({ ok: false, message: 'Original pending', operationReceipt: { host, id, state: 'pending', lookup: 'available' } });
 
-it('reconciles an instrumented effect delayed beyond the real 250ms handoff by original-host GETs only', async () => {
+it('reconciles an instrumented effect delayed beyond the real 250ms handoff by original-host GETs only', async ({ signal }) => {
   const receipts = new OperationReceipts();
   const closedError = new Error('Operation receipt fixture case closed');
   let closed = false;
   let open!: () => void;
   const gate = new Promise<void>(resolve => { open = resolve; });
-  const held = { admitted: undefined as Promise<void> | undefined, release: undefined as { completions: number; calls: number } | undefined };
-  const started: Promise<unknown>[] = [];
-  const own = <T>(work: Promise<T>): Promise<T> => { started.push(work); return work; };
+  // Revocation is synchronous: later requests/lookups/evidence are refused and the effect gate opens.
+  const revoke = () => { closed = true; open(); };
+  const fence = () => { if (closed) throw closedError; };
+  const held = { release: undefined as { completions: number; calls: number } | undefined };
+  // Every started operation is retained raw. `forwarded` marks work whose rejection the body itself observes.
+  const operations: { promise: Promise<unknown>; forwarded: boolean }[] = [];
+  const own = <T>(work: Promise<T>): Promise<T> => { operations.push({ promise: work, forwarded: false }); return work; };
+  const forward = <T>(work: Promise<T>): Promise<T> => {
+    const operation = { promise: work as Promise<unknown>, forwarded: false };
+    operations.push(operation);
+    return work.catch((reason: unknown) => { operation.forwarded = true; throw reason; });
+  };
   let completions = 0;
-  // The effect stays unfinished until the case has completed a pending original-host GET.
-  const effect = vi.fn(async () => {
+  // The effect stays unfinished until the case has completed a pending original-host GET. Production catches
+  // its rejection, so the raw effect promise is retained here as well as the admitted `finished` promise.
+  const effect = vi.fn(() => own((async () => {
     await gate;
     completions++;
     return { status: 200, body: { ok: true, marker: 'mock-effect-completed' } };
-  });
+  })()));
   const handle = async (machine: string, method: 'GET' | 'POST', url: string, body?: Record<string, unknown>) => {
-    if (closed) throw closedError;
+    fence();
     expect(machine).toBe(host);
     if (url === OPERATION_CAPABILITIES_PATH) return { status: 200, body: receipts.capabilities() };
-    if (method === 'POST') return receipts.execute('original-pairing', body!._operationReceipt, operationIntentHash(url, body!), effect, work => { held.admitted = work; });
+    if (method === 'POST') return receipts.execute('original-pairing', body!._operationReceipt, operationIntentHash(url, body!), effect, work => { own(work); });
     const query = new URL(url, 'https://fixture').searchParams;
     expect(url.startsWith(`${OPERATION_RECEIPT_PATH}?`)).toBe(true);
     expect(query.get('intentId')).toBe(id);
@@ -38,8 +48,10 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
   const client = new AnnexOperationClient({ trust: () => 'original-pairing', request }, Date.now, () => id);
   const reads: unknown[] = [];
   const lookup = async (machine: string, handleId: string): Promise<unknown> => {
-    if (closed) throw closedError;
+    fence();
     const result = await client.lookup(machine, handleId);
+    // Fence the continuation: teardown can open the gate but must never record a successful pending GET.
+    fence();
     reads.push(result);
     // Release only after the first original-host GET has completed; its content is asserted outside this callback.
     if (!held.release) { held.release = { completions, calls: request.mock.calls.length }; open(); }
@@ -47,10 +59,13 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
   };
   const isReceiptGet = (call: readonly unknown[]) => call[0] === host && call[1] === 'GET' && String(call[2]).startsWith(OPERATION_RECEIPT_PATH);
   const run = async () => {
-    const original = await own(client.send(host, '/api/v1/projects/inert/git/push', { branch: 'inert' }));
+    fence();
+    const original = await forward(client.send(host, '/api/v1/projects/inert/git/push', { branch: 'inert' }));
+    fence();
     expect(original).toMatchObject({ operationReceipt: { id, host, state: 'pending', lookup: 'available' } });
     const before = request.mock.calls.length;
-    const result = await originalOperationResult(original, host, (machine, handleId) => own(lookup(machine, handleId)));
+    const result = await originalOperationResult(original, host, (machine, handleId) => forward(lookup(machine, handleId)));
+    fence();
     expect(result).toEqual({ ok: true, marker: 'mock-effect-completed' });
     const released = held.release;
     expect(released).toEqual({ completions: 0, calls: expect.any(Number) });
@@ -64,36 +79,52 @@ it('reconciles an instrumented effect delayed beyond the real 250ms handoff by o
     expect(calls.filter(call => call[1] === 'POST')).toHaveLength(1);
     expect(calls.slice(before).every(isReceiptGet)).toBe(true);
   };
-  // Close, release and join the actual body plus every started request/lookup/send and the admitted effect.
-  const finish = async (body: Promise<void>, primary: { error: unknown } | undefined): Promise<unknown[]> => {
-    closed = true;
-    open();
-    let seen = -1;
-    let outcomes: PromiseSettledResult<unknown>[] = [];
-    while (seen !== started.length) {
-      seen = started.length;
-      outcomes = await Promise.allSettled([...started, ...(held.admitted ? [held.admitted] : []), body]);
-    }
-    const diagnostics: unknown[] = [];
-    for (const outcome of outcomes.slice(0, -1)) {
-      if (outcome.status !== 'rejected' || outcome.reason === closedError) continue;
-      const reason: unknown = outcome.reason;
-      if (primary && reason !== undefined && reason !== null && reason === primary.error) continue;
-      diagnostics.push(reason);
-    }
-    return diagnostics;
+  // One cached drain shared by the body path and the test-finished hook. It revokes first, then joins the raw
+  // body and every started operation (including work appended while joining). A permanently stalled production
+  // request is not cancellable here: the join then ends only at Vitest's hook deadline.
+  let draining: Promise<{ body: PromiseSettledResult<void>; others: unknown[] }> | undefined;
+  const finish = () => {
+    draining ??= (async () => {
+      revoke();
+      let settled: PromiseSettledResult<unknown>[] = [];
+      let seen = -1;
+      while (seen !== operations.length) {
+        seen = operations.length;
+        settled = await Promise.allSettled([...operations.map(operation => operation.promise), body]);
+      }
+      const bodyOutcome = settled[settled.length - 1] as PromiseSettledResult<void>;
+      let bodyAlreadyReported = bodyOutcome.status === 'rejected';
+      const others: unknown[] = [];
+      operations.forEach((operation, index) => {
+        const outcome = settled[index];
+        if (outcome.status !== 'rejected' || outcome.reason === closedError) return;
+        // Drop only the one forwarded rejection that became the body's failure; independent rejections keep their own entry.
+        if (bodyAlreadyReported && operation.forwarded && Object.is(outcome.reason, (bodyOutcome as PromiseRejectedResult).reason)) { bodyAlreadyReported = false; return; }
+        others.push(outcome.reason);
+      });
+      return { body: bodyOutcome, others };
+    })();
+    return draining;
   };
+  let reported = false;
+  const claimReport = () => !reported && (reported = true);
+  if (signal.aborted) revoke(); else signal.addEventListener('abort', revoke, { once: true });
+  // On a Vitest timeout the body is abandoned; this live hook is the only reporter and the timeout stays primary.
+  onTestFinished(async () => {
+    const drained = await finish();
+    if (!claimReport()) return;
+    const late = drained.body.status === 'rejected' && drained.body.reason !== closedError ? [drained.body.reason, ...drained.others] : drained.others;
+    if (late.length) throw new AggregateError(late, 'Case work failed after the test ended');
+  });
   const body = run();
-  let joined: Promise<unknown[]> | undefined;
-  // A Vitest timeout abandons this body, so also release and join at test end without hiding that timeout.
-  onTestFinished(async () => { await (joined ?? finish(body, undefined)); });
-  let primary: { error: unknown } | undefined;
-  try { await body; } catch (error) { primary = { error }; }
-  joined = finish(body, primary);
-  const diagnostics = await joined;
-  if (primary && diagnostics.length) throw new AggregateError([primary.error, ...diagnostics], 'Case failed and cleanup left diagnostics');
-  if (primary) throw primary.error;
-  if (diagnostics.length) throw new AggregateError(diagnostics, 'Cleanup left unexpected rejected work');
+  await Promise.allSettled([body]);
+  const drained = await finish();
+  if (!claimReport()) return;
+  if (drained.body.status === 'rejected') {
+    if (drained.others.length) throw new AggregateError([drained.body.reason, ...drained.others], 'Case failed and cleanup left diagnostics');
+    throw drained.body.reason;
+  }
+  if (drained.others.length) throw new AggregateError(drained.others, 'Cleanup left unexpected rejected work');
 });
 
 it.each(['not-sent', 'unavailable', 'wrong-host', 'wrong-id', 'unknown', 'expired', 'malformed', 'deadline'] as const)('fails truthfully on %s without another mutation', async fault => {
