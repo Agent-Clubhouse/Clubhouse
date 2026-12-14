@@ -895,6 +895,143 @@ export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptP
   });
 }
 
+export interface ReadTranscriptAfterOptions {
+  /** Omitted means the most recently started or resumed session. */
+  sessionId?: string;
+  /** Only events with a strictly greater seq. */
+  afterSeq: number;
+  /** Maximum number of eligible events to return, in file order. */
+  limit: number;
+}
+
+export interface ReadTranscriptAfterPage {
+  /** The session read, or null when there is none. */
+  sessionId: string | null;
+  /** The seq of the session's last valid event in file order; undefined when it has none. */
+  lastSeq: number | undefined;
+  /** Up to `limit` eligible events (`seq > afterSeq`), in file order. Empty when `afterSeq >= (lastSeq ?? 0)`. */
+  events: ChatEvent[];
+  /** True iff an eligible event exists after `events` with `seq < min(events)`. */
+  hasOlder: boolean;
+  /** True iff an eligible event exists after `events` with `seq > max(events)`. */
+  hasNewer: boolean;
+  /** True iff no session event precedes `events[0]` in the file. */
+  reachedStart: boolean;
+  /** True iff disorder or a duplicate at/below `max(events)` occurs after `events[0]`, requiring full-file parity. */
+  hasDisorderOrBoundaryDup: boolean;
+}
+
+/**
+ * Forward ranged read for `afterSeq` (#4449): returns the first `limit` eligible
+ * events (`seq > afterSeq`) in file order using the validated block scan, plus
+ * evidence of distinct older/newer eligible rows and boundary disorder/duplicates.
+ * Verifies the file-backed `lastSeq` from the tail before scanning so unchanged
+ * polls do not scan the whole file.
+ */
+export function readChatTranscriptAfter(agentId: string, opts: ReadTranscriptAfterOptions): Promise<ReadTranscriptAfterPage> {
+  return serialized(sessionDir(agentId), async () => {
+    const index = await readIndex(agentId);
+    const id = opts.sessionId ?? index.currentSessionId;
+    const empty: ReadTranscriptAfterPage = {
+      sessionId: id ?? null, lastSeq: undefined, events: [],
+      hasOlder: false, hasNewer: false, reachedStart: true, hasDisorderOrBoundaryDup: false,
+    };
+    if (!id) return empty;
+    const file = transcriptPath(agentId, id);
+    const handle = await openTranscript(file);
+    if (!handle) return empty;
+    try {
+      const stat = await handle.stat();
+      let lastSeq: number | undefined;
+      for await (const line of linesBackward(handle, 0, stat.size)) {
+        const event = sessionEvent(line.text, id);
+        if (event) { lastSeq = event.seq; break; }
+      }
+      if (lastSeq === undefined || opts.afterSeq >= lastSeq) {
+        return { ...empty, lastSeq };
+      }
+      const scan = await currentScan(handle, file, id, stat);
+      const allRanges: LineBlock[] = [
+        ...scan.blocks,
+        ...(stat.size > scan.scanned ? [{ start: scan.scanned, end: stat.size, minSeq: -Infinity, maxSeq: Infinity }] : []),
+      ];
+      const events: ChatEvent[] = [];
+      let minCollected = Infinity;
+      let maxCollected = -Infinity;
+      let prevCollected = -Infinity;
+      let hasOlder = false;
+      let hasNewer = false;
+      let hasDisorderOrBoundaryDup = false;
+      let sawEarlierEvent = false;
+      let started = false;
+      let doneCollecting = opts.limit <= 0;
+      for (const range of allRanges) {
+        if (!doneCollecting) {
+          if (!started && range.maxSeq <= opts.afterSeq) {
+            if (range.minSeq <= range.maxSeq) sawEarlierEvent = true;
+            continue;
+          }
+          if (started && range.maxSeq <= opts.afterSeq) {
+            if (!hasDisorderOrBoundaryDup) {
+              for (const text of (await readAt(handle, range.start, range.end)).toString('utf-8').split('\n')) {
+                if (sessionEvent(text, id)) { hasDisorderOrBoundaryDup = true; break; }
+              }
+            }
+            continue;
+          }
+          for (const text of (await readAt(handle, range.start, range.end)).toString('utf-8').split('\n')) {
+            const event = sessionEvent(text, id);
+            if (!event) continue;
+            if (!doneCollecting) {
+              if (event.seq <= opts.afterSeq) {
+                if (started) hasDisorderOrBoundaryDup = true;
+                else sawEarlierEvent = true;
+                continue;
+              }
+              started = true;
+              if (event.seq < prevCollected) hasDisorderOrBoundaryDup = true;
+              prevCollected = event.seq;
+              events.push(event);
+              if (event.seq < minCollected) minCollected = event.seq;
+              if (event.seq > maxCollected) maxCollected = event.seq;
+              if (events.length >= opts.limit) {
+                doneCollecting = true;
+                if (maxCollected < lastSeq) hasNewer = true;
+              }
+            } else {
+              if (event.seq <= maxCollected) hasDisorderOrBoundaryDup = true;
+              if (event.seq > opts.afterSeq) {
+                if (event.seq < minCollected) hasOlder = true;
+                if (event.seq > maxCollected) hasNewer = true;
+              }
+              if (hasOlder && hasNewer && hasDisorderOrBoundaryDup) break;
+            }
+          }
+        } else {
+          if (hasOlder && hasNewer && hasDisorderOrBoundaryDup) break;
+          const canOlder = !hasOlder && range.maxSeq > opts.afterSeq && range.minSeq < minCollected;
+          const canNewer = !hasNewer && range.maxSeq > maxCollected;
+          const canDisorderOrDup = !hasDisorderOrBoundaryDup && range.minSeq <= maxCollected;
+          if (!canOlder && !canNewer && !canDisorderOrDup) continue;
+          for (const text of (await readAt(handle, range.start, range.end)).toString('utf-8').split('\n')) {
+            const event = sessionEvent(text, id);
+            if (!event) continue;
+            if (event.seq <= maxCollected) hasDisorderOrBoundaryDup = true;
+            if (event.seq > opts.afterSeq) {
+              if (event.seq < minCollected) hasOlder = true;
+              if (event.seq > maxCollected) hasNewer = true;
+            }
+            if (hasOlder && hasNewer && hasDisorderOrBoundaryDup) break;
+          }
+        }
+      }
+      return { sessionId: id, lastSeq, events, hasOlder, hasNewer, reachedStart: !sawEarlierEvent, hasDisorderOrBoundaryDup };
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
 /**
  * The first event with this seq in a session, as `findFullEvent` finds it in
  * `readChatTranscript(agentId, { sessionId })`. Reads only blocks whose seq range
