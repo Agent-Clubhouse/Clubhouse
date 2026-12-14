@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { FixtureWork, ownedRegistration } from '../../../test/dispatcher-work-owner';
+import { FixtureWork, ownedRegistration } from '../../../../test/dispatcher-work-owner';
 
 /**
  * The failure-after-accept path (#3237), end to end: start_work hands the
@@ -73,10 +73,9 @@ import type { ChatEvent, ChatEventDataMap } from '../../../shared/chat';
 import { registerDispatcherChatTools } from '../clubhouse-mcp/tools/dispatcher-chat-tools';
 import { _resetDispatcherChannelForTesting, setChatDelivery, type ChannelResult } from './dispatcher-channel';
 import { installRequestTracking, requestEndedMessage } from './dispatcher-request-outcomes';
-import { _resetDispatcherRequestsForTesting, getRequest, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, getRequest, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-outcomes-test-'));
-afterAll(() => removeTestTempDirSync(h.base));
 
 /** One serial Vitest case. The object outlives a timeout until its raw setup, body and dispatches have ended. */
 interface HarnessCase {
@@ -228,7 +227,24 @@ afterEach(async () => {
   if (failures.length > 1) throw Object.assign(new Error('Dispatcher outcomes fixture teardown failed'), { reasons: failures.map((failure) => failure.error) });
 });
 
-afterAll(() => { if (current) assertRetired(current); });
+/**
+ * The one suite exit. Nothing is deleted unless every producer has retired and
+ * the request file has no save left; a failure is rethrown as it was, with no
+ * removal.
+ */
+afterAll(async () => {
+  if (current) assertRetired(current);
+  // Producers have stopped. A save the last case queued is outside FixtureWork: join it, and any newer one.
+  let saved = _whenRequestsSavedForTesting();
+  await saved;
+  while (_whenRequestsSavedForTesting() !== saved) {
+    saved = _whenRequestsSavedForTesting();
+    await saved;
+  }
+  // Re-checked in the same turn as the removal, so a continuation that outlived a timed-out hook cannot delete against unfinished ownership.
+  if (current) assertRetired(current);
+  removeTestTempDirSync(h.base);
+});
 
 describe('a request whose turn fails after it was accepted (#3237)', () => {
   it('start_work gives a request id, and the chat gets that request\'s failure', async () => {
