@@ -225,7 +225,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={sharedBusy} onClick={requestCloseAgentSettings}>Close</Button>} />
     <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath="" />
     {error && <p role="alert" className="text-xs text-ctp-error my-3">{error}</p>}
-    {notice && <p role="status" className="text-xs text-ctp-overlay1 my-3">{notice}</p>}
+    {notice && <p role="status" className="text-xs text-ctp-subtext0 my-3">{notice}</p>}
     {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={sharedBusy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
       <p className="text-xs text-ctp-subtext0 my-3">Only fields allowed by the host can be edited. Settings marked for next wake do not change the current run.</p>
       {keys.map((key) => {
