@@ -59,9 +59,13 @@ export function loadUnitTestLiteralSleepBaseline(baselinePath = BASELINE_URL) {
 // Characters a flat-config `files` glob would read as syntax (including extglob prefixes).
 const GLOB_CHARACTER = /[*?[\]{}()!+@]/;
 
-/** Repo-relative POSIX path, computed the same way for the rule's lookup and the exact-match scopes. */
+/**
+ * Repo-relative path with only the native separator normalized to `/`, computed the same way for the
+ * rule's lookup and the exact-match scopes. On POSIX a backslash is an ordinary filename character,
+ * so it must not alias a directory separator; baseline keys reject backslashes outright.
+ */
 function repoRelative(root, filename) {
-  return path.relative(root, path.resolve(filename)).replace(/\\/g, '/');
+  return path.relative(root, path.resolve(filename)).split(path.sep).join('/');
 }
 
 /**
