@@ -142,7 +142,6 @@ import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as mobileDispatcherModule from './mobile-dispatcher';
 import * as dispatcherPathsModule from './dispatcher/dispatcher-paths';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
-import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import * as agentIdModule from '../../shared/agent-id';
 import { appLog } from './log-service';
