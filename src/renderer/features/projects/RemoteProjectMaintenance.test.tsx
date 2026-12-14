@@ -101,3 +101,21 @@ it('uses one operation id for a refused save and a new one for the corrected req
   await screen.findByText('Completed on Studio.');
   expect(calls()[2][2].operationId).not.toBe(calls()[1][2].operationId);
 });
+it('toggles helper auto-selection via switch and saves with a primary button', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement)
+    .mockResolvedValueOnce(defaultsRead)
+    .mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Project defaults…' }));
+  const toggle = await screen.findByRole('switch', { name: 'Stop automatic helper selection in this project' });
+  expect(toggle).toHaveAttribute('aria-checked', 'false');
+  const save = screen.getByRole('button', { name: 'Save changed defaults' });
+  expect(save).toHaveAttribute('data-kind', 'primary');
+  expect(save).toBeDisabled();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-checked', 'true');
+  expect(save).not.toBeDisabled();
+  fireEvent.click(save);
+  await screen.findByText('Completed on Studio.');
+  expect(calls()[1][2].patch).toEqual({ agentDefaults: { helperAuto: 'off' } });
+});

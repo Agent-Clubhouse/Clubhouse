@@ -141,3 +141,42 @@ it('retries the exact submitted bytes after approval', async () => {
   await screen.findByText('Completed on Studio.');
   expect(JSON.stringify(calls()[1])).toBe(JSON.stringify(calls()[0]));
 });
+it('closes on Escape when idle and blocks Escape while busy', async () => {
+  let resolveSend!: (value: { status: 'completed'; computer: string }) => void;
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockImplementationOnce(
+    () => new Promise(resolve => { resolveSend = resolve; }),
+  );
+  const onDismiss = vi.fn();
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={onDismiss} />);
+  expect(screen.getByRole('dialog', { name: 'Add project on Studio' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add project' })).toHaveAttribute('data-kind', 'primary');
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/chosen/on/host' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Waiting for Studio…');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+
+  resolveSend({ status: 'completed', computer: 'Studio' });
+  await screen.findByText('Completed on Studio.');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(onDismiss).toHaveBeenCalledTimes(2);
+});
+it('uses danger-solid for close confirmation and shared Tooltip without native title on color swatches', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement)
+    .mockResolvedValueOnce({ status: 'completed', computer: 'Studio', preview: {} })
+    .mockResolvedValueOnce(settingsHost);
+  const { unmount } = render(<RemoteProjectDialog mode="close" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  expect(screen.getByRole('dialog', { name: 'Close project on Studio' })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Close project' })).not.toBeDisabled());
+  expect(screen.getByRole('button', { name: 'Close project' })).toHaveAttribute('data-kind', 'danger-solid');
+  unmount();
+
+  render(<RemoteProjectDialog mode="settings" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  await screen.findByDisplayValue('Alpha');
+  expect(screen.getByRole('button', { name: 'Indigo' })).not.toHaveAttribute('title');
+  expect(screen.getByRole('button', { name: 'Remove icon' })).toHaveAttribute('data-kind', 'quiet');
+});

@@ -2,6 +2,10 @@ import { RemoteProjectMaintenance } from './RemoteProjectMaintenance';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import React, { useEffect, useState } from 'react';
 import { REMOTE_PROJECT_ICON_MAX_BYTES, type ProjectManagementOperation, type ProjectManagementResult, type RemoteProjectSettings } from '../../../shared/remote-project-management';
+import { Modal } from '../../components/Modal';
+import { Button } from '../../components/Button';
+import { Tooltip } from '../../components/Tooltip';
+import { settingsInput, settingsLabel } from '../settings/SettingsLayout';
 
 type Computer = { id: string; alias: string };
 export function RemoteProjectDialog({ mode, computers, initialMachine, projectId, onDismiss }: {
@@ -67,23 +71,48 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
     }
     finally { setBusy(false); }
   };
-  const field = 'w-full rounded bg-surface-0 border border-surface-1 p-2 text-ctp-text';
-  return <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6" role="presentation">
-    <section role="dialog" aria-modal="true" aria-label={`${mode === 'add' ? 'Add project' : mode === 'close' ? 'Close project' : 'Project settings'} on ${computer}`} className="bg-ctp-base text-ctp-text rounded-lg p-5 w-full max-w-xl max-h-[85vh] overflow-auto space-y-4">
-      <h2 className="text-lg font-semibold">{mode === 'add' ? 'Add project' : mode === 'close' ? 'Close project' : 'Project settings'} on {computer}</h2>
-      {mode === 'add' && <><label className="block">Computer<select aria-label="Computer" className={field} disabled={locked} value={machine} onChange={e => setMachine(e.target.value)}>{computers.map(c => <option key={c.id} value={c.id}>{c.alias}</option>)}</select></label><label className="block">Absolute folder path on {computer}<input aria-label="Absolute folder path" className={field} value={path} onChange={e => setPath(e.target.value)} disabled={locked} /></label></>}
-      {mode !== 'close' && <label className="block">Name<input aria-label="Name" className={field} maxLength={200} value={name} onChange={e => setName(e.target.value)} disabled={locked} /></label>}
-      {mode === 'settings' && settings && <><p className="text-sm break-all">{settings.path}</p><div><p>Color</p><div className="flex items-center gap-2.5" role="group" aria-label="Project color">{AGENT_COLORS.map(c => {
-        const selected = color === c.id;
-        return <button key={c.id} type="button" title={c.label} aria-label={c.label} aria-pressed={selected} disabled={locked} onClick={() => setColor(c.id)} className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${selected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''}`} style={{ backgroundColor: c.hex }} />;
-      })}</div></div><label className="block">CLI<select aria-label="CLI" className={field} value={orchestrator} onChange={e => setOrchestrator(e.target.value)} disabled={locked}><option value="">Default</option>{orchestrators.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label className="block">Icon<input type="file" aria-label="Icon" accept="image/png,image/jpeg,image/webp" disabled={locked} onChange={e => { const file = e.target.files?.[0]; if (!file) return; if (file.size > REMOTE_PROJECT_ICON_MAX_BYTES) { setResult({ status: 'refused', computer, message: 'Choose an image up to 700 KiB.' }); return; } const reader = new FileReader(); reader.onload = () => setIcon(String(reader.result)); reader.readAsDataURL(file); }} /></label><button type="button" onClick={() => setIcon(null)} disabled={locked}>Remove icon</button></>}
+  const field = `w-full ${settingsInput}`;
+  const title = `${mode === 'add' ? 'Add project' : mode === 'close' ? 'Close project' : 'Project settings'} on ${computer}`;
+  return <Modal
+    open
+    onClose={onDismiss}
+    busy={busy}
+    title={title}
+    width="w-full max-w-xl"
+    footer={dismiss => <>
+      {!loaded && !busy && !unavailable && !unconfirmed && <Button kind="ghost" onClick={() => setRefresh(v => v + 1)}>Try again</Button>}
+      {unconfirmed && !busy && (mode === 'add'
+        ? <Button kind="ghost" onClick={() => { setUnconfirmed(false); setSubmitted(null); setResult(null); setOperationId(crypto.randomUUID()); }}>Start a new request</Button>
+        : <Button kind="ghost" onClick={() => setRefresh(v => v + 1)}>Check {computer}</Button>)}
+      <Button kind="ghost" disabled={busy} onClick={dismiss}>Done</Button>
+      {!completed && !unavailable && <Button kind={mode === 'close' ? 'danger-solid' : 'primary'} disabled={busy || unconfirmed || !machine || (mode === 'add' && !path.trim()) || !loaded} onClick={() => void send(pending)}>{pending ? 'Retry after approval' : mode === 'settings' ? 'Save settings' : mode === 'add' ? 'Add project' : 'Close project'}</Button>}
+    </>}
+  >
+    <div className="space-y-4 text-sm text-ctp-text">
+      {mode === 'add' && <>
+        <label className="block"><span className={settingsLabel}>Computer</span><select aria-label="Computer" className={field} disabled={locked} value={machine} onChange={e => setMachine(e.target.value)}>{computers.map(c => <option key={c.id} value={c.id}>{c.alias}</option>)}</select></label>
+        <label className="block"><span className={settingsLabel}>Absolute folder path on {computer}</span><input aria-label="Absolute folder path" className={field} value={path} onChange={e => setPath(e.target.value)} disabled={locked} /></label>
+      </>}
+      {mode !== 'close' && <label className="block"><span className={settingsLabel}>Name</span><input aria-label="Name" className={field} maxLength={200} value={name} onChange={e => setName(e.target.value)} disabled={locked} /></label>}
+      {mode === 'settings' && settings && <>
+        <p className="text-sm break-all">{settings.path}</p>
+        <div>
+          <p className={settingsLabel}>Color</p>
+          <div className="flex items-center gap-2.5" role="group" aria-label="Project color">{AGENT_COLORS.map(c => {
+            const selected = color === c.id;
+            return <Tooltip key={c.id} content={c.label}><button type="button" aria-label={c.label} aria-pressed={selected} disabled={locked} onClick={() => setColor(c.id)} className={`w-[18px] h-[18px] rounded-full cursor-pointer focus-ring ${selected ? 'outline outline-2 outline-ctp-text outline-offset-2' : ''}`} style={{ backgroundColor: c.hex }} /></Tooltip>;
+          })}</div>
+        </div>
+        <label className="block"><span className={settingsLabel}>CLI</span><select aria-label="CLI" className={field} value={orchestrator} onChange={e => setOrchestrator(e.target.value)} disabled={locked}><option value="">Default</option>{orchestrators.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>
+        <label className="block"><span className={settingsLabel}>Icon</span><input type="file" aria-label="Icon" accept="image/png,image/jpeg,image/webp" disabled={locked} onChange={e => { const file = e.target.files?.[0]; if (!file) return; if (file.size > REMOTE_PROJECT_ICON_MAX_BYTES) { setResult({ status: 'refused', computer, message: 'Choose an image up to 700 KiB.' }); return; } const reader = new FileReader(); reader.onload = () => setIcon(String(reader.result)); reader.readAsDataURL(file); }} /></label>
+        <Button kind="quiet" onClick={() => setIcon(null)} disabled={locked}>Remove icon</Button>
+      </>}
       {mode === 'settings' && settings && <RemoteProjectMaintenance machine={machine} projectId={settings.id} computer={computer} disabled={locked} onResetDone={onDismiss} />}
       {mode === 'close' && <><p>Closes the registration on {computer}. Files and agents stay untouched; re-adding the folder restores settings and icon.</p>{result?.preview !== undefined && <pre className="text-xs whitespace-pre-wrap max-h-56 overflow-auto bg-surface-0 p-2">{JSON.stringify(result.preview, null, 2)}</pre>}<label className="flex gap-2"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} disabled={locked} />Request approval to close despite work at risk</label></>}
       {busy && <p role="status">Waiting for {computer}…</p>}
       {result?.message && <p role="status">{result.message}</p>}
       {result?.status === 'needs_approval' && <p>Waiting for a human answer in Needs you. After approval, retry the same request.</p>}
       {completed && <p role="status">Completed on {result.computer}.</p>}
-      <div className="flex justify-end gap-3">{!loaded && !busy && !unavailable && !unconfirmed && <button type="button" onClick={() => setRefresh(v => v + 1)}>Try again</button>}{unconfirmed && !busy && (mode === 'add' ? <button type="button" onClick={() => { setUnconfirmed(false); setSubmitted(null); setResult(null); setOperationId(crypto.randomUUID()); }}>Start a new request</button> : <button type="button" onClick={() => setRefresh(v => v + 1)}>Check {computer}</button>)}<button type="button" onClick={onDismiss}>Done</button>{!completed && !unavailable && <button type="button" className="rounded bg-ctp-blue text-ctp-base px-3 py-1" disabled={busy || unconfirmed || !machine || (mode === 'add' && !path.trim()) || !loaded} onClick={() => void send(pending)}>{pending ? 'Retry after approval' : mode === 'settings' ? 'Save settings' : mode === 'add' ? 'Add project' : 'Close project'}</button>}</div>
-    </section>
-  </div>;
+    </div>
+  </Modal>;
 }
