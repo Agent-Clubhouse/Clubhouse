@@ -90,6 +90,9 @@ vi.mock('../features/settings/GoobersSettingsView', () => ({
 vi.mock('../features/settings/GroupProjectsSettingsView', () => ({
   GroupProjectsSettingsView: () => <div data-testid="group-projects-settings" />,
 }));
+vi.mock('../features/settings/HelpersSettingsView', () => ({
+  HelpersSettingsView: () => <div data-testid="helpers-settings" />,
+}));
 
 const completedAgent: CompletedQuickAgent = {
   id: 'completed-1',
@@ -290,6 +293,13 @@ describe('MainContentView annex plugin gating', () => {
 
     await renderSettled(<MainContentView />);
     expect(screen.getByTestId('goobers-settings')).toBeInTheDocument();
+  });
+
+  it('routes managed-orchestration alias to HelpersSettingsView (#3926)', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'managed-orchestration', settingsContext: 'app' }); });
+
+    await renderSettled(<MainContentView />);
+    expect(screen.getByTestId('helpers-settings')).toBeInTheDocument();
   });
 });
 

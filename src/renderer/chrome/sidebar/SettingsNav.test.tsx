@@ -97,8 +97,9 @@ describe('SettingsNav', () => {
     render(<SettingsNav />);
     await screen.findByTestId('settings-nav-group-managed');
     const order = [...screen.getByTestId('settings-nav').querySelectorAll<HTMLElement>('[data-testid^="settings-nav-app-"], [data-testid="settings-nav-group-managed"]')]
-      .slice(0, 9).map((el) => el.dataset.testid!.replace('settings-nav-app-', ''));
-    expect(order).toEqual(['about', 'orchestrators', 'settings-nav-group-managed', 'managed-blocks', 'managed-skills', 'managed-mcp', 'managed-templates', 'managed-orchestration', 'helpers']);
+      .slice(0, 8).map((el) => el.dataset.testid!.replace('settings-nav-app-', ''));
+    expect(order).toEqual(['about', 'orchestrators', 'settings-nav-group-managed', 'managed-blocks', 'managed-skills', 'managed-mcp', 'managed-templates', 'helpers']);
+    expect(screen.queryByTestId('settings-nav-app-managed-orchestration')).toBeNull();
     expect(screen.getByText('Agent parts')).toBeTruthy();
     expect(screen.getAllByTestId('settings-nav-app-helpers')).toHaveLength(1);
     // Smart routing (#3186) is its own App page, after the group, then Usage, then Dispatcher.
@@ -107,6 +108,12 @@ describe('SettingsNav', () => {
     expect(appPages.slice(appPages.indexOf('smart-selection') + 1, appPages.indexOf('smart-selection') + 3)).toEqual(['usage', 'dispatcher']);
     fireEvent.click(screen.getByTestId('settings-nav-app-managed-skills'));
     expect(useUIStore.getState()).toMatchObject({ settingsContext: 'app', settingsSubPage: 'managed-skills' });
+  });
+
+  it('highlights Helpers when the managed-orchestration alias is active (#3926)', () => {
+    useUIStore.setState({ settingsContext: 'app', settingsSubPage: 'managed-orchestration' });
+    render(<SettingsNav />);
+    expect(screen.getByTestId('settings-nav-app-helpers').getAttribute('aria-current')).toBe('page');
   });
 
   it('opens an app page', () => {

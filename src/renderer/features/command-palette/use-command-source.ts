@@ -390,7 +390,9 @@ export function useCommandSource(): CommandItem[] {
         category: CATEGORY.settings,
         icon: 'settings',
         detail: c.group === 'managed' ? 'Managed agents' : 'App',
-        keywords: c.group === 'managed' ? ['settings', 'managed', 'agent parts'] : ['settings', 'preferences', 'config'],
+        keywords: c.page === 'helpers'
+          ? ['settings', 'managed', 'agent parts', 'orchestration']
+          : c.group === 'managed' ? ['settings', 'managed', 'agent parts'] : ['settings', 'preferences', 'config'],
         execute: () => openApp(c.page),
       });
     }
