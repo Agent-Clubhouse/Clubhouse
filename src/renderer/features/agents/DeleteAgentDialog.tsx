@@ -268,18 +268,20 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   };
 
   const isBusy = executing || receipt.blocked;
+  // Leaving is blocked only while a request is in flight. A pending or unknown outcome still locks the delete choices, but the user can close and check later.
+  const dismissBusy = executing || receipt.busy;
   const shownHelperCount = isRemote ? (remoteHelperCount || helperCount || allHelperCount) : (helperCount || allHelperCount);
   if (!loading && shownHelperCount > 0 && !helperChoice) {
     return (
       <Modal
         open
         onClose={closeDeleteDialog}
-        busy={isBusy}
+        busy={dismissBusy}
         title={`Delete ${agent.name}${computerName ? ` on ${computerName}` : ''}?`}
         width="w-[440px]"
         testId="delete-agent-helpers-step"
         footer={(dismiss) => (
-          <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+          <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
             Cancel
           </Button>
         )}
@@ -321,12 +323,12 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
       <Modal
         open
         onClose={closeDeleteDialog}
-        busy={isBusy}
+        busy={dismissBusy}
         title={`Remove ${agent.name}${computerName ? ` on ${computerName}` : ''}?`}
         width="w-[400px]"
         footer={(dismiss) => (
           <>
-            <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+            <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
               Cancel
             </Button>
             <Button kind="danger-solid" onClick={() => handleExecute('unregister')} disabled={isBusy}>
@@ -372,13 +374,13 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     <Modal
       open
       onClose={closeDeleteDialog}
-      busy={isBusy}
+      busy={dismissBusy}
       title={loading ? undefined : dialogTitle}
       aria-label={loading ? dialogTitle : undefined}
       width="w-[480px]"
       footer={loading ? undefined : !isDirty ? (dismiss) => (
         <>
-          <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+          <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
             Cancel
           </Button>
           <Button kind="ghost" onClick={handleLeaveFiles} disabled={isBusy}>
@@ -392,7 +394,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
           )}
         </>
       ) : (dismiss) => (
-        <Button kind="ghost" onClick={dismiss} disabled={isBusy}>
+        <Button kind="ghost" onClick={dismiss} disabled={dismissBusy}>
           Cancel
         </Button>
       )}

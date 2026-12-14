@@ -416,6 +416,35 @@ describe('DeleteAgentDialog', () => {
       expect(mockExecuteDelete).not.toHaveBeenCalled();
     });
 
+    it('lets the user leave after a remote delete outcome stays unknown, without sending again', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const unknown = { ok: false, message: 'Outcome unknown. Do not submit again.', operationReceipt: { id: 'del-intent', host: 'sat-1', state: 'unknown', lookup: 'available' } };
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue(unknown);
+      useAnnexClientStore.setState({
+        satellites: [{ id: 'sat-1', alias: 'Studio' }] as never,
+        requestWorktreeStatus: vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true }),
+        sendAgentDeleteDurable,
+      } as never);
+      window.clubhouse.annexClient.operationReceipt = vi.fn().mockResolvedValue(unknown);
+      useRemoteProjectStore.setState({ remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never } });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+      render(<DeleteAgentDialog />);
+      await screen.findByText(/Delete bold-owl on Studio/);
+      fireEvent.click(screen.getByText('Leave files'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Check outcome' }));
+      await waitFor(() => expect(window.clubhouse.annexClient.operationReceipt).toHaveBeenCalledTimes(1));
+      await screen.findByRole('button', { name: 'Check outcome' });
+      // The delete choices stay locked while the outcome is unknown...
+      expect(screen.getByRole('button', { name: 'Leave files' })).toBeDisabled();
+      // ...but leaving is allowed.
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(mockCloseDeleteDialog).toHaveBeenCalledTimes(1);
+      expect(sendAgentDeleteDurable).toHaveBeenCalledTimes(1);
+      expect(mockExecuteDelete).not.toHaveBeenCalled();
+    });
+
     it('keeps the named remote dialog open and shows a host refusal', async () => {
       const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
       const { useAnnexClientStore } = await import('../../stores/annexClientStore');
