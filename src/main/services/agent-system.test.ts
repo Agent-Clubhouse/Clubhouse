@@ -6,7 +6,7 @@ import { federationTurnInputs, startFederationTurnTracking, withFederationInput 
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { _setLocalWorkStoreForTesting, createLocalWorkStore } from './dispatcher-federation-local-work';
 import { app } from 'electron';
 import type { OrchestratorConventions } from '../orchestrators';
@@ -19,17 +19,20 @@ import { mcpCallAccess } from './clubhouse-mcp/mcp-call-gate';
 import { launchAccessFor, providerAccessLevel, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
 
 // Mock config-pipeline
+type ConfigPipeline = typeof import('./config-pipeline');
 const mockSnapshotFile = vi.fn();
 const mockRestoreForAgent = vi.fn();
-const mockGetHooksConfigPath = vi.fn(() => '/project/.claude/settings.local.json');
+const mockReleaseUnwrittenForAgent = vi.fn<ConfigPipeline['releaseUnwrittenForAgent']>(async () => {});
+const mockGetHooksConfigPath = vi.fn<ConfigPipeline['getHooksConfigPath']>(() => '/project/.claude/settings.local.json');
 const mockStripClubhouseHooksFromFile = vi.fn(async () => false);
-const mockPreserveUnchangedSnapshot = vi.fn(async (..._args: unknown[]) => {});
+const mockPreserveUnchangedSnapshot = vi.fn<ConfigPipeline['preserveUnchangedSnapshot']>(async () => {});
 vi.mock('./config-pipeline', () => ({
-  preserveUnchangedSnapshot: (...args: unknown[]) => mockPreserveUnchangedSnapshot(...args),
+  preserveUnchangedSnapshot: (...args: Parameters<ConfigPipeline['preserveUnchangedSnapshot']>) => mockPreserveUnchangedSnapshot(...args),
+  releaseUnwrittenForAgent: (...args: Parameters<ConfigPipeline['releaseUnwrittenForAgent']>) => mockReleaseUnwrittenForAgent(...args),
   stripClubhouseHooksFromFile: (...args: unknown[]) => mockStripClubhouseHooksFromFile(...args),
   snapshotFile: (...args: unknown[]) => mockSnapshotFile(...args),
   restoreForAgent: (...args: unknown[]) => mockRestoreForAgent(...args),
-  getHooksConfigPath: (...args: unknown[]) => mockGetHooksConfigPath(...args),
+  getHooksConfigPath: (...args: Parameters<ConfigPipeline['getHooksConfigPath']>) => mockGetHooksConfigPath(...args),
   restoreAll: vi.fn(),
 }));
 
@@ -223,10 +226,11 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
 }));
 
 // Mock fs/promises for readProjectOrchestrator
-const mockReadFile = vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
+const mockReadFile = vi.fn((..._args: unknown[]): Promise<string> => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
 const mockWriteFile = vi.fn(async (_file: unknown, _content: unknown, _encoding?: unknown) => {});
 const mockRename = vi.fn(async (_from: unknown, _to: unknown) => {});
-vi.mock('fs/promises', () => ({
+vi.mock('fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('fs/promises')>()),
   // The real pty-manager's cwd check.
   realpath: async (p: string) => p,
   stat: async () => ({ isDirectory: () => true }),
@@ -259,7 +263,7 @@ const mockProvider = {
   checkAvailability: vi.fn(() => Promise.resolve({ available: true })),
   buildSpawnCommand: vi.fn(() => Promise.resolve({ binary: '/usr/local/bin/claude', args: ['--model', 'opus'] })),
   getExitCommand: vi.fn(() => '/exit\r'),
-  writeHooksConfig: vi.fn(() => Promise.resolve()),
+  writeHooksConfig: vi.fn((_cwd: string, _hookUrl: string) => Promise.resolve()),
   parseHookEvent: vi.fn(),
   readInstructions: vi.fn(() => ''),
   writeInstructions: vi.fn(),
@@ -328,7 +332,8 @@ const mockBuildClubhouseMcpDef = vi.fn((port: number) => ({
   args: ['bridge.js'],
   env: { CLUBHOUSE_MCP_PORT: String(port) },
 }));
-vi.mock('./clubhouse-mcp/injection', () => ({
+vi.mock('./clubhouse-mcp/injection', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./clubhouse-mcp/injection')>()),
   injectClubhouseMcp: (...args: unknown[]) => mockInjectClubhouseMcp(...args),
   buildClubhouseMcpDef: (...args: unknown[]) => mockBuildClubhouseMcpDef(...args),
   CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE',
@@ -3732,64 +3737,221 @@ describe('agent-system', () => {
       expect(events.indexOf('snapshot:done:.mcp.json')).toBeLessThan(events.indexOf('injectMcp'));
     });
 
-    it('releases the hooks snapshot without rewriting untouched files when the MCP snapshot rejects (#4475)', async () => {
-      const mcpError = new Error('mcp snapshot failed');
-      const cleanupOrder: string[] = [];
-      mockMcpWaitReady.mockImplementation(() => Promise.resolve(23456));
-      mockSnapshotFile
-        .mockImplementationOnce(() => Promise.resolve())
-        .mockImplementationOnce(() => Promise.reject(mcpError));
-      mockPreserveUnchangedSnapshot.mockImplementationOnce(async () => {
-        cleanupOrder.push('preserve');
-      });
-      mockRestoreForAgent.mockImplementationOnce(async () => {
-        cleanupOrder.push('restore');
+    describe('real config-pipeline pre-write release (#4475)', () => {
+      let realPipeline: ConfigPipeline;
+      let realFsp: typeof import('fs/promises');
+      let cwd: string;
+      let hooksPath: string;
+
+      beforeAll(async () => {
+        realPipeline = await vi.importActual<ConfigPipeline>('./config-pipeline');
+        realFsp = await vi.importActual<typeof import('fs/promises')>('fs/promises');
       });
 
-      try {
+      beforeEach(() => {
+        realPipeline._resetForTesting();
+        cwd = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'clubhouse-4475-pty-')));
+        hooksPath = path.join(cwd, '.claude', 'settings.local.json');
+        mockGetHooksConfigPath.mockImplementation((provider, dir) => realPipeline.getHooksConfigPath(provider, dir));
+        mockSnapshotFile.mockImplementation((agentId: string, filePath: string) => realPipeline.snapshotFile(agentId, filePath));
+        mockRestoreForAgent.mockImplementation((agentId: string, opts?: Parameters<ConfigPipeline['restoreForAgent']>[1]) => realPipeline.restoreForAgent(agentId, opts));
+        mockReleaseUnwrittenForAgent.mockImplementation((agentId: string, opts?: Parameters<ConfigPipeline['releaseUnwrittenForAgent']>[1]) => realPipeline.releaseUnwrittenForAgent(agentId, opts));
+        mockPreserveUnchangedSnapshot.mockImplementation((filePath: string) => realPipeline.preserveUnchangedSnapshot(filePath));
+        mockReadFile.mockImplementation(async (target: unknown) => {
+          const p = String(target);
+          if (p === cwd || p.startsWith(`${cwd}${path.sep}`)) {
+            return realFsp.readFile(p, 'utf-8');
+          }
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+        mockWriteFile.mockImplementation(async (target: unknown, content: unknown) => {
+          const p = String(target);
+          if (p === cwd || p.startsWith(`${cwd}${path.sep}`)) {
+            await realFsp.writeFile(p, String(content), 'utf-8');
+          }
+        });
+        mockProvider.writeHooksConfig.mockImplementation(async (dir: string, hookUrl: string) => {
+          const target = path.join(dir, '.claude', 'settings.local.json');
+          mkdirSync(path.dirname(target), { recursive: true });
+          writeFileSync(target, JSON.stringify({
+            hooks: {
+              PreToolUse: [{
+                hooks: [{
+                  type: 'command',
+                  command: `cat | curl -s -X POST ${hookUrl}/\${CLUBHOUSE_AGENT_ID} -H "X-Clubhouse-Nonce: \${CLUBHOUSE_HOOK_NONCE}" || true`,
+                }],
+              }],
+            },
+          }, null, 2), 'utf-8');
+        });
+      });
+
+      afterEach(async () => {
+        await whenSessionCapturesSettled();
+        realPipeline._resetForTesting();
+        untrackAgent('agent-a');
+        untrackAgent('agent-b');
+        mockGetHooksConfigPath.mockReset().mockReturnValue('/project/.claude/settings.local.json');
+        mockSnapshotFile.mockReset();
+        mockRestoreForAgent.mockReset();
+        mockReleaseUnwrittenForAgent.mockReset().mockResolvedValue(undefined);
+        mockPreserveUnchangedSnapshot.mockReset().mockResolvedValue(undefined);
+        mockReadFile.mockReset().mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+        mockWriteFile.mockReset().mockResolvedValue(undefined);
+        mockProvider.writeHooksConfig.mockReset().mockResolvedValue(undefined);
+        mockGetDurableConfig.mockReset().mockReturnValue(null);
+        mockMcpWaitReady.mockReset().mockImplementation(() => Promise.reject(new Error('MCP bridge server not started')));
+        rmSync(cwd, { recursive: true, force: true });
+      });
+
+      it.each(['b-fails-first', 'a-exits-first'] as const)(
+        'removes A hooks from an initially absent shared file when B fails pre-write (%s) (#4475)',
+        async (order) => {
+          expect(existsSync(hooksPath)).toBe(false);
+
+          await spawnAgent({
+            agentId: 'agent-a',
+            projectPath: cwd,
+            cwd,
+            kind: 'durable',
+          });
+          expect(existsSync(hooksPath)).toBe(true);
+          expect(readFileSync(hooksPath, 'utf-8')).toContain('X-Clubhouse-Nonce');
+          expect(realPipeline.hasSnapshot(hooksPath)).toBe(true);
+
+          const onExitA = mockPtySpawn.mock.calls[0][5] as (
+            exitAgentId: string,
+            exitCode: number,
+            buffer?: string,
+            killed?: boolean,
+            replaced?: boolean,
+          ) => void;
+
+          const mcpError = new Error('mcp snapshot failed');
+          let markMcpReached!: () => void;
+          const mcpReached = new Promise<void>((resolve) => { markMcpReached = resolve; });
+          let failMcp!: (err: Error) => void;
+          const mcpGate = new Promise<void>((_resolve, reject) => { failMcp = reject; });
+
+          mockSnapshotFile.mockImplementation((agentId: string, filePath: string) => {
+            if (agentId === 'agent-b' && filePath.endsWith('.mcp.json')) {
+              markMcpReached();
+              return mcpGate;
+            }
+            return realPipeline.snapshotFile(agentId, filePath);
+          });
+
+          const spawnB = spawnAgent({
+            agentId: 'agent-b',
+            projectPath: cwd,
+            cwd,
+            kind: 'durable',
+          });
+
+          let bSettled = false;
+          try {
+            await mcpReached;
+            expect(existsSync(hooksPath)).toBe(true);
+
+            if (order === 'b-fails-first') {
+              failMcp(mcpError);
+              await expect(spawnB).rejects.toBe(mcpError);
+              bSettled = true;
+              expect(existsSync(hooksPath)).toBe(true);
+              expect(realPipeline.hasSnapshot(hooksPath)).toBe(true);
+
+              let restoreADone!: Promise<void>;
+              mockRestoreForAgent.mockImplementationOnce((id: string, opts?: Parameters<ConfigPipeline['restoreForAgent']>[1]) => {
+                restoreADone = realPipeline.restoreForAgent(id, opts);
+                return restoreADone;
+              });
+              onExitA('agent-a', 0, '', false, false);
+              await restoreADone;
+            } else {
+              let restoreADone!: Promise<void>;
+              mockRestoreForAgent.mockImplementationOnce((id: string, opts?: Parameters<ConfigPipeline['restoreForAgent']>[1]) => {
+                restoreADone = realPipeline.restoreForAgent(id, opts);
+                return restoreADone;
+              });
+              onExitA('agent-a', 0, '', false, false);
+              await restoreADone;
+              // B still holds a reference while preparing, so cleanup waits for B's release.
+              expect(existsSync(hooksPath)).toBe(true);
+              expect(realPipeline.hasSnapshot(hooksPath)).toBe(true);
+
+              failMcp(mcpError);
+              await expect(spawnB).rejects.toBe(mcpError);
+              bSettled = true;
+            }
+          } finally {
+            if (!bSettled) {
+              failMcp(mcpError);
+              await spawnB.catch(() => {});
+            }
+          }
+
+          expect(mockPreserveUnchangedSnapshot).not.toHaveBeenCalled();
+          expect(mockPtySpawn).toHaveBeenCalledTimes(1);
+          expect(existsSync(hooksPath)).toBe(false);
+          expect(realPipeline.hasSnapshot(hooksPath)).toBe(false);
+        },
+      );
+
+      it('leaves pre-existing compact hooks bytes byte-identical when a sole owner fails pre-write (#4475)', async () => {
+        const originalBytes = '{"permissions":{"allow":["Bash"]}}';
+        mkdirSync(path.dirname(hooksPath), { recursive: true });
+        writeFileSync(hooksPath, originalBytes, 'utf-8');
+
+        const mcpError = new Error('mcp snapshot failed');
+        mockSnapshotFile.mockImplementation((agentId: string, filePath: string) => {
+          if (filePath.endsWith('.mcp.json')) return Promise.reject(mcpError);
+          return realPipeline.snapshotFile(agentId, filePath);
+        });
+
         await expect(spawnAgent({
-          agentId: 'agent-1',
-          projectPath: '/project',
-          cwd: '/project',
+          agentId: 'agent-a',
+          projectPath: cwd,
+          cwd,
           kind: 'durable',
         })).rejects.toBe(mcpError);
-      } finally {
-        mockMcpWaitReady.mockImplementation(() => Promise.reject(new Error('MCP bridge server not started')));
-      }
 
-      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
-      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
-      expect(mockPtySpawn).not.toHaveBeenCalled();
-      expect(mockPreserveUnchangedSnapshot).toHaveBeenCalledWith('/project/.claude/settings.local.json');
-      expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
-      expect(cleanupOrder).toEqual(['preserve', 'restore']);
-    });
+        expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+        expect(mockReleaseUnwrittenForAgent).toHaveBeenCalledWith('agent-a');
+        expect(mockRestoreForAgent).not.toHaveBeenCalled();
+        expect(mockWriteFile).not.toHaveBeenCalled();
+        expect(readFileSync(hooksPath, 'utf-8')).toBe(originalBytes);
+        expect(realPipeline.hasSnapshot(hooksPath)).toBe(false);
+      });
 
-    it('does not mask the original MCP snapshot error if releasing the hooks snapshot also fails (#4475)', async () => {
-      const mcpError = new Error('mcp snapshot failed');
-      mockMcpWaitReady.mockImplementation(() => Promise.resolve(23456));
-      mockSnapshotFile
-        .mockImplementationOnce(() => Promise.resolve())
-        .mockImplementationOnce(() => Promise.reject(mcpError));
-      mockPreserveUnchangedSnapshot.mockRejectedValueOnce(new Error('preserve failed'));
-      mockRestoreForAgent.mockRejectedValueOnce(new Error('restore failed'));
+      it('does not mask the original error or fall through to restoreForAgent if pre-write release fails (#4475)', async () => {
+        const originalBytes = '{"permissions":{"allow":["Bash"]}}';
+        mkdirSync(path.dirname(hooksPath), { recursive: true });
+        writeFileSync(hooksPath, originalBytes, 'utf-8');
 
-      try {
+        const mcpError = new Error('mcp snapshot failed');
+        mockSnapshotFile.mockImplementation((agentId: string, filePath: string) => {
+          if (filePath.endsWith('.mcp.json')) return Promise.reject(mcpError);
+          return realPipeline.snapshotFile(agentId, filePath);
+        });
+        mockReleaseUnwrittenForAgent.mockRejectedValueOnce(new Error('release failed'));
+
         await expect(spawnAgent({
-          agentId: 'agent-1',
-          projectPath: '/project',
-          cwd: '/project',
+          agentId: 'agent-a',
+          projectPath: cwd,
+          cwd,
           kind: 'durable',
         })).rejects.toBe(mcpError);
-      } finally {
-        mockMcpWaitReady.mockImplementation(() => Promise.reject(new Error('MCP bridge server not started')));
-      }
 
-      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
-      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
-      expect(mockPtySpawn).not.toHaveBeenCalled();
-      expect(mockPreserveUnchangedSnapshot).toHaveBeenCalledWith('/project/.claude/settings.local.json');
-      expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+        expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+        expect(mockReleaseUnwrittenForAgent).toHaveBeenCalledWith('agent-a');
+        expect(mockRestoreForAgent).not.toHaveBeenCalled();
+        expect(mockWriteFile).not.toHaveBeenCalled();
+        expect(readFileSync(hooksPath, 'utf-8')).toBe(originalBytes);
+      });
     });
 
     it('awaits MCP snapshotFile before injecting MCP on headless spawn (#4475)', async () => {

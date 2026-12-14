@@ -44,6 +44,7 @@ vi.mock('./config-pipeline', () => ({
   stripClubhouseHooksFromFile: vi.fn(async () => false),
   snapshotFile: vi.fn(),
   restoreForAgent: vi.fn(),
+  releaseUnwrittenForAgent: vi.fn(),
   getHooksConfigPath: vi.fn(() => null),
   restoreAll: vi.fn(),
 }));

@@ -18,7 +18,7 @@ vi.mock('./chat-transcript', () => ({ readChatTranscript: vi.fn(async () => []),
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const registry = vi.hoisted(() => ({ setNonce: vi.fn(), setRuntime: vi.fn(), get: vi.fn(), setLaunchCap: vi.fn(), setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn(), onAuthChange: vi.fn(() => () => {}) }));
 vi.mock('../agent-registry', () => ({ agentRegistry: registry, untrackAgent: vi.fn(), getAgentNonce: vi.fn(() => 'nonce') }));
-const pipeline = vi.hoisted(() => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
+const pipeline = vi.hoisted(() => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn(), releaseUnwrittenForAgent: vi.fn() }));
 vi.mock('../config-pipeline', () => pipeline);
 vi.mock('../clubhouse-mcp/bridge-server', () => ({
   waitReady: vi.fn(async () => 4321),

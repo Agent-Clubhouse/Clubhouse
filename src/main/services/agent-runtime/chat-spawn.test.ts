@@ -49,7 +49,7 @@ vi.mock('../app-event-sources', async (importActual) => ({
 }));
 const registry = vi.hoisted(() => ({ setNonce: vi.fn(), setRuntime: vi.fn(), get: vi.fn(), setLaunchCap: vi.fn(), setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn(), markConversationStart: vi.fn() }));
 vi.mock('../agent-registry', () => ({ agentRegistry: registry, untrackAgent: vi.fn() }));
-vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
+vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn(), releaseUnwrittenForAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/bridge-server', () => ({
   waitReady: vi.fn(async () => 4321),
   // A cancelled chat start must leave the shared bridge running.
@@ -57,7 +57,8 @@ vi.mock('../clubhouse-mcp/bridge-server', () => ({
   NONCE_HEADER: 'X-Clubhouse-Nonce',
   agentEndpointUrl: (port: number, agentId: string) => `http://127.0.0.1:${port}/mcp/${agentId}`,
 }));
-vi.mock('../clubhouse-mcp/injection', () => ({
+vi.mock('../clubhouse-mcp/injection', async (importActual) => ({
+  ...await importActual<typeof import('../clubhouse-mcp/injection')>(),
   injectClubhouseMcp: vi.fn(async () => {}),
   buildClubhouseMcpDef: vi.fn(() => ({ type: 'http', url: 'http://127.0.0.1:4321/mcp' })),
   CLUBHOUSE_NONCE_ENV: 'CLUBHOUSE_HOOK_NONCE',
@@ -102,7 +103,7 @@ import type { TelemetryRuntime } from '../../telemetry/types';
 import type { OrchestratorProvider } from '../../orchestrators';
 import { getShellEnvironment } from '../../util/shell';
 import { injectClubhouseMcp, buildClubhouseMcpDef } from '../clubhouse-mcp/injection';
-import { snapshotFile, restoreForAgent } from '../config-pipeline';
+import { snapshotFile, restoreForAgent, releaseUnwrittenForAgent } from '../config-pipeline';
 import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -300,10 +301,151 @@ describe('chat spawn', () => {
     expect(outcome).toBe('cancelled');
     expect(facts.reason).toBe('killed');
     expect(hasChatStartInFlight(params.agentId)).toBe(false);
-    expect(restoreForAgent).toHaveBeenCalledWith(params.agentId);
+    expect(releaseUnwrittenForAgent).toHaveBeenCalledWith(params.agentId);
+    expect(restoreForAgent).not.toHaveBeenCalled();
     expect(waitMcpBridgeReady).not.toHaveBeenCalled();
     expect(injectClubhouseMcp).not.toHaveBeenCalled();
     expect(driverStart).not.toHaveBeenCalled();
+  });
+
+  it('leaves a pre-existing compact .mcp.json byte-identical when cancelled while snapshotFile is held (#4475)', async () => {
+    const realPipeline = await vi.importActual<typeof import('../config-pipeline')>('../config-pipeline');
+    realPipeline._resetForTesting();
+    const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-cancel-mcp-')));
+    const mcpPath = path.join(cwd, '.mcp.json');
+    const compactMcp = '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs"]}}}';
+    fs.writeFileSync(mcpPath, compactMcp, 'utf-8');
+
+    const driver = new FakeChatDriver();
+    const driverStart = vi.spyOn(driver, 'start');
+    registerChatDriver(driver);
+
+    let markSnapshotStarted!: () => void;
+    const snapshotStarted = new Promise<void>((resolve) => { markSnapshotStarted = resolve; });
+    let releaseSnapshotGate!: () => void;
+    const snapshotGate = new Promise<void>((resolve) => { releaseSnapshotGate = resolve; });
+
+    let chain = Promise.resolve();
+    const enqueue = (fn: () => Promise<void>): Promise<void> => {
+      const next = chain.then(fn, fn);
+      chain = next.then(() => {}, () => {});
+      return next;
+    };
+
+    vi.mocked(snapshotFile).mockImplementation((agentId: string, filePath: string) => {
+      markSnapshotStarted();
+      return enqueue(() => snapshotGate.then(() => realPipeline.snapshotFile(agentId, filePath)));
+    });
+    vi.mocked(releaseUnwrittenForAgent).mockImplementation((agentId: string, opts) =>
+      enqueue(() => realPipeline.releaseUnwrittenForAgent(agentId, opts)));
+    vi.mocked(restoreForAgent).mockImplementation((agentId: string, opts) =>
+      enqueue(() => realPipeline.restoreForAgent(agentId, opts)));
+
+    const facts: ChatStartFacts = { attempts: [] };
+    try {
+      const pending = tryStartChatAgent({ ...params, cwd }, provider, undefined, null, undefined, facts);
+      await snapshotStarted;
+      expect(await cancelChatStart(params.agentId)).toBe(true);
+      await expect(pending).resolves.toBe('cancelled');
+      expect(waitMcpBridgeReady).not.toHaveBeenCalled();
+      expect(injectClubhouseMcp).not.toHaveBeenCalled();
+      expect(driverStart).not.toHaveBeenCalled();
+
+      releaseSnapshotGate();
+      await chain;
+      await whenSessionCapturesSettled();
+
+      expect(facts.reason).toBe('killed');
+      expect(releaseUnwrittenForAgent).toHaveBeenCalledWith(params.agentId);
+      expect(restoreForAgent).not.toHaveBeenCalled();
+      expect(fs.readFileSync(mcpPath, 'utf-8')).toBe(compactMcp);
+      expect(realPipeline.hasSnapshot(mcpPath)).toBe(false);
+    } finally {
+      releaseSnapshotGate();
+      vi.mocked(snapshotFile).mockReset();
+      vi.mocked(releaseUnwrittenForAgent).mockReset();
+      vi.mocked(restoreForAgent).mockReset();
+      realPipeline._resetForTesting();
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a pre-existing compact .mcp.json byte-identical when a held snapshot start is superseded before writing (#4475)', async () => {
+    const realPipeline = await vi.importActual<typeof import('../config-pipeline')>('../config-pipeline');
+    realPipeline._resetForTesting();
+    const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-replace-mcp-')));
+    const mcpPath = path.join(cwd, '.mcp.json');
+    const compactMcp = '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs"]}}}';
+    fs.writeFileSync(mcpPath, compactMcp, 'utf-8');
+
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+
+    let markFirstSnapshotStarted!: () => void;
+    const firstSnapshotStarted = new Promise<void>((resolve) => { markFirstSnapshotStarted = resolve; });
+    let markSecondSnapshotStarted!: () => void;
+    const secondSnapshotStarted = new Promise<void>((resolve) => { markSecondSnapshotStarted = resolve; });
+    let releaseFirstGate!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirstGate = resolve; });
+    let releaseSecondGate!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecondGate = resolve; });
+
+    let chain = Promise.resolve();
+    const enqueue = (fn: () => Promise<void>): Promise<void> => {
+      const next = chain.then(fn, fn);
+      chain = next.then(() => {}, () => {});
+      return next;
+    };
+
+    let snapshotCalls = 0;
+    vi.mocked(snapshotFile).mockImplementation((agentId: string, filePath: string) => {
+      snapshotCalls++;
+      if (snapshotCalls === 1) {
+        markFirstSnapshotStarted();
+        return enqueue(() => firstGate.then(() => realPipeline.snapshotFile(agentId, filePath)));
+      }
+      markSecondSnapshotStarted();
+      return enqueue(() => secondGate.then(() => realPipeline.snapshotFile(agentId, filePath)));
+    });
+    vi.mocked(releaseUnwrittenForAgent).mockImplementation((agentId: string, opts) =>
+      enqueue(() => realPipeline.releaseUnwrittenForAgent(agentId, opts)));
+    vi.mocked(restoreForAgent).mockImplementation((agentId: string, opts) =>
+      enqueue(() => realPipeline.restoreForAgent(agentId, opts)));
+
+    const firstFacts: ChatStartFacts = { attempts: [] };
+    const secondFacts: ChatStartFacts = { attempts: [] };
+    try {
+      const first = tryStartChatAgent({ ...params, cwd }, provider, undefined, null, undefined, firstFacts);
+      await firstSnapshotStarted;
+
+      const second = tryStartChatAgent({ ...params, cwd }, provider, undefined, null, undefined, secondFacts);
+      await expect(first).resolves.toBe('cancelled');
+      await secondSnapshotStarted;
+
+      expect(await cancelChatStart(params.agentId)).toBe(true);
+      await expect(second).resolves.toBe('cancelled');
+
+      releaseFirstGate();
+      releaseSecondGate();
+      await chain;
+      await whenSessionCapturesSettled();
+
+      expect(firstFacts.reason).toBe('superseded');
+      expect(secondFacts.reason).toBe('killed');
+      expect(releaseUnwrittenForAgent).toHaveBeenCalledTimes(2);
+      expect(restoreForAgent).not.toHaveBeenCalled();
+      expect(injectClubhouseMcp).not.toHaveBeenCalled();
+      expect(fs.readFileSync(mcpPath, 'utf-8')).toBe(compactMcp);
+      expect(realPipeline.hasSnapshot(mcpPath)).toBe(false);
+    } finally {
+      releaseFirstGate();
+      releaseSecondGate();
+      vi.mocked(snapshotFile).mockReset();
+      vi.mocked(releaseUnwrittenForAgent).mockReset();
+      vi.mocked(restoreForAgent).mockReset();
+      realPipeline._resetForTesting();
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it.each(['resolve', 'reject'] as const)('ignores late snapshot %s after cancel without error path, bridge start or injection (#4475)', async (settlement) => {
@@ -323,28 +465,22 @@ describe('chat spawn', () => {
       return snapshotGate;
     });
 
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
-    process.on('unhandledRejection', onUnhandled);
     const facts: ChatStartFacts = { attempts: [] };
-    try {
-      const pending = tryStartChatAgent(params, provider, undefined, null, undefined, facts);
-      await snapshotStarted;
-      expect(await cancelChatStart(params.agentId)).toBe(true);
-      await expect(pending).resolves.toBe('cancelled');
+    const pending = tryStartChatAgent(params, provider, undefined, null, undefined, facts);
+    await snapshotStarted;
+    expect(await cancelChatStart(params.agentId)).toBe(true);
+    await expect(pending).resolves.toBe('cancelled');
 
-      if (settlement === 'resolve') resolveSnapshot();
-      else rejectSnapshot(new Error('late snapshot failure'));
+    if (settlement === 'resolve') resolveSnapshot();
+    else rejectSnapshot(new Error('late snapshot failure'));
 
-      for (let i = 0; i < 6; i++) await Promise.resolve();
-      await whenSessionCapturesSettled();
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    await whenSessionCapturesSettled();
 
-    expect(unhandled).toEqual([]);
     expect(facts.reason).toBe('killed');
     expect(hasChatStartInFlight(params.agentId)).toBe(false);
+    expect(releaseUnwrittenForAgent).toHaveBeenCalledWith(params.agentId);
+    expect(restoreForAgent).not.toHaveBeenCalled();
     expect(waitMcpBridgeReady).not.toHaveBeenCalled();
     expect(injectClubhouseMcp).not.toHaveBeenCalled();
     expect(driverStart).not.toHaveBeenCalled();

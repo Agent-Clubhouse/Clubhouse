@@ -84,6 +84,12 @@ async function cleanupCopilotHooksFile(file: string, options?: ConfigCleanupOpti
 interface FileSnapshot {
   originalContent: string | null; // null = file didn't exist before us
   refCount: number;
+  /**
+   * True once another owner has exited via restoreForAgent while other
+   * references were still held, deferring its cleanup to the last reference.
+   */
+  restorePending?: boolean;
+  restoreOptions?: ConfigCleanupOptions;
   preserveIfUnchanged?: boolean;
 }
 
@@ -173,8 +179,47 @@ export function restoreForAgent(agentId: string, options?: ConfigCleanupOptions)
       snapshot.refCount--;
       if (snapshot.refCount <= 0) {
         snapshots.delete(absPath);
-        await restoreSnapshot(absPath, snapshot, options);
+        await restoreSnapshot(absPath, snapshot, options ?? snapshot.restoreOptions);
         await removeEmptyCodexHooksDirectory(absPath);
+      } else {
+        // Another agent still holds a reference; record that a writer exited so
+        // the last reference still runs cleanup even if it never wrote.
+        snapshot.restorePending = true;
+        if (options && !snapshot.restoreOptions) snapshot.restoreOptions = options;
+      }
+    }
+  }));
+}
+
+/**
+ * Release snapshots acquired by an agent whose preparation failed or was
+ * cancelled before any write occurred.
+ *
+ * Drops only this agent's reference without tainting the shared snapshot for
+ * any other writer. If this agent was the sole owner (and no earlier writer
+ * deferred cleanup via restoreForAgent), the snapshot is discarded without
+ * touching the file on disk. If an earlier writer already exited and deferred
+ * cleanup to the last reference, cleanup runs now so its changes are removed.
+ */
+export function releaseUnwrittenForAgent(agentId: string, options?: ConfigCleanupOptions): Promise<void> {
+  return outsideRemoteManagementCall(() => withMutex(async () => {
+    const files = agentFiles.get(agentId);
+    if (!files) return;
+
+    // Remove agent tracking first to prevent double-call with the same agentId
+    agentFiles.delete(agentId);
+
+    for (const absPath of files) {
+      const snapshot = snapshots.get(absPath);
+      if (!snapshot) continue;
+
+      snapshot.refCount--;
+      if (snapshot.refCount <= 0) {
+        snapshots.delete(absPath);
+        if (snapshot.restorePending) {
+          await restoreSnapshot(absPath, snapshot, options ?? snapshot.restoreOptions);
+          await removeEmptyCodexHooksDirectory(absPath);
+        }
       }
     }
   }));

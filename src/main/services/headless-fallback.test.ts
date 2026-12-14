@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('./config-pipeline', () => ({
   snapshotFile: vi.fn(),
   restoreForAgent: vi.fn(),
+  releaseUnwrittenForAgent: vi.fn(),
   getHooksConfigPath: vi.fn(() => '/project/.mock/settings.json'),
   restoreAll: vi.fn(),
 }));

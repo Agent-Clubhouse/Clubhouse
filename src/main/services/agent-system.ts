@@ -1558,18 +1558,11 @@ async function spawnPtyAgent(
       await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
     }
   } catch (err) {
-    if (hooksSnapshotted && hookConfigPath) {
-      // Release the hooks snapshot taken above without a cleanup write: nothing was written yet.
+    if (hooksSnapshotted) {
+      // Release only this agent's pre-write reference without rewriting
+      // untouched files or altering any other writer's cleanup obligation.
       try {
-        await configPipeline.preserveUnchangedSnapshot(hookConfigPath);
-      } catch (cleanupErr) {
-        // telemetry-exempt: never mask the original preparation failure with a cleanup error.
-        appLog('core:agent', 'warn', 'Failed to mark hooks snapshot unchanged after terminal preparation error', {
-          meta: { agentId: params.agentId, error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr) },
-        });
-      }
-      try {
-        await configPipeline.restoreForAgent(params.agentId);
+        await configPipeline.releaseUnwrittenForAgent(params.agentId);
       } catch (cleanupErr) {
         // telemetry-exempt: never mask the original preparation failure with a cleanup error.
         appLog('core:agent', 'warn', 'Failed to release hooks snapshot after terminal preparation error', {

@@ -293,12 +293,24 @@ interface InflightStart {
   controller: AbortController;
   /** Set once the start has a runtime registered. */
   runtime?: ChatAgentRuntime;
-  /** Whether prepare() ran, so there is MCP config to restore. */
-  prepared: boolean;
+  /**
+   * Tracks MCP config file snapshot state for this start:
+   * - 'none': no snapshot acquired yet (or already cleaned up)
+   * - 'snapshotted': snapshotFile was invoked, before injectClubhouseMcp began
+   * - 'written': injectClubhouseMcp began, so ordinary restoreForAgent is needed
+   */
+  prepared: 'none' | 'snapshotted' | 'written';
   /** For the sleep reason when the start is killed before a runtime exists. */
   projectPath: string;
   /** Set before the abort: a kill, or a newer start for the agent. */
   cancelReason?: 'killed' | 'superseded';
+}
+
+function cleanupPreparedConfig(agentId: string, start: InflightStart): void {
+  const state = start.prepared;
+  start.prepared = 'none';
+  if (state === 'written') configPipeline.restoreForAgent(agentId);
+  else if (state === 'snapshotted') configPipeline.releaseUnwrittenForAgent(agentId);
 }
 
 /** One chat start at a time per agent. */
@@ -321,7 +333,7 @@ export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: 
   if (start.runtime) {
     await start.runtime.stop(opts);
   } else {
-    if (start.prepared) configPipeline.restoreForAgent(agentId);
+    cleanupPreparedConfig(agentId, start);
     untrackAgent(agentId);
     // Sent before the exit, so the renderer reads it as a deliberate stop, not a failed launch (#2127).
     const sleep = chatSleepInfo('stopped', 0, takeKillRequest(agentId), undefined);
@@ -442,7 +454,7 @@ export async function tryStartChatAgent(
   }
 
   const previous = inflightStarts.get(params.agentId);
-  const start: InflightStart = { controller: new AbortController(), prepared: false, projectPath: params.projectPath };
+  const start: InflightStart = { controller: new AbortController(), prepared: 'none', projectPath: params.projectPath };
   inflightStarts.set(params.agentId, start);
   if (previous) {
     appLog('core:chat', 'info', 'Cancelling chat start', { meta: { agentId: params.agentId, reason: 'superseded', runtimeRegistered: !!previous.runtime } });
@@ -453,15 +465,19 @@ export async function tryStartChatAgent(
       await previous.runtime.abandon();
       unregisterChatRuntime(params.agentId, previous.runtime);
     }
-    // Undo its MCP injection now: this start snapshots the file again, and
-    // the agent's one restore on exit would otherwise leave the old entry.
-    if (previous.prepared) configPipeline.restoreForAgent(params.agentId);
+    // Undo its MCP config acquisition/injection now: this start snapshots the
+    // file again, and the agent's one restore on exit would otherwise leave the
+    // old entry or rewrite an untouched file.
+    cleanupPreparedConfig(params.agentId, previous);
   }
   onStarting?.();
   try {
     return await runChatStart(params, provider, commandPrefix, durableConfig, candidates, binaryPath, start, facts, recoveryAttempt, unavailablePreference);
   } catch (err) {
     if (!(err instanceof ChatStartCancelledError)) {
+      if (!start.runtime && start.prepared === 'snapshotted') {
+        cleanupPreparedConfig(params.agentId, start);
+      }
       facts.reason = 'error';
       throw err;
     }
@@ -630,7 +646,13 @@ async function runChatStart(
 
   if (prepared) {
     agentRegistry.setRuntime(params.agentId, 'pty');
-    configPipeline.restoreForAgent(params.agentId);
+    if (start.prepared === 'snapshotted') {
+      start.prepared = 'none';
+      configPipeline.releaseUnwrittenForAgent(params.agentId);
+    } else {
+      start.prepared = 'none';
+      configPipeline.restoreForAgent(params.agentId);
+    }
     // No chat session took the notices for this start (#3240): the terminal start says them instead.
     if (!facts.attempts.some((a) => a.reason === 'failed_after_session_start')) {
       for (const notice of prepared.nextStartNotices) noteNextStartNotice(params.agentId, notice);
@@ -673,13 +695,13 @@ async function runChatStart(
     }
     agentRegistry.setNonce(params.agentId, nonce);
     agentRegistry.setRuntime(params.agentId, 'chat');
-    start.prepared = true;
     const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
     const injectFile = !params.installation && provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
     if (injectFile) {
-      // A cancel ends the wait at once; configPipeline's mutex still sequences any restore behind it.
+      start.prepared = 'snapshotted';
+      // A cancel ends the wait at once; configPipeline's mutex still sequences any release behind it.
       await untilCancelled(Promise.resolve(configPipeline.snapshotFile(params.agentId, mcpJsonPath)), signal);
     }
     checkpoint();
@@ -689,7 +711,10 @@ async function runChatStart(
       mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
-      if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
+      if (injectFile) {
+        start.prepared = 'written';
+        await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
+      }
     } catch (err) {
       if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError) throw err;
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
@@ -912,9 +937,11 @@ async function runChatStart(
     } catch (err) {
       stopIdleWatch();
       const cleanupGuardFailure = async () => {
-        start.prepared = false;
+        const previousPrepared = start.prepared;
+        start.prepared = 'none';
         agentRegistry.setRuntime(params.agentId, 'pty');
-        await configPipeline.restoreForAgent(params.agentId);
+        if (previousPrepared === 'snapshotted') await configPipeline.releaseUnwrittenForAgent(params.agentId);
+        else await configPipeline.restoreForAgent(params.agentId);
         if (!sessionStarted) {
           for (const notice of prepared.nextStartNotices) noteNextStartNotice(params.agentId, notice);
         }

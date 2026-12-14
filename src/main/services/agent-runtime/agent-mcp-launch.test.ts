@@ -62,7 +62,7 @@ vi.mock('../agent-system', () => ({
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../mcp-bridge-starter', () => ({ ensureMcpBridge: vi.fn(async () => {}) }));
 vi.mock('../hook-server', () => ({ waitReady: vi.fn(async () => 1234), portEnv: () => ({ CLUBHOUSE_HOOK_PORT: '1234' }) }));
-vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
+vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn(), releaseUnwrittenForAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/bridge-server', () => ({ waitReady: vi.fn(async () => 4321), NONCE_HEADER: 'X-Clubhouse-Nonce', agentEndpointUrl: () => 'http://127.0.0.1:4321/mcp' }));
 vi.mock('../clubhouse-mcp/injection', async (importOriginal) => ({
   ...await importOriginal<typeof import('../clubhouse-mcp/injection')>(),

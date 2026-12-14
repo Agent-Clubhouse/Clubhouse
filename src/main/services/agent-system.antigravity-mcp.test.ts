@@ -19,11 +19,13 @@ import { launchAccessFor, resolveHelperAccess, type AgentLaunchAccess } from '..
 // Mock config-pipeline
 const mockSnapshotFile = vi.fn();
 const mockRestoreForAgent = vi.fn();
+const mockReleaseUnwrittenForAgent = vi.fn(async (..._args: unknown[]) => {});
 const mockGetHooksConfigPath = vi.fn((..._args: unknown[]) => '/project/.claude/settings.local.json');
 const mockStripClubhouseHooksFromFile = vi.fn(async (..._args: unknown[]) => false);
 const mockPreserveUnchangedSnapshot = vi.fn(async (..._args: unknown[]) => {});
 vi.mock('./config-pipeline', () => ({
   preserveUnchangedSnapshot: (...args: unknown[]) => mockPreserveUnchangedSnapshot(...(args as [])),
+  releaseUnwrittenForAgent: (...args: unknown[]) => mockReleaseUnwrittenForAgent(...args),
   stripClubhouseHooksFromFile: (...args: unknown[]) => mockStripClubhouseHooksFromFile(...args),
   snapshotFile: (...args: unknown[]) => mockSnapshotFile(...args),
   restoreForAgent: (...args: unknown[]) => mockRestoreForAgent(...args),
@@ -678,9 +680,10 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     await expect(spawnAntigravity()).rejects.toMatchObject({ code: 'collision' });
     expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
     expect(mockSnapshotFile).not.toHaveBeenCalledWith('agent-1', expect.stringContaining('mcp_config'));
-    // The hooks snapshot taken earlier is released without a cleanup write.
-    expect(mockPreserveUnchangedSnapshot).toHaveBeenCalled();
-    expect(mockRestoreForAgent).toHaveBeenCalledWith('agent-1');
+    // The hooks snapshot taken earlier is released without a cleanup write or tainting shared owners.
+    expect(mockReleaseUnwrittenForAgent).toHaveBeenCalledWith('agent-1');
+    expect(mockPreserveUnchangedSnapshot).not.toHaveBeenCalled();
+    expect(mockRestoreForAgent).not.toHaveBeenCalled();
     expect(mockPtySpawn).not.toHaveBeenCalled();
   });
 

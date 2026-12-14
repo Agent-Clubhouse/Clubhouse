@@ -7,6 +7,7 @@ const mockGetHooksConfigPath = vi.fn(() => '/project/.claude/settings.local.json
 vi.mock('./config-pipeline', () => ({
   snapshotFile: (...args: unknown[]) => mockSnapshotFile(...args),
   restoreForAgent: (...args: unknown[]) => mockRestoreForAgent(...args),
+  releaseUnwrittenForAgent: vi.fn(),
   getHooksConfigPath: (...args: unknown[]) => mockGetHooksConfigPath(...args),
   restoreAll: vi.fn(),
 }));
