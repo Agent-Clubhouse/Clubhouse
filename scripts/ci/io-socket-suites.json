@@ -4,6 +4,7 @@
     "src/main/services/annex-server-canvas-group-routes.test.ts",
     "src/main/services/annex-server-controller-terminals.test.ts",
     "src/main/services/annex-server-file-system-routes.test.ts",
+    "src/main/services/annex-server-frame-budget.test.ts",
     "src/main/services/annex-server-group-project.test.ts",
     "src/main/services/annex-server-host-operations.test.ts",
     "src/main/services/annex-server-management-parity-routes.test.ts",
