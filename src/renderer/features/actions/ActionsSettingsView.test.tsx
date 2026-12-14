@@ -215,9 +215,9 @@ describe('Settings > Actions', () => {
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Edit' })); });
     const form = await screen.findByTestId('action-form');
     expect((within(form).getByLabelText('After local time (optional)') as HTMLInputElement).value).toBe('08:00');
-    expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
+    expect(within(form).getByRole('switch', { name: 'Once per calendar day' })).toHaveAttribute('aria-checked', 'true');
     await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_ended' } }); });
-    expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
+    expect(within(form).getByRole('switch', { name: 'Once per calendar day' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('offers the return event with a configurable absence threshold', async () => {
