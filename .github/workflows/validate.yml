@@ -254,12 +254,14 @@ jobs:
       # Content strategy avoids mtime misses; the restore prefix pins deps/config/rules.
       # The test source-read guard also hashes tracked production paths in its rule
       # options, so target membership changes invalidate warm file hits (#4530).
+      # The literal-sleep baseline is excluded because each file's rule options carry only its own
+      # row, so ESLint's per-file config hash invalidates just the files whose allowance changed (#4524).
       - uses: actions/cache@v6
         with:
           path: .eslintcache
-          key: eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**') }}-${{ github.sha }}
+          key: eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**', '!eslint-rules/unit-test-literal-sleep-baseline.json') }}-${{ github.sha }}
           restore-keys: |
-            eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**') }}-
+            eslint-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint-rules/**', '!eslint-rules/unit-test-literal-sleep-baseline.json') }}-
       # This repo currently has a large warning backlog; the gate is intentionally
       # set to fail on ESLint errors only, not on warnings. This job is expected
       # to be added to the repo's required status checks when #1599 lands so it is

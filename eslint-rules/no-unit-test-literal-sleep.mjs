@@ -56,6 +56,41 @@ export function loadUnitTestLiteralSleepBaseline(baselinePath = BASELINE_URL) {
   return parseUnitTestLiteralSleepBaseline(readFileSync(baselinePath, 'utf8'));
 }
 
+// Characters a flat-config `files` glob would read as syntax (including extglob prefixes).
+const GLOB_CHARACTER = /[*?[\]{}()!+@]/;
+
+/**
+ * Repo-relative path with only the native separator normalized to `/`, computed the same way for the
+ * rule's lookup and the exact-match scopes. On POSIX a backslash is an ordinary filename character,
+ * so it must not alias a directory separator; baseline keys reject backslashes outright.
+ */
+function repoRelative(root, filename) {
+  return path.relative(root, path.resolve(filename)).split(path.sep).join('/');
+}
+
+/**
+ * Split a validated baseline into the option scopes the ESLint config applies (#4524).
+ *
+ * ESLint reuses a cached result only when the file content and the file's resolved config
+ * (rule options included) are unchanged. Passing the whole baseline to every unit test
+ * would invalidate all of them on any row edit, so each row gets its own scope holding only
+ * that row; the rule's own lookup (own property, default zero) is unchanged.
+ * A row whose literal path contains glob syntax cannot be written as an exact glob (backslash
+ * escapes do not survive Windows separator handling), so its scope matches with a predicate.
+ * The locked @eslint/config-array accepts function entries in `files` and calls them with the
+ * unprocessed absolute path (pathMatches); the predicate compares the same normalized
+ * repo-relative path the rule uses. No scope can match any other file.
+ * @param {Record<string, number>} baseline already validated by parseUnitTestLiteralSleepBaseline
+ * @param {{ root?: string }} [options]
+ * @returns {{ files: (string | ((filePath: string) => boolean))[], baseline: Record<string, number> }[]}
+ */
+export function unitTestLiteralSleepBaselineScopes(baseline, { root = ROOT } = {}) {
+  return Object.entries(baseline).map(([file, count]) => ({
+    files: [GLOB_CHARACTER.test(file) ? filePath => repoRelative(root, filePath) === file : file],
+    baseline: { [file]: count },
+  }));
+}
+
 const unwrap = node => (
   node && ['TSAsExpression', 'TSTypeAssertion', 'TSNonNullExpression', 'TSSatisfiesExpression'].includes(node.type)
     ? unwrap(node.expression)
@@ -77,8 +112,9 @@ function findVariable(scope, name) {
  * first parameter of a built-in `new Promise(...)` executor, under any parameter name
  * (`resolve`, `r`, `res`). It is purely syntactic: it cannot tell a real sleep
  * from a call that a fake-timer test advances, and it does not follow helpers,
- * constants or wrapped callbacks. Passing the reviewed per-file baseline via
- * rule options makes ESLint's content cache invalidate when any budget changes.
+ * constants or wrapped callbacks. The reviewed baseline reaches the rule through its
+ * options, scoped per file by unitTestLiteralSleepBaselineScopes, so ESLint's content
+ * cache invalidates exactly the files whose budget changed.
  * @param {{ root?: string }} [options]
  * @returns {import('eslint').Rule.RuleModule}
  */
@@ -109,7 +145,7 @@ export function createUnitTestLiteralSleepRule({ root = ROOT } = {}) {
     },
     create(context) {
       const filename = context.filename ?? context.getFilename();
-      const relative = path.relative(root, filename).replace(/\\/g, '/');
+      const relative = repoRelative(root, filename);
       const baseline = context.options[0]?.baseline ?? {};
       const allowed = Object.hasOwn(baseline, relative) ? baseline[relative] : 0;
       const sourceCode = context.sourceCode ?? context.getSourceCode();

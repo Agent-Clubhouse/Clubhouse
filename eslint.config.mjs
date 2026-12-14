@@ -5,7 +5,7 @@ import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
 import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint-rules/no-message-literal-match.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
-import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
+import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline, unitTestLiteralSleepBaselineScopes } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
@@ -244,9 +244,15 @@ export default tseslint.config(
     files: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'test/**/*.test.ts'],
     plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': noUnitTestLiteralSleep } } },
     rules: {
-      'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: loadUnitTestLiteralSleepBaseline() }],
+      'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: {} }],
     },
   },
+  // Each baselined file's resolved options carry only its own allowance, so a row edit
+  // invalidates only that file's warm ESLint result (#4524). Absent rows stay at zero.
+  ...unitTestLiteralSleepBaselineScopes(loadUnitTestLiteralSleepBaseline()).map(({ files, baseline }) => ({
+    files,
+    rules: { 'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline }] },
+  })),
   {
     // A numeric test timeout says why (#4529). Same unit-test files as above;
     // existing unexplained ones are counted per file.
