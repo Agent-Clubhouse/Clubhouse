@@ -152,7 +152,7 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
       setContextWindow(c?.contextWindow);
       setContextWindowNotice(c?.contextWindowNotice);
     }).catch(() => {
-      // telemetry-exempt: the row shows no saved choice; saving still validates in main.
+      // telemetry-exempt: a failed read leaves the current context choice and notice unchanged.
     });
     return () => { alive = false; };
   }, [projectPath, agent.id, savedModel, cli.id, refreshKey]);

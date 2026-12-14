@@ -177,7 +177,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/agentWrites.ts","sha256":"4f7a80e16e69702798ddbd61719f8fdecbaa3dbeb5fdf427c24c5fc059641e4d"},
     {"file":"src/renderer/features/agents/settings/useAgentCli.ts","sha256":"7605e01a71318dcd2d3e175614e79b5922ea1edb1a4eb91f196d7411ce07323c"},
     {"file":"src/renderer/features/agents/settings/useAgentIdentity.ts","sha256":"4e3f46ec885c1644e5b62c5f69f146e3cb08431582e303ddaeede5d9cce69e94"},
-    {"file":"src/renderer/features/agents/settings/useRuntimeSettings.ts","sha256":"ebaf9c019405b7ff9ca6d8faf335cf7bc499a7de64ecbccda30d89b02090c477"},
+    {"file":"src/renderer/features/agents/settings/useRuntimeSettings.ts","sha256":"c59ccebd2a7e8338908c5bc3f3155c91a5163bccbf59a2acde4a62b977a3c85d"},
     {"file":"src/renderer/features/agents/settings/InstructionsPage.tsx","sha256":"f1fc7f7d3cca2643a071f849e1a9dc66cc8a2774ad16bd1be6b7f531d437afb3"},
     {"file":"src/renderer/features/agents/settings/LaunchWrapperSection.tsx","sha256":"47d316f761bc4f5e8ceb9ff99e82d8b18faac1261df1c27292e15f2ddca32bff"},
     {"file":"src/renderer/features/agents/settings/PermissionsPage.tsx","sha256":"0bbab76b78d92b21b28e1a4ffe4d66e145d4260c46ee0a78075841e8c2ae80b4"},
