@@ -3320,6 +3320,48 @@ describe('annex-server', () => {
     }
   });
 
+  it.each([
+    { kind: 'desktop', surface: 'annex_desktop' },
+    { kind: 'phone', surface: 'mobile' },
+  ] as const)('a paired $kind Context update reaches the real agent update under its own surface and principal (#4519)', async ({ kind, surface }) => {
+    const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+    const mobile = await vi.importActual<typeof import('./mobile-agents')>('./mobile-agents');
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'context-origin-'));
+    const primary = path.join(root, '.clubhouse', 'agents.json');
+    const current = { id: 'context-origin', name: 'Origin', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' };
+    const previousProvider = vi.mocked(agentSystem.resolveOrchestrator).getMockImplementation();
+    const previousProjects = vi.mocked(projectStore.list).getMockImplementation();
+    const previousAgents = vi.mocked(agentConfigModule.listDurable).getMockImplementation();
+    const offered = { configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] };
+    vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({ id: 'copilot-cli', capabilities: { permissions: true }, getContextWindowOptions: async () => offered } as never);
+    vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: root }] as never);
+    vi.mocked(agentConfigModule.listDurable).mockResolvedValue([current] as never);
+    await fsp.mkdir(path.dirname(primary), { recursive: true });
+    await fsp.writeFile(primary, JSON.stringify([current]));
+    vi.mocked(agentConfigModule.updateDurableConfig).mockImplementationOnce(native.updateDurableConfig);
+    vi.mocked(agentConfigModule.getDurableConfig).mockImplementationOnce(native.getDurableConfig);
+    // One use of the real update, recording the settings origin it is entered under; asserted below, outside it.
+    const origins: Array<ReturnType<typeof currentSettingsOrigin>> = [];
+    vi.mocked(mobileAgents.updateMobileAgent).mockImplementationOnce((...args) => { origins.push(currentSettingsOrigin()); return mobile.updateMobileAgent(...args); });
+    vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+    try {
+      const { port, token } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
+      vi.mocked(agentSystem.spawnAgent).mockClear(); vi.mocked(agentSystem.killAgent).mockClear();
+      const response = await request(port, 'POST', '/api/v1/mobile/commands', { version: 1, epoch: caps.epoch, commandId: nodeCrypto.randomUUID(), type: 'agent.update', agentId: current.id, contextWindow: 'long_context' }, authHeaders(token));
+      expect(response.status, response.body).toBe(200);
+      expect(mobileAgents.updateMobileAgent).toHaveBeenCalledTimes(1);
+      expect(origins).toEqual([{ surface, actorId: TEST_CONTROLLER.fingerprint }]);
+      expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].contextWindow).toBe('long_context');
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled(); expect(agentSystem.killAgent).not.toHaveBeenCalled();
+    } finally {
+      if (previousProvider) vi.mocked(agentSystem.resolveOrchestrator).mockImplementation(previousProvider); else vi.mocked(agentSystem.resolveOrchestrator).mockReset();
+      if (previousProjects) vi.mocked(projectStore.list).mockImplementation(previousProjects); else vi.mocked(projectStore.list).mockReset();
+      if (previousAgents) vi.mocked(agentConfigModule.listDurable).mockImplementation(previousAgents); else vi.mocked(agentConfigModule.listDurable).mockReset();
+      native.clearAgentConfigCache(); await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
   it('dispatches agent.create and agent.update to the durable agent services', async () => {
     vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
     vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
