@@ -55,7 +55,7 @@ export const SatelliteLockOverlay = React.memo(function SatelliteLockOverlay({ l
             <div className="text-xl font-semibold text-ctp-text">
               Controlled by {lockState.controllerAlias}
             </div>
-            <div className="text-sm text-ctp-subtext1 font-mono mt-1">
+            <div className="text-sm text-ctp-text font-mono mt-1">
               {lockState.controllerFingerprint}
             </div>
           </div>
