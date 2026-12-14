@@ -196,19 +196,38 @@ describe('usage attribution log', () => {
 
   it('names the project by id and never writes a path', async () => {
     _resetUsageAttributionForTesting();
-    registry.known = { projectPath: '/Users/someone/src/app', parentAgentId: 'orch' };
-    vi.mocked(appLog).mockClear();
-    startUsageAttributionLog();
-    await new Promise((r) => setTimeout(r, 0));
-    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex', cwd: '/Users/someone/src/app/.clubhouse/agents/h', resumed: false, capabilities: {} } } as unknown as ChatEvent);
-    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_started', turnId: 't', data: {} } as unknown as ChatEvent);
-    publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_ended', turnId: 't', data: { stopReason: 'end_turn', usage: { input: 1, output: 1 } } } as unknown as ChatEvent);
-    registry.known = undefined;
-    const metas = vi.mocked(appLog).mock.calls.map((c) => c[3]?.meta as Record<string, unknown>);
-    expect(metas[1]).toMatchObject({ role: 'helper', parentAgentId: 'orch', projectId: 'proj-1' });
-    for (const meta of metas) {
-      expect(meta).not.toHaveProperty('projectPath');
-      for (const value of Object.values(meta)) if (typeof value === 'string') expect(value).not.toMatch(/^(\/|[A-Za-z]:[\\/]|~)/);
+    let restoreList: (() => void) | undefined;
+    let failure: { error: unknown } | undefined;
+    try {
+      registry.known = { projectPath: '/Users/someone/src/app', parentAgentId: 'orch' };
+      vi.mocked(appLog).mockClear();
+      const projectStore = await import('../project-store');
+      const listSpy = vi.spyOn(projectStore, 'list');
+      restoreList = () => listSpy.mockRestore();
+      startUsageAttributionLog();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      // The refresh registered its map update on this read before start returned.
+      await listSpy.mock.results[0]!.value;
+      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex', cwd: '/Users/someone/src/app/.clubhouse/agents/h', resumed: false, capabilities: {} } } as unknown as ChatEvent);
+      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_started', turnId: 't', data: {} } as unknown as ChatEvent);
+      publishChatEvent({ v: 1, agentId: 'h', sessionId: 's', seq: ++seq, ts: now, type: 'turn_ended', turnId: 't', data: { stopReason: 'end_turn', usage: { input: 1, output: 1 } } } as unknown as ChatEvent);
+      const metas = vi.mocked(appLog).mock.calls.map((c) => c[3]?.meta as Record<string, unknown>);
+      expect(metas[1]).toMatchObject({ role: 'helper', parentAgentId: 'orch', projectId: 'proj-1' });
+      for (const meta of metas) {
+        expect(meta).not.toHaveProperty('projectPath');
+        for (const value of Object.values(meta)) if (typeof value === 'string') expect(value).not.toMatch(/^(\/|[A-Za-z]:[\\/]|~)/);
+      }
+    } catch (error) {
+      failure = { error };
+      throw error;
+    } finally {
+      registry.known = undefined;
+      try {
+        restoreList?.();
+      } catch (error) {
+        if (failure) throw new AggregateError([failure.error, error], 'Project read test and spy cleanup failed');
+        throw error;
+      }
     }
   });
 
