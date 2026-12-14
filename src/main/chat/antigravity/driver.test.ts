@@ -131,7 +131,7 @@ describe('capabilities', () => {
 
   it('reports the models and thinking levels exactly as the session offers them', async () => {
     const { drafts } = await open();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(drafts.some((d) => d.type === 'session_info')).toBe(true));
     expect(drafts.find((d) => d.type === 'session_info')?.data).toMatchObject({
       model: 'model-a',
       models: [expect.objectContaining({ id: 'model-a' }), expect.objectContaining({ id: 'model-b' })],

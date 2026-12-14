@@ -10,7 +10,7 @@
     "src/main/chat/acp/legacy-models.test.ts": 1,
     "src/main/chat/acp/stdio-connector.test.ts": 1,
     "src/main/chat/acp/stdio-liveness.test.ts": 2,
-    "src/main/chat/antigravity/driver.test.ts": 4,
+    "src/main/chat/antigravity/driver.test.ts": 3,
     "src/main/chat/claude/driver.test.ts": 1,
     "src/main/chat/claude/transports.test.ts": 1,
     "src/main/chat/copilot/driver-mocked.test.ts": 2,
