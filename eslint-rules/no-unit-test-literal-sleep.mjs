@@ -56,37 +56,35 @@ export function loadUnitTestLiteralSleepBaseline(baselinePath = BASELINE_URL) {
   return parseUnitTestLiteralSleepBaseline(readFileSync(baselinePath, 'utf8'));
 }
 
-// Characters a flat-config `files` pattern would read as glob syntax (including extglob prefixes).
+// Characters a flat-config `files` glob would read as syntax (including extglob prefixes).
 const GLOB_CHARACTER = /[*?[\]{}()!+@]/;
+
+/** Repo-relative POSIX path, computed the same way for the rule's lookup and the exact-match scopes. */
+function repoRelative(root, filename) {
+  return path.relative(root, path.resolve(filename)).replace(/\\/g, '/');
+}
 
 /**
  * Split a validated baseline into the option scopes the ESLint config applies (#4524).
  *
  * ESLint reuses a cached result only when the file content and the file's resolved config
  * (rule options included) are unchanged. Passing the whole baseline to every unit test
- * would invalidate all of them on any row edit, so each ordinary row gets its own scope
- * holding only that row, and the rule's own lookup (own property, default zero) is unchanged.
- * A row whose literal path contains glob syntax cannot be matched exactly by a pattern, and
- * backslash escapes are unavailable for Windows paths, so those rows share one scope whose
- * patterns replace each glob character with `?`. That scope may also match a sibling file, which
- * is harmless: the rule looks up its own path in the scope and finds no row (allowance zero).
- * Ordinary exact scopes come last so an exact row always wins over a wildcard match.
+ * would invalidate all of them on any row edit, so each row gets its own scope holding only
+ * that row; the rule's own lookup (own property, default zero) is unchanged.
+ * A row whose literal path contains glob syntax cannot be written as an exact glob (backslash
+ * escapes do not survive Windows separator handling), so its scope matches with a predicate.
+ * The locked @eslint/config-array accepts function entries in `files` and calls them with the
+ * unprocessed absolute path (pathMatches); the predicate compares the same normalized
+ * repo-relative path the rule uses. No scope can match any other file.
  * @param {Record<string, number>} baseline already validated by parseUnitTestLiteralSleepBaseline
- * @returns {{ files: string[], baseline: Record<string, number> }[]}
+ * @param {{ root?: string }} [options]
+ * @returns {{ files: (string | ((filePath: string) => boolean))[], baseline: Record<string, number> }[]}
  */
-export function unitTestLiteralSleepBaselineScopes(baseline) {
-  const globRows = {};
-  const exact = [];
-  for (const [file, count] of Object.entries(baseline)) {
-    if (GLOB_CHARACTER.test(file)) globRows[file] = count;
-    else exact.push({ files: [file], baseline: { [file]: count } });
-  }
-  const wildcard = new RegExp(GLOB_CHARACTER.source, 'g');
-  const globFiles = Object.keys(globRows);
-  return [
-    ...(globFiles.length ? [{ files: globFiles.map(file => file.replace(wildcard, '?')), baseline: globRows }] : []),
-    ...exact,
-  ];
+export function unitTestLiteralSleepBaselineScopes(baseline, { root = ROOT } = {}) {
+  return Object.entries(baseline).map(([file, count]) => ({
+    files: [GLOB_CHARACTER.test(file) ? filePath => repoRelative(root, filePath) === file : file],
+    baseline: { [file]: count },
+  }));
 }
 
 const unwrap = node => (
@@ -143,7 +141,7 @@ export function createUnitTestLiteralSleepRule({ root = ROOT } = {}) {
     },
     create(context) {
       const filename = context.filename ?? context.getFilename();
-      const relative = path.relative(root, filename).replace(/\\/g, '/');
+      const relative = repoRelative(root, filename);
       const baseline = context.options[0]?.baseline ?? {};
       const allowed = Object.hasOwn(baseline, relative) ? baseline[relative] : 0;
       const sourceCode = context.sourceCode ?? context.getSourceCode();

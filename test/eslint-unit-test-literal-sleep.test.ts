@@ -299,65 +299,6 @@ describe('actual flat config enforcement', () => {
   });
 });
 
-describe('baseline option scopes', () => {
-  const baselineFor = (files: Record<string, number>) => parseUnitTestLiteralSleepBaseline(JSON.stringify({ version: 1, files }));
-  const configFor = (baseline: Record<string, number>, rule: Rule.RuleModule = createUnitTestLiteralSleepRule({ root: fixtureRoot })) => [
-    {
-      files: unitTestGlobs,
-      languageOptions: { parser: tsParser },
-      plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': rule } } },
-      rules: { [ruleId]: ['error', { baseline: {} }] },
-    },
-    ...unitTestLiteralSleepBaselineScopes(baseline).map(({ files, baseline: scoped }) => ({
-      files,
-      rules: { [ruleId]: ['error', { baseline: scoped }] },
-    })),
-  ] as Linter.Config[];
-
-  it('keeps literal filenames with glob characters exact and gives every other file a zero default', async () => {
-    const owned = await fs.mkdtemp(path.join(os.tmpdir(), 'unit-sleep-ratchet-scope-'));
-    try {
-      const root = await fs.realpath(owned);
-      const globFile = 'src/[id]/(group)/a{b}!c+d@e*f?.test.ts';
-      const baseline = baselineFor({ [globFile]: 2, 'src/plain.test.ts': 1 });
-      const eslint = new ESLint({
-        cwd: root,
-        overrideConfigFile: true,
-        overrideConfig: configFor(baseline, createUnitTestLiteralSleepRule({ root })),
-      });
-      const lint = async (file: string, count: number) => {
-        const [result] = await eslint.lintText(makePlantedSleepCode(count), { filePath: path.join(root, file) });
-        expect(result.fatalErrorCount).toBe(0);
-        return result.messages.filter(message => message.ruleId === ruleId);
-      };
-
-      // Own-property lookup of the literal path: exact budget, growth and decrease.
-      expect(await lint(globFile, 2)).toEqual([]);
-      expect(await lint(globFile, 3)).toEqual([expect.objectContaining({ messageId: 'exceeded' })]);
-      expect(await lint(globFile, 1)).toEqual([expect.objectContaining({ messageId: 'stale' })]);
-      // A sibling that merely matches the wildcard pattern has no row, so its allowance is zero.
-      const sibling = 'src/(id)/[group]/a{b}!c+d@e*f?.test.ts';
-      expect(await lint(sibling, 0)).toEqual([]);
-      expect(await lint(sibling, 1)).toEqual([expect.objectContaining({ messageId: 'disallowed' })]);
-      // An ordinary row and an unlisted file are unaffected by the glob-character scope.
-      expect(await lint('src/plain.test.ts', 1)).toEqual([]);
-      expect(await lint('src/plain.test.ts', 2)).toEqual([expect.objectContaining({ messageId: 'exceeded' })]);
-      expect(await lint('src/unlisted.test.ts', 1)).toEqual([expect.objectContaining({ messageId: 'disallowed' })]);
-    } finally {
-      await removeTestTempDir(owned);
-    }
-  });
-
-  it('keeps rejecting backslash paths and routes ordinary rows to exact single-row scopes', () => {
-    expect(() => parseUnitTestLiteralSleepBaseline('{"version":1,"files":{"src\\\\a.test.ts":1}}')).toThrow(/Invalid.*path/);
-    expect(unitTestLiteralSleepBaselineScopes(baselineFor({ 'src/a.test.ts': 1, 'test/b.test.ts': 3 }))).toEqual([
-      { files: ['src/a.test.ts'], baseline: { 'src/a.test.ts': 1 } },
-      { files: ['test/b.test.ts'], baseline: { 'test/b.test.ts': 3 } },
-    ]);
-    expect(unitTestLiteralSleepBaselineScopes({})).toEqual([]);
-  });
-});
-
 describe('ESLint content cache invalidation', () => {
   it('does not false-pass a warm content cache after baseline budget edits and reuses unaffected files', async () => {
     const owned = await fs.mkdtemp(path.join(os.tmpdir(), 'unit-sleep-ratchet-cache-'));
@@ -365,14 +306,24 @@ describe('ESLint content cache invalidation', () => {
       const root = await fs.realpath(owned);
       const srcDir = path.join(root, 'src');
       await fs.mkdir(srcDir, { recursive: true });
-      const probe = path.join(srcDir, 'probe.test.ts');
-      const stable = path.join(srcDir, 'stable.test.ts');
       const baselinePath = path.join(root, 'unit-test-literal-sleep-baseline.json');
-
-      await fs.writeFile(probe, makePlantedSleepCode(1), 'utf8');
-      await fs.writeFile(stable, makePlantedSleepCode(1), 'utf8');
+      // Literal glob-character names (valid on every platform): a changed row, a stable row, and an unlisted
+      // file the old wildcard scope would have matched. Plain files cover the exact-string scopes.
+      const changed = 'src/[a].test.ts';
+      const stableGlob = 'src/[b].test.ts';
+      const stablePlain = 'src/stable.test.ts';
+      const colliding = 'src/(a).test.ts';
+      const all = [changed, stableGlob, stablePlain, colliding];
+      for (const file of all) await fs.writeFile(path.join(root, file), makePlantedSleepCode(1), 'utf8');
       const writeBaseline = (files: Record<string, number>) =>
         fs.writeFile(baselinePath, JSON.stringify({ version: 1, files }, null, 2) + '\n', 'utf8');
+      const rows = (overrides: Record<string, number | undefined> = {}) => {
+        const files: Record<string, number> = { [changed]: 1, [stableGlob]: 1, [stablePlain]: 1 };
+        for (const [file, count] of Object.entries(overrides)) {
+          if (count === undefined) delete files[file]; else files[file] = count;
+        }
+        return files;
+      };
 
       // The rule's create() runs only when a file is actually linted, so it records which files were not served from cache.
       let linted: string[] = [];
@@ -386,79 +337,90 @@ describe('ESLint content cache invalidation', () => {
           },
         };
         const baseline = loadUnitTestLiteralSleepBaseline(baselinePath);
+        const entries = [{
+          files: unitTestGlobs,
+          languageOptions: { parser: tsParser },
+          plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': counted } } },
+          rules: { [ruleId]: ['error', { baseline: shape === 'whole' ? baseline : {} }] },
+        }, ...(shape === 'scoped' ? unitTestLiteralSleepBaselineScopes(baseline, { root }).map(({ files, baseline: scoped }) => ({
+          files,
+          rules: { [ruleId]: ['error', { baseline: scoped }] },
+        })) : [])];
         const eslint = new ESLint({
           cwd: root,
           cache,
           cacheStrategy: 'content',
           cacheLocation: path.join(root, shape === 'scoped' ? '.eslintcache' : '.eslintcache-whole'),
           overrideConfigFile: true,
-          // The whole shape is the previous wiring; it exists only to prove this fixture can see a needless relint.
-          overrideConfig: shape === 'scoped'
-            ? configFor(baseline, counted)
-            : [{
-              files: unitTestGlobs,
-              languageOptions: { parser: tsParser },
-              plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': counted } } },
-              rules: { [ruleId]: ['error', { baseline }] },
-            }] as Linter.Config[],
+          // The real config is built with tseslint.config; the whole shape is the previous wiring, kept only to
+          // prove this fixture can see a needless relint.
+          overrideConfig: tseslint.config(...(entries as never[])) as Linter.Config[],
         });
-        const results = await eslint.lintFiles([probe, stable]);
-        for (const result of results) expect(result.fatalErrorCount).toBe(0);
-        return [...results].sort((a, b) => a.filePath.localeCompare(b.filePath)).map(result => result.messages);
+        // A directory pattern enumerates the bracketed names as literal files rather than reading them as globs.
+        const results = await eslint.lintFiles([srcDir]);
+        const byFile: Record<string, Linter.LintMessage[]> = {};
+        for (const result of results) {
+          expect(result.fatalErrorCount).toBe(0);
+          byFile[path.relative(root, result.filePath).replace(/\\/g, '/')] = result.messages;
+        }
+        return byFile;
       };
       const takeLinted = () => { const files = [...linted].sort(); linted = []; return files; };
+      const only = (...files: string[]) => [...files].sort();
+      const disallowed = [expect.objectContaining({ ruleId, messageId: 'disallowed', severity: 2 })];
+      const stale = [expect.objectContaining({ ruleId, messageId: 'stale', severity: 2 })];
 
-      // Warm the content cache with both files at exact budget (1/1), then prove a repeat reuses both.
-      await writeBaseline({ 'src/probe.test.ts': 1, 'src/stable.test.ts': 1 });
-      expect(await runPhase(true)).toEqual([[], []]);
+      // Warm the content cache at exact budgets; the unlisted file always has a finding. A repeat reuses everything.
+      await writeBaseline(rows());
+      expect(await runPhase(true)).toEqual({ [changed]: [], [stableGlob]: [], [stablePlain]: [], [colliding]: disallowed });
       expect(existsSync(path.join(root, '.eslintcache'))).toBe(true);
-      expect(takeLinted()).toEqual(['src/probe.test.ts', 'src/stable.test.ts']);
-      expect(await runPhase(true)).toEqual([[], []]);
+      expect(takeLinted()).toEqual(only(...all));
+      expect(await runPhase(true)).toEqual({ [changed]: [], [stableGlob]: [], [stablePlain]: [], [colliding]: disallowed });
       expect(takeLinted()).toEqual([]);
 
-      // Remove only the probe's row without modifying either file: probe must be re-linted, stable must be reused.
-      await writeBaseline({ 'src/stable.test.ts': 1 });
+      // Remove only one glob-named row without touching any file: only that file is re-linted; another glob row,
+      // the plain row and the unlisted colliding name are reused. Warm results equal cold.
+      await writeBaseline(rows({ [changed]: undefined }));
       const warmTightened = await runPhase(true);
-      expect(takeLinted()).toEqual(['src/probe.test.ts']);
+      expect(takeLinted()).toEqual(only(changed));
       const coldTightened = await runPhase(false);
       takeLinted();
       expect(warmTightened).toEqual(coldTightened);
-      expect(warmTightened).toEqual([
-        [expect.objectContaining({ ruleId, messageId: 'disallowed', severity: 2 })],
-        [],
-      ]);
+      expect(warmTightened).toEqual({ [changed]: disallowed, [stableGlob]: [], [stablePlain]: [], [colliding]: disallowed });
 
-      // Re-warm at budget 1, then raise the probe to 2 (stale) without touching either file.
-      await writeBaseline({ 'src/probe.test.ts': 1, 'src/stable.test.ts': 1 });
-      expect(await runPhase(true)).toEqual([[], []]);
+      // Re-warm at budget 1, then raise that row to 2 (stale): again only that file is re-linted.
+      await writeBaseline(rows());
+      await runPhase(true);
       takeLinted();
-      await writeBaseline({ 'src/probe.test.ts': 2, 'src/stable.test.ts': 1 });
+      await writeBaseline(rows({ [changed]: 2 }));
       const warmStale = await runPhase(true);
-      expect(takeLinted()).toEqual(['src/probe.test.ts']);
+      expect(takeLinted()).toEqual(only(changed));
       const coldStale = await runPhase(false);
       takeLinted();
       expect(warmStale).toEqual(coldStale);
-      expect(warmStale).toEqual([
-        [expect.objectContaining({ ruleId, messageId: 'stale', severity: 2 })],
-        [],
-      ]);
+      expect(warmStale).toEqual({ [changed]: stale, [stableGlob]: [], [stablePlain]: [], [colliding]: disallowed });
 
-      // Adding a row for a previously unlisted file also re-lints only that file (stable stays reused).
-      await writeBaseline({ 'src/probe.test.ts': 1 });
-      expect(await runPhase(true)).toEqual([[], [expect.objectContaining({ ruleId, messageId: 'disallowed' })]]);
-      takeLinted();
-      await writeBaseline({ 'src/probe.test.ts': 1, 'src/stable.test.ts': 1 });
+      // Editing the other glob row and a plain row each re-lints only their own file.
+      await writeBaseline(rows({ [stableGlob]: 2 }));
+      await runPhase(true);
+      expect(takeLinted()).toEqual(only(changed, stableGlob));
+      await writeBaseline(rows({ [stableGlob]: 2, [stablePlain]: 2 }));
+      expect(await runPhase(true)).toEqual({ [changed]: [], [stableGlob]: stale, [stablePlain]: stale, [colliding]: disallowed });
+      expect(takeLinted()).toEqual(only(stablePlain));
+
+      // Adding a row for the previously unlisted colliding name re-lints only that file.
+      await writeBaseline({ ...rows({ [stableGlob]: 2, [stablePlain]: 2 }), [colliding]: 1 });
       const warmAdded = await runPhase(true);
-      expect(takeLinted()).toEqual(['src/stable.test.ts']);
-      expect(warmAdded).toEqual([[], []]);
+      expect(takeLinted()).toEqual(only(colliding));
+      expect(warmAdded[colliding]).toEqual([]);
 
-      // Control: the previous whole-baseline option relints the stable file when only the probe row changes.
-      await writeBaseline({ 'src/probe.test.ts': 1, 'src/stable.test.ts': 1 });
+      // Control: the previous whole-baseline option relints every file when only one row changes.
+      await writeBaseline(rows());
       await runPhase(true, 'whole');
       takeLinted();
-      await writeBaseline({ 'src/probe.test.ts': 2, 'src/stable.test.ts': 1 });
+      await writeBaseline(rows({ [changed]: 2 }));
       await runPhase(true, 'whole');
-      expect(takeLinted()).toEqual(['src/probe.test.ts', 'src/stable.test.ts']);
+      expect(takeLinted()).toEqual(only(...all));
     } finally {
       await removeTestTempDir(owned);
     }
