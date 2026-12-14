@@ -232,6 +232,7 @@ export async function createInventoryPeer(alias: string) {
   });
   const runtime = new ChatAgentRuntime({
     agentId: agent.id, provider: driver.provider, driverId: driver.id, cwd: root, level: 'ask', idleTimeoutMs: 0,
+    permissionLaunch: { kind: 'ordinary', agentId: agent.id },
     startSession: (resumeNativeSessionId) => driver.start({
       agentId: agent.id, provider: driver.provider, cwd: root, binaryPath: 'in-memory-only', level: 'ask', resumeNativeSessionId,
     }),
@@ -423,6 +424,7 @@ export async function createInventoryPeer(alias: string) {
       const imageDriver = new FakeChatDriver('claude_stream_json', 'claude-code', { ...MINIMAL_CHAT_CAPABILITIES, images: true, steer: true });
       const imageRuntime = new ChatAgentRuntime({
         agentId: config.id, provider: imageDriver.provider, driverId: imageDriver.id, cwd: imageRoot, level: 'ask', idleTimeoutMs: 0,
+        permissionLaunch: { kind: 'ordinary', agentId: config.id },
         startSession: () => imageDriver.start({ agentId: config.id, provider: imageDriver.provider, cwd: imageRoot, binaryPath: 'in-memory-only', level: 'ask' }),
       });
       agentRegistry.register(config.id, { projectPath: imageRoot, cwd: imageRoot, orchestrator: 'claude-code', runtime: 'chat' });

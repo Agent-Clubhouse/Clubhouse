@@ -22,6 +22,7 @@ import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPat
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
 import { isGraduatedFeatureOn } from '../services/experimental-settings';
+import { captureDesktopChat, captureDesktopTerminal, setChatView } from './installation-chat-views';
 
 /** Classify remote intent before any local resolution, including malformed namespaces. */
 function remoteImageTarget(agentId: string): { machine: string; agentId: string } | null {
@@ -176,8 +177,13 @@ export function registerChatHandlers(): void {
     broadcastToAllWindows(IPC.CHAT.EVENT, event);
     statusBridge(event);
     handleChatEventForCheckpoints(event);
-  });
+  }, captureDesktopChat, captureDesktopTerminal);
   const handleRich = richHandlerRegistrar();
+
+  ipcMain.handle(IPC.CHAT.VIEW_MOUNT, withHostValidatedArgs(
+    [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()],
+    setChatView, IPC.CHAT.VIEW_MOUNT,
+  ));
 
   ipcMain.handle(IPC.CHAT.READ_TRANSCRIPT, withHostValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), stringArg({ optional: true })],

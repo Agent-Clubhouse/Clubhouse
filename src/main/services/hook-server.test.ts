@@ -1,3 +1,5 @@
+import { installationDelivery } from './mcp-installations/launch-plan';
+import * as signals from '../telemetry/agent-signals';
 import { terminalPromptState } from './terminal-prompt-state';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as http from 'http';
@@ -604,9 +606,73 @@ describe('hook-server', () => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
       mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
     });
 
-    it('holds response for permission_request until decision is resolved with allow', async () => {
+    afterEach(() => {
+      realRegistry.untrack('agent-1');
+    });
+
+    it.each([
+      ['pty', 'absent'], ['pty', 'replaced'], ['pty', 'nonce'], ['pty', 'missing nonce'], ['pty', 'unknown'],
+      ['headless', 'absent'], ['headless', 'replaced'], ['headless', 'nonce'], ['headless', 'missing nonce'],
+      ['headless', 'unknown'], ['headless', 'runtime change'], ['chat', 'chat owner'],
+    ] as const)('requires current ordinary permission admission (%s, %s)', async (runtime, change) => {
+      realRegistry.setRuntime('agent-1', runtime);
+      const canary = 'synthetic-hook-prompt';
+      const telemetry = vi.spyOn(signals, 'recordHookEvent');
+      const decisions = vi.spyOn(signals, 'recordPermission');
+      const events: AppEvent[] = [];
+      const off = onAppEvent(event => events.push(event));
+      const admission = vi.spyOn(installationDelivery, 'require');
+      try {
+        if (change === 'absent') realRegistry.untrack('agent-1');
+        if (change === 'unknown') admission.mockImplementation(() => { throw new Error(canary); });
+        mockResolveOrchestrator.mockImplementationOnce(async () => {
+          await Promise.resolve();
+          if (change === 'replaced') realRegistry.register('agent-1', { ...realRegistry.get('agent-1')! });
+          if (change === 'nonce') realRegistry.get('agent-1')!.nonce = 'new';
+          if (change === 'missing nonce') mockGetAgentNonce.mockReturnValue(undefined);
+          if (change === 'runtime change') realRegistry.setRuntime('agent-1', 'pty');
+          return { id: 'claude-code', parseHookEvent: () => ({ kind: 'permission_request', toolName: canary, message: canary }) };
+        });
+        const response = await postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' },
+          { 'X-Clubhouse-Nonce': VALID_NONCE });
+        expect(JSON.parse(response.body).hookSpecificOutput.permissionDecision).toBe('deny');
+        expect([telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission].map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
+        expect(events).toEqual([]);
+        expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
+      } finally {
+        off();
+        admission.mockRestore();
+        telemetry.mockRestore();
+        decisions.mockRestore();
+      }
+    });
+
+    it.each(['replaced', 'untracked', 'nonce'])('checks the admitted hook again at enqueue (%s)', async change => {
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code', parseHookEvent: () => ({ kind: 'permission_request', toolName: 'fixture' }), toolVerb: vi.fn(),
+      });
+      const events: AppEvent[] = [];
+      const off = onAppEvent(event => {
+        events.push(event);
+        if (change === 'replaced') realRegistry.register('agent-1', { ...realRegistry.get('agent-1')! });
+        if (change === 'untracked') realRegistry.untrack('agent-1');
+        if (change === 'nonce') realRegistry.setNonce('agent-1', 'changed');
+      });
+      const response = await postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' },
+        { 'X-Clubhouse-Nonce': VALID_NONCE }).finally(off);
+      expect(events.map(event => event.type)).toEqual(['agent.waiting']);
+      expect(JSON.parse(response.body)).toEqual({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      expect(mockCreatePermission).not.toHaveBeenCalled();
+      expect(mockEmitHookEvent).toHaveBeenCalledTimes(1);
+      expect(mockSend.mock.calls.map(([channel]) => channel)).toEqual(['agent:hook-event']);
+      forgetHookTurn('agent-1');
+    });
+
+    it.each(['pty', 'headless'] as const)('holds the %s permission_request until the queued decision resolves with allow', async runtime => {
+      realRegistry.setRuntime('agent-1', runtime);
       let resolveDecision!: (value: string) => void;
       const decisionPromise = new Promise<string>((resolve) => { resolveDecision = resolve; });
 
@@ -815,9 +881,9 @@ describe('hook-server', () => {
     // release then settles after the exit, and a hook event would read as a wake.
     it.each([
       ['its registration was removed', () => realRegistry.untrack('agent-1')],
-      ['it was started again', () => realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' })],
+      ['it was started again', () => realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE })],
     ])('settles the prompt but sends no hook event once %s', async (_why, change) => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       let release!: (value: string) => void;
       mockCreatePermission.mockReturnValue({
         requestId: 'req-gone',
@@ -909,7 +975,7 @@ describe('hook-server', () => {
     });
 
     it('keeps a terminal waiting for input when the 110 s hook window returns ask', async () => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       let now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
       mockCreatePermission.mockImplementation(() => {
@@ -937,7 +1003,7 @@ describe('hook-server', () => {
     });
 
     it('keeps the wait when one request is allowed and another then falls back to the CLI prompt (#5482)', async () => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       let now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
       const answers: Array<(result: string) => void> = [];
@@ -968,7 +1034,7 @@ describe('hook-server', () => {
     });
 
     it('does not treat withdrawal before the deadline as a CLI prompt', async () => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockCreatePermission.mockReturnValue({ requestId: 'withdrawn', decision: Promise.resolve('timeout') });
       mockResolveOrchestrator.mockResolvedValue({
         parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })), toolVerb: vi.fn(),
@@ -1110,6 +1176,11 @@ describe('hook-server', () => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
       mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
+    });
+
+    afterEach(() => {
+      realRegistry.untrack('agent-1');
     });
 
     it('logs each received hook event at DEBUG, not INFO (#1927)', async () => {

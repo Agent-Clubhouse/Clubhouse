@@ -22,6 +22,8 @@ export interface BufferedEvent {
   /** Original causal context, retained unchanged across reconnect/replay. */
   tc?: string;
   seq: number;
+  /** First cursor covered by a coalesced chat gap. seq is always the last. */
+  gapStartSeq?: number;
   type: string;
   payload: unknown;
   timestamp: number;
@@ -67,6 +69,11 @@ class RingBuffer<T> {
   at(index: number): T | undefined {
     if (index < 0 || index >= this._size) return undefined;
     return this.buf[(this.head + index) % this.capacity];
+  }
+
+  /** Replace the newest entry without changing the ring or earlier reads. */
+  replaceLast(item: T): void {
+    if (this._size) this.buf[(this.tail + this.capacity - 1) % this.capacity] = item;
   }
 
   /** Drop n items from the front (oldest). O(n) for GC cleanup. */
@@ -126,6 +133,15 @@ function dropOldest(count: number): void {
 export function pushEvent(type: string, payload: unknown, context?: string, bytes = Buffer.byteLength(JSON.stringify(payload) ?? '')): number {
   const tc = validatedTraceparent(context);
   globalSeq += 1;
+  // Each live frame still needs a fresh cursor. Keep just the end of a run
+  // in the ring so a cursor anywhere inside it still encounters a gap.
+  if (type === 'chat:event' && payload === null) {
+    const last = buffer.at(buffer.size - 1);
+    if (last?.type === type && last.payload === null && last.seq === globalSeq - 1) {
+      buffer.replaceLast({ ...last, gapStartSeq: last.gapStartSeq ?? last.seq, seq: globalSeq, timestamp: Date.now() });
+      return globalSeq;
+    }
+  }
   // A full ring overwrites its oldest, so that one's bytes go too.
   if (buffer.size === MAX_EVENTS) dropOldest(1);
   buffer.push({
@@ -163,10 +179,8 @@ export function evictStale(): void {
 export function getEventsSince(sinceSeq: number): BufferedEvent[] | null {
   if (buffer.size === 0) return [];
 
-  const oldest = buffer.at(0)!;
-
   // If the client's last seq is older than our buffer, there's a gap
-  if (sinceSeq < oldest.seq - 1) {
+  if (sinceSeq < getOldestSeq() - 1) {
     return null;
   }
 
@@ -185,7 +199,8 @@ export function getEventsSince(sinceSeq: number): BufferedEvent[] | null {
 
 /** Get the oldest available sequence number, or 0 if buffer is empty. */
 export function getOldestSeq(): number {
-  return buffer.size > 0 ? buffer.at(0)!.seq : 0;
+  const oldest = buffer.at(0);
+  return oldest?.gapStartSeq ?? oldest?.seq ?? 0;
 }
 
 /** Get the current (latest) sequence number. */
