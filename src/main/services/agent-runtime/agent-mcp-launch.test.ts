@@ -82,7 +82,7 @@ vi.mock('../../util/shell', async (actual) => ({ ...await actual<typeof import('
 vi.mock('./chat-transcript', () => ({ appendChatEvent: vi.fn(async () => {}), listChatSessions: vi.fn(async () => []), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../agent-exit-broadcast', () => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
-vi.mock('../pty-manager', () => ({ isRunning: () => false, processIdentity: () => undefined }));
+vi.mock('../pty-manager', () => ({ isRunning: () => false, hasPendingCommand: () => false, processIdentity: () => undefined }));
 
 import { peekDurableConfigs } from '../agent-config';
 import { withAgentActivity, withAgentTransition } from '../agent-transition';
