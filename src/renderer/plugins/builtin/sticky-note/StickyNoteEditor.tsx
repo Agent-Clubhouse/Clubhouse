@@ -29,7 +29,7 @@ export function StickyNoteEditor({ content, onSave, onUnmountSave }: StickyNoteE
   return (
     <div className="flex flex-col h-full" data-testid="sticky-note-editor">
       <textarea
-        className="flex-1 resize-none bg-transparent text-ctp-text text-xs p-2 outline-none font-mono"
+        className="flex-1 resize-none bg-transparent text-ctp-text text-xs p-2 focus-ring-inset font-mono"
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onBlur={() => onSave(value)}

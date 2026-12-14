@@ -157,7 +157,7 @@ function QuickPromptPanel() {
           aria-modal="true"
           aria-label="New quick agent"
           data-testid="quick-prompt"
-          className="pointer-events-auto w-[560px] max-w-full bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl overflow-hidden"
+          className="pointer-events-auto w-[560px] max-w-full bg-ctp-mantle border border-surface-1 rounded-lg shadow-xl overflow-hidden focus-within:border-ctp-accent focus-within:ring-1 focus-within:ring-ctp-accent/30"
         >
           <form
             className="flex items-center gap-2 px-3 h-11"
