@@ -22,7 +22,6 @@
     "src/main/orchestrators/antigravity-cli-provider.test.ts": 1,
     "src/main/services/agent-runtime/chat-spawn.test.ts": 3,
     "src/main/services/agent-runtime/checkpoint-tracker.git.test.ts": 1,
-    "src/main/services/agent-runtime/usage-attribution-log.test.ts": 1,
     "src/main/services/agent-system.antigravity-mcp.test.ts": 4,
     "src/main/services/agent-system.test.ts": 3,
     "src/main/services/annex-agent-calls.test.ts": 3,
