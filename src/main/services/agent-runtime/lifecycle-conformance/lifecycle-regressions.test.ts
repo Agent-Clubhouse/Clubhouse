@@ -33,6 +33,7 @@ async function heldAnswer(agentId: string) {
   const events: ChatEvent[] = [];
   runtime = new ChatAgentRuntime({
     agentId, provider: 'scripted', driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+    permissionLaunch: { kind: 'ordinary', agentId },
     startSession: (resumeNativeSessionId) => driver.start({ agentId, provider: 'scripted', cwd: 'workspace', binaryPath: 'x', level: 'ask', resumeNativeSessionId }),
   });
   runtime.onEvent((e) => { events.push(e); });
