@@ -421,6 +421,23 @@ describe('Settings > Actions', () => {
     expect(filterActions(all, 'agents').map((a) => a.id)).toEqual(['b']);
     expect(filterActions(all, 'off').map((a) => a.id)).toEqual(['c']);
   });
+
+  it('shows a single Message textarea for group_post and group_tap steps while keeping the generic text field for other steps', async () => {
+    await renderSettled(<ActionForm open action={action({ steps: [{ kind: 'group_post', topic: 'updates', text: 'Hello' }] })} onClose={vi.fn()} />);
+    const step = screen.getByTestId('action-step-0');
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Message')).toHaveValue('Hello');
+    expect(within(step).queryByLabelText('Prompt')).toBeNull();
+
+    await act(async () => { fireEvent.change(within(step).getByLabelText('Step 1 type'), { target: { value: 'group_tap' } }); });
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Message')).toHaveValue('Hello');
+    expect(within(step).queryByLabelText('Prompt')).toBeNull();
+
+    await act(async () => { fireEvent.change(within(step).getByLabelText('Step 1 type'), { target: { value: 'quick' } }); });
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Task')).toHaveValue('Hello');
+  });
 });
 
 it('offers canonical remote message targets by computer only for agent ownership, never as a source or wake target', async () => {
