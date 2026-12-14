@@ -395,7 +395,7 @@ const waking = new Set<string>();
 /** Readiness only: an admitted wake or native launch must keep its retry lane. */
 export function agentInputReadiness(agentId: string): 'sleeping' | 'starting' | 'stopping' | 'running' {
   if (agentSystem.isAgentStopping(agentId)) return 'stopping';
-  if (waking.has(agentId) || agentSystem.isAgentStarting(agentId)) return 'starting';
+  if (waking.has(agentId) || agentSystem.isAgentStarting?.(agentId)) return 'starting';
   return isAlive(agentId) ? 'running' : 'sleeping';
 }
 
@@ -437,6 +437,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   if (agentSystem.isAgentRunning(targetId)) {
     // A sleep that began during the wait above.
     if (agentSystem.isAgentStopping(targetId)) return stillStopping();
+    if (getAgentRuntime(targetId)?.kind === 'pty' && agentInputReadiness(targetId) !== 'running') return stillStarting();
     const delivery = mission ? admission
       ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admits('input')) throw new Error(inputRefusal); })
       : await deliverNow(targetId, mission, missionRouted, taskId) : undefined;

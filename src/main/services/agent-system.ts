@@ -285,9 +285,9 @@ function needsOwnStart(params: SpawnAgentParams): boolean {
     || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
 }
 
-/** Includes launch preflights, before a runtime or registry entry exists. */
+/** Includes launch preflights and PTY shells whose CLI launch command is still pending. */
 export function isAgentStarting(agentId: string): boolean {
-  return [...inflightSpawns.values()].includes(agentId);
+  return [...inflightSpawns.values()].includes(agentId) || ptyManager.hasPendingCommand?.(agentId) === true;
 }
 
 /** Resolves once every spawn in progress, including ones started meanwhile, has settled. */

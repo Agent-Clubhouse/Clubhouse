@@ -51,6 +51,7 @@ vi.mock('./pty-manager', () => ({
   spawn: vi.fn(),
   gracefulKill: vi.fn(),
   isRunning: vi.fn(() => M.ptyRunning),
+  hasPendingCommand: vi.fn(() => false),
   processIdentity: vi.fn(() => undefined),
 }));
 vi.mock('./headless-manager', () => ({

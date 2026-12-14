@@ -19,6 +19,7 @@ vi.mock('./pty-manager', () => ({
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
   // spawnAgent checks for a live session before noting a start; none exists in these tests.
   isRunning: () => false,
+  hasPendingCommand: () => false,
 }));
 
 // Mock hook-server

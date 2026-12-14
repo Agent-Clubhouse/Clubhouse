@@ -29,7 +29,7 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBinding
 vi.mock('./clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('./connection-grants-store', () => ({ localConnectionWakeOn: () => false }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => false }));
-vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ sleepAgent: fixture.effect, wakeWiredAgent: fixture.effect }));
+vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: () => 'running', sleepAgent: fixture.effect, wakeWiredAgent: fixture.effect }));
 vi.mock('./clubhouse-mcp/tools/dispatcher-delivery', () => ({ deliverToDispatcher: fixture.effect, dispatcherInboxId: (id: string) => id }));
 vi.mock('./dispatcher/dispatcher-usage', () => ({ noteDispatcherBackgroundWork: fixture.effect, clearDispatcherBackgroundWork: fixture.effect }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: () => 'fixture-dispatcher', dispatcherDisplayName: () => 'Fixture', isDispatcherAgentId: () => false, isDispatcherIdentityAgentId: () => false, isDispatcherPath: () => false }));

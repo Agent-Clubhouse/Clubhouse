@@ -305,6 +305,14 @@ describe('agent-lifecycle', () => {
       expect(agentInputReadiness('target')).toBe('sleeping');
     });
 
+    it('reports starting while a live agent still has a pending launch command, then running once flushed (#5341)', () => {
+      running = true;
+      system.isAgentStarting.mockReturnValue(true);
+      expect(agentInputReadiness('target')).toBe('starting');
+      system.isAgentStarting.mockReturnValue(false);
+      expect(agentInputReadiness('target')).toBe('running');
+    });
+
     it('MCP05 refuses a replacement project resolved after the approved target lookup', async () => {
       const agentConfig = (await mocks.listDurable('/proj'))[0];
       const result = await wakeWiredAgent({ ...request, locate: async () => ({ projectPath: '/replacement', agentConfig }),
@@ -478,6 +486,49 @@ describe('agent-lifecycle', () => {
       const result = await wakeWiredAgent({ ...request, mission: 'go', missionRouted, taskId: 'bound-task' });
       expect(parsed(result)).toMatchObject({ status: 'already_running', messageDelivered: true });
       expect(mocks.deliverNow).toHaveBeenCalledWith('target', 'go', missionRouted, 'bound-task');
+    });
+
+    it('returns starting without delivering for a live unready PTY, then delivers once ready (#5341)', async () => {
+      running = true;
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'pty' });
+      system.isAgentStarting.mockReturnValue(true);
+      const pendingResult = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(pendingResult)).toMatchObject({ status: 'starting', messageDelivered: false });
+      expect(mocks.deliverNow).not.toHaveBeenCalled();
+      expect(system.spawnAgent).not.toHaveBeenCalled();
+
+      system.isAgentStarting.mockReturnValue(false);
+      const readyResult = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(readyResult)).toMatchObject({ status: 'already_running', messageDelivered: true });
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns starting without delivering when an unready native PTY becomes live during wake awaits (#5341)', async () => {
+      running = false;
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'pty' });
+      const result = await wakeWiredAgent({
+        ...request,
+        mission: 'go',
+        authorize: async () => {
+          running = true;
+          system.isAgentStarting.mockReturnValue(true);
+        },
+      });
+      expect(parsed(result)).toMatchObject({ status: 'starting', messageDelivered: false });
+      expect(mocks.deliverNow).not.toHaveBeenCalled();
+      expect(system.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['chat', { kind: 'chat', getState: () => 'idle' }],
+      ['non-PTY', undefined],
+    ])('keeps already_running delivery unchanged for %s runtimes when isAgentStarting is true (#5341)', async (_label, runtime) => {
+      running = true;
+      system.isAgentStarting.mockReturnValue(true);
+      mocks.getAgentRuntime.mockReturnValue(runtime);
+      const result = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(result)).toMatchObject({ status: 'already_running', messageDelivered: true });
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
     });
 
     it('waits for a stopping agent, then wakes it, reading the session its exit saved', async () => {

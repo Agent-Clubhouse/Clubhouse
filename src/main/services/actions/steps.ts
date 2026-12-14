@@ -61,6 +61,8 @@ export interface StepDeps {
   groupTap?(groupProjectId: string, agentId: string, text: string): Promise<boolean>;
   /** For tests: how long sleep waits for a busy turn. */
   sleepWaitMs?: number;
+  /** Input readiness of a local agent (e.g. a PTY CLI still booting). Unset: assumed ready once running. */
+  inputReadiness?(agentId: string): 'sleeping' | 'starting' | 'stopping' | 'running';
   /** Wait for an in-flight wake to accept input; false means the bounded wait expired. */
   waitForRunning?(agentId: string, ms: number): Promise<boolean>;
 }
@@ -115,12 +117,12 @@ function waitForIdle(targetId: string, ms: number): Promise<void> {
   });
 }
 
-/** Poll because a wake may not have registered its runtime yet. Always bounded. */
-async function waitForRunning(targetId: string, ms: number): Promise<boolean> {
+/** Poll because a wake may not have registered its runtime yet, or a PTY CLI may still be starting. Always bounded. */
+async function waitForRunning(targetId: string, ms: number, inputReady?: (agentId: string) => boolean): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
     const runtime = getAgentRuntime(targetId);
-    if (runtime?.isRunning() && runtime.getState() !== 'starting') return true;
+    if (runtime?.isRunning() && runtime.getState() !== 'starting' && (runtime.kind !== 'pty' || !inputReady || inputReady(targetId))) return true;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
     await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remaining)));
@@ -152,6 +154,11 @@ function happenedOf(ctx: StepContext): string | undefined {
 export function createStepRunner(deps: StepDeps): StepRunner {
   const fail = (step: ActionStep, detail: string, agentId?: string): ActionStepResult => ({ kind: step.kind, outcome: 'failed', detail, ...(agentId && { agentId }) });
   const done = (step: ActionStep, detail: string, extra: { agentId?: string; projectId?: string; delivery?: ActionStepResult['delivery']; routing?: HelperRouting } = {}): ActionStepResult => ({ kind: step.kind, outcome: 'done', detail, ...extra });
+  const { inputReadiness } = deps;
+  const waitUntilRunning = (id: string, ms: number): Promise<boolean> =>
+    deps.waitForRunning
+      ? deps.waitForRunning(id, ms)
+      : waitForRunning(id, ms, inputReadiness ? (agentId) => inputReadiness(agentId) === 'running' : undefined);
 
   function messageOptions(step: ActionStep, ctx: StepContext): Pick<RuntimeSendOptions, 'delivery' | 'actionQueue'> | undefined {
     if (step.kind !== 'message') return undefined;
@@ -183,6 +190,11 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     }
     if (deps.isRunning(id)) {
       if (!msg) return done(step, `${name} was already awake`, { agentId: id });
+      if (getAgentRuntime(id)?.kind === 'pty' && deps.inputReadiness?.(id) === 'starting') {
+        if (!await waitUntilRunning(id, START_WAIT_MS)) {
+          return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
+        }
+      }
       const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
       if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
       if (delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
@@ -200,7 +212,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     if (!result.ok) return fail(step, `Couldn’t wake ${name}: ${result.text}`, id);
     if (result.status === 'stopping') return fail(step, `Couldn’t wake ${name}: it was still going to sleep.`, id);
     if (result.status === 'starting' && msg) {
-      if (!await (deps.waitForRunning ?? waitForRunning)(id, START_WAIT_MS)) {
+      if (!await waitUntilRunning(id, START_WAIT_MS)) {
         return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
       }
       const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));

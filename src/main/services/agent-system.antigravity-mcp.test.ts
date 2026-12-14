@@ -42,6 +42,7 @@ vi.mock('./pty-manager', () => ({
   kill: (...args: unknown[]) => mockPtyKill(...args),
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
+  hasPendingCommand: () => false,
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));
 
