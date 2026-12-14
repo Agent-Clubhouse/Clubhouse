@@ -65,7 +65,7 @@
     "src/main/services/managed-agents/restart.test.ts": 1,
     "src/main/services/managed-agents/retired-builtins.test.ts": 1,
     "src/main/services/mobile-group-create.test.ts": 2,
-    "src/main/services/prepare-handoff-skill.test.ts": 4,
+    "src/main/services/prepare-handoff-skill.git.test.ts": 4,
     "src/main/services/pty-headless-terminal.budget.test.ts": 5,
     "src/main/services/remote-handoff-policy.test.ts": 1,
     "src/main/telemetry/replay.test.ts": 1,
