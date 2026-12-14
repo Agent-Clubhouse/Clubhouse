@@ -16,7 +16,7 @@ const KIND: Record<ButtonKind, string> = {
   ghost: 'bg-transparent border-surface-1 text-ctp-subtext1 enabled:hover:bg-surface-0 enabled:hover:text-ctp-text',
   quiet: 'bg-transparent border-transparent text-ctp-subtext1 enabled:hover:bg-surface-0 enabled:hover:text-ctp-text',
   danger: 'bg-transparent border-surface-1 text-ctp-red enabled:hover:bg-surface-0',
-  'danger-solid': 'bg-ctp-red border-ctp-red text-ctp-crust enabled:hover:bg-ctp-red/90',
+  'danger-solid': 'bg-ctp-error border-ctp-error text-ctp-base enabled:hover:bg-ctp-error/90',
 };
 
 export function Button({ kind = 'ghost', icon, className = '', type = 'button', children, ...rest }: ComponentProps<'button'> & {

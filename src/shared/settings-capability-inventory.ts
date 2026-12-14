@@ -224,7 +224,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/managedApi.ts","sha256":"dfd4b87ef5787e422ba16360aa5ee117a0ecc4167bb036b85f1bca5e5a9637fa"},
     {"file":"src/renderer/features/managed/managedStatusBatch.ts","sha256":"9b37a081d616c24d0da08c835847459160eaa05e8dac37deab6b8f41a9f56323"},
     {"file":"src/renderer/features/managed/partWriteOutcome.ts","sha256":"a1056e7155ad18f43a9fa01bc8c367ba563cff80e4b100ec44113f268fa4fa97"},
-    {"file":"src/renderer/features/managed/parts-ui.tsx","sha256":"51151b18fc82af975350bb91625ebd4c9c1812578775bd2a906439cce7bd4773"},
+    {"file":"src/renderer/features/managed/parts-ui.tsx","sha256":"03301b81ce38794ee9bfd3f6c8bf64d7ae6c9f1e95ecc24b2585d9a25a6d05d5"},
     {"file":"src/renderer/features/managed/restart.tsx","sha256":"16eb58872c0139e4bf099cd0131ed191198948548d9cd8592da67eaeccdcc8f9"},
     {"file":"src/renderer/features/managed/settings-fields.tsx","sha256":"ca0f8926deaca845a2e01bb1c4209de3d3b9e091098d24149a7bffbd0c1c254a"},
     {"file":"src/renderer/features/managed/stale-edit.ts","sha256":"0df7b765673c15b1d10ecbe31fe67934ac19720651483894c9f175e8a5268286"},

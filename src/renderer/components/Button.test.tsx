@@ -19,7 +19,7 @@ describe('Button', () => {
     ['ghost', 'border-surface-1', 'text-ctp-subtext1'],
     ['quiet', 'border-transparent', 'text-ctp-subtext1'],
     ['danger', 'border-surface-1', 'text-ctp-red'],
-    ['danger-solid', 'bg-ctp-red', 'text-ctp-crust'],
+    ['danger-solid', 'bg-ctp-error', 'text-ctp-base'],
   ] as const)('styles the %s kind', (kind, a, b) => {
     render(<Button kind={kind}>Go</Button>);
     const el = screen.getByRole('button');
