@@ -124,7 +124,7 @@ describe('clubhouse-errors/no-message-literal-match rule', () => {
   });
 
   it('enforces exact per-file counts: growth, new files and stale allowances fail', () => {
-    const baseline = { 'src/main/existing.ts': 2 };
+    const baseline = { 'src/main/existing.ts': 2, 'src/main/services/a/b.ts': 1 };
     const lint = (count: number, file = 'src/main/existing.ts') => lintWithRule(planted(count), baseline, file);
     const failure = (messageId: string, line?: number) => (
       expect.objectContaining({ ruleId, severity: 2, messageId, ...(line ? { line } : {}) })
@@ -136,6 +136,10 @@ describe('clubhouse-errors/no-message-literal-match rule', () => {
     expect(lint(1, 'src/main/new-file.ts')).toEqual([failure('disallowed', 1)]);
     expect(lint(1)).toEqual([failure('stale')]);
     expect(lint(0)).toEqual([failure('stale')]);
+    expect(lint(1, 'src/main/services/a/b.ts')).toEqual([]);
+    if (path.sep !== '\\') {
+      expect(lint(1, 'src/main/services/a\\b.ts')).toEqual([failure('disallowed', 1)]);
+    }
   });
 
   it.each([
