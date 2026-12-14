@@ -127,10 +127,12 @@ describe('messages to the Dispatcher (#3037)', () => {
       let hold: Promise<string> | undefined;
       let delivery: ReturnType<typeof deliverToDispatcher> | undefined;
       let body: Promise<void> | undefined;
-      // However this case ends, release the hold first, then join its actual body, hold and delivery:
-      // nothing outlives it to call the shared mocks in a later case.
+      // However this case ends, release the hold first (and the entry wait, in case the hold never ran), then
+      // join its actual body, hold and delivery, so nothing from it can still call the shared mocks in a later
+      // case. The join ends when they do: if one could not settle, this hook fails at its own deadline.
       onTestFinished(async () => {
         release();
+        entered();
         await Promise.allSettled([body, hold, delivery]);
       });
       body = (async () => {
