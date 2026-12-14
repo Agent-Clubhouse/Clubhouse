@@ -3664,6 +3664,110 @@ describe('agent-system', () => {
       expect(callOrder.filter((c) => c !== 'snapshot-mcp')).toEqual(['snapshot', 'writeHooks']);
     });
 
+    it('awaits both hooks and MCP snapshotFile promises before writing hooks or injecting MCP (#4475)', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      const events: string[] = [];
+      let resolveHooksSnapshot!: () => void;
+      const hooksSnapshot = new Promise<void>((resolve) => { resolveHooksSnapshot = resolve; });
+      let resolveMcpSnapshot!: () => void;
+      const mcpSnapshot = new Promise<void>((resolve) => { resolveMcpSnapshot = resolve; });
+
+      mockSnapshotFile
+        .mockImplementationOnce((_agentId: string, file: string) => {
+          events.push(`snapshot:start:${path.basename(file)}`);
+          return hooksSnapshot.then(() => { events.push(`snapshot:done:${path.basename(file)}`); });
+        })
+        .mockImplementationOnce((_agentId: string, file: string) => {
+          events.push(`snapshot:start:${path.basename(file)}`);
+          return mcpSnapshot.then(() => { events.push(`snapshot:done:${path.basename(file)}`); });
+        });
+      mockProvider.writeHooksConfig.mockImplementationOnce(() => {
+        events.push('writeHooks');
+        return Promise.resolve();
+      });
+      mockInjectClubhouseMcp.mockImplementationOnce(() => {
+        events.push('injectMcp');
+        return Promise.resolve();
+      });
+
+      const pending = spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project',
+        kind: 'durable',
+      });
+
+      try {
+        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockSnapshotFile).toHaveBeenNthCalledWith(1, 'agent-1', '/project/.claude/settings.local.json');
+        expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+
+        resolveHooksSnapshot();
+        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(2));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockSnapshotFile).toHaveBeenNthCalledWith(2, 'agent-1', path.join('/project', '.mcp.json'));
+        expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      } finally {
+        resolveHooksSnapshot();
+        resolveMcpSnapshot();
+        await pending;
+      }
+
+      expect(mockProvider.writeHooksConfig).toHaveBeenCalledTimes(1);
+      expect(mockInjectClubhouseMcp).toHaveBeenCalledTimes(1);
+      expect(events.indexOf('snapshot:done:settings.local.json')).toBeLessThan(events.indexOf('writeHooks'));
+      expect(events.indexOf('snapshot:done:.mcp.json')).toBeLessThan(events.indexOf('injectMcp'));
+    });
+
+    it('awaits MCP snapshotFile before injecting MCP on headless spawn (#4475)', async () => {
+      mockGetSpawnMode.mockReturnValueOnce('headless');
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      const headlessProvider = mockProvider as unknown as { buildHeadlessCommand?: unknown };
+      headlessProvider.buildHeadlessCommand = vi.fn(() => Promise.resolve({
+        binary: '/usr/local/bin/claude',
+        args: ['-p', 'mission'],
+        env: {},
+        outputKind: 'stream-json' as const,
+      }));
+
+      const events: string[] = [];
+      let resolveMcpSnapshot!: () => void;
+      const mcpSnapshot = new Promise<void>((resolve) => { resolveMcpSnapshot = resolve; });
+      mockSnapshotFile.mockImplementationOnce(() => {
+        events.push('snapshot:start');
+        return mcpSnapshot.then(() => { events.push('snapshot:done'); });
+      });
+      mockInjectClubhouseMcp.mockImplementationOnce(() => {
+        events.push('injectMcp');
+        return Promise.resolve();
+      });
+
+      const pending = spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project/wt',
+        kind: 'quick',
+        mission: 'do thing',
+      });
+
+      try {
+        await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', path.join('/project/wt', '.mcp.json'));
+        expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      } finally {
+        resolveMcpSnapshot();
+        await pending;
+        delete headlessProvider.buildHeadlessCommand;
+      }
+
+      expect(mockInjectClubhouseMcp).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['snapshot:start', 'snapshot:done', 'injectMcp']);
+    });
+
     it('passes onExit callback to pty spawn that calls restoreForAgent', async () => {
       await spawnAgent({
         agentId: 'agent-1',

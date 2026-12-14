@@ -102,6 +102,7 @@ import type { TelemetryRuntime } from '../../telemetry/types';
 import type { OrchestratorProvider } from '../../orchestrators';
 import { getShellEnvironment } from '../../util/shell';
 import { injectClubhouseMcp, buildClubhouseMcpDef } from '../clubhouse-mcp/injection';
+import { snapshotFile } from '../config-pipeline';
 import { resolveAgentMcpServers } from '../agent-mcp-servers';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
@@ -239,6 +240,39 @@ describe('chat spawn permission origin', () => {
 });
 
 describe('chat spawn', () => {
+  it('awaits MCP snapshotFile before injecting MCP config (#4475)', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    const events: string[] = [];
+    let resolveSnapshot!: () => void;
+    const snapshotGate = new Promise<void>((resolve) => { resolveSnapshot = resolve; });
+    vi.mocked(snapshotFile).mockImplementationOnce(() => {
+      events.push('snapshot:start');
+      return snapshotGate.then(() => { events.push('snapshot:done'); });
+    });
+    vi.mocked(injectClubhouseMcp).mockImplementationOnce(async () => {
+      events.push('injectMcp');
+    });
+
+    const pending = tryStartChatAgent(params, provider, undefined, null);
+    let outcome: Awaited<ReturnType<typeof tryStartChatAgent>> | undefined;
+    try {
+      await vi.waitFor(() => expect(snapshotFile).toHaveBeenCalledTimes(1));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(snapshotFile).toHaveBeenCalledWith(params.agentId, path.join(params.cwd, '.mcp.json'));
+      expect(injectClubhouseMcp).not.toHaveBeenCalled();
+    } finally {
+      resolveSnapshot();
+      outcome = await pending;
+      await getAgentRuntime(params.agentId)?.stop();
+      await whenSessionCapturesSettled();
+    }
+
+    expect(outcome).toBe('chat');
+    expect(injectClubhouseMcp).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['snapshot:start', 'snapshot:done', 'injectMcp']);
+  });
+
   it('refuses an initial mission after creation when its scoped input authority retires, with no fallback replay', async () => {
     const driver = new FakeChatDriver(), fallback = new FakeChatDriver('claude_agent_sdk');
     registerChatDriver(driver); registerChatDriver(fallback); mode.value = { mode: 'chat', driver: driver.id };
