@@ -8,7 +8,7 @@ import { remoteFederationController } from './dispatcher-federation';
 import { isNetworkComputer } from './annex-agent-calls';
 import { decideGrant } from './clubhouse-mcp/grant-check';
 import { getAgentRuntime } from './agent-runtime';
-import { chatTranscriptHead, listChatSessions, readChatTranscript } from './agent-runtime/chat-transcript';
+import { chatTranscriptHead, listChatSessions, readChatTranscriptPage } from './agent-runtime/chat-transcript';
 import { remoteChatEvent } from './annex-chat-echo';
 import { boundChatEvent } from './annex-chat-bounds';
 
@@ -35,10 +35,26 @@ export function controllerChatAllowed(machine: string): boolean {
 
 export interface ControllerChatResponse { status: number; body: unknown }
 
+const CONTROLLER_CACHE_MAX_EVENTS = 2001;
+interface CachedTail { events: ChatEvent[]; complete: boolean; lastSeq: number; at: number }
+interface ControllerTranscriptResult {
+  sessionId: string | null;
+  lastSeq: number;
+  eligible: ChatEvent[];
+  context: ChatEvent[];
+  reachedStart: boolean;
+}
+
 const readRates = new Map<string, { tokens: number; at: number }>();
-const transcripts = new Map<string, { events: ChatEvent[]; lastSeq: number; at: number }>();
+const transcripts = new Map<string, CachedTail>();
 /** Lifecycle cleanup also keeps test fixtures from sharing cached transcripts or rate budgets. */
 export function resetControllerChatReads(): void { readRates.clear(); transcripts.clear(); }
+
+function saveTailCache(key: string, entry: CachedTail): void {
+  transcripts.delete(key);
+  transcripts.set(key, entry);
+  while (transcripts.size > 2) transcripts.delete(transcripts.keys().next().value!);
+}
 
 function admitRead(machine: string, now = Date.now()): boolean {
   for (const [key, value] of readRates) if (now - value.at > 60_000) readRates.delete(key);
@@ -49,33 +65,235 @@ function admitRead(machine: string, now = Date.now()): boolean {
   return tokens >= 1;
 }
 
-/** One initial read, then only appended lines. Duplicate/non-event lines can crowd a tail;
- * unless every sequence through the sampled head is present, use a full read that time. */
-async function controllerTranscript(agentId: string, sessionId?: string): Promise<{ events: ChatEvent[]; sessionId: string | null }> {
+async function syncTailCache(
+  agentId: string,
+  sessionId: string,
+  headLastSeq: number,
+  cached: CachedTail,
+  now: number,
+): Promise<CachedTail | undefined> {
+  const delta = headLastSeq - cached.lastSeq;
+  if (delta <= 0) return cached;
+  if (delta > CONTROLLER_CACHE_MAX_EVENTS) return undefined;
+  const page = await readChatTranscriptPage(agentId, { sessionId, limit: delta });
+  let added = page.events;
+  let reachedStart = added.length <= delta;
+  while (!reachedStart && added.length > 0 && added[0].seq > cached.lastSeq && added.length < CONTROLLER_CACHE_MAX_EVENTS) {
+    const cursor = added[0].seq;
+    const step = Math.min(CONTROLLER_CACHE_MAX_EVENTS - added.length, Math.max(1, cursor - cached.lastSeq));
+    const older = await readChatTranscriptPage(agentId, { sessionId, beforeSeq: cursor, limit: step });
+    if (!older.events.length) { reachedStart = true; break; }
+    reachedStart = older.events.length <= step;
+    added = [...older.events, ...added];
+    if (older.events[0].seq >= cursor) break;
+  }
+  if (!reachedStart && added.length > 0 && added[0].seq > cached.lastSeq) return undefined;
+  const merged = [...cached.events, ...added.filter((event) => event.seq > cached.lastSeq)];
+  const trimmed = merged.length > CONTROLLER_CACHE_MAX_EVENTS;
+  const events = trimmed ? merged.slice(-CONTROLLER_CACHE_MAX_EVENTS) : merged;
+  return {
+    events,
+    complete: cached.complete && !trimmed,
+    lastSeq: page.lastSeq ?? events[events.length - 1]?.seq ?? 0,
+    at: now,
+  };
+}
+
+/** Ranged forward catch-up (`afterSeq`) built over `readChatTranscriptPage` without reading the whole file. */
+async function readEventsAfter(
+  agentId: string,
+  sessionId: string,
+  headLastSeq: number,
+  after: number,
+  limit: number,
+): Promise<ControllerTranscriptResult> {
+  const remaining = headLastSeq - after;
+  if (remaining <= limit) {
+    const want = Math.max(1, remaining);
+    const page = await readChatTranscriptPage(agentId, { sessionId, limit: want });
+    let events = page.events;
+    let reachedStart = events.length <= want;
+    const lastSeq = page.lastSeq ?? headLastSeq;
+    while (!reachedStart && events.length > 0 && events[0].seq > after) {
+      const cursor = events[0].seq;
+      const step = Math.min(2000, Math.max(limit, cursor - after));
+      const older = await readChatTranscriptPage(agentId, { sessionId, beforeSeq: cursor, limit: step });
+      if (!older.events.length) { reachedStart = true; break; }
+      reachedStart = older.events.length <= step;
+      events = [...older.events, ...events];
+      if (older.events[0].seq >= cursor) break;
+    }
+    return { sessionId, lastSeq, eligible: events.filter((e) => e.seq > after), context: events, reachedStart };
+  }
+  const need = limit + 1;
+  let low = after;
+  let span = need;
+  let lastSeq = headLastSeq;
+  let collected: ChatEvent[] = [];
+  let context: ChatEvent[] = [];
+  let reachedStart = false;
+  while (collected.length < need) {
+    const high = low + span + 1;
+    const atEnd = high > headLastSeq;
+    const readLimit = Math.min(2000, Math.max(need, span));
+    const page = await readChatTranscriptPage(agentId, {
+      sessionId,
+      ...(atEnd ? {} : { beforeSeq: high }),
+      limit: readLimit,
+    });
+    lastSeq = page.lastSeq ?? lastSeq;
+    let chunk = page.events;
+    let chunkReachedStart = chunk.length <= readLimit;
+    while (!chunkReachedStart && chunk.length > 0 && chunk[0].seq > low) {
+      const cursor = chunk[0].seq;
+      const step = Math.min(2000, Math.max(need, cursor - low));
+      const older = await readChatTranscriptPage(agentId, { sessionId, beforeSeq: cursor, limit: step });
+      if (!older.events.length) { chunkReachedStart = true; break; }
+      chunkReachedStart = older.events.length <= step;
+      const combined = [...older.events, ...chunk];
+      const aboveLow = combined.filter((e) => e.seq > low);
+      chunk = aboveLow.length > need
+        ? [...combined.filter((e) => e.seq <= low), ...aboveLow.slice(0, need)]
+        : combined;
+      if (older.events[0].seq >= cursor) break;
+    }
+    if (!context.length) {
+      context = chunk;
+      reachedStart = chunkReachedStart;
+    } else {
+      const prevLast = context[context.length - 1]?.seq ?? -Infinity;
+      context = [...context, ...chunk.filter((e) => e.seq > prevLast)];
+    }
+    collected = [...collected, ...chunk.filter((e) => e.seq > low)];
+    if (atEnd) break;
+    low = high - 1;
+    span = Math.min(Math.max(1, headLastSeq - low), span * 2);
+  }
+  return { sessionId, lastSeq, eligible: collected, context, reachedStart };
+}
+
+/** Bounded tail cache plus ranged reads via `readChatTranscriptPage` (#4449). Never reads a whole transcript. */
+async function controllerTranscript(
+  agentId: string,
+  sessionId: string | undefined,
+  opts: { before?: number; after?: number; limit: number },
+): Promise<ControllerTranscriptResult> {
   const head = await chatTranscriptHead(agentId, sessionId);
-  if (!head.sessionId) return { events: [], sessionId: null };
+  if (!head.sessionId) return { sessionId: null, lastSeq: 0, eligible: [], context: [], reachedStart: true };
+  const { before, after, limit } = opts;
   const now = Date.now();
   for (const [key, value] of transcripts) if (now - value.at > 120_000) transcripts.delete(key);
   const key = `${agentId}:${head.sessionId}`;
   let cached = transcripts.get(key);
-  if (cached && head.lastSeq < cached.lastSeq) cached = undefined;
-  if (!cached || head.lastSeq !== cached.lastSeq) {
-    let delta = await readChatTranscript(agentId, {
-      sessionId: head.sessionId,
-      ...(cached && { afterSeq: cached.lastSeq, tail: Math.max(1, head.lastSeq - cached.lastSeq) }),
-    });
-    if (cached) {
-      let expected = cached.lastSeq + 1;
-      const contiguous = delta.every((event) => event.seq === expected++);
-      if (!contiguous || expected <= head.lastSeq) delta = await readChatTranscript(agentId, { sessionId: head.sessionId });
-    }
-    const events = cached ? [...cached.events, ...delta.filter((event) => event.seq > cached!.lastSeq)] : delta;
-    cached = { events, lastSeq: events[events.length - 1]?.seq ?? 0, at: now };
+  if (cached && head.lastSeq < cached.lastSeq) {
+    transcripts.delete(key);
+    cached = undefined;
   }
-  cached.at = now;
-  transcripts.delete(key); transcripts.set(key, cached);
-  while (transcripts.size > 2) transcripts.delete(transcripts.keys().next().value!);
-  return { events: cached.events, sessionId: head.sessionId };
+  if (after !== undefined && after >= head.lastSeq) {
+    if (cached && head.lastSeq === cached.lastSeq) {
+      cached.at = now;
+      saveTailCache(key, cached);
+    }
+    return { sessionId: head.sessionId, lastSeq: head.lastSeq, eligible: [], context: [], reachedStart: true };
+  }
+  if (cached && head.lastSeq > cached.lastSeq) {
+    cached = await syncTailCache(agentId, head.sessionId, head.lastSeq, cached, now);
+    if (cached) saveTailCache(key, cached);
+    else transcripts.delete(key);
+  }
+  if (cached && head.lastSeq === cached.lastSeq) {
+    cached.at = now;
+    saveTailCache(key, cached);
+    if (after === undefined && before === undefined && (cached.complete || cached.events.length >= limit + 1)) {
+      return { sessionId: head.sessionId, lastSeq: cached.lastSeq, eligible: cached.events, context: cached.events, reachedStart: cached.complete };
+    }
+    if (before !== undefined) {
+      const eligible = cached.events.filter((e) => e.seq < before);
+      if (cached.complete || eligible.length >= limit + 1) {
+        return { sessionId: head.sessionId, lastSeq: cached.lastSeq, eligible, context: cached.events, reachedStart: cached.complete };
+      }
+    }
+    if (after !== undefined && (cached.complete || (cached.events.length > 0 && cached.events[0].seq <= after))) {
+      return { sessionId: head.sessionId, lastSeq: cached.lastSeq, eligible: cached.events.filter((e) => e.seq > after), context: cached.events, reachedStart: cached.complete };
+    }
+  }
+  if (after !== undefined) {
+    return readEventsAfter(agentId, head.sessionId, head.lastSeq, after, limit);
+  }
+  const page = await readChatTranscriptPage(agentId, {
+    sessionId: head.sessionId,
+    ...(before !== undefined && { beforeSeq: before }),
+    limit,
+  });
+  const reachedStart = page.events.length <= limit;
+  const lastSeq = page.lastSeq ?? page.events[page.events.length - 1]?.seq ?? 0;
+  if (before === undefined) {
+    const trimmed = page.events.length > CONTROLLER_CACHE_MAX_EVENTS;
+    saveTailCache(key, {
+      events: trimmed ? page.events.slice(-CONTROLLER_CACHE_MAX_EVENTS) : page.events,
+      complete: reachedStart && !trimmed,
+      lastSeq,
+      at: now,
+    });
+  }
+  return { sessionId: head.sessionId, lastSeq, eligible: page.events, context: page.events, reachedStart };
+}
+
+function resetsControllerProjection(event: ChatEvent): boolean {
+  if (event.type === 'agent_message' || event.type === 'agent_thought') return true;
+  if (event.type === 'tool_call') return true;
+  if (event.type === 'tool_call_update' && event.data.contentMode !== 'append' && event.data.content !== undefined) return true;
+  return false;
+}
+
+function unresolvedProjectionKeys(contextEvents: ChatEvent[], wanted: ReadonlySet<number>): Set<string> {
+  const newest = new Map<string, number>();
+  for (const event of contextEvents) {
+    if (!wanted.has(event.seq)) continue;
+    const key = controllerEventKey(event);
+    if (key) newest.set(key, Math.max(newest.get(key) ?? -Infinity, event.seq));
+  }
+  const unresolved = new Set(newest.keys());
+  for (const event of contextEvents) {
+    const key = controllerEventKey(event);
+    if (!key || !unresolved.has(key)) continue;
+    if (event.seq <= newest.get(key)! && resetsControllerProjection(event)) unresolved.delete(key);
+  }
+  return unresolved;
+}
+
+/** When a page starts mid-stream or mid-tool-output, page backwards only until those keys reset. */
+async function loadProjectionContext(
+  agentId: string,
+  sessionId: string,
+  context: ChatEvent[],
+  wanted: ReadonlySet<number>,
+): Promise<ChatEvent[]> {
+  if (!context.length || !wanted.size) return context;
+  const unresolved = unresolvedProjectionKeys(context, wanted);
+  if (!unresolved.size) return context;
+  let cursor = context[0].seq;
+  const prefix: ChatEvent[] = [];
+  while (unresolved.size > 0 && cursor > 0) {
+    const older = await readChatTranscriptPage(agentId, { sessionId, beforeSeq: cursor, limit: 2000 });
+    if (!older.events.length) break;
+    const reachedBeginning = older.events.length <= 2000;
+    const collected: ChatEvent[] = [];
+    for (let i = older.events.length - 1; i >= 0; i--) {
+      const event = older.events[i];
+      const key = controllerEventKey(event);
+      if (!key || !unresolved.has(key)) continue;
+      collected.push(event);
+      if (resetsControllerProjection(event)) unresolved.delete(key);
+    }
+    collected.reverse();
+    prefix.unshift(...collected);
+    if (reachedBeginning) break;
+    const nextCursor = older.events[0].seq;
+    if (nextCursor >= cursor) break;
+    cursor = nextCursor;
+  }
+  return prefix.length ? [...prefix, ...context] : context;
 }
 
 /** Fold streamed text before redacting: a credential can straddle two provider chunks.
@@ -158,17 +376,20 @@ export async function readControllerChat(machine: string, query: URLSearchParams
     const runtime = agentId ? getAgentRuntime(agentId) : undefined;
     const live = runtime?.kind === 'chat' && runtime.isRunning();
     const currentSessionId = live ? runtime.getSessionId?.() ?? null : null;
-    const transcript = agentId ? await controllerTranscript(agentId, sessionId) : { events: [], sessionId: null };
-    const events = transcript.events;
+    const transcript = agentId
+      ? await controllerTranscript(agentId, sessionId, { before, after, limit })
+      : { sessionId: null, lastSeq: 0, eligible: [], context: [], reachedStart: true };
     const selected = transcript.sessionId;
-    const current = events; // storage reads one session, in sequence order
-    const eligible = after !== undefined && after >= (current[current.length - 1]?.seq ?? 0) ? []
-      : current.filter((e) => (before === undefined || e.seq < before) && (after === undefined || e.seq > after));
+    const eligible = transcript.eligible;
     // Like the Annex chat page, initial/history reads walk back from the tail. Live catch-up walks
     // forward so a burst larger than a page cannot silently skip events. Events are never summarized.
     const candidates = after === undefined ? [...eligible].reverse() : eligible;
     const batch = candidates.slice(0, limit);
-    const projections = controllerEventProjection(current, new Set(batch.map((e) => e.seq)));
+    const wanted = new Set(batch.map((e) => e.seq));
+    const projectionContext = agentId && selected && !transcript.reachedStart && batch.length
+      ? await loadProjectionContext(agentId, selected, transcript.context, wanted)
+      : transcript.context;
+    const projections = controllerEventProjection(projectionContext, wanted);
     const page: ChatEvent[] = [];
     let bytes = 4096; // envelope room
     for (const event of batch) {
@@ -188,7 +409,7 @@ export async function readControllerChat(machine: string, query: URLSearchParams
     const last = page[page.length - 1]?.seq;
     const body: ControllerChatPage = {
       version: 1, agentId, sessionId: selected, currentSessionId, events: page, readOnly: true,
-      lastSeq: current[current.length - 1]?.seq ?? 0,
+      lastSeq: transcript.lastSeq,
       nextBeforeSeq: first !== undefined && eligible.some((e) => e.seq < first) ? first : null,
       nextAfterSeq: last !== undefined && eligible.some((e) => e.seq > last) ? last : null,
     };
