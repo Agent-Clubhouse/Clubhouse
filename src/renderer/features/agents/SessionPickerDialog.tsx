@@ -1,9 +1,12 @@
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE } from './antigravity-transcript';
 import { useState, useEffect, useCallback, useRef, RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
+import { Modal } from '../../components/Modal';
+import { Button } from '../../components/Button';
+import { Spinner } from '../../components/Spinner';
+import { inputClass } from './agentSettingsUi';
 
 const RECENT_COUNT = 5;
 
@@ -87,7 +90,7 @@ function SessionRow({
               placeholder="Enter a name..."
               className="flex-1 bg-surface-1 border border-surface-2 rounded px-2 py-1 text-xs text-ctp-text focus-ring"
               onBlur={() => handleRename(session.sessionId)}
-              onKeyDown={(e) => { if (e.key === 'Escape') { setEditingId(null); } }}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setEditingId(null); } }}
             />
           </form>
         ) : (
@@ -162,7 +165,6 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   const currentTarget = useRef(targetKey);
   currentTarget.current = targetKey;
   const [listedTarget, setListedTarget] = useState(targetKey);
-  const dialogRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
 
   const loadSessions = useCallback(async () => {
@@ -219,24 +221,6 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   const visibleSessions = listedTarget === targetKey ? sessions : [];
   const isLoading = loading || listedTarget !== targetKey;
 
-  // Close on Escape or outside click
-  useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dialogRef.current && !dialogRef.current.contains(e.target as Node)) {
-        close();
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [close]);
-
   // Focus edit input when editing starts
   useEffect(() => {
     if (editingId && editInputRef.current) {
@@ -277,140 +261,127 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
     setEditValue(session.friendlyName || '');
   }, []);
 
-  return createPortal(
-    // eslint-disable-next-line no-restricted-syntax -- The session picker retains its existing portaled overlay and resume-busy dismissal handling.
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-modal">
-      <div
-        ref={dialogRef}
-        data-testid="session-picker-dialog"
-        className="bg-ctp-mantle border border-surface-1 rounded-xl shadow-2xl w-[480px] max-h-[500px] flex flex-col"
+  const footer = remoteTarget ? (
+    <p className="w-full text-xs text-ctp-subtext0">Choose a session from this host’s list.</p>
+  ) : showManual || sessions.length > 0 ? (
+    <>
+      <input
+        type="text"
+        value={manualId}
+        onChange={(e) => setManualId(e.target.value)}
+        placeholder="Or enter a session ID..."
+        className={`flex-1 ${inputClass}`}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && manualId.trim()) {
+            handleResume(manualId.trim());
+          }
+        }}
+      />
+      <Button
+        kind="primary"
+        onClick={() => manualId.trim() && handleResume(manualId.trim())}
+        disabled={!manualId.trim()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-surface-1">
-          <h3 className="text-sm font-semibold text-ctp-text">Resume Session</h3>
-          <button
-            onClick={close}
-            disabled={resumeBusy}
-            className="text-ctp-subtext0 hover:text-ctp-text transition-colors cursor-pointer"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        Resume
+      </Button>
+    </>
+  ) : undefined;
 
-        {listError && <div className="px-4 pt-3 text-sm text-ctp-error" role="alert">{listError} <button className="text-ctp-accent" onClick={() => { void loadSessions(); }}>Retry</button></div>}
-        {resumeError && <p className="px-4 pt-3 text-sm text-ctp-error" role="alert">{resumeError}</p>}
+  return (
+    <Modal
+      open
+      onClose={close}
+      busy={resumeBusy}
+      title="Resume session"
+      width="w-[480px]"
+      padding="none"
+      testId="session-picker-dialog"
+      footer={footer}
+    >
+      {listError && <div className="px-4 pt-3 text-sm text-ctp-error" role="alert">{listError} <button type="button" className="text-ctp-accent" onClick={() => { void loadSessions(); }}>Retry</button></div>}
+      {resumeError && <p className="px-4 pt-3 text-sm text-ctp-error" role="alert">{resumeError}</p>}
 
-        {/* Session list */}
-        <div className="flex-1 overflow-y-auto p-2">
-          {isLoading && (
-            <div className="flex items-center justify-center py-8 text-ctp-subtext0 text-sm">
-              Loading sessions...
+      {/* Session list */}
+      <div className="max-h-[380px] overflow-y-auto p-2">
+        {isLoading && (
+          <div className="flex items-center justify-center gap-2 py-8 text-ctp-subtext0 text-sm">
+            <Spinner size="sm" />
+            Loading sessions...
+          </div>
+        )}
+
+        {!isLoading && !listError && visibleSessions.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-8 text-ctp-subtext0 text-sm gap-2">
+            <p>{remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID ? ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE : 'No sessions found'}</p>
+            {remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID && <p>Clubhouse does not read Antigravity’s native session history.</p>}
+            {!remoteTarget && <button
+              type="button"
+              onClick={() => setShowManual(true)}
+              className="text-xs text-ctp-accent hover:text-ctp-accent cursor-pointer"
+            >
+              Enter a session ID manually
+            </button>}
+          </div>
+        )}
+
+        {/* Recent sessions section */}
+        {!isLoading && !listError && visibleSessions.length > 0 && (
+          <>
+            <div className="px-3 pt-1 pb-1">
+              <span className="text-xs font-medium text-ctp-overlay1">Recent</span>
             </div>
-          )}
-
-          {!isLoading && !listError && visibleSessions.length === 0 && (
-            <div className="flex flex-col items-center justify-center py-8 text-ctp-subtext0 text-sm gap-2">
-              <p>{remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID ? ANTIGRAVITY_CLI_TRANSCRIPT_UNAVAILABLE : 'No sessions found'}</p>
-              {remoteTarget && orchestrator === ANTIGRAVITY_PROVIDER_ID && <p>Clubhouse does not read Antigravity’s native session history.</p>}
-              {!remoteTarget && <button
-                onClick={() => setShowManual(true)}
-                className="text-xs text-ctp-accent hover:text-ctp-accent cursor-pointer"
-              >
-                Enter a session ID manually
-              </button>}
-            </div>
-          )}
-
-          {/* Recent sessions section */}
-          {!isLoading && !listError && visibleSessions.length > 0 && (
-            <>
-              <div className="px-3 pt-1 pb-1">
-                <span className="text-xs uppercase tracking-wider text-ctp-subtext0 font-medium">Recent</span>
-              </div>
-              {visibleSessions.slice(0, RECENT_COUNT).map((session, idx) => (
-                <SessionRow
-                  key={session.sessionId}
-                  session={session}
-                  displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                  idx={idx}
-                  isLatest={idx === 0}
-                  editingId={editingId}
-                  editValue={editValue}
-                  editInputRef={editInputRef}
-                  setEditValue={setEditValue}
-                  handleRename={handleRename}
-                  setEditingId={setEditingId}
-                  startEditing={startEditing}
-                  onResume={handleResume}
-                  canRename={true}
-                  busy={resumeBusy}
-                  selected={selectedId === session.sessionId}
-                />
-              ))}
-            </>
-          )}
-
-          {/* Older sessions section */}
-          {!isLoading && !listError && visibleSessions.length > RECENT_COUNT && (
-            <>
-              <div className="px-3 pt-3 pb-1">
-                <span className="text-xs uppercase tracking-wider text-ctp-subtext0 font-medium">Older</span>
-              </div>
-              {visibleSessions.slice(RECENT_COUNT).map((session, idx) => (
-                <SessionRow
-                  key={session.sessionId}
-                  session={session}
-                  displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
-                  idx={idx + RECENT_COUNT}
-                  isLatest={false}
-                  editingId={editingId}
-                  editValue={editValue}
-                  editInputRef={editInputRef}
-                  setEditValue={setEditValue}
-                  handleRename={handleRename}
-                  setEditingId={setEditingId}
-                  startEditing={startEditing}
-                  onResume={handleResume}
-                  canRename={true}
-                  busy={resumeBusy}
-                  selected={selectedId === session.sessionId}
-                />
-              ))}
-            </>
-          )}
-        </div>
-
-        {/* Footer with manual entry */}
-        <div className="border-t border-surface-1 px-4 py-3">
-          {remoteTarget ? <p className="text-xs text-ctp-subtext0">Choose a session from this host’s list.</p> : showManual || sessions.length > 0 ? (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={manualId}
-                onChange={(e) => setManualId(e.target.value)}
-                placeholder="Or enter a session ID..."
-                className="flex-1 bg-surface-1 border border-surface-2 rounded px-2.5 py-1.5 text-xs text-ctp-text placeholder:text-ctp-subtext0 focus-ring"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && manualId.trim()) {
-                    handleResume(manualId.trim());
-                  }
-                }}
+            {visibleSessions.slice(0, RECENT_COUNT).map((session, idx) => (
+              <SessionRow
+                key={session.sessionId}
+                session={session}
+                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
+                idx={idx}
+                isLatest={idx === 0}
+                editingId={editingId}
+                editValue={editValue}
+                editInputRef={editInputRef}
+                setEditValue={setEditValue}
+                handleRename={handleRename}
+                setEditingId={setEditingId}
+                startEditing={startEditing}
+                onResume={handleResume}
+                canRename={true}
+                busy={resumeBusy}
+                selected={selectedId === session.sessionId}
               />
-              <button
-                onClick={() => manualId.trim() && handleResume(manualId.trim())}
-                disabled={!manualId.trim()}
-                className="px-3 py-1.5 text-xs rounded bg-surface-1 text-ctp-text hover:bg-surface-2 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-default"
-              >
-                Resume
-              </button>
+            ))}
+          </>
+        )}
+
+        {/* Older sessions section */}
+        {!isLoading && !listError && visibleSessions.length > RECENT_COUNT && (
+          <>
+            <div className="px-3 pt-3 pb-1">
+              <span className="text-xs font-medium text-ctp-overlay1">Older</span>
             </div>
-          ) : null}
-        </div>
+            {visibleSessions.slice(RECENT_COUNT).map((session, idx) => (
+              <SessionRow
+                key={session.sessionId}
+                session={session}
+                displayTitle={controller ? DISPATCHER_CONTROLLER_NAME : undefined}
+                idx={idx + RECENT_COUNT}
+                isLatest={false}
+                editingId={editingId}
+                editValue={editValue}
+                editInputRef={editInputRef}
+                setEditValue={setEditValue}
+                handleRename={handleRename}
+                setEditingId={setEditingId}
+                startEditing={startEditing}
+                onResume={handleResume}
+                canRename={true}
+                busy={resumeBusy}
+                selected={selectedId === session.sessionId}
+              />
+            ))}
+          </>
+        )}
       </div>
-    </div>,
-    document.body
+    </Modal>
   );
 }
