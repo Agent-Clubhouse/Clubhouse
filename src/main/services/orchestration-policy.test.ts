@@ -1335,12 +1335,12 @@ it('keeps a quick caller’s scope through storage failure and recovery without 
   const read = vi.mocked(agentConfig.getDurableConfig);
   const stop = watchMcpCallers();
   try {
+    expect(configListeners.size).toBe(1);
     for (const result of [null, new Error('Cannot verify corrupt storage'), agent(agentId, { parentAgentId: 'unrelated-parent' })]) {
       read.mockReset();
       if (result instanceof Error) read.mockRejectedValue(result);
       else read.mockResolvedValue(result);
       for (const listener of configListeners) listener(PROJECT);
-      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(read).not.toHaveBeenCalled();
       expect(mcpCallerKind(agentId)).toBe('quick');
       expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
