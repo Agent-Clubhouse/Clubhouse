@@ -33,14 +33,16 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     const row = { ...own, mode: 'ask', defaultMode: 'ask', source: 'every_agent', fixed: false } as const;
     const onChange = vi.fn();
     const { rerender } = render(<TemplateGrantsSection settings={{}} onChange={onChange} />);
-    const hint = 'It can read its own connections without asking.';
+    const hint = 'By default, it can read its own connections without asking. Other saved permissions can still make it ask.';
     expect(screen.getByText(hint)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
     const group = () => within(screen.getByRole('radiogroup', { name: 'Make and remove connections (Itself)' }));
     expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
     fireEvent.click(group().getByRole('radio', { name: 'Off' }));
     const off = withTemplateRow(undefined, row, 'off', 'ask');
     expect(onChange).toHaveBeenLastCalledWith(off);
     rerender(<TemplateGrantsSection settings={{ grants: off }} onChange={onChange} />);
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
     fireEvent.click(group().getByRole('radio', { name: 'Ask first' }));
     const ask = withTemplateRow(off, row, 'ask', 'ask');
@@ -50,8 +52,29 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     expect(group().getByRole('radio', { name: 'Ask first' })).toBeChecked();
     expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    const useDefault = screen.getByRole('button', { name: 'Use default' });
+    expect(useDefault).toHaveAttribute('data-kind', 'quiet');
+    fireEvent.click(useDefault);
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    rerender(<TemplateGrantsSection settings={{}} onChange={onChange} />);
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
     rerender(<TemplateGrantsSection settings={{ orchestration: { orchestrate: true } }} onChange={onChange} />);
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
+  it('Use default removes only the explicit own Ask first and leaves other template rows', () => {
+    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    const other = { ...msg, mode: 'ask' } as const;
+    const onChange = vi.fn();
+    const { rerender } = render(<TemplateGrantsSection settings={{ grants: [own, other] }} onChange={onChange} />);
+    expect(screen.getAllByRole('button', { name: 'Use default' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Use default' }));
+    expect(onChange).toHaveBeenLastCalledWith([other]);
+    rerender(<TemplateGrantsSection settings={{ grants: [other] }} onChange={onChange} />);
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
+    rerender(<TemplateGrantsSection settings={{ grants: [{ ...own, mode: 'allow' }, other] }} onChange={onChange} />);
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
   });
 
   it('the push dialog names the permission', () => {

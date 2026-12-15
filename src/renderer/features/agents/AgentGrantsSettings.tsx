@@ -201,7 +201,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     );
   }
 
-  const changed = view.rows.some((r) => r.mode !== r.defaultMode || r.source === 'user' || r.source === 'dispatcher');
+  const changed = view.rows.some((r) => r.mode !== r.defaultMode || (isExplicitDefaultGrantChoice(r) && (r.source === 'user' || r.source === 'dispatcher')));
   const groups = groupGrantRows(view.rows);
 
   return (
@@ -287,7 +287,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
         {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
         {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
         {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
-        {row.source === 'every_agent' && isExplicitDefaultGrantChoice({ ...row, mode }) && <span className="text-xs text-ctp-overlay1">It can read its own connections without asking.</span>}
+        {row.source === 'every_agent' && isExplicitDefaultGrantChoice({ ...row, mode }) && <span className="text-xs text-ctp-overlay1">By default, it can read its own connections without asking. Other saved permissions can still make it ask.</span>}
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
         <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
           {MODES.map((m) => (

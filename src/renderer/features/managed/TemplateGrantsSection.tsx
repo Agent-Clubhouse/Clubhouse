@@ -7,6 +7,7 @@
  */
 
 import { useMemo } from 'react';
+import { Button } from '../../components/Button';
 import { grantKey, grantRows, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../shared/default-grants';
 import { templateGrantFacts } from '../../../shared/grant-summary';
@@ -43,16 +44,23 @@ export function TemplateGrantsSection({ settings, onChange }: {
         <section key={group.key} aria-label={group.label} data-testid={`managed-template-grants-group-${group.key}`}>
           <SectionHeading title={group.label} />
           {group.rows.map((row) => (
-            <GrantRowField
-              key={grantKey(row)}
-              row={row}
-              targetLabel={group.label}
-              note={isHelperControlRow(row) ? 'Follows Approvals.' : undefined}
-              mode={row.mode}
-              disabled={false}
-              error={undefined}
-              onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
-            />
+            <div key={grantKey(row)}>
+              <GrantRowField
+                row={row}
+                targetLabel={group.label}
+                note={isHelperControlRow(row) ? 'Follows Approvals.' : undefined}
+                mode={row.mode}
+                disabled={false}
+                error={undefined}
+                onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
+              />
+              {isExplicitDefaultGrantChoice(row) && settings.grants?.some((g) => grantKey(g) === grantKey(row) && g.mode === 'ask') && (
+                <Button kind="quiet" className="mb-1" onClick={() => {
+                  const rest = settings.grants?.filter((g) => grantKey(g) !== grantKey(row));
+                  onChange(rest?.length ? rest : undefined);
+                }}>Use default</Button>
+              )}
+            </div>
           ))}
         </section>
       ))}

@@ -139,6 +139,11 @@ import { getConnectionDirection, removeConnectionDirections, setConnectionLink, 
 import { getAgentGrantChanges, updateAgentGrantChanges } from '../../agent-grants-store';
 import { applyTemplateGrants, carriedAgentGrants, resetAgentGrants, setAgentGrant } from '../../agent-grants-service';
 import { resetAllSettingsStoresForTests } from '../../settings-store';
+import { withSettingsSurface } from '../../settings-audit';
+import { createAssetCatalogStore, installBuiltinAsset } from '../../asset-catalog/store';
+import { createManagedStateStore } from '../../managed-agents/state-store';
+import { createManagedAgentsService } from '../../managed-agents/service';
+import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 import { withTemplateRow } from '../../../../renderer/features/managed/TemplateGrantsSection';
 import { grantRows, normalizeTemplateGrants } from '../../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../../shared/default-grants';
@@ -804,6 +809,50 @@ describe('own connection lookup without the default ask (#5859)', () => {
       await applyTemplateGrants('durable_lead', [{ ...own, mode: null }]);
       expect(getAgentGrantChanges('durable_lead')?.template).toBeUndefined();
       await blocked({}, 'ask_first');
+    });
+
+    it("pushes Use default as a template-row removal and restores a template-only caller's own read", async () => {
+      const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+      const catalog = createAssetCatalogStore({ dir: path.join(root, 'template-catalog') });
+      await installBuiltinAsset(catalog, {
+        assetId: CLUBHOUSE_MCP_PART_ID, kind: 'mcp', name: 'Clubhouse', builtinId: CLUBHOUSE_MCP_PART_ID, expectedRevision: 0,
+        payload: { serverKey: 'clubhouse', transport: 'stdio', command: 'clubhouse' },
+      });
+      const service = createManagedAgentsService({
+        catalog, state: createManagedStateStore(path.join(root, 'template-state')),
+        listProjects: async () => projects.list,
+        listAgents: async (p) => configs.get(p) ?? [],
+        getAgent: async (p, id) => configs.get(p)?.find((a) => a.id === id) ?? null,
+        setManagedSetup: async (p, id, setup) => { configs.get(p)!.find((a) => a.id === id)!.managed = setup ?? undefined; },
+        isRunning: () => false,
+      });
+      const template = await withSettingsSurface('ui', undefined, () => service.saveTemplate({
+        name: 'Ask for own reads', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: { grants: [own] },
+      }));
+      configs.get(projectPath)!.find((a) => a.id === 'durable_lead')!.managed = { version: 1, templateId: template.id, ...template.setup };
+      await updateAgentGrantChanges('durable_lead', () => undefined);
+      await applyTemplateGrants('durable_lead', template.settings.grants!);
+      expect(getAgentGrantChanges('durable_lead')).toEqual({ changes: [], template: [own] });
+      await blocked({}, 'ask_first');
+      // The component's Use default callback omits this row from settings.grants.
+      const edited = { setup: template.setup, settings: { ...template.settings, grants: undefined } };
+      const preview = await withSettingsSurface('ui', undefined, () => service.previewTemplatePush(template.id, edited));
+      expect(preview.changes).toContainEqual({
+        kind: 'setting', key: 'grants.connection.manage@self', from: 'Ask first', to: 'default',
+        label: 'Clubhouse permission: Make and remove connections (Itself)',
+      });
+      const [pushed] = await withSettingsSurface('ui', undefined, () => service.pushTemplate(template.id, edited, [{ projectPath, agentId: 'durable_lead' }]));
+      expect(pushed.changed).toBe(true);
+      expect(pushed.settings.grants).toEqual([{ ...own, mode: null }]);
+      // This is the canonical grant writer used when applying the push's settings.
+      await applyTemplateGrants('durable_lead', pushed.settings.grants!);
+      expect(getAgentGrantChanges('durable_lead')).toBeUndefined();
+      expect((await service.getTemplate(template.id)).settings.grants).toBeUndefined();
+      dropGrantRequestsFor('durable_lead');
+      const read = await call('list_connections', {});
+      expect(read.isError).toBe(false);
+      expect(refusalReasonOf(read.raw)).toBeUndefined();
+      expect(listGrantRequests().filter((r) => r.agentId === 'durable_lead')).toEqual([]);
     });
 
     it('still drops another permission returned to its default through the real writer', async () => {
