@@ -123,6 +123,36 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument();
   });
 
+  it.each(['every_agent', 'user', 'dispatcher', 'template', 'structural'] as const)('shows the own-read hint only at the built-in default, with Reset for own changes: %s', async (source) => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...defaultsView(), rows: [row({ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source })],
+    }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'Make and remove connections (Itself)' });
+    expect(within(group).getByRole('radio', { name: 'Off' })).toBeEnabled();
+    const hint = screen.queryByText('It can read its own connections without asking.');
+    if (source === 'every_agent') expect(hint).toBeInTheDocument();
+    else expect(hint).not.toBeInTheDocument();
+    const reset = screen.queryByRole('button', { name: 'Reset to defaults' });
+    if (source === 'user' || source === 'dispatcher') {
+      expect(reset).toBeInTheDocument();
+      fireEvent.click(reset!);
+      expect(window.clubhouse.agent.resetGrants).toHaveBeenCalledWith(PROJECT, 'lead');
+    } else expect(reset).not.toBeInTheDocument();
+  });
+
+  it('hides the own-read hint while a default row is being changed', async () => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...defaultsView(), rows: [row({ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask' })],
+    }));
+    window.clubhouse.agent.setGrant = vi.fn(() => new Promise<AgentGrantsView>(() => {}));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'Make and remove connections (Itself)' });
+    expect(screen.getByText('It can read its own connections without asking.')).toBeInTheDocument();
+    fireEvent.click(within(group).getByRole('radio', { name: 'Off' }));
+    expect(screen.queryByText('It can read its own connections without asking.')).not.toBeInTheDocument();
+  });
+
   it('sorts groups the same way without rendering', () => {
     expect(groupGrantRows(defaultsView().rows).map((g) => g.label)).toEqual(
       ['Itself', 'Its orchestrator', 'Its helpers', 'Connected agents', 'Its project', 'The app'],

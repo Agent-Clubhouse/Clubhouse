@@ -27,7 +27,7 @@ import { agentRegistry } from '../agent-registry';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
-import { getAgentGrantChanges } from '../agent-grants-store';
+import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
@@ -264,8 +264,9 @@ function ownReadWithoutDefaultAsk(agentId: string, d: ToolGrantDeclaration, acti
   const { caller, grants } = evidence;
   const covering = grants.filter((g) => g.action === action && targetCovers(g.target, caller, target, action));
   if (!covering.length || covering.some((g) => g.source !== 'every_agent')) return false;
-  const saved = getAgentGrantChanges(agentId);
-  if ([...(saved?.changes ?? []), ...(saved?.template ?? [])].some((g) => g.action === action
+  const saved = readAgentGrantChangesForDisplay(agentId);
+  if (saved.state !== 'ok') return false;
+  if ([...(saved.value?.changes ?? []), ...(saved.value?.template ?? [])].some((g) => g.action === action
     && (g.mode === 'ask' || g.mode === 'off') && targetCovers(g.target, caller, target, action))) return false;
   return evaluateGrant({ caller, action: 'agent.read', target }, grants).outcome === 'allow';
 }

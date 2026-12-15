@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantTarget } from '../../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, grantKey, grantTargetLabel, targetKey,
+  GRANT_ACTION_LABELS, isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
   type AgentGrantsView, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
 import { Button } from '../../components/Button';
@@ -201,7 +201,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     );
   }
 
-  const changed = view.rows.some((r) => r.mode !== r.defaultMode);
+  const changed = view.rows.some((r) => r.mode !== r.defaultMode || r.source === 'user' || r.source === 'dispatcher');
   const groups = groupGrantRows(view.rows);
 
   return (
@@ -287,6 +287,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
         {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
         {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
         {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
+        {row.source === 'every_agent' && isExplicitDefaultGrantChoice({ ...row, mode }) && <span className="text-xs text-ctp-overlay1">It can read its own connections without asking.</span>}
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
         <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
           {MODES.map((m) => (

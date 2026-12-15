@@ -28,13 +28,39 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 
+  it('shows the own-read hint only for the built-in default and keeps an explicitly chosen Ask first', () => {
+    const own = { action: 'connection.manage', target: { kind: 'self' } } as const;
+    const row = { ...own, mode: 'ask', defaultMode: 'ask', source: 'every_agent', fixed: false } as const;
+    const onChange = vi.fn();
+    const { rerender } = render(<TemplateGrantsSection settings={{}} onChange={onChange} />);
+    const hint = 'It can read its own connections without asking.';
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    const group = () => within(screen.getByRole('radiogroup', { name: 'Make and remove connections (Itself)' }));
+    expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
+    fireEvent.click(group().getByRole('radio', { name: 'Off' }));
+    const off = withTemplateRow(undefined, row, 'off', 'ask');
+    expect(onChange).toHaveBeenLastCalledWith(off);
+    rerender(<TemplateGrantsSection settings={{ grants: off }} onChange={onChange} />);
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    fireEvent.click(group().getByRole('radio', { name: 'Ask first' }));
+    const ask = withTemplateRow(off, row, 'ask', 'ask');
+    expect(ask).toEqual([{ ...own, mode: 'ask' }]);
+    expect(onChange).toHaveBeenLastCalledWith(ask);
+    rerender(<TemplateGrantsSection settings={{ grants: ask }} onChange={onChange} />);
+    expect(group().getByRole('radio', { name: 'Ask first' })).toBeChecked();
+    expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    rerender(<TemplateGrantsSection settings={{ orchestration: { orchestrate: true } }} onChange={onChange} />);
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
   it('the push dialog names the permission', () => {
     expect(changeText({ kind: 'setting', key: 'grants.agent.message@connected', from: 'Off', to: 'default', label: 'Clubhouse permission: Send messages and files (Connected agents)' }))
       .toBe('~ Clubhouse permission: Send messages and files (Connected agents) Off → default');
   });
 
   it('a template\'s and a copied agent\'s permissions go to the new agent', () => {
-    const grants = [{ ...msg, mode: 'off' as const }];
+    const grants = [{ ...msg, mode: 'off' as const }, { action: 'connection.manage' as const, target: { kind: 'self' as const }, mode: 'ask' as const }];
     const seed = templateSeed({ id: 't', name: 'T', description: '', builtin: false, usedBy: 0, setup: { blocks: [], skills: [], mcps: [] }, settings: { grants } });
     const draft = { orchestrate: false, model: 'default', idleSleep: 'inherit' } as unknown as Parameters<typeof builderSettings>[0];
     expect(builderSettings(draft, seed, { orchestrator: 'claude-code', supportsPermissions: true, defaultAccess: 'ask', limit: 3 }).grants).toEqual(grants);

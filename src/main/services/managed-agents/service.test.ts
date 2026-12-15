@@ -1048,6 +1048,24 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
       .rejects.toThrow(/Clubhouse permissions/);
   });
 
+  it('keeps an explicit own-connection Ask first in Save as template and its saved setup', async () => {
+    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    const id = 'explicit-own-connection-ask';
+    agent(id, {});
+    await updateAgentGrantChanges(id, () => ({ changes: [{ ...own, by: 'user' }] }));
+    try {
+      const saved = await user(() => service.templateFromAgent('/p', id, 'Ask for own reads'));
+      expect(saved.settings.grants).toEqual([own]);
+      expect((await service.getTemplate(saved.id)).settings.grants).toEqual([own]);
+      expect((await service.setupFromTemplate(saved.id)).settings.grants).toEqual([own]);
+      const removed = await user(() => service.previewTemplatePush(saved.id, { setup: saved.setup, settings: {} }));
+      expect(removed.changes).toContainEqual({
+        kind: 'setting', key: 'grants.connection.manage@self', from: 'Ask first', to: 'default',
+        label: 'Clubhouse permission: Make and remove connections (Itself)',
+      });
+    } finally { await updateAgentGrantChanges(id, () => undefined); }
+  });
+
   it('lists each permission that changes by name, and a push sets or takes away just those', async () => {
     const t = await user(() => service.saveTemplate({
       name: 'Perms', description: '', setup: { blocks: [], skills: [], mcps: [] },
