@@ -7,8 +7,8 @@
  * Nothing is removed here: the old file stays on disk, ignored.
  *
  * The source control one (D61) is done once, recorded in
- * `managed-agents/state.json` only after its write succeeded: after that only
- * the Agents & providers row sets the new store. It runs at app start whether
+ * `managed-agents/state.json` only after its write succeeded. Nothing else
+ * writes the new store since its Settings row was removed (#4747). It runs at app start whether
  * or not the built-in parts installed.
  *
  * The MCP one (D63) is gone: the Clubhouse MCP always runs, so there is no
