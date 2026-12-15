@@ -13,6 +13,7 @@ import type { ChatEventDraft } from '../../../../shared/chat/events';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../../shared/chat/runtime';
 import { createAcpChatDriver } from '../../../chat/acp/driver';
 import { ANTIGRAVITY_PROVIDER_ID, createFakeAgy, fakeAgyTestBinaries, type FakeAgy, type FakeAgyConfig } from './fake-agy';
+import { EventLog } from './fake-cli';
 
 const run = promisify(execFile);
 
@@ -39,15 +40,18 @@ async function fake(config: FakeAgyConfig = {}): Promise<{ agy: FakeAgy; shim: s
 async function start(shim: string, extra: Partial<ChatDriverStartOptions> = {}) {
   const session = await driver.start({ agentId: 'a1', provider: ANTIGRAVITY_PROVIDER_ID, cwd: process.cwd(), binaryPath: shim, level: 'ask', ...extra });
   sessions.push(session);
-  const drafts: ChatEventDraft[] = [];
-  void (async () => { for await (const d of session.events) drafts.push(d); })();
-  const until = async (type: ChatEventDraft['type'], count = 1) => {
-    const deadline = Date.now() + 10_000;
-    while (drafts.filter((d) => d.type === type).length < count) {
-      if (Date.now() > deadline) throw new Error(`no ${type}: ${JSON.stringify(drafts.map((d) => d.type))}`);
-      await new Promise((r) => setTimeout(r, 10));
+  const log = new EventLog<ChatEventDraft>();
+  const drafts = log.items;
+  void (async () => { for await (const d of session.events) log.push(d); })();
+  const until = async (type: ChatEventDraft['type']) => {
+    const matches = () => drafts.filter((d) => d.type === type);
+    // Check everything collected first: a log wait only looks past its previous match.
+    if (matches().length === 0) {
+      await log.waitFor((d) => d.type === type, 10_000).catch(() => {
+        throw new Error(`no ${type}: ${JSON.stringify(drafts.map((d) => d.type))}`);
+      });
     }
-    return drafts.filter((d) => d.type === type);
+    return matches();
   };
   return { session, drafts, until };
 }
