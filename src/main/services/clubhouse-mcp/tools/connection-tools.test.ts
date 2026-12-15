@@ -829,7 +829,10 @@ describe('own connection lookup without the default ask (#5859)', () => {
       const template = await withSettingsSurface('ui', undefined, () => service.saveTemplate({
         name: 'Ask for own reads', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: { grants: [own] },
       }));
-      configs.get(projectPath)!.find((a) => a.id === 'durable_lead')!.managed = { version: 1, templateId: template.id, ...template.setup };
+      const caller = configs.get(projectPath)!.find((a) => a.id === 'durable_lead')!;
+      caller.worktreePath = path.join(root, 'durable_lead');
+      fs.mkdirSync(caller.worktreePath);
+      caller.managed = { version: 1, templateId: template.id, ...template.setup };
       await updateAgentGrantChanges('durable_lead', () => undefined);
       await applyTemplateGrants('durable_lead', template.settings.grants!);
       expect(getAgentGrantChanges('durable_lead')).toEqual({ changes: [], template: [own] });
@@ -842,6 +845,7 @@ describe('own connection lookup without the default ask (#5859)', () => {
         label: 'Clubhouse permission: Make and remove connections (Itself)',
       });
       const [pushed] = await withSettingsSurface('ui', undefined, () => service.pushTemplate(template.id, edited, [{ projectPath, agentId: 'durable_lead' }]));
+      expect(pushed.failed).toBeUndefined();
       expect(pushed.changed).toBe(true);
       expect(pushed.settings.grants).toEqual([{ ...own, mode: null }]);
       // This is the canonical grant writer used when applying the push's settings.
