@@ -4,8 +4,6 @@ import type { ManagedPartConsumer, ManagedPartSummary, ManagedTemplate } from '.
 import { HELPER_ROUTING_LABELS } from '../../../shared/helper-routing';
 import { HelpersSettingsView } from '../settings/HelpersSettingsView';
 import { SmartSelectionSettingsView } from '../settings/SmartSelectionSettingsView';
-import { OrchestrationSettingsView } from './OrchestrationSettingsView';
-import { useUIStore } from '../../stores/uiStore';
 import { PartLibraryView } from './PartLibraryView';
 import { TemplatesSettingsView } from './TemplatesSettingsView';
 import { changeText, noteText } from './TemplatePushDialog';
@@ -415,14 +413,6 @@ describe('Helpers page with managed agents', () => {
     expect(select.value).toBe('qa');
     expect(screen.queryByTestId('helper-presets-auto')).toBeNull();
     expect(screen.queryByTestId('helper-presets-footer')).toBeNull();
-  });
-
-  it('opens Helpers or Smart routing from the Orchestration page (#3186)', () => {
-    render(<OrchestrationSettingsView />);
-    fireEvent.click(screen.getByTestId('managed-orchestration-open-smart-selection'));
-    expect(useUIStore.getState().settingsSubPage).toBe('smart-selection');
-    fireEvent.click(screen.getByTestId('managed-orchestration-open-helpers'));
-    expect(useUIStore.getState().settingsSubPage).toBe('helpers');
   });
 
   it('shows Smart routing and the difficulty presets on its page (#3186)', async () => {

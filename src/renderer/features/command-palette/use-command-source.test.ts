@@ -56,7 +56,12 @@ const uiStoreState = {
 
 vi.mock('../../panels/AccessoryPanel', () => ({
   useSettingsCategories: () => ({
-    app: [{ label: 'About', page: 'about' }, { label: 'Display & UI', page: 'display' }, { label: 'Updates', page: 'updates' }],
+    app: [
+      { label: 'About', page: 'about' },
+      { label: 'Helpers', page: 'helpers', group: 'managed' },
+      { label: 'Display & UI', page: 'display' },
+      { label: 'Updates', page: 'updates' },
+    ],
     project: [{ label: 'Project Settings', page: 'project' }, { label: 'Plugins', page: 'plugins' }],
   }),
 }));
@@ -481,6 +486,9 @@ describe('useCommandSource', () => {
     for (const page of ['about', 'display', 'updates']) {
       expect(findItem(result.current, `settings:${page}`).detail).toBe('App');
     }
+    const helpers = findItem(result.current, 'settings:helpers');
+    expect(helpers.detail).toBe('Managed agents');
+    expect(helpers.keywords).toContain('orchestration');
   });
 
   it("lists each project's settings pages, for searching only", () => {

@@ -6,6 +6,7 @@ import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
+import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import { MainContentView } from './MainContentView';
 import type { CompletedQuickAgent } from '../../shared/types';
 
@@ -90,6 +91,16 @@ vi.mock('../features/settings/GoobersSettingsView', () => ({
 vi.mock('../features/settings/GroupProjectsSettingsView', () => ({
   GroupProjectsSettingsView: () => <div data-testid="group-projects-settings" />,
 }));
+vi.mock('../features/settings/HelpersSettingsView', () => ({
+  HelpersSettingsView: () => <div data-testid="helpers-settings" />,
+}));
+vi.mock('../features/settings/RemoteSettingsPages', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../features/settings/RemoteSettingsPages')>();
+  return {
+    ...actual,
+    RemoteHelpersPage: (props: { hostName: string }) => <div data-testid="remote-helpers-page" data-host={props.hostName} />,
+  };
+});
 
 const completedAgent: CompletedQuickAgent = {
   id: 'completed-1',
@@ -124,6 +135,7 @@ function resetStores() {
     satellites: [],
     satellitePaused: {},
   });
+  useSettingsHostStore.setState({ hostId: null });
 }
 
 describe('MainContentView selectedCompleted derivation', () => {
@@ -290,6 +302,39 @@ describe('MainContentView annex plugin gating', () => {
 
     await renderSettled(<MainContentView />);
     expect(screen.getByTestId('goobers-settings')).toBeInTheDocument();
+  });
+
+  it('routes managed-orchestration alias to HelpersSettingsView (#3926)', async () => {
+    await act(async () => { useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'managed-orchestration', settingsContext: 'app' }); });
+
+    await renderSettled(<MainContentView />);
+    expect(screen.getByTestId('helpers-settings')).toBeInTheDocument();
+  });
+
+  it('routes managed-orchestration alias to RemoteHelpersPage when a paired host is selected (#3926)', async () => {
+    await act(async () => {
+      useAnnexClientStore.setState({
+        satellites: [{
+          id: 'sat-fp',
+          alias: 'My Laptop',
+          icon: '💻',
+          color: 'indigo',
+          fingerprint: 'sat-fp',
+          state: 'connected',
+          host: '192.168.1.50',
+          mainPort: 9300,
+          pairingPort: 9301,
+          snapshot: null,
+          lastError: null,
+        }] as any,
+      });
+      useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'managed-orchestration', settingsContext: 'app' });
+      useSettingsHostStore.setState({ hostId: 'sat-fp' });
+    });
+
+    await renderSettled(<MainContentView />);
+    expect(screen.getByTestId('remote-helpers-page')).toHaveAttribute('data-host', 'My Laptop');
+    expect(screen.queryByTestId('helpers-settings')).not.toBeInTheDocument();
   });
 });
 
