@@ -217,8 +217,11 @@ describe('startSdk', () => {
     active = rt;
     rt.flow('clubhouse.telemetry.test', {}, () => ({ ok: false }), { classify: () => ({ error: 'binary_not_found' }) });
     const ac = new AbortController();
-    const p = rt.flow('clubhouse.telemetry.test', { signal: ac.signal }, () => new Promise((r) => setTimeout(r, 5)));
+    let finishWork!: () => void;
+    const work = new Promise<void>((resolve) => { finishWork = resolve; });
+    const p = rt.flow('clubhouse.telemetry.test', { signal: ac.signal }, () => work);
     ac.abort();
+    finishWork();
     await p;
     await rt.forceFlush(1000);
     const [failed, cancelled] = spans.getFinishedSpans();
