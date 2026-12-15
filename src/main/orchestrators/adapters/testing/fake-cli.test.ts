@@ -99,14 +99,27 @@ describe('EventLog', () => {
   });
 
   it('collects an async event stream, the way a driver session emits drafts', async () => {
+    let arrive!: () => void;
+    let release!: () => void;
+    const atGate = new Promise<void>((resolve) => { arrive = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
     async function* drafts() {
       yield { type: 'turn_started', data: {} };
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      arrive();
+      await gate;
       yield { type: 'protocol_unknown', data: { name: 'item/hologram/delta' } };
       yield { type: 'turn_ended', data: { reason: 'completed' } };
     }
     const log = EventLog.fromAsyncIterable(drafts());
-    expect(await log.waitFor({ type: 'protocol_unknown' })).toMatchObject({ data: { name: 'item/hologram/delta' } });
+    const unknown = log.waitFor({ type: 'protocol_unknown' });
+    try {
+      // Racing the wait keeps its own timeout as the failure if nothing is collected.
+      await Promise.race([atGate, unknown]);
+      expect(log.types()).toEqual(['turn_started']);
+    } finally {
+      release();
+    }
+    expect(await unknown).toMatchObject({ data: { name: 'item/hologram/delta' } });
     await log.waitFor({ type: 'turn_ended' });
     expect(log.types()).toEqual(['turn_started', 'protocol_unknown', 'turn_ended']);
     // Once the stream ends, a wait for something that never came fails fast.
