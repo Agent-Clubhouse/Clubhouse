@@ -65,11 +65,21 @@ describe('AcpConnection', () => {
   });
 
   it('waits without a timeout when asked', async () => {
-    const { conn, deliver } = pair();
-    const turn = conn.request('session/prompt', {}, { timeoutMs: null });
-    await new Promise((r) => setTimeout(r, 80));
-    deliver({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+    const { conn, sent, deliver } = pair();
+    let turn!: Promise<unknown>;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      turn = conn.request('session/prompt', {}, { timeoutMs: null });
+      // A second request on the 50 ms default shows the clock really passes that deadline.
+      const control = conn.request('control', {});
+      void Promise.allSettled([turn, control]);
+      vi.advanceTimersByTime(80);
+      deliver({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(turn).resolves.toEqual({ stopReason: 'end_turn' });
+    expect(sent.slice(2)).toEqual([{ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId: 2 } }]);
   });
 
   it('answers agent requests, including errors, and -32800 when the agent withdraws one', async () => {
