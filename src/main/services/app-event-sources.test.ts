@@ -16,10 +16,8 @@ vi.mock('./project-store', () => ({ list: vi.fn(async () => [{ id: 'p1', path: '
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { finishHeadlessTurn, onAppEvent, publishAppEvent, publishFromHookEvent, resetAppEventBus, startHeadlessTurn, type AppEvent } from './app-event-bus';
-import { knownAgent, knownAgents, startAppEventSources, stopAppEventSources } from './app-event-sources';
+import { knownAgent, knownAgents, settleAgentDiffsForTests, startAppEventSources, stopAppEventSources } from './app-event-sources';
 import { beginQuickAgentRun, type QuickAgentRun } from './quick-agent-events';
-
-const flush = () => new Promise((r) => setTimeout(r, 0));
 
 let events: AppEvent[];
 beforeEach(() => {
@@ -98,7 +96,7 @@ describe('app event sources', () => {
       { id: 'c1', creation: { state: 'creating' } },
     ];
     configListeners[0]('/p1');
-    await flush(); await flush();
+    await settleAgentDiffsForTests();
     expect(events.map((e) => [e.type, 'agentId' in e && e.agentId])).toEqual([
       ['agent.created', 'h1'],
       ['agent.deleted', 'a1'],
@@ -111,7 +109,7 @@ describe('app event sources', () => {
     await start();
     durables['/p1'] = [{ id: 'h1', parentAgentId: 'a1', disposedAt: '2026-11-08' }];
     configListeners[0]('/p1');
-    await flush(); await flush();
+    await settleAgentDiffsForTests();
     expect(events.map((e) => e.type)).toEqual(['agent.deleted']);
   });
 
@@ -119,10 +117,10 @@ describe('app event sources', () => {
     await start();
     durables['/p2'] = [];
     publishAppEvent({ type: 'project.added', projectId: 'p2', projectPath: '/p2' });
-    await flush(); await flush();
+    await settleAgentDiffsForTests();
     durables['/p2'] = [{ id: 'n1', name: 'new' }];
     configListeners[0]('/p2');
-    await flush(); await flush();
+    await settleAgentDiffsForTests();
     expect(events.filter((e) => e.type === 'agent.created')).toMatchObject([{ agentId: 'n1', name: 'new', projectPath: '/p2' }]);
   });
 
