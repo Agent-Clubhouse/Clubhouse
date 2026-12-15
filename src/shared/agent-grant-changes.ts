@@ -204,15 +204,20 @@ function isGrantTarget(t: unknown): t is GrantTarget {
   }
 }
 
+/** An explicit own-connection Ask first also asks for reads, unlike the built-in default. */
+export function isExplicitDefaultGrantChoice(change: Pick<GrantChange, 'action' | 'target' | 'mode'>): boolean {
+  return change.action === 'connection.manage' && change.target.kind === 'self' && change.mode === 'ask';
+}
+
 /**
  * Set one change, replacing any for the same action and target. Setting a key
- * back to what the defaults and the template give removes the change. The
- * template's layer is kept.
+ * back to what the defaults and the template give removes the change, except
+ * an explicit own-connection Ask first. The template's layer is kept.
  */
 export function withGrantChange(saved: AgentGrantChanges | undefined, change: GrantChange, defaults: readonly Grant[]): AgentGrantChanges | undefined {
   const key = grantKey(change);
   const rest = (saved?.changes ?? []).filter((c) => grantKey(c) !== key);
-  const isDefault = baseModeOf(defaults, saved, key) === change.mode;
+  const isDefault = baseModeOf(defaults, saved, key) === change.mode && !isExplicitDefaultGrantChoice(change);
   return shaped(isDefault ? rest : [...rest, change], saved?.template);
 }
 

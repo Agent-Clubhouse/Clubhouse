@@ -20,14 +20,14 @@
  * Grants are a cooperative guardrail on the Clubhouse MCP, not a sandbox.
  */
 
-import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
+import { evaluateGrant, GRANT_REFUSAL_MESSAGES, targetCovers, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
 import { defaultGrants } from '../../../shared/default-grants';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf } from '../../../shared/orchestration-policy';
 import { agentRegistry } from '../agent-registry';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
-import { getAgentGrantChanges } from '../agent-grants-store';
+import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
@@ -249,14 +249,30 @@ function hasAnyAgentSource(args: Record<string, unknown>): boolean {
  * Whether `agentId` may make this call. `args` decides which conditional
  * declarations apply; a listing passes none, so it checks what every call
  * needs. A tool registered without a declaration (tests only; real tools
- * can't) is let through.
+ * can't) is let through. `originalArgs` is the main-owned input before address
+ * localization; without it the own-read exception never applies.
  */
-export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false): GrantCheck {
-  return checkToolGrantWithEvidence(agentId, grant, args, { caller: callerOf(agentId), grants: callerGrants(agentId) }, wire, argTargets, listing);
+export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
+  return checkToolGrantWithEvidence(agentId, grant, args, { caller: callerOf(agentId), grants: callerGrants(agentId) }, wire, argTargets, listing, originalArgs);
+}
+
+/** Skip only the built-in connection-management ask for an exact, readable own target. */
+function ownReadWithoutDefaultAsk(agentId: string, d: ToolGrantDeclaration, action: GrantAction, originalArgs: Readonly<Record<string, unknown>> | undefined, target: GrantCallTarget, evidence: { caller: GrantCaller; grants: Grant[] }): boolean {
+  if (!d.ownReadWithoutAsk || action !== 'connection.manage' || !originalArgs
+    || (originalArgs.agent !== undefined && originalArgs.agent !== agentId)
+    || target.agentId !== agentId || !target.relations?.includes('self')) return false;
+  const { caller, grants } = evidence;
+  const covering = grants.filter((g) => g.action === action && targetCovers(g.target, caller, target, action));
+  if (!covering.length || covering.some((g) => g.source !== 'every_agent')) return false;
+  const saved = readAgentGrantChangesForDisplay(agentId);
+  if (saved.state !== 'ok') return false;
+  if ([...(saved.value?.changes ?? []), ...(saved.value?.template ?? [])].some((g) => g.action === action
+    && (g.mode === 'ask' || g.mode === 'off') && targetCovers(g.target, caller, target, action))) return false;
+  return evaluateGrant({ caller, action: 'agent.read', target }, grants).outcome === 'allow';
 }
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
-export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] }, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false): GrantCheck {
+export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] }, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
   if (!grant) return OK;
   const declarations = toolGrantDeclarations(grant)
     .filter((d) => (!d.ifArgs || d.ifArgs.some((a) => args[a] !== undefined && args[a] !== null))
@@ -300,7 +316,7 @@ export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | u
       for (const action of d.actions) {
         const decision = evaluateGrant({ caller, action, target }, grants);
         if (decision.outcome === 'refuse') return { ok: false, reason: decision.reason, message: refusalMessage(decision.reason, action, target), action, targetKind: target.kind };
-        if (decision.outcome === 'ask' && !d.askHandledByTool) asks.push({ action, where: whereText(target), ...(target.remoteDispatcher && { requestTarget: 'remote_dispatcher' as const }) });
+        if (decision.outcome === 'ask' && !d.askHandledByTool && !ownReadWithoutDefaultAsk(agentId, d, action, originalArgs, target, evidence)) asks.push({ action, where: whereText(target), ...(target.remoteDispatcher && { requestTarget: 'remote_dispatcher' as const }) });
       }
     }
   }

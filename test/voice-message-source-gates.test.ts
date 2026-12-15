@@ -73,7 +73,8 @@ const REVIEWED: Record<string, number> = {
   'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
-  // Not message sources: agent-default provenance and library asset sources.
+  // Not message sources: saved-permission and agent-default provenance, and library asset sources.
+  'src/renderer/features/agents/AgentGrantsSettings.tsx === user': 1,
   'src/renderer/features/settings/ProjectAgentDefaultsSection.tsx === user': 1,
   'src/shared/remote-managed-library.ts includes user': 1,
 };

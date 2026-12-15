@@ -135,8 +135,9 @@ export function effectiveAgentGrantsForInspection(agentId: string, config: Durab
 
 /**
  * Set one action on one target to Off, Ask first or Allow. A change back to
- * the default is dropped. Refused for a fixed row, and for a row a wider row
- * allows, whose own setting would change nothing.
+ * the default is dropped, except an explicit own-connection Ask first. Refused
+ * for a fixed row, and for a row a wider row allows, whose own setting would
+ * change nothing.
  */
 export async function setAgentGrant(projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> {
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   GRANT_ACTION_LABELS, applyGrantChanges, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
-  withGrantChange, withoutOwnChanges, withTemplateGrants,
+  isExplicitDefaultGrantChoice, withGrantChange, withoutOwnChanges, withTemplateGrants,
 } from './agent-grant-changes';
 import { GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
 import { defaultGrants } from './default-grants';
@@ -51,6 +51,30 @@ describe('saved grant changes (#2971)', () => {
     expect(off?.changes).toHaveLength(1);
     expect(withGrantChange(off, { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }, helperDefaults)).toBeUndefined();
     expect(withGrantChange(undefined, { action: 'settings.app.write', target: { kind: 'app' }, mode: 'off' }, helperDefaults)).toBeUndefined();
+  });
+
+  it('retains only the explicit own-connection Ask first at its default mode, through reload and copying', () => {
+    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    expect(isExplicitDefaultGrantChoice(own)).toBe(true);
+    for (const change of [
+      { ...own, mode: 'allow' as const },
+      { ...own, target: { kind: 'any' as const } },
+      { ...own, action: 'agent.read' as const },
+    ]) expect(isExplicitDefaultGrantChoice(change)).toBe(false);
+    for (const by of ['user', 'dispatcher'] as const) {
+      const off = withGrantChange(undefined, { ...own, mode: 'off', by }, helperDefaults);
+      const saved = withGrantChange(off, { ...own, by }, helperDefaults);
+      expect(saved).toEqual({ changes: [{ ...own, by }] });
+      const reloaded = normalizeGrantChanges(JSON.parse(JSON.stringify(saved)));
+      expect(reloaded).toEqual(saved);
+      expect(carriedGrants(reloaded)).toEqual([own]);
+      const copied = withTemplateGrants(undefined, normalizeTemplateGrants(carriedGrants(reloaded))!);
+      expect(copied).toEqual({ changes: [], template: [own] });
+      expect(withoutOwnChanges(saved)).toBeUndefined();
+      // Removing or replacing template rows never removes an own choice.
+      expect(withTemplateGrants(saved, [{ ...own, mode: null }])).toEqual(saved);
+      expect(withTemplateGrants(saved, [{ ...own, mode: 'allow' }])?.changes).toEqual(saved?.changes);
+    }
   });
 
   it('drops anything malformed on read, never widening', () => {

@@ -23,7 +23,7 @@ import { agentRegistry } from '../agent-registry';
 import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
-import { capToHolder, checkToolGrant, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
+import { capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
@@ -36,7 +36,7 @@ function leadAndAdmin(groupProjectId: string): GrantChange[] {
   return (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: groupProjectId }, mode: 'allow' }));
 }
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
-import type { GrantCallTarget } from '../../../shared/agent-grants';
+import type { Grant, GrantCaller, GrantCallTarget, GrantSource } from '../../../shared/agent-grants';
 import type { ToolGroups } from './tool-registry';
 
 /**
@@ -472,6 +472,75 @@ describe('waking the Dispatcher by messaging it (#3037)', () => {
     } finally {
       await updateAgentGrantChanges('plain', () => undefined);
     }
+  });
+});
+
+describe('own connection read evidence (#5859)', () => {
+  beforeEach(setupCallers);
+  const declaration: ToolGrantDeclaration = { actions: ['connection.manage'], target: 'agent_arg', ownReadWithoutAsk: true };
+  const caller: GrantCaller = { kind: 'agent', agentId: 'plain', projectPath: PROJECT };
+  const self: GrantCallTarget = { kind: 'agent', agentId: 'plain', relations: ['self'] };
+  const defaults: Grant[] = [
+    { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', source: 'every_agent' },
+    { action: 'agent.read', target: { kind: 'self' }, mode: 'allow', source: 'every_agent' },
+  ];
+  const check = (target = self, grants = defaults, args: Record<string, unknown> = {}, d = declaration) =>
+    checkToolGrantWithEvidence('plain', d, args, { caller, grants }, undefined, new Map([[d, [target]]]), false, args);
+
+  it('asks without main-owned original arguments, including direct grant checks', () => {
+    const targets = new Map([[declaration, [self]]]);
+    expect(checkToolGrant('plain', declaration, {}, undefined, targets)).toMatchObject({ reason: 'ask_first' });
+    expect(checkToolGrantWithEvidence('plain', declaration, {}, { caller, grants: defaults }, undefined, targets)).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it('requires the flag and permits only an omitted or exact own id', () => {
+    expect(check()).toEqual({ ok: true });
+    expect(check(self, defaults, { agent: 'plain' })).toEqual({ ok: true });
+    for (const agent of ['Plain', ' plain ', 'Name', 'plain@machine', null, 0]) {
+      expect(check(self, defaults, { agent })).toMatchObject({ reason: 'ask_first' });
+    }
+    expect(check(self, defaults, {}, { ...declaration, ownReadWithoutAsk: undefined })).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it.each([
+    { kind: 'agent', relations: ['self'] },
+    { kind: 'agent', agentId: 'other', relations: ['self'] },
+  ] as GrantCallTarget[])('asks when resolved self identity is missing or differs: %j', (target) => {
+    expect(check(target)).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it('requires the resolved self relation even when a broad default covers the target', () => {
+    const broad = defaults.map((g) => ({ ...g, target: { kind: 'any' as const } }));
+    expect(check({ kind: 'agent', agentId: 'plain', relations: [] }, broad)).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it.each([undefined, 'structural', 'template', 'user', 'dispatcher', 'parent'] as Array<GrantSource | undefined>)('asks if any covering connection grant has source %s', (source) => {
+    // Keep the default first: checking only the grant selected by evaluateGrant is insufficient.
+    expect(check(self, [...defaults, { action: 'connection.manage', target: { kind: 'any' }, mode: 'ask', source }])).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it('ignores non-covering connection grants and grants for other actions', () => {
+    expect(check(self, [...defaults,
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'ask', source: 'user' },
+      { action: 'agent.message', target: { kind: 'self' }, mode: 'ask', source: 'template' },
+    ])).toEqual({ ok: true });
+  });
+
+  it('never changes a refusal when there is no covering connection grant', () => {
+    expect(check(self, defaults.filter((g) => g.action !== 'connection.manage'))).toMatchObject({ reason: 'no_grant' });
+  });
+
+  it.each(['ask', 'off', 'missing'] as const)('asks when agent.read is %s in the supplied evidence', (mode) => {
+    const grants = defaults.filter((g) => g.action !== 'agent.read');
+    if (mode === 'ask') grants.push({ action: 'agent.read', target: { kind: 'self' }, mode, source: 'user' });
+    expect(check(self, grants)).toMatchObject({ reason: 'ask_first' });
+  });
+
+  it('keeps a saved template restriction absent from supplied evidence', async () => {
+    try {
+      await updateAgentGrantChanges('plain', () => ({ changes: [], template: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'off' }] }));
+      expect(check()).toMatchObject({ reason: 'ask_first' });
+    } finally { await updateAgentGrantChanges('plain', () => undefined); }
   });
 });
 

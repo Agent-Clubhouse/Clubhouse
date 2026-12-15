@@ -386,6 +386,12 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
       mode: 'allow',
     });
 
+    // Preserve an explicit own Ask first exactly, including after Off.
+    for (const mode of ['off', 'ask'] as const) {
+      expect((await host.setAgentGrant('proj_a', 'orch_1', { action: 'connection.manage', target: { kind: 'self' }, mode }, () => true)).status).toBe(200);
+      expect(deps.setAgentGrant).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', { action: 'connection.manage', target: { kind: 'self' }, mode });
+    }
+
     // Reject forged metadata keys (by/at/template).
     expect(await host.setAgentGrant(
       'proj_a',

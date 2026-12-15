@@ -2,12 +2,13 @@
  * A template's Clubhouse permissions (#2971, part of #2921): what agents made
  * from it may do through Clubhouse, over the defaults for what the template
  * makes (an orchestrator or not). Each row is Off, Ask first or Allow; a row
- * set back to its default is dropped, so the template only carries what it
- * changes. Starting and removing helpers follow Approvals above.
+ * set back to its default is dropped, except an explicit own-connection
+ * Ask first. Starting and removing helpers follow Approvals above.
  */
 
 import { useMemo } from 'react';
-import { grantKey, grantRows, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { Button } from '../../components/Button';
+import { grantKey, grantRows, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../shared/default-grants';
 import { templateGrantFacts } from '../../../shared/grant-summary';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -15,10 +16,10 @@ import { SectionHeading } from '../agents/agentSettingsUi';
 import { GrantRowField, groupGrantRows } from '../agents/AgentGrantsSettings';
 import { settingsHelp } from '../settings/SettingsLayout';
 
-/** The template's list with one row set; back to the default drops it. */
+/** Set a template row, retaining an explicit own-connection Ask first even at the default mode. */
 export function withTemplateRow(grants: readonly TemplateGrant[] | undefined, row: GrantRow, mode: GrantChangeMode, defaultMode: GrantChangeMode): TemplateGrant[] | undefined {
   const rest = (grants ?? []).filter((g) => grantKey(g) !== grantKey(row));
-  const next = mode === defaultMode ? rest : [...rest, { action: row.action, target: row.target, mode }];
+  const next = mode === defaultMode && !isExplicitDefaultGrantChoice({ ...row, mode }) ? rest : [...rest, { action: row.action, target: row.target, mode }];
   return next.length > 0 ? next : undefined;
 }
 
@@ -43,16 +44,23 @@ export function TemplateGrantsSection({ settings, onChange }: {
         <section key={group.key} aria-label={group.label} data-testid={`managed-template-grants-group-${group.key}`}>
           <SectionHeading title={group.label} />
           {group.rows.map((row) => (
-            <GrantRowField
-              key={grantKey(row)}
-              row={row}
-              targetLabel={group.label}
-              note={isHelperControlRow(row) ? 'Follows Approvals.' : undefined}
-              mode={row.mode}
-              disabled={false}
-              error={undefined}
-              onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
-            />
+            <div key={grantKey(row)}>
+              <GrantRowField
+                row={row}
+                targetLabel={group.label}
+                note={isHelperControlRow(row) ? 'Follows Approvals.' : undefined}
+                mode={row.mode}
+                disabled={false}
+                error={undefined}
+                onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
+              />
+              {isExplicitDefaultGrantChoice(row) && settings.grants?.some((g) => grantKey(g) === grantKey(row) && g.mode === 'ask') && (
+                <Button kind="quiet" className="mb-1" onClick={() => {
+                  const rest = settings.grants?.filter((g) => grantKey(g) !== grantKey(row));
+                  onChange(rest?.length ? rest : undefined);
+                }}>Use default</Button>
+              )}
+            </div>
           ))}
         </section>
       ))}

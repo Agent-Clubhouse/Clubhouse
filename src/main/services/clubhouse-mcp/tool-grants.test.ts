@@ -68,6 +68,11 @@ describe('tool grant declarations (#2967)', () => {
     }
   });
 
+  it('limits the default own-read exception to list_connections', () => {
+    const flagged = registerAll().filter((tool) => toolGrantDeclarations(tool.grant).some((d) => d.ownReadWithoutAsk));
+    expect(flagged.map((tool) => `${tool.kind}:${tool.name}`)).toEqual(['global:list_connections']);
+  });
+
   it('the Dispatcher\'s abilities come from tools it can call (#3238)', () => {
     registerAll();
     const callable = dispatcherToolActions();
@@ -276,7 +281,7 @@ describe('tool grant declarations (#2967)', () => {
       connect_agents: connection.manage on agent_arg
       disconnect_agents: connection.manage on agent_arg
       set_connection_tools: connection.manage on agent_arg
-      list_connections: connection.manage on agent_arg
+      list_connections: connection.manage on agent_arg (own read without default ask)
       create_action: action.write on app; agent.watch on app if any-agent source; group_project.admin on group_project_arg if groupProjectId
       list_actions: action.read on app
       update_action: action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source
