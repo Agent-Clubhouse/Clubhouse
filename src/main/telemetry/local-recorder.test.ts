@@ -568,13 +568,14 @@ describe('local recorder diag lines (#2299)', () => {
 
     it('refills the reserve with each cap window', async () => {
       let t = 0;
-      const h = harness({ diagWindowBytes: 0, diagPriorityEventBytes: 200, now: () => t, capsWindowMs: 1_000, flushIntervalMs: 10 });
+      const now = vi.fn(() => t);
+      const h = harness({ diagWindowBytes: 0, diagPriorityEventBytes: 200, now, capsWindowMs: 1_000, flushIntervalMs: 10 });
       for (let i = 0; i < 10; i++) h.rec.writeDiag(annex(ACCEPTED));
       await h.rec.flush();
       const first = diagMsgs(h, ACCEPTED).length;
       expect(first).toBeLessThan(10);
       t += 2_000;
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await vi.waitFor(() => expect(now.mock.results).toContainEqual({ type: 'return', value: 2_000 }));
       h.rec.writeDiag(annex(ACCEPTED));
       await h.rec.flush();
       expect(diagMsgs(h, ACCEPTED)).toHaveLength(first + 1);
