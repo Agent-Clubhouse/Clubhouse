@@ -193,7 +193,7 @@ describe('checked-in baseline integrity', () => {
       total += count;
     }
     // Lower this ceiling whenever the baseline shrinks; it must never rise.
-    expect(total).toBeLessThanOrEqual(168);
+    expect(total).toBeLessThanOrEqual(166);
   });
 });
 

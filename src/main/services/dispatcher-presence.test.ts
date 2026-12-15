@@ -129,10 +129,23 @@ describe('remote Dispatcher presence (#3349)', () => {
   });
 
   it('tells listeners only on a real change, from membership, connectivity and published controllers', async () => {
+    // Passes the 50 ms debounce, with nothing awaited while the clock is faked.
+    const changeDevices = () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        devicesChanged();
+        vi.advanceTimersByTime(80);
+      } finally {
+        vi.useRealTimers();
+      }
+    };
     state.peers = [peer('attic', 'Attic')];
     state.online.add('attic');
-    devicesChanged();
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Takes in the new membership before `heard` listens, and shows the debounce ran on the fake clock.
+    const settled = vi.fn();
+    const offSettled = onDispatcherPresenceChanged(settled);
+    try { changeDevices(); } finally { offSettled(); }
+    expect(settled).toHaveBeenCalledTimes(1);
     const heard = vi.fn();
     onDispatcherPresenceChanged(heard);
     await learnFederationController('attic', controller('controller-attic'));
@@ -140,8 +153,7 @@ describe('remote Dispatcher presence (#3349)', () => {
     for (const listener of state.dispatcherListeners) listener();
     expect(heard).toHaveBeenCalledTimes(1);
     state.online.delete('attic');
-    devicesChanged();
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    changeDevices();
     expect(heard).toHaveBeenCalledTimes(2);
   });
 

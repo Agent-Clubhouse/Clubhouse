@@ -41,7 +41,6 @@
     "src/main/services/clubhouse-mcp/tools/dispatcher-delivery.test.ts": 1,
     "src/main/services/clubhouse-mcp/tools/helper-tools.test.ts": 2,
     "src/main/services/config-pipeline.test.ts": 1,
-    "src/main/services/dispatcher-presence.test.ts": 2,
     "src/main/services/dispatcher/dispatcher-peer-pages.test.ts": 1,
     "src/main/services/dispatcher/dispatcher-service.test.ts": 1,
     "src/main/services/framebriar/feedback-service.test.ts": 1,
