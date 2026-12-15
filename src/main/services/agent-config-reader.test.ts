@@ -22,6 +22,7 @@ vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async 
 import { getDispatcherState } from './dispatcher/dispatcher-service';
 import { CONFIG_MAX_BYTES, CONFIG_TEXT_BYTES, readAgentConfig, readResolvedAgentConfig, resolveAgentConfigTarget } from './agent-config-reader';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
+import { CODEX_HELPER_TOOLS_NOTE } from './managed-agents/codex-helper-note';
 
 let root: string;
 beforeEach(async () => {
@@ -209,6 +210,39 @@ describe('bounded agent config evidence', () => {
   });
 });
 
+
+describe('a helper\'s tool-access note (#3781)', () => {
+  const selected = () => ({ agent: state.agents[0], project: { id: 'p', name: 'Project', path: root } });
+  const as = (id: string) => ({ id, conventions: { legacyInstructionsFile: id === 'codex-cli' ? 'AGENTS.md' : 'CLAUDE.md' } }) as import('../orchestrators').OrchestratorProvider;
+  beforeEach(() => {
+    state.agents[0].managed = { version: 1, blocks: ['b'], skills: [], mcps: [] };
+    part('b', { kind: 'block', content: 'Helper rules' }, 'builtin');
+    state.agents[0].parentAgentId = 'orchestrator-1';
+  });
+
+  it('a helper read for Codex shows the note after its blocks, even when its saved CLI is another', async () => {
+    state.agents[0].orchestrator = 'claude-code';
+    const text = (await readResolvedAgentConfig(selected(), { provider: as('codex-cli') })).instructions.text;
+    expect(text).toBe(`Helper rules\n\n${CODEX_HELPER_TOOLS_NOTE}`);
+  });
+
+  it('a helper read for Claude Code shows no note, even when its saved CLI is Codex', async () => {
+    state.agents[0].orchestrator = 'codex-cli';
+    expect((await readResolvedAgentConfig(selected(), { provider: as('claude-code') })).instructions.text).toBe('Helper rules');
+  });
+
+  it('without a CLI given, a helper saved with none reads as the project\'s CLI does', async () => {
+    state.provider = 'codex-cli';
+    expect((await readAgentConfig('target')).instructions.text).toContain(CODEX_HELPER_TOOLS_NOTE);
+    state.provider = 'claude-code';
+    expect((await readAgentConfig('target')).instructions.text).toBe('Helper rules');
+  });
+
+  it('a Codex agent that isn\'t a helper shows no note', async () => {
+    delete state.agents[0].parentAgentId;
+    expect((await readResolvedAgentConfig(selected(), { provider: as('codex-cli') })).instructions.text).toBe('Helper rules');
+  });
+});
 
 describe('selected instruction display receipts', () => {
   const selected = () => ({ agent: state.agents[0], project: { id: 'p', name: 'Project', path: root } });

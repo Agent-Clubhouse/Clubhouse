@@ -59,6 +59,7 @@ import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import { BUILTIN_BLOCK_IDS, BUILTIN_SKILL_IDS, builtinParts, builtinTemplates } from './builtins';
 import { BUILTIN_SKILL_TEXT } from './builtin-text/index';
+import { CODEX_HELPER_TOOLS_NOTE } from './codex-helper-note';
 import { appLog } from '../log-service';
 import {
   builtinSkillStatus,
@@ -526,6 +527,46 @@ describe('deliverManagedSetup', () => {
     expect(fs.readFileSync(path.join(old, 'mine', 'SKILL.md'), 'utf-8')).toBe('# mine');
     const preview = await user(() => previewManagedSetup({ service, projectPath: project, agent, provider: codex }));
     expect(preview.skills.map((s) => s.folder)).toEqual(['.agents/skills/ship']);
+  });
+
+  describe('Codex helpers\' tool-access note (#3781)', () => {
+    let rulesId: string | undefined;
+    beforeEach(() => { rulesId = undefined; });
+    const codexConv = { configDir: '.codex', skillsRoot: '.agents/skills', settingsFormat: 'toml', mcpConfigFile: '.codex/config.toml', legacyInstructionsFile: 'AGENTS.md' } as const;
+    const deliverAs = async (p: OrchestratorProvider) => {
+      rulesId ??= (await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'Work on @@StandbyBranch.' } }))).id;
+      agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.helper, rulesId], skills: [], mcps: [] };
+      await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: p }));
+      const file = fs.readFileSync(path.join(agent.worktreePath!, p.conventions.legacyInstructionsFile as string), 'utf-8');
+      const preview = await user(() => previewManagedSetup({ service, projectPath: project, agent, provider: p }));
+      return { file, preview };
+    };
+
+    it('a Codex helper gets the note after its blocks, and Preview shows the same text', async () => {
+      agent.parentAgentId = 'orchestrator-1';
+      const { file, preview } = await deliverAs(provider(codexConv, 'codex-cli'));
+      expect(file.endsWith(`Work on cool-gazelle/standby.\n\n${CODEX_HELPER_TOOLS_NOTE}`)).toBe(true);
+      expect(preview.instructions).toBe(file);
+      // The note isn't a part: the raw blocks and their line ranges are unchanged.
+      expect(preview.rawInstructions).not.toContain(CODEX_HELPER_TOOLS_NOTE);
+      expect(preview.blocks.at(-1)!.endLine).toBeLessThan(file.split('\n').length);
+    });
+
+    it('a Codex agent that is not a helper does not get it', async () => {
+      const { file, preview } = await deliverAs(provider(codexConv, 'codex-cli'));
+      expect(file).not.toContain('tools.exec_command');
+      expect(preview.instructions).toBe(file);
+    });
+
+    it('a helper on Claude Code or Copilot does not get it', async () => {
+      agent.parentAgentId = 'orchestrator-1';
+      for (const id of ['claude-code', 'copilot-cli']) {
+        const { file, preview } = await deliverAs(provider({}, id));
+        expect(file, id).not.toContain('tools.exec_command');
+        expect(file.endsWith('Work on cool-gazelle/standby.'), id).toBe(true);
+        expect(preview.instructions, id).toBe(file);
+      }
+    });
   });
 
   it('moves a skill folder Clubhouse did not write out of the way instead of deleting it', async () => {
