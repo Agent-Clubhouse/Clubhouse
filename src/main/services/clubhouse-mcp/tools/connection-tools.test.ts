@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import type { GroupProject } from '../../../../shared/group-project-types';
+import type { GrantChange } from '../../../../shared/agent-grant-changes';
 
 const { configs, projects, configListeners, ptyWrite, postMessage, getBoard, groupProjects, gpCounter, storeHooks } = vi.hoisted(() => {
   const postMessage = vi.fn(async () => undefined);
@@ -140,7 +141,7 @@ import * as annexIdentity from '../../annex-identity';
 import * as annexCalls from '../../annex-agent-calls';
 import * as dispatcherService from '../../dispatcher/dispatcher-service';
 import * as dispatcherGate from '../dispatcher-gate';
-import { forgetMcpCaller, setMcpCallerQuick } from '../mcp-call-gate';
+import { forgetMcpCaller, setMcpCaller, setMcpCallerQuick } from '../mcp-call-gate';
 import { _resetMembershipForTesting, excludeMember, membershipBindingSource } from '../../group-project-membership';
 import { groupProjectHost } from '../../group-project-host';
 import { setManagedGroupProjects } from '../../managed-group-projects';
@@ -352,6 +353,8 @@ describe('ordinary agents with connection.manage (#3336)', () => {
     setMcpCallerQuick(id, projectPath);
     try {
       expect(getScopedToolList(id).map((tool) => tool.name)).toContain('connect_agents');
+      // A saved Ask first still exercises the approval path for a quick caller.
+      await updateAgentGrantChanges(id, () => ({ changes: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' }] }));
       const asked = await call('list_connections', {}, id);
       expect(asked.isError).toBe(true);
       expect(listGrantRequests().some((request) => request.agentId === id && request.actions.includes('connection.manage'))).toBe(true);
@@ -607,7 +610,7 @@ describe('ordinary agents with connection.manage (#3336)', () => {
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('connection.manage');
     expect(boundPairs()).toEqual([]);
-    const asked = await call('list_connections', {});
+    const asked = await call('list_connections', { agent: 'lead' });
     expect(asked.isError).toBe(true);
     expect(listGrantRequests().some((r) => r.agentId === 'durable_lead' && r.actions.includes('connection.manage'))).toBe(true);
   });
@@ -678,6 +681,169 @@ describe('ordinary agents with connection.manage (#3336)', () => {
       },
       may_change: false,
     })]);
+  });
+});
+
+describe('own connection lookup without the default ask (#5859)', () => {
+  beforeEach(() => setOrchestrationEnabled('durable_lead', false));
+
+  it.each(['durable', 'helper', 'quick'] as const)('reads the same saved reply for a %s with omitted or exact own id, keeping may_change false', async (kind) => {
+    const id = kind === 'durable' ? 'durable_lead' : kind === 'helper' ? 'durable_h1' : 'quick-own';
+    agentRegistry.register(id, { projectPath, orchestrator: 'claude-code', runtime: 'pty' });
+    if (kind === 'quick') setMcpCallerQuick(id, projectPath);
+    else setMcpCaller(id, projectPath, kind === 'helper' ? { parentAgentId: 'durable_lead' } : {});
+    setOrchestrationEnabled(id, false);
+    try {
+      await updateAgentGrantChanges(id, () => ({ changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] }));
+      expect((await call('connect_agents', { from: id, to: 'durable_other' }, id)).isError).toBe(false);
+      // The peer stays manageable, so only the caller's own Ask first prevents edits.
+      await updateAgentGrantChanges(id, () => ({ changes: [{ action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' }] }));
+      dropGrantRequestsFor(id);
+      const omitted = await call('list_connections', {}, id);
+      const exact = await call('list_connections', { agent: id }, id);
+      expect(omitted.isError).toBe(false);
+      expect(exact).toEqual(omitted);
+      expect(listGrantRequests().filter((r) => r.agentId === id)).toEqual([]);
+      const reply = JSON.parse(omitted.text);
+      expect(reply.connections).toHaveLength(1);
+      expect(reply.connections[0]).toMatchObject({ from: { agentId: id }, to: { agentId: 'durable_other' }, may_change: false });
+      await updateAgentGrantChanges(id, () => ({ changes: [
+        { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+        { action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' },
+      ] }));
+      const allowed = await call('list_connections', {}, id);
+      expect(allowed.isError).toBe(false);
+      const allowedReply = JSON.parse(allowed.text);
+      expect(allowedReply.connections[0].may_change).toBe(true);
+      const withoutMayChange = (value: typeof reply) => ({ ...value, connections: value.connections.map(({ may_change: _mayChange, ...rest }: Record<string, unknown>) => rest) });
+      expect(withoutMayChange(reply)).toEqual(withoutMayChange(allowedReply));
+    } finally {
+      await updateAgentGrantChanges(id, () => undefined);
+      dropGrantRequestsFor(id);
+      forgetMcpCaller(id);
+      if (kind !== 'durable') agentRegistry.untrack(id);
+    }
+  });
+
+  describe('approval and refusal boundaries', () => {
+    beforeEach(() => {
+      bindingManager.bind('durable_lead', { targetId: 'durable_other', targetKind: 'agent', label: 'Saved peer' });
+      dropGrantRequestsFor('durable_lead');
+    });
+
+    async function blocked(args: Record<string, unknown>, asks: boolean, caller = 'durable_lead') {
+      const result = await call('list_connections', args, caller);
+      expect(result.isError).toBe(true);
+      expect(result.text).not.toContain('"connections"');
+      const requests = listGrantRequests().filter((r) => r.agentId === caller);
+      if (asks) {
+        expect(result.text).toContain('Needs you');
+        expect(requests).toEqual(expect.arrayContaining([expect.objectContaining({ actions: expect.arrayContaining(['connection.manage']) })]));
+      } else {
+        expect(result.text).not.toContain('Needs you');
+        expect(requests).toEqual([]);
+      }
+    }
+
+    it.each(['lead', ' durable_lead ', 'LEAD'])('still asks for a non-exact own reference %j', async (ref) => {
+      await blocked({ agent: ref }, true);
+    });
+
+    it.each(['this', 'another'])('does not exempt its own id at %s machine', async (which) => {
+      const self = Array(16).fill('aa').join(':');
+      const far = Array(16).fill('bb').join(':');
+      vi.spyOn(annexIdentity, 'getIdentity').mockReturnValue({ fingerprint: self } as ReturnType<typeof annexIdentity.getIdentity>);
+      vi.spyOn(annexCalls, 'isNetworkComputer').mockReturnValue(true);
+      try {
+        await blocked({ agent: `durable_lead@${which === 'this' ? self : far}` }, which === 'this');
+      } finally { vi.restoreAllMocks(); }
+    });
+
+    it.each(['durable_other', 'other'])('refuses another agent by %s', async (ref) => {
+      await blocked({ agent: ref }, false);
+    });
+
+    it('refuses another agent whose name equals the caller id when the caller config is absent', async () => {
+      setAgents(configs.get(projectPath)!.filter((a) => a.id !== 'durable_lead').map((a) => a.id === 'durable_other' ? { ...a, name: 'durable_lead' } : a));
+      await blocked({ agent: 'durable_lead' }, false);
+    });
+
+    it('refuses a name shared with another agent', async () => {
+      setAgents(configs.get(projectPath)!.map((a) => a.id === 'durable_other' ? { ...a, name: 'lead' } : a));
+      await blocked({ agent: 'lead' }, false);
+    });
+
+    it('refuses the Dispatcher', async () => {
+      const config = agent('dispatcher', { name: 'Dispatcher' });
+      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ config, path: projectPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
+      vi.spyOn(dispatcherGate, 'isDispatcherCoordinatorId').mockImplementation((id) => id === config.id);
+      try { await blocked({ agent: config.id }, false); }
+      finally { vi.restoreAllMocks(); }
+    });
+
+    it.each((['changes', 'template'] as const).flatMap((layer) =>
+      (['self', 'any'] as const).flatMap((target) =>
+        (['ask', 'off'] as const).map((mode) => ({ layer, target, mode }))),
+    ))('preserves a saved $layer $mode on $target', async ({ layer, target, mode }) => {
+      const row: GrantChange = { action: 'connection.manage', target: { kind: target }, mode };
+      await updateAgentGrantChanges('durable_lead', () => ({ changes: [], [layer]: [row] }));
+      // Off on any leaves the built-in self Ask first; it must still ask.
+      await blocked({}, target !== 'self' || mode !== 'off');
+    });
+
+    it.each(['ask', 'off'] as const)('still asks when agent.read on self is %s', async (mode) => {
+      await updateAgentGrantChanges('durable_lead', () => ({ changes: [{ action: 'agent.read', target: { kind: 'self' }, mode }] }));
+      await blocked({}, true);
+    });
+
+    it.each(['chat', 'scribe'] as const)('refuses an own lookup by the Dispatcher %s or Scribe', async (kind) => {
+      const id = `own-lookup-${kind}`;
+      agentRegistry.register(id, { projectPath, orchestrator: 'claude-code', runtime: 'chat' });
+      setMcpCaller(id, projectPath, kind === 'scribe' ? { parentAgentId: 'durable_lead', scribe: true, scribeTargets: [{ kind: 'any' }] } : {});
+      if (kind === 'chat') dispatcherGate.setDispatcherChatAgent(id, true);
+      try {
+        await blocked({}, false, id);
+        await blocked({ agent: id }, false, id);
+      } finally {
+        if (kind === 'chat') dispatcherGate.setDispatcherChatAgent(id, false);
+        forgetMcpCaller(id);
+        agentRegistry.untrack(id);
+        dropGrantRequestsFor(id);
+      }
+    });
+  });
+
+  it.each(['connect_agents', 'disconnect_agents', 'set_connection_tools'])('%s still asks for the same default caller on itself', async (tool) => {
+    const result = await call(tool, { from: 'durable_lead', to: 'durable_lead', ...(tool === 'set_connection_tools' && { allow: ['send_message'] }) });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('Needs you');
+    expect(listGrantRequests()).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'durable_lead', actions: ['connection.manage'] })]));
+    expect(await readConnections(projectPath)).toEqual([]);
+  });
+
+  it.each(['join_group_project', 'leave_group_project'])('%s still checks both self and group targets', async (tool) => {
+    const project = await groupProjectRegistry.create('Shared');
+    const args = { agent: 'durable_lead', project: project.id };
+    // Allow the group alone: the default self grant still asks for this edit.
+    await updateAgentGrantChanges('durable_lead', () => ({ changes: [{ action: 'connection.manage', target: { kind: 'group_project', id: project.id }, mode: 'allow' }] }));
+    expect((await call(tool, args)).text).toContain('Needs you');
+    expect(listGrantRequests()).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'durable_lead', actions: ['connection.manage'] })]));
+    dropGrantRequestsFor('durable_lead');
+    // Allow self alone: the group target is refused without a grant.
+    await updateAgentGrantChanges('durable_lead', () => ({ changes: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' }] }));
+    const refused = await call(tool, args);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('connection.manage');
+    expect(listGrantRequests().filter((r) => r.agentId === 'durable_lead')).toEqual([]);
+    // A saved Ask first for the group still asks even though self is allowed.
+    await updateAgentGrantChanges('durable_lead', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' },
+      { action: 'connection.manage', target: { kind: 'group_project', id: project.id }, mode: 'ask' },
+    ] }));
+    expect((await call(tool, args)).text).toContain('Needs you');
+    expect(listGrantRequests()).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'durable_lead', actions: ['connection.manage'] })]));
+    expect(boundPairs()).toEqual([]);
+    expect(await readConnections(projectPath)).toEqual([]);
   });
 });
 

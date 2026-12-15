@@ -1051,6 +1051,8 @@ export async function callTool(
   // Check global tools first (no binding required)
   const globalTool = globalTools.get(toolName);
   if (globalTool) {
+    // Preserve the raw agent reference for own-read authorization before localization.
+    const originalArgs = { ...args };
     // Checked at call time too: the client's tool list may be stale.
     if (globalTool.group && !groupAllows(globalTool.group, agentId)) {
       appLog('core:mcp', 'info', 'Tool call refused: tool group is off for this agent', {
@@ -1125,7 +1127,7 @@ export async function callTool(
     const finalCheck = globalTool.preGrantRefusal ? () => globalTool.preGrantRefusal!(args, agentId) : undefined;
     const earlyRefusal = finalCheck?.();
     if (earlyRefusal?.refuse) return { content: [{ type: 'text', text: JSON.stringify({ code: earlyRefusal.code, message: earlyRefusal.message }) }], isError: true };
-    let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets);
+    let granted = checkToolGrant(agentId, globalTool.grant, args, undefined, targets, false, originalArgs);
     let closePreview: Awaited<ReturnType<typeof import('./tools/project-close-tools').previewCloseProject>> | undefined;
     if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {
       const closeTools = await import('./tools/project-close-tools');

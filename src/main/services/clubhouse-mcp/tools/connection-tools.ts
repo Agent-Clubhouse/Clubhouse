@@ -809,7 +809,7 @@ export function registerConnectionTools(): void {
   }, handleSetConnectionTools, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
 
   registerGlobalTool('list_connections', {
-    description: 'Read your saved connections, their sources, switches and whether you may change each direction. Naming another agent, including an address on a network computer, requires connection.manage on it.',
-    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: CONNECTION_AGENT_REF } } },
-  }, handleListConnections, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
+    description: 'Read saved connections, sources, switches and whether you may change each direction. Reading your own (leave agent out or pass your own id) does not ask by default; a saved Ask first or Off still applies. Naming another agent or a network address needs connection.manage on it.',
+    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: 'Leave out or pass your own id to read your connections without asking by default; a saved Ask first or Off still applies. Another agent id or unique name, or an agentId@machine network address, needs connection.manage on it.' } } },
+  }, handleListConnections, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, ownReadWithoutAsk: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
 }
