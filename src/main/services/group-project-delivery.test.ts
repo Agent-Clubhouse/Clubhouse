@@ -16,6 +16,7 @@ const fx = vi.hoisted(() => ({
   changeListeners: new Set<(c: GroupProjectChange) => void>(),
   connected: new Set<(agentId: string) => void>(),
   alive: new Set<string>(),
+  prefersCallWireTool: new Set<string>(),
   runtimes: new Map<string, { kind: 'chat' | 'pty'; state: string; sendMessage: ReturnType<typeof vi.fn>; isRunning: () => boolean; getState: () => string }>(),
   telCount: vi.fn(),
 }));
@@ -124,7 +125,10 @@ vi.mock('./group-project-host', () => ({
 }));
 vi.mock('./group-project-lifecycle', () => ({ isAgentAlive: (id: string) => fx.alive.has(id) }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => fx.runtimes.get(id) }));
-vi.mock('./clubhouse-mcp/tool-registry', () => ({ buildToolName: (_b: unknown, suffix: string) => `group__release__${suffix}` }));
+vi.mock('./clubhouse-mcp/tool-registry', () => ({
+  buildToolName: (_b: unknown, suffix: string) => `group__release__${suffix}`,
+  prefersCallWireTool: (agentId: string) => fx.prefersCallWireTool.has(agentId),
+}));
 vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => fx.connected.delete(fn); },
 }));
@@ -179,6 +183,7 @@ beforeEach(() => {
   fx.machineId = { ok: true, machineId: 'b'.repeat(32) };
   fx.messages = [];
   fx.alive.clear();
+  fx.prefersCallWireTool.clear();
   fx.runtimes.clear();
   fx.telCount.mockClear();
   grants.changes.clear();
@@ -300,6 +305,17 @@ describe('sleeping and busy members', () => {
     await post('qa@Release', 'general');
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     expect(dev.sendMessage).toHaveBeenCalledWith(expect.stringContaining('group__release__read_topic'), expect.objectContaining({ source: 'group_project' }));
+  });
+
+  it('directs an agent that prefers call_wire_tool to call_wire_tool instead of group__* (#5887)', async () => {
+    const dev = runtime('dev', 'chat');
+    fx.prefersCallWireTool.add('dev');
+    bindingManager.bind('dev', { targetId: 'gp1', targetKind: 'group-project', label: 'Release', agentName: 'dev' });
+    await post('qa@Release', 'general');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    const text = sentTexts(dev)[0];
+    expect(text).toContain('Read them with call_wire_tool with target="gp1" and tool="read_topic" when it fits your work.');
+    expect(text).not.toContain('group__release__read_topic');
   });
 });
 

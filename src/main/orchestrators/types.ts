@@ -202,6 +202,13 @@ export interface ProviderCapabilities {
    * to ever be callable (#2603).
    */
   ignoresToolListChanged?: boolean;
+  /**
+   * The CLI does not enable per-connection wire tools (`clubhouse__*`,
+   * `group__*`), so reply and notice instructions should direct the agent
+   * straight to `call_wire_tool` instead of naming a per-connection tool first
+   * (#5887).
+   */
+  prefersCallWireTool?: boolean;
 }
 
 /**
