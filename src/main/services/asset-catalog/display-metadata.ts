@@ -45,7 +45,7 @@ function finalReceipt(file: string, observations: Map<string, string>): DisplayR
   return { current: () => { try {
     const now = assets(peekMetadataFileForDisplaySync(file, CATALOG_DISPLAY_MAX_BYTES));
     return [...observations].every(([id, stamp]) => selected(now, id).stamp === stamp);
-  } catch { return false; } } };
+  } catch { /* telemetry-exempt: an unreadable metadata receipt revokes publication; no private path/error is logged. */ return false; } } };
 }
 function headReader(index: Assets, observations: Map<string, string>) {
   let calls = 0;
