@@ -757,22 +757,34 @@ describe('ScribeRuntime (#4755)', () => {
     });
     await store.appendRawEvent('shutdown-watch', makeRawEvent(1, clock.now()));
 
+    let signalSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => { signalSpawned = resolve; });
     let releasePass!: () => void;
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        req.onHelperSpawned?.('inflight_helper_1');
-        releasePass = () => resolve({ helperAgentId: 'inflight_helper_1', completed: true });
-      });
+    const gate = new Promise<void>((resolve) => { releasePass = resolve; });
+    passHandler = async (req) => {
+      req.onHelperSpawned?.('inflight_helper_1');
+      signalSpawned();
+      await gate;
+      return { helperAgentId: 'inflight_helper_1', completed: true };
+    };
 
     const passPromise = runtime.runPass('shutdown-watch');
-    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 5));
+    try {
+      await Promise.race([
+        spawned,
+        passPromise.then(({ status, reason }) => {
+          throw new Error(`Pass settled before helper spawned: ${status}${reason ? ' (' + reason + ')' : ''}`);
+        }),
+      ]);
+
+      // Shutdown disposes the in-flight helper immediately.
+      runtime.stop();
+      expect(disposedHelpers).toContain('inflight_helper_1');
+    } finally {
+      releasePass();
+      await Promise.allSettled([passPromise]);
     }
 
-    // Shutdown disposes the in-flight helper immediately.
-    runtime.stop();
-    expect(disposedHelpers).toContain('inflight_helper_1');
-    releasePass();
     await passPromise;
 
     // Simulate a crash leaving a verified scribe helperAgentId on disk -> start() reaps and clears it.
