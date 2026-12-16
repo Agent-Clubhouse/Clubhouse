@@ -7,6 +7,8 @@ const consumers = change.consumers!.map(c => ({ ...c, name: c.agentId, project: 
 it.each([{ agentId: 'agent' }, { projectId: 'project' }, { path: '/host/template' }, { templateId: '../escape' }, { templateId: 'template', actor: 'human' }])('rejects non-app or caller-controlled target %j', value => expect(isTemplateTarget(value)).toBe(false));
 it('binds new/existing actions and qualified consumers without confusing duplicate names across projects', () => {
   expect(isTemplateChange(change)).toBe(true);
+  expect(isTemplateChange({ ...change, connectionReadVersion: 1 })).toBe(true);
+  for (const connectionReadVersion of [null, 0, 2, '1', true]) expect(isTemplateChange({ ...change, connectionReadVersion })).toBe(false);
   expect(isTemplateChange({ ...change, consumers: [change.consumers![0], change.consumers![0]] })).toBe(false);
   expect(isTemplateChange({ ...change, target: {}, action: 'create', consumers: undefined })).toBe(true);
   expect(isTemplateChange({ ...change, action: 'create' })).toBe(false);

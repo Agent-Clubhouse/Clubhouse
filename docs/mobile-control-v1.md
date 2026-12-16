@@ -276,6 +276,10 @@ Errors (`message` is the desktop's sentence for all but `helper_request_not_foun
 
 Additive (#3205). An agent's Clubhouse MCP call that one of its permissions holds for Ask first (#2970), including Manage devices (#3068), and an agent's own `request_grant` ask (#3021) go to the desktop's Needs you. Desktops that advertise `grantRequests` also list them in the Annex snapshot as `grantRequests`, announce each one opening and resolving, and accept `grant.answer`. Without the capability, don't show them and don't send the command; older phones ignore the field and the events.
 
+`connectionRead: {version: 1}` in `/mobile/capabilities` advertises separate connection permissions for paired desktops; phones can ignore it. Desktop writers read it afresh before a change. Missing, malformed or failed capability reads use the old payload shape, with no cached fallback. Separate viewing choices cannot be sent to an older host. A split-aware template save carries `connectionReadVersion: 1`; without it, the host refuses a save that removes or loosens an existing view row, including a converted old row.
+
+`connection.read` uses the existing grant-request version and “View connections” label. Action ids remain strings; clients display the host-provided labels and offer only the listed answers. A `list_connections` call uses Allow once/Decline and the generic review, without a new command or review digest. Older clients that support these generic requests can show it without knowing the new id.
+
 Who can answer: any device that controls this computer (a paired phone, or a desktop or phone in its Annex Network), the same devices that can send `chat.permission` and `helper.approve`.
 
 ```json

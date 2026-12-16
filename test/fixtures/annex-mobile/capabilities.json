@@ -152,6 +152,9 @@
         "handoff.cancel",
         "group.create"
       ],
+      "connectionRead": {
+        "version": 1
+      },
       "contextWindow": {
         "version": 1
       },

@@ -41,7 +41,7 @@ export function createAnnexManagedTemplates(capture = createManagedTemplateSourc
         const summary = await validatePlan(source, request, () => current());
         if (!templateFits({ operation: '0'.repeat(36), admission: '0'.repeat(64), summary })) return fail('too_large');
         current(); source.publicationCurrent(); request.slot.assertion = source.publicationCurrent;
-        const change: TemplateChange = { target: structuredClone(request.target), revision: request.revision, action: request.action, draft: structuredClone(request.draft), ...(request.consumers && { consumers: structuredClone(request.consumers) }) };
+        const change: TemplateChange = { target: structuredClone(request.target), revision: request.revision, action: request.action, draft: structuredClone(request.draft), ...(request.consumers && { consumers: structuredClone(request.consumers) }), ...(request.connectionReadVersion === 1 && { connectionReadVersion: 1 }) };
         return { subject: change.target, summary, close: noLease, apply: applyIntent(capture, change, source.revision) };
       } finally { await source.close(); }
     },

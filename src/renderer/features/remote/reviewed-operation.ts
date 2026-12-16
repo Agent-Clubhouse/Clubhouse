@@ -42,6 +42,7 @@ export async function runReviewedOperation<A extends ReviewedAdmission, R extend
 
 /** Plain, host-neutral wording for a receipt. Raw host codes and paths are never shown. */
 export function describeRefusal(code: string | undefined, noun: string): string {
+  if (code === 'managed_templates_connection_read_update_required') return 'Update Clubhouse on the other computer to change who can view connections.';
   return `The host did not accept the ${noun} change${reasonText(code)}. Read the current host state and choose again.`;
 }
 export function describeReceipt(receipt: ReviewedReceipt | undefined, noun: string): string {

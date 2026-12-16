@@ -33,6 +33,7 @@ import { resetAllSettingsStoresForTests } from './settings-store';
 import { CLUBHOUSE_MCP_PART_ID } from '../../shared/managed-agents-types';
 import { HostOperationError } from './annex-host-operations';
 import type { TemplateChange, TemplateDraft } from '../../shared/remote-managed-templates';
+import type { TemplateGrant } from '../../shared/agent-grant-changes';
 let base: string, root: string, primary: string, stateDir: string, catalogDir: string, id: string, local: ManagedAgentsService, active: boolean;
 const current = () => { if (!active) throw new HostOperationError('managed_templates_authorization_revoked'); };
 const authority = vi.fn((_level: string) => current());
@@ -63,6 +64,37 @@ it('reads only primary template/library metadata without warming agent caches or
   expect(source.template?.id).toBe(id); expect(source.consumers).toHaveLength(2); expect(peekCachedDurableConfig(root, 'one')).toBeNull();
   expect(await fsp.readFile(primary, 'utf8')).toBe(before); expect(f.deny).not.toHaveBeenCalled();
   await source.close(); expect(() => source.publicationCurrent()).not.toThrow();
+});
+
+const ownView = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
+const oldCombined = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+const compatibilityRows: Array<{ name: string; before: TemplateGrant[]; after: TemplateGrant[]; marker?: 1; accepted: boolean }> = [
+  { name: 'old desktop Off arriving as omission', before: [ownView], after: [], accepted: false },
+  { name: 'old desktop omitting a converted row', before: [oldCombined], after: [], accepted: false },
+  { name: 'old desktop unrelated edit', before: [ownView], after: [ownView], accepted: true },
+  { name: 'old desktop unrelated converted edit', before: [oldCombined], after: [oldCombined], accepted: true },
+  { name: 'old desktop stricter edit', before: [ownView], after: [{ ...ownView, mode: 'off' }], accepted: true },
+  { name: 'old desktop stricter combined edit', before: [oldCombined], after: [{ ...oldCombined, mode: 'off' }, { ...ownView, legacyConnectionRead: true }], accepted: true },
+  { name: 'old desktop looser edit', before: [ownView], after: [{ ...ownView, mode: 'allow' }], accepted: false },
+  { name: 'old desktop null removal', before: [ownView], after: [{ ...ownView, mode: null }], accepted: false },
+  { name: 'new desktop Use default', before: [ownView], after: [], marker: 1, accepted: true },
+  { name: 'new desktop Use default on a converted row', before: [oldCombined], after: [{ ...oldCombined, connectionReadVersion: 1 }], marker: 1, accepted: true },
+];
+it.each((['save', 'copy', 'push'] as const).flatMap(action => compatibilityRows.map(row => ({ ...row, action }))))('$action / $name: accepted=$accepted', async ({ action, before, after, marker, accepted }) => {
+  await createManagedStateStore(stateDir).update(state => { state.templates[id].settings.grants = before; });
+  await updateAgentGrantChanges('one', saved => withTemplateGrants(saved, before));
+  const source = await open(), primaryBefore = await fsp.readFile(primary, 'utf8'), metadata = await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8');
+  const change = { ...request(action), draft: { ...edited(), settings: { ...edited().settings, grants: after } }, ...(marker && { connectionReadVersion: marker }) };
+  if (!accepted) {
+    await expect(source.plan(change, authority)).rejects.toThrow(/Clubhouse permissions|managed_templates_connection_read_update_required/);
+    await expect(source.apply(change, current, authority)).rejects.toThrow('managed_templates_connection_read_update_required');
+    expect(await fsp.readFile(primary, 'utf8')).toBe(primaryBefore);
+    expect(await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8')).toBe(metadata);
+  } else {
+    await source.plan(change, authority);
+    expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: true } });
+    if (marker && action === 'push') expect(getAgentGrantChanges('one')?.template?.some(g => g.action === 'connection.read') ?? false).toBe(false);
+  }
 });
 it('creates and copies through local saveTemplate and retains exact native-created IDs without consumer writes', async () => {
   const before = await fsp.readFile(primary, 'utf8'), first = await open(false), create = request('create'); await first.plan(create, authority);

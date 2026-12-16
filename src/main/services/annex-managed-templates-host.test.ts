@@ -29,6 +29,20 @@ it('retains only the intent and reacquires under the submit fence after the revi
   const admission = (await review(reviewCurrent)).data; reviewing = false;
   expect(await finish(admission)).toMatchObject({ applied: true, result: { complete: true } }); expect(apply).toHaveBeenCalledTimes(1); expect(capture).toHaveBeenCalledTimes(3);
 });
+
+it.each([null, 0, 2, '1', true])('refuses malformed connection split marker %j before capture or writes', async marker => {
+  const { data: view } = await service.read(target, 'human', current), calls = capture.mock.calls.length;
+  await expect(service.operations.admit('human', { target, revision: view.revision, action: 'save', draft, connectionReadVersion: marker }, current)).rejects.toThrow('managed_templates_invalid');
+  expect(capture).toHaveBeenCalledTimes(calls);
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it('keeps the split marker on the reviewed intent through submit', async () => {
+  const { data: view } = await service.read(target, 'human', current);
+  const admission = (await service.operations.admit('human', { target, revision: view.revision, action: 'save', draft, connectionReadVersion: 1 }, current)).data;
+  expect(await finish(admission)).toMatchObject({ applied: true });
+  expect(apply.mock.calls[0][0].connectionReadVersion).toBe(1);
+});
 it('status reads and duplicate server commits never repeat the native effect or return private proposal text', async () => {
   const admission = (await review()).data, receipt = await finish(admission);
   await finish(admission); for (let i = 0; i < 3; i++) expect(service.operations.status('human', admission.operation, current)).toEqual(receipt);

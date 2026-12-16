@@ -23,6 +23,7 @@ import { assetCatalogDir } from './asset-catalog/store';
 import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
 import { readTemplatePrimary } from './managed-template-files';
 import type { SettingsCommitPrecondition } from './settings-store';
+import { keepsConnectionReadChoices, migrateConnectionReadRows } from '../../shared/agent-grant-changes';
 import { HostOperationError } from './annex-host-operations';
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -51,7 +52,8 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
       if (!record(raw)) return fail('unavailable');
       const draft = { name: raw.name, description: raw.description ?? '', setup: raw.setup, settings: raw.settings ?? {} };
       if (!isTemplateDraft(draft)) return fail('unavailable'); validateStoredExecutionPolicy(draft.settings);
-      return { id, builtin, ...structuredClone(draft), settings: withAccess(draft.settings, mode) };
+      return { id, builtin, ...structuredClone(draft), settings: { ...withAccess(draft.settings, mode),
+        ...(draft.settings.grants && { grants: migrateConnectionReadRows(draft.settings.grants) }) } };
     };
     const templates = [...builtinTemplates().filter(isListed).map(t => clean(t, t.id, true)), ...Object.entries(savedTemplates).map(([id, raw]) => clean(raw, id, false))];
     if (new Set(templates.map(t => t.id)).size !== templates.length) return fail('unavailable');
@@ -129,6 +131,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         if (templates.some(t => t.name.toLowerCase() === change.draft.name.trim().toLowerCase() && (change.action === 'create' || change.action === 'copy' || t.id !== target.templateId))) return fail('name_taken');
         if (deps.mode() !== mode) return fail('stale');
         checkTemplateSettings(change.draft.settings);
+        if (change.connectionReadVersion !== 1 && !keepsConnectionReadChoices(template?.settings.grants, change.draft.settings.grants)) return fail('connection_read_update_required');
         const svc = deps.service();
         if (change.action !== 'push') { await svc.checkSetup(change.draft.setup); assertLive(); return { action: change.action, draft: structuredClone(change.draft), consumers: [], changes: [], requiredAccess: [] }; }
         if (consumers === null) return fail('unavailable');
@@ -143,6 +146,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => c.kind === 'setting' ? `${c.label ?? c.key}: ${c.from} → ${c.to}` : c.kind === 'order' ? 'Reorder instruction blocks' : `${c.kind === 'add' ? 'Add' : 'Remove'} ${c.name}`), requiredAccess: requirements };
       },
       async apply(change: TemplateChange, fence: () => void, authority: (level: AccessLevel) => void) {
+        if (change.connectionReadVersion !== 1 && !keepsConnectionReadChoices(template?.settings.grants, change.draft.settings.grants)) return fail('connection_read_update_required');
         const svc = deps.service(), records: TemplateResult['consumers'] = [], rows = change.action === 'push' ? selectedRows(change) : [];
         let phase: 'setup' | 'settings' = 'setup';
         let attempted = false, committed = false, templateSaved = false, drainFailed = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;

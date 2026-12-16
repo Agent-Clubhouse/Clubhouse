@@ -4370,7 +4370,7 @@ const HOST_OPERATION_FEATURES: Record<'managed-mcps' | 'managed-skills' | 'agent
     prefix: MANAGED_TEMPLATES_PREFIX, reviewBytes: MANAGED_TEMPLATES_BYTES, responseBytes: MANAGED_TEMPLATES_BYTES,
     operations: managedTemplates.operations,
     read: (match, current, owner) => managedTemplates.read(match[1] ? { templateId: decodeURIComponent(match[1]) } : {}, owner ?? '', current),
-    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft', 'consumers']), target: match[1] ? { templateId: decodeURIComponent(match[1]) } : {} }),
+    review: (match, raw) => ({ ...bodyRecord(raw, ['revision', 'action', 'draft', 'consumers', 'connectionReadVersion']), target: match[1] ? { templateId: decodeURIComponent(match[1]) } : {} }),
   },
   'managed-setup': {
     prefix: MANAGED_SETUP_PREFIX, reviewBytes: MANAGED_SETUP_LIMITS.encodedBytes, responseBytes: MANAGED_SETUP_LIMITS.encodedBytes,
@@ -4506,8 +4506,9 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   } catch (error) {
     const raw = error instanceof HostOperationError ? error.code : '';
     const code = raw.startsWith(`${feature.prefix}_`) ? raw : raw ? `${feature.prefix}_${raw}` : `${feature.prefix}_unavailable`;
-    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
-    else sendJson(ctx.res, hostOperationStatus(code), { error: code });
+    const body = { error: code, ...(code === 'managed_templates_connection_read_update_required' && { message: 'Update Clubhouse on the other computer to change who can view connections.' }) };
+    if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), body);
+    else sendJson(ctx.res, hostOperationStatus(code), body);
   }
 }
 
@@ -9261,6 +9262,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     helperRequests: { version: 1, snapshotField: 'helperRequests', commands: ['helper.approve', 'helper.decline'], followUps: ['recheck', 'sleep'] },
     // Ask-first calls and request_grant asks waiting on the user (#3205): any device that controls this computer (a paired
     // phone, or a desktop or phone in its Annex Network) sees and answers them as Needs you does.
+    connectionRead: { version: 1 },
     grantRequests: { version: 1, snapshotField: 'grantRequests', events: { opened: GRANT_REQUEST_OPENED_EVENT, resolved: GRANT_REQUEST_RESOLVED_EVENT },
       commands: ['grant.answer'], answers: MOBILE_GRANT_ANSWERS, reviewFeatures: APPROVAL_FEATURES },
     appUpdate: { version: 1, snapshotField: 'appUpdate', event: APP_UPDATE_CHANGED_EVENT,

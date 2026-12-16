@@ -147,7 +147,44 @@
         "requestId": "review_save_patch",
         "toolName": "agent.deleteWithPatch"
       }
+    },
+    {
+      "answer": {
+        "answer": "allow_once",
+        "requestId": "review_connection_read",
+        "type": "grant.answer"
+      },
+      "canonical": null,
+      "request": {
+        "actionLabels": [
+          "View connections"
+        ],
+        "actions": [
+          "connection.read"
+        ],
+        "agent": {
+          "agentId": "viewer",
+          "name": "Viewer"
+        },
+        "allowEffect": "Allow runs this one call when it tries again. Its permissions stay as they are.",
+        "answers": [
+          "allow_once",
+          "decline"
+        ],
+        "arguments": "{}",
+        "detail": null,
+        "expiresAt": "2027-01-16T08:00:00.000Z",
+        "kind": "call",
+        "projectId": "demo",
+        "reason": null,
+        "requestId": "review_connection_read",
+        "requestedAt": "2027-01-15T08:00:00.000Z",
+        "summary": "Wants to run list_connections, which needs: View connections on yourself.",
+        "target": null,
+        "toolName": "list_connections",
+        "where": "yourself"
+      }
     }
   ],
-  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability."
+  "note": "Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. A generic connection.read request has no canonical review or digest; show its host-provided label and listed answers."
 }

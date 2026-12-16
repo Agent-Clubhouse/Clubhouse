@@ -361,7 +361,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/types.ts","sha256":"fdabc2c2eeee474e8345680c858d642b7f831b9224a54b2612cc6f2322865273"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6db909bc2ecb8b46426a0bf4ffaf55e0b722164fa9d0c8097bafa80af50ed957"},
-    {"file":"src/main/services/managed-template-source.ts","sha256":"fbd9b0406ab554f3525baac53cc3888171b773b2fe2d47852c34e18bcd3a8bc8"},
+    {"file":"src/main/services/managed-template-source.ts","sha256":"0d0582adfb0242035e3976ce4eeb4c54aed587ac098c47ca09de07e2dc8f4cfb"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8cb86bf19ccbaac233759ca9d9fabdc836cf10dc66c5cb22d8d76d00f04f3758"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"841f749361639a050665bbe85eee232276f3d7b8892829fee2efa9a69e66ee50"},
     {"file":"src/shared/remote-agent-app-defaults.ts","sha256":"d603024cac3a051cdb29236e028d0caf3dd7e75d5dd40f2b11a009622afb52ab"},
