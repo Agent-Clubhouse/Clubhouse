@@ -154,6 +154,8 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
 export type StartFreshReason = 'user' | 'repeated_failures';
 
 export interface StartFreshDeps extends ClearChatDeps {
+  /** Restart the chat provider, resuming exactly the same conversation. */
+  restartChat?: (agentId: string) => Promise<unknown>;
   workAgentId?: () => string | null;
   /** The controller conversation's native session now, or its saved resume id when it's asleep. */
   workSessionId?: (dir: string, agentId: string) => Promise<string | null>;
@@ -204,8 +206,6 @@ const CHAT_NOTICE: Record<StartFreshReason, string> = {
   repeated_failures: 'Dispatcher kept failing at its work, so it restarted. '
     + 'Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.',
 };
-
-const BOTH_NOTICE = 'Dispatcher restarted and started a new chat. Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.';
 
 async function currentWorkSession(dir: string, agentId: string): Promise<string | null> {
   const live = getAgentRuntime(agentId)?.getNativeSessionId();
@@ -301,15 +301,28 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
  * Actions and settings stay. The visible chat says what happened.
  */
 export async function startDispatcherFresh(scope: StartFreshScope, deps: StartFreshDeps = {}, reason: StartFreshReason = 'user'): Promise<StartFreshResult> {
+  return once('dispatcher-restart', () => restartDispatcherOnce(scope, deps, reason));
+}
+
+async function restartDispatcherOnce(scope: StartFreshScope, deps: StartFreshDeps, reason: StartFreshReason): Promise<StartFreshResult> {
   deps.assertAuthorized?.();
   const chatId = (deps.chatAgentId ?? getDispatcherChatAgentId)();
   const work = await startDispatcherWorkFresh(reason, deps);
   const level = reason === 'user' ? 'info' : 'warn';
-  if (scope === 'both') {
-    const chat = (await (deps.clearChat ?? (() => clearDispatcherChat(deps)))()).cleared;
-    if (chatId) await tell(chatId, { level, code: 'dispatcher_started_fresh', message: BOTH_NOTICE }, deps);
-    return { work, chat };
+  // Both old wire scopes remain accepted. Restart always keeps the chat; starting a
+  // new chat is a separate action. Automatic work recovery never interrupts it.
+  let chat: 'now' | 'next_start' = 'next_start';
+  if (reason === 'user' && chatId && (deps.isRunning ?? agentSystem.isAgentRunning)(chatId)) {
+    deps.assertAuthorized?.();
+    await (deps.restartChat ?? ((id) => restartChatProcess(id, deps.assertAuthorized)))(chatId);
+    chat = 'now';
   }
   if (chatId) await tell(chatId, { level, code: 'dispatcher_work_started_fresh', message: CHAT_NOTICE[reason] }, deps);
-  return { work };
+  return scope === 'both' ? { work, chat } : { work };
+}
+
+async function restartChatProcess(agentId: string, assertAuthorized?: () => void): Promise<unknown> {
+  const runtime = getAgentRuntime(agentId);
+  if (!runtime?.restartProcess) throw new Error('The conversation cannot be restarted right now. Your saved chat is still kept.');
+  return runtime.restartProcess({ mode: 'resume', assertAuthorized });
 }

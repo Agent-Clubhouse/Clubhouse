@@ -77,7 +77,7 @@ Open the agent's **Details** and the **Skills and MCP** card. A server that fail
 
 ## The Dispatcher is stuck
 
-Choose **Restart Dispatcher** in the Dispatcher's menu. **Restart, keep chat** keeps the conversation, and **Restart and start new chat** clears it. Its memory, agents, connections, Actions and settings stay either way. **Start new chat** in the same menu only clears the chat.
+Choose **Restart Dispatcher** in the Dispatcher's menu. It keeps your conversation and its context, and queued messages continue after the restart. Work with an unknown outcome is not repeated automatically. Its memory, agents, connections, Actions and settings stay. **Start new chat** in the same menu clears the chat separately.
 
 To see what it does behind the scenes, turn on **Dispatcher debug view** in **Settings > Experimental**. A read-only **Dispatcher controller** row appears under the Dispatcher.
 

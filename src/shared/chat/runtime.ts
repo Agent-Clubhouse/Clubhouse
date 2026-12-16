@@ -343,6 +343,19 @@ export interface AgentRuntime {
   stop(opts?: { graceful?: boolean; throwOnFailure?: boolean }): Promise<void>;
   /** Start a fresh context (Claude /clear, a new Codex thread, a new ACP session). */
   clearContext(assertAuthorized?: () => void): Promise<void>;
+  /** Replace the provider process while retaining proven-unsent input and its private ancestry. */
+  restartProcess?(options: {
+    mode: 'resume' | 'fresh';
+    assertAuthorized?: () => void;
+    /** Never withdraw a person's pending permission or question. */
+    automatic?: boolean;
+  }): Promise<{
+    restoredMessageIds: string[];
+    unknownMessageIds: string[];
+    withdrawnApprovalCount: number;
+  }>;
+  /** Hold unsent work for explicit recovery; does not interrupt or settle input in flight. */
+  setRecoveryHold?(held: boolean): void;
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**

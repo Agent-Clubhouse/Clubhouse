@@ -6,8 +6,8 @@ import { remoteCommand } from '../../services/remote-commands';
  * (ClearChatHost). Starting a new chat never touches what the Dispatcher remembers.
  *
  * Restart Dispatcher (#3240, once Start fresh) is the recovery action: it
- * restarts how the Dispatcher does its work, keeping the chat or starting it over
- * too: requestStartFresh, drawn by StartFreshHost. The scopes stay 'work' and
+ * restarts both processes, keeping the chat: requestStartFresh, drawn by
+ * StartFreshHost. The legacy wire scopes stay 'work' and
  * 'both' (#3616).
  */
 import { useId, useState } from 'react';
@@ -95,16 +95,15 @@ export function StartFreshDialog({ name, busy, onConfirm, onCancel }: {
       testId="dispatcher-start-fresh-confirm"
       footer={<>
         <Button onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button onClick={() => onConfirm('both')} disabled={busy} data-testid="dispatcher-start-fresh-both">Restart and start new chat</Button>
-        <Button kind="primary" onClick={() => onConfirm('work')} disabled={busy} data-testid="dispatcher-start-fresh-work">Restart, keep chat</Button>
+        <Button kind="primary" onClick={() => onConfirm('work')} disabled={busy} data-testid="dispatcher-start-fresh-work">Restart</Button>
       </>}
     >
       <div id={bodyId} className="flex flex-col gap-2 text-[13px] text-ctp-subtext1">
         <p>
-          Use this when {name} keeps failing at its work. Anything it is handling or has queued stops, and you may need to ask for it again. Work it already gave to other agents keeps going and is not undone.
+          Use this when {name} stops responding or keeps failing at its work. Your chat and its context stay. Queued messages continue after the restart. Work already given to other agents keeps going.
         </p>
         <p>
-          Restart, keep chat leaves this chat as it is. Restart and start new chat also clears it. Memory, agents, connections, Actions and settings stay as they are either way. If {name} is asleep, the restart happens when it next wakes.
+          Work already under way may have an unknown outcome and will not be repeated automatically. Pending approvals are withdrawn. Memory, agents, connections, Actions and settings stay. If {name} is asleep, it stays asleep until its next wake.
         </p>
       </div>
     </Modal>

@@ -152,11 +152,32 @@ describe('the inspector session start (#3912)', () => {
 });
 
 describe('Start fresh (#3240)', () => {
+  it('automatic work recovery leaves an active chat turn alone', async () => {
+    const restartChat = vi.fn();
+    const clearChat = vi.fn();
+    await startDispatcherFresh('work', {
+      isRunning: (id) => id === 'chat', restartChat, clearChat,
+    }, 'repeated_failures');
+    expect(restartChat).not.toHaveBeenCalled();
+    expect(clearChat).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed chat resume without clearing its saved session or starting an empty chat', async () => {
+    const clearChat = vi.fn();
+    await expect(startDispatcherFresh('work', {
+      isRunning: (id) => id === 'chat', clearChat,
+      restartChat: async () => { throw new Error('Could not resume saved conversation'); },
+    })).rejects.toThrow('Could not resume saved conversation');
+    expect(clearChat).not.toHaveBeenCalled();
+    expect(agentConfig.updateSessionId).not.toHaveBeenCalledWith(getDispatcherChatPath(), 'chat', null);
+  });
+
   it('quarantines a running controller conversation, starts a new one now, and says so in both conversations', async () => {
     const order: string[] = [];
     const notices: Array<[string, string]> = [];
     const chatMessages: string[] = [];
     const result = await startDispatcherFresh('work', {
+      restartChat: async () => { order.push('resume:chat'); },
       isRunning: () => true,
       workSessionId: async () => 'bad-native',
       quarantine: async (dir, id, sid) => { order.push(`quarantine:${dir === getDispatcherPath()}:${id}:${sid}`); },
@@ -170,7 +191,7 @@ describe('Start fresh (#3240)', () => {
     // Quarantined before the new conversation starts, so its end can't restore the old id;
     // the requests the old conversation would have read end once it is gone.
     // Requests are taken before the clear, so a hand-off that lands during it isn't among them.
-    expect(order).toEqual(['quarantine:true:work:bad-native', 'prepare:true:work', 'take-waiting', 'clear:work', 'end-waiting:req_1']);
+    expect(order).toEqual(['quarantine:true:work:bad-native', 'prepare:true:work', 'take-waiting', 'clear:work', 'end-waiting:req_1', 'resume:chat']);
     expect(notices).toEqual([['work', 'started_fresh'], ['chat', 'dispatcher_work_started_fresh']]);
     expect(chatMessages.at(-1)).toContain('Dispatcher restarted.');
     // Work in progress in the old conversation is gone, so the chat says to ask again.
@@ -197,14 +218,14 @@ describe('Start fresh (#3240)', () => {
     expect(agentConfig.quarantineSession).not.toHaveBeenCalled();
   });
 
-  it('starts both conversations fresh and leaves memory, held news and everything else on disk alone', async () => {
+  it('accepts the legacy both scope while keeping the saved chat and everything else on disk', async () => {
     const before = snapshot(h.base);
     const clearChat = vi.fn(async () => ({ cleared: 'next_start' as const }));
     const result = await startDispatcherFresh('both', { isRunning: () => false, workSessionId: async () => 'bad-native', clearChat });
     expect(result).toEqual({ work: 'next_start', chat: 'next_start' });
-    expect(clearChat).toHaveBeenCalledTimes(1);
+    expect(clearChat).not.toHaveBeenCalled();
     expect(staleSession.noteNextStartNotice).toHaveBeenCalledWith('chat', expect.objectContaining({
-      code: 'dispatcher_started_fresh', message: expect.stringContaining('Ask again for anything that was in progress.'),
+      code: 'dispatcher_work_started_fresh', message: expect.stringContaining('Dispatcher restarted.'),
     }));
     // Only the two conversations' resume ids change: agents, connections, Actions and settings are never written.
     expect(snapshot(h.base)).toEqual(before);
@@ -377,12 +398,14 @@ describe('a saved provider the running session isn\'t on (#3191)', () => {
     expect(deps.stopRunning).toHaveBeenCalledTimes(2);
   });
 
-  it('starts both fresh with the chat stopped too, and tells the chat at its next start', async () => {
+  it('legacy both restarts the chat process without clearing its conversation', async () => {
     const { deps } = moved();
-    const result = await startDispatcherFresh('both', deps);
-    expect(result).toEqual({ work: 'now', chat: 'next_start' });
-    expect(deps.stopRunning.mock.calls.map((c) => c[1])).toEqual(['work', 'chat']);
-    expect(deps.noteNextStart).toHaveBeenCalledWith('chat', expect.objectContaining({ code: 'dispatcher_started_fresh' }));
+    const restartChat = vi.fn(async () => undefined);
+    const result = await startDispatcherFresh('both', { ...deps, restartChat });
+    expect(result).toEqual({ work: 'now', chat: 'now' });
+    expect(deps.stopRunning.mock.calls.map((c) => c[1])).toEqual(['work']);
+    expect(restartChat).toHaveBeenCalledWith('chat');
+    expect(deps.clearContext).not.toHaveBeenCalled();
   });
 });
 
