@@ -248,6 +248,19 @@ describe('CopilotSdkChatDriver sessions against fake Copilot', { timeout: 30_000
     await expectComplete(session, fake);
   });
 
+  it('gives each run its own request ids', async () => {
+    const ask = async () => {
+      const { session, drafts } = await start('permission-approve-edit');
+      await say(session, 'Write the note.');
+      const request = await drafts.waitFor({ type: 'permission_request' });
+      return { session, requestId: (request.data as { requestId: string }).requestId };
+    };
+    const first = await ask();
+    const second = await ask();
+    expect(second.requestId).not.toBe(first.requestId);
+    await expect(second.session.respondPermission(first.requestId, COPILOT_OPTION_ALLOW)).rejects.toThrow(/No pending/);
+  });
+
   it('permission-deny: the reason reaches the CLI, and the tool fails', async () => {
     const { fake, session, drafts } = await start('permission-deny');
     await say(session, 'Run it.');

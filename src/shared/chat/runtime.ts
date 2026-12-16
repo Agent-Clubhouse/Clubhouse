@@ -268,6 +268,14 @@ export interface PreservedQueuedMessage {
 }
 
 /** Read-only snapshot of unsettled approvals, questions, and queued messages in a live runtime (#4765). */
+/** Local, read-only pending cards for one live session; no transcript history. */
+export interface ChatPendingAsksSnapshot {
+  runId: string;
+  sessionId: string;
+  permissions: (ChatEventDataMap['permission_request'] & { ts: number; turnId?: string })[];
+  questions: (ChatEventDataMap['question'] & { ts: number; turnId?: string })[];
+}
+
 export interface RuntimePendingSnapshot {
   pendingPermissionIds: string[];
   pendingQuestionIds: string[];
@@ -311,6 +319,8 @@ export interface AgentRuntime {
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
   /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
   getPendingSnapshot?(): RuntimePendingSnapshot;
+  getPendingAsks?(): ChatPendingAsksSnapshot | undefined;
+  getRequestRunId?(): string;
   /**
    * The messages a turn carried (what started it, and steers that joined it), the
    * current turn when no id is given. Read-only; chat runtimes keep the last few turns.

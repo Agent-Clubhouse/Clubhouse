@@ -407,13 +407,23 @@ export function registerChatHandlers(): void {
   ));
 
   ipcMain.handle(IPC.CHAT.RESPOND_PERMISSION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), objectArg<PermissionResponseExtras>({ optional: true })],
-    async (_event, agentId, requestId, optionId, extras) => requireChatRuntime(agentId).respondPermission(requestId, optionId, extras), IPC.CHAT.RESPOND_PERMISSION,
+    [stringArg(), stringArg(), stringArg(), objectArg<PermissionResponseExtras>({ optional: true }), stringArg({ optional: true, minLength: 1, maxLength: 128 }), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, requestId, optionId, extras, expectedSessionId, expectedRunId) => {
+      const runtime = requireChatRuntime(agentId);
+      if (expectedRunId !== undefined && runtime.getRequestRunId?.() !== expectedRunId) return { status: 'rejected' as const, reason: 'run_changed' as const, message: 'This request is no longer current. Review the current request.' };
+      if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) return { status: 'rejected' as const, reason: 'session_changed' as const, message: 'The original chat session changed. Review the current request.' };
+      await runtime.respondPermission(requestId, optionId, extras);
+    }, IPC.CHAT.RESPOND_PERMISSION,
   ));
 
   ipcMain.handle(IPC.CHAT.ANSWER_QUESTION, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>()],
-    async (_event, agentId, requestId, answers) => requireChatRuntime(agentId).answerQuestion(requestId, answers), IPC.CHAT.ANSWER_QUESTION,
+    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>(), stringArg({ optional: true, minLength: 1, maxLength: 128 }), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, requestId, answers, expectedSessionId, expectedRunId) => {
+      const runtime = requireChatRuntime(agentId);
+      if (expectedRunId !== undefined && runtime.getRequestRunId?.() !== expectedRunId) return { status: 'rejected' as const, reason: 'run_changed' as const, message: 'This request is no longer current. Review the current request.' };
+      if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) return { status: 'rejected' as const, reason: 'session_changed' as const, message: 'The original chat session changed. Review the current question.' };
+      await runtime.answerQuestion(requestId, answers);
+    }, IPC.CHAT.ANSWER_QUESTION,
   ));
 
   ipcMain.handle(IPC.CHAT.SET_LEVEL, withHostValidatedArgs(
@@ -450,6 +460,14 @@ export function registerChatHandlers(): void {
   // Chat / CLI switch only when the provider has a chat driver. With the
   // project path and `starting`, a waking agent's answer is the runtime it is
   // starting into, so the pane doesn't flash the terminal first (#2206).
+  ipcMain.handle(IPC.CHAT.GET_PENDING_ASKS, withHostValidatedArgs(
+    [stringArg()], (_event, agentId) => {
+      localPathOnly(agentId);
+      const runtime = getAgentRuntime(agentId);
+      return runtime?.kind === 'chat' ? runtime.getPendingAsks?.() : undefined;
+    }, IPC.CHAT.GET_PENDING_ASKS,
+  ));
+
   ipcMain.handle(IPC.CHAT.GET_AGENT_RUNTIME, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), objectArg<AgentRuntimeQuery>({ optional: true, validate: validateRuntimeQuery })],
     async (_event, agentId, provider, query): Promise<ChatAgentRuntimeInfo> => getAgentRuntimeInfo(agentId, provider, query), IPC.CHAT.GET_AGENT_RUNTIME,

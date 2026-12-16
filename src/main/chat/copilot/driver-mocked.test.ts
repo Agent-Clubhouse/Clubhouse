@@ -52,6 +52,48 @@ beforeEach(() => {
 });
 
 describe('Copilot SDK callback wiring with fake transport', () => {
+  it.each(['resume', 'new driver'] as const)('refuses old cards after %s of the same session', async (replacement) => {
+    for (const kind of ['permission', 'question'] as const) {
+      const driver = new CopilotSdkChatDriver();
+      const options = { agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'ask' as const, resumeNativeSessionId: 'fake-session' };
+      const raise = async (session: Awaited<ReturnType<typeof driver.start>>) => {
+        const events: ChatEventDraft[] = [];
+        const reading = (async () => { for await (const event of session.events) events.push(event); })();
+        const config = fake.configs.at(-1);
+        let answered = false;
+        const answer = Promise.resolve(kind === 'permission'
+          ? config.permissions.onRequest({ kind: 'shell', fullCommandText: 'printf synthetic' })
+          : config.interaction.onUserInputRequest({ question: 'Synthetic choice?', choices: ['Yes'], allowFreeform: false })).then((result) => { answered = true; return result; });
+        await vi.waitFor(() => expect(events.some((event) => event.type === (kind === 'permission' ? 'permission_request' : 'question'))).toBe(true));
+        const request = events.find((event) => event.type === (kind === 'permission' ? 'permission_request' : 'question'))!;
+        const requestId = (request.data as { requestId: string }).requestId;
+        return { requestId, answer, reading, answered: () => answered, events };
+      };
+      const first = await driver.start(options);
+      const old = await raise(first);
+      await first.close();
+      await old.answer;
+      await old.reading;
+      const next = await (replacement === 'resume' ? driver : new CopilotSdkChatDriver()).start(options);
+      const current = await raise(next);
+      try {
+        expect(next.nativeSessionId).toBe(first.nativeSessionId);
+        if (kind === 'permission') await expect(next.respondPermission(old.requestId, 'allow')).rejects.toThrow(/No pending/);
+        else await expect(next.answerQuestion(old.requestId, { answer: 'Yes' })).rejects.toThrow(/No pending/);
+        expect(current.answered()).toBe(false);
+        expect(current.events.filter((event) => event.type === (kind === 'permission' ? 'permission_resolved' : 'question_resolved'))).toEqual([]);
+        if (kind === 'permission') await next.respondPermission(current.requestId, 'allow');
+        else {
+          const question = current.events.find((event) => event.type === 'question');
+          if (question?.type !== 'question') throw new Error('Synthetic question missing');
+          await next.answerQuestion(current.requestId, { [question.data.questions[0].id]: 'Yes' });
+        }
+        await current.answer;
+        expect(current.answered()).toBe(true);
+      } finally { await next.close(); await current.answer; await current.reading; }
+    }
+  });
+
   it('refuses scoped input after command preparation without fencing later local input', async () => {
     const send = vi.fn(async () => 'message-1');
     fake.create.mockResolvedValueOnce({ ...sdkSession(), send });

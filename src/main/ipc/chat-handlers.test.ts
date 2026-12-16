@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
+import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatPendingAsksSnapshot } from '../../shared/chat';
 
 const paths = vi.hoisted(() => ({ userData: '' }));
 const runtime = vi.hoisted(() => ({
@@ -12,6 +12,10 @@ const runtime = vi.hoisted(() => ({
   setModel: vi.fn(async () => {}),
   setLevel: vi.fn(async () => {}),
   getSessionId: () => 'original-session',
+  getRequestRunId: vi.fn(() => 'original-run'),
+  answerQuestion: vi.fn(async () => {}),
+  respondPermission: vi.fn(async () => {}),
+  getPendingAsks: vi.fn<() => ChatPendingAsksSnapshot | undefined>(() => ({ runId: 'original-run', sessionId: 'original-session', permissions: [], questions: [] })),
   setEffort: vi.fn(async () => {}),
   clearContext: vi.fn(async () => {}),
   compact: vi.fn(async () => {}),
@@ -516,4 +520,53 @@ describe('Access session witness', () => {
     await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'auto', '')).rejects.toThrow();
     expect(runtime.setLevel).not.toHaveBeenCalled();
   });
+});
+
+
+describe('question session witness', () => {
+  it('keeps legacy callers compatible and rejects a stale session without answering', async () => {
+    await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q1', { choice: 'yes' });
+    await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q2', { choice: 'yes' }, 'original-session');
+    expect(runtime.answerQuestion.mock.calls).toEqual([['q1', { choice: 'yes' }], ['q2', { choice: 'yes' }]]);
+    expect(await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q2', { choice: 'yes' }, 'retired-session')).toMatchObject({ status: 'rejected', reason: 'session_changed' });
+    expect(runtime.answerQuestion).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+it('reads pending cards locally through the live runtime without reading history', async () => {
+  expect(await call(IPC.CHAT.GET_PENDING_ASKS, 'agent')).toEqual({ runId: 'original-run', sessionId: 'original-session', permissions: [], questions: [] });
+  await expect(call(IPC.CHAT.GET_PENDING_ASKS, 'remote||host||agent')).rejects.toThrow();
+});
+
+
+it('accepts legacy permission calls and refuses a stale snapshot session before answering', async () => {
+  await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow');
+  await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow', undefined, 'original-session');
+  expect(runtime.respondPermission).toHaveBeenCalledTimes(2);
+  expect(await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow', undefined, 'old-session')).toMatchObject({ status: 'rejected', reason: 'session_changed' });
+  expect(runtime.respondPermission).toHaveBeenCalledTimes(2);
+});
+
+
+it.each(['permission', 'question'] as const)('refuses an obsolete %s witness before dispatch and keeps the replacement open', async (kind) => {
+  const replacement: ChatPendingAsksSnapshot = { runId: 'replacement-run', sessionId: 'original-session', permissions: kind === 'permission' ? [{ requestId: 'perm-1', title: 'Synthetic second operation', ts: 1, options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] }] : [], questions: kind === 'question' ? [{ requestId: 'question-1', ts: 1, questions: [{ id: 'choice', prompt: 'Synthetic second operation?', allowFreeText: true }] }] : [] };
+  const driver = kind === 'permission' ? runtime.respondPermission : runtime.answerQuestion;
+  runtime.getRequestRunId.mockReturnValue('replacement-run');
+  runtime.getPendingAsks.mockReturnValue(replacement);
+  driver.mockClear();
+  try {
+    const result = kind === 'permission'
+      ? await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'perm-1', 'allow', undefined, 'original-session', 'original-run')
+      : await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'question-1', { choice: 'yes' }, 'original-session', 'original-run');
+    expect(result).toMatchObject({ status: 'rejected', reason: 'run_changed' });
+    expect(driver).not.toHaveBeenCalled();
+    expect(await call(IPC.CHAT.GET_PENDING_ASKS, 'agent')).toEqual(replacement);
+    if (kind === 'permission') await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'perm-1', 'allow', undefined, 'original-session', 'replacement-run');
+    else await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'question-1', { choice: 'yes' }, 'original-session', 'replacement-run');
+    expect(driver).toHaveBeenCalledTimes(1);
+  } finally {
+    runtime.getRequestRunId.mockReturnValue('original-run');
+    runtime.getPendingAsks.mockReturnValue({ runId: 'original-run', sessionId: 'original-session', permissions: [], questions: [] });
+  }
 });

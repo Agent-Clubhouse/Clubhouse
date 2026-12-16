@@ -1708,13 +1708,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         ? window.clubhouse.chat.removeQueued(agentId, messageIds)
         : window.clubhouse.chat.removeQueued(agentId)),
     respondPermission: (agentId, requestId, optionId, extras) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
-        : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
+      answerOnce(agentId, requestId, async () => {
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
+          : await window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     answerQuestion: (agentId, requestId, answers) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
-        : window.clubhouse.chat.answerQuestion(agentId, requestId, answers))),
+      answerOnce(agentId, requestId, async () => {
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
+          : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)
       ? remoteChat.setLevel(agentId, expectedSessionId ?? get().agents[agentId]?.sessionId, level)
       : expectedSessionId === undefined ? window.clubhouse.chat.setLevel(agentId, level)

@@ -5,6 +5,7 @@
 // stamp and publish. It holds only the state the translation needs (streamed
 // plan text, open permission requests and their native decisions).
 
+import { randomUUID } from 'node:crypto';
 import * as path from 'path';
 import type {
   ChatErrorCode,
@@ -110,11 +111,24 @@ export class CodexChatEventMapper {
    * @param onUnhandled told once per name about a notification or item type with no chat mapping,
    *   so schema drift after a Codex bump is visible in debug logs rather than silent.
    * @param onModerated told about each completed answer Codex gave a moderation display.
+   * @param requestTag in every chat request id, so a later run of the same thread never repeats one.
    */
   constructor(
     private readonly onUnhandled?: (kind: 'notification' | 'item', name: string) => void,
     private readonly onModerated?: (info: CodexModerationInfo) => void,
+    private readonly requestTag: string = randomUUID(),
   ) {}
+  /** The chat's id for a Codex request. Replies to Codex carry its own `request.id`. */
+  private requestCounter = 0;
+  private readonly nativeRequests = new Map<RequestId, string>();
+  private chatRequestId(id: RequestId): string {
+    const requestId = `codex-${this.requestTag}-${++this.requestCounter}`;
+    this.nativeRequests.set(id, requestId);
+    return requestId;
+  }
+  private forgetRequest(requestId: string): void {
+    for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);
+  }
   /** Commentary in progress: Codex never moderates it, so its deltas stream. */
   private readonly streamingItems = new Set<string>();
   /**
@@ -276,7 +290,9 @@ export class CodexChatEventMapper {
         return [{ type: 'notice', data: { level: 'warn', code, message: details ? `${summary}: ${details}` : summary } }];
       }
       case 'serverRequest/resolved': {
-        const requestId = String(notification.params.requestId);
+        const requestId = this.nativeRequests.get(notification.params.requestId);
+        if (!requestId) return [];
+        this.nativeRequests.delete(notification.params.requestId);
         if (this.openPermissions.delete(requestId)) {
           return [{ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } }];
         }
@@ -316,6 +332,8 @@ export class CodexChatEventMapper {
    * must answer those itself so the turn isn't left blocked.
    */
   mapServerRequest(request: ServerRequest): ChatEventDraft[] | null {
+    // One outstanding native id has one handler; a duplicate must not replace it.
+    if (this.nativeRequests.has(request.id)) return [];
     switch (request.method) {
       case 'item/commandExecution/requestApproval': {
         const { params } = request;
@@ -330,7 +348,7 @@ export class CodexChatEventMapper {
           });
           return option;
         });
-        const requestId = String(request.id);
+        const requestId = this.chatRequestId(request.id);
         this.openPermissions.set(requestId, open);
         return [{
           type: 'permission_request',
@@ -359,7 +377,7 @@ export class CodexChatEventMapper {
           });
           return fileChangeOption(decision);
         });
-        const requestId = String(request.id);
+        const requestId = this.chatRequestId(request.id);
         this.openPermissions.set(requestId, open);
         return [{
           type: 'permission_request',
@@ -376,7 +394,7 @@ export class CodexChatEventMapper {
       }
       case 'item/permissions/requestApproval': {
         const { params } = request;
-        const requestId = String(request.id);
+        const requestId = this.chatRequestId(request.id);
         const { network, fileSystem } = params.permissions;
         const granted = {
           ...(network && { network }),
@@ -415,7 +433,7 @@ export class CodexChatEventMapper {
       }
       case 'item/tool/requestUserInput': {
         const { params } = request;
-        const requestId = String(request.id);
+        const requestId = this.chatRequestId(request.id);
         this.openQuestions.set(requestId, request.id);
         return [{
           type: 'question',
@@ -451,6 +469,7 @@ export class CodexChatEventMapper {
     const id = this.openQuestions.get(requestId);
     if (id === undefined) return undefined;
     this.openQuestions.delete(requestId);
+    this.forgetRequest(requestId);
     const result: CodexQuestionReply['result'] = { answers: {} };
     for (const [questionId, answer] of Object.entries(answers)) {
       result.answers[questionId] = { answers: Array.isArray(answer) ? answer : [answer] };
@@ -474,6 +493,7 @@ export class CodexChatEventMapper {
     const option = this.openPermissions.get(requestId)?.get(optionId);
     if (!option) return undefined;
     this.openPermissions.delete(requestId);
+    this.forgetRequest(requestId);
     return {
       reply: option.reply,
       event: { type: 'permission_resolved', data: { requestId, optionId, decision: option.outcome, by } },
@@ -491,6 +511,7 @@ export class CodexChatEventMapper {
       ...[...this.openQuestions.keys()].map((requestId): ChatEventDraft =>
         ({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } })),
     ];
+    this.nativeRequests.clear();
     this.openPermissions.clear();
     this.openQuestions.clear();
     return events;

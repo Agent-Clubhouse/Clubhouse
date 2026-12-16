@@ -8,7 +8,7 @@
  * as a closed pipe would.
  */
 import { EventEmitter } from 'events';
-import type { TurnStopReason } from '../../../../shared/chat';
+import type { ChatEventDraft, TurnStopReason } from '../../../../shared/chat';
 import * as fx from '../../../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
 import { CodexChatDriver } from '../../../orchestrators/adapters/codex-chat-driver';
 import type { ConformanceSubject, NativeControl } from './types';
@@ -38,6 +38,25 @@ export function createCodexAppServer() {
   const turns: Turn[] = [];
   let nextTurn = 1;
   let nextRequest = 100;
+  const issued = { permission_request: [] as number[], question: [] as number[] };
+  const nativeRequests = new Map<string, number>();
+  const allocateRequest = (kind: keyof typeof issued) => {
+    const nativeId = nextRequest++;
+    issued[kind].push(nativeId);
+    return nativeId;
+  };
+  const observe = (event: ChatEventDraft) => {
+    if (event.type !== 'permission_request' && event.type !== 'question') return;
+    const nativeId = issued[event.type].shift();
+    if (nativeId === undefined) throw new Error('No matching issued request');
+    nativeRequests.set(event.data.requestId, nativeId);
+  };
+  const nativeRequest = (chatId: string) => {
+    const nativeId = nativeRequests.get(chatId);
+    if (nativeId === undefined) throw new Error('No matching native request');
+    nativeRequests.delete(chatId);
+    return nativeId;
+  };
   let failNext = false;
   const send = (msg: unknown) => stdout.emit('data', JSON.stringify(msg) + '\n');
   const running = () => turns.find((t) => t.started && !t.ended);
@@ -113,15 +132,15 @@ export function createCodexAppServer() {
     },
     requestPermission: async (requestId) => {
       void requestId;
-      send({ ...fx.commandApprovalRequest, id: nextRequest++, params: { ...fx.commandApprovalRequest.params, turnId: running()?.id ?? fx.TURN_ID } });
+      send({ ...fx.commandApprovalRequest, id: allocateRequest('permission_request'), params: { ...fx.commandApprovalRequest.params, turnId: running()?.id ?? fx.TURN_ID } });
     },
     resolvePermissionNatively: async (requestId) => {
-      send({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: Number(requestId) } });
+      send({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: nativeRequest(requestId) } });
     },
     ask: async () => {
       send({
         method: 'item/tool/requestUserInput',
-        id: nextRequest++,
+        id: allocateRequest('question'),
         params: {
           threadId: fx.THREAD_ID, turnId: running()?.id ?? fx.TURN_ID, itemId: 'q', isBlocking: true, autoResolutionMs: null,
           questions: [{ id: 'q1', header: '', question: 'Which?', isOther: true, isSecret: false, options: null }],
@@ -129,7 +148,7 @@ export function createCodexAppServer() {
       });
     },
     resolveQuestionNatively: async (requestId) => {
-      send({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: Number(requestId) } });
+      send({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: nativeRequest(requestId) } });
     },
     // The process goes away mid-turn without another word.
     disconnect: async () => {
@@ -147,7 +166,7 @@ export function createCodexAppServer() {
     if (!turn) throw new Error('No running turn');
     send({ method: 'item/completed', params: { threadId: fx.THREAD_ID, turnId: turn.id, item: { type: 'agentMessage', id: `item-agent-said-${nextItem++}`, text, moderation: null, phase: null, memoryCitation: null, delivery: null, questions: null }, completedAtMs: 5 } });
   };
-  return { proc, control, say };
+  return { proc, control, say, observe };
 }
 
 /** The Codex driver as a conformance subject; `spawn` is the test file's mocked child_process.spawn. */
@@ -173,8 +192,22 @@ export function codexConformanceSubject(spawn: { mockImplementation(fn: never): 
         servers.push(server);
         return server.proc;
       }) as never);
+      const driver = new CodexChatDriver();
+      const start = driver.start.bind(driver);
+      driver.start = async (options) => {
+        const session = await start(options);
+        const server = servers[servers.length - 1];
+        const events = { async *[Symbol.asyncIterator]() {
+          for await (const event of session.events) { server.observe(event); yield event; }
+        } };
+        return new Proxy(session, { get(target, key) {
+          if (key === 'events') return events;
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+      };
       return {
-        driver: new CodexChatDriver(),
+        driver,
         native: () => {
           const server = servers[servers.length - 1];
           if (!server) throw new Error('No app-server spawned');

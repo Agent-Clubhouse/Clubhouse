@@ -711,7 +711,7 @@ export function ChromeSidebar() {
   }, [openAgent]);
 
   const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
-    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper } = item;
+    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper, runId } = item;
     // Route only the chosen dialog/card for this specific Needs you item (#5261).
     if (reason === 'grant_request') {
       const asking = grantRequestsByAgent(
@@ -745,9 +745,11 @@ export function ChromeSidebar() {
       reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
-    if (reason === 'permission' && (requestId || chatRequestId)) {
+    if ((reason === 'permission' || reason === 'question') && (requestId || chatRequestId)) {
       usePendingPermissionStore.getState().selectTarget({
         agentId: agent.id,
+        kind: reason === 'question' ? 'question' : 'permission',
+        runId,
         source: requestSource ?? (chatRequestId ? 'chat' : 'queue'),
         requestId,
         chatRequestId,

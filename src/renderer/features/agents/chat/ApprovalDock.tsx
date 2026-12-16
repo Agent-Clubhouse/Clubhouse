@@ -53,9 +53,11 @@ interface PermissionCardProps {
   onRespond: (requestId: string, optionId: string, extras?: PermissionResponseExtras) => Promise<boolean>;
   /** An answer is already in flight, possibly from another view of this agent. */
   busy?: boolean;
-  /** File changes the request's tool call would make; shown only when the request carries no content of its own. */
+  /** Required request details are still loading or unavailable; rejecting remains available. */
+  allowDisabled?: boolean;
+  /** Linked file changes, shown beside text unless the request supplies its own diff. */
   diffs?: DiffContent[];
-  /** The command the request would run (commandForRequest), shown when the request carries no content of its own. */
+  /** The command the request would run (commandForRequest), shown beside request text. */
   command?: string;
   compact?: boolean;
   autoFocus?: boolean;
@@ -63,10 +65,11 @@ interface PermissionCardProps {
 
 type DiffContent = Extract<ToolCallContent, { type: 'diff' }>;
 
-export function PermissionCard({ request, plan, queueSize, agentName, extras, onRespond, busy, diffs, command, compact, autoFocus = true }: PermissionCardProps) {
+export function PermissionCard({ request, plan, queueSize, agentName, extras, onRespond, busy, allowDisabled = false, diffs, command, compact, autoFocus = true }: PermissionCardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [answeredHere, setAnswered] = useState(false);
   const answered = answeredHere || !!busy;
+  const blockedAllow = allowDisabled || !!request.contentUnavailable;
   const [feedback, setFeedback] = useState('');
   const [editing, setEditing] = useState(false);
   const [planText, setPlanText] = useState(plan?.markdown ?? '');
@@ -79,16 +82,16 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
   // With unsent text in the card, shortcuts on the card would throw it away, so they pause.
   const dirty = (canFeedback && feedback.trim() !== '') || planEdited;
   const editor = useRef<HTMLTextAreaElement>(null);
-  // One preview: what the request itself carries (#2159), else the linked tool call's diffs. Never both.
   const hasContent = !!request.content?.length;
-  const previewDiffs = useMemo<DiffContent[]>(
-    () => (hasContent ? request.content!.filter((c): c is DiffContent => c.type === 'diff') : plan ? [] : diffs ?? []),
-    [hasContent, request.content, plan, diffs],
-  );
-  const previewTexts = useMemo(() => {
-    if (!hasContent) return command ? [command] : [];
-    return request.content!.flatMap((c) => (c.type === 'text' ? [c.text] : c.type === 'terminal' && c.command ? [c.command] : []));
-  }, [hasContent, request.content, command]);
+  // Text can accompany a command or file change; keep those proposals visible too.
+  const previewDiffs = useMemo<DiffContent[]>(() => {
+    const own = request.content?.filter((c): c is DiffContent => c.type === 'diff') ?? [];
+    return own.length ? own : plan ? [] : diffs ?? [];
+  }, [request.content, plan, diffs]);
+  const previewTexts = useMemo(() => [...new Set([
+    ...(request.content?.flatMap((c) => c.type === 'text' ? [c.text] : c.type === 'terminal' && c.command ? [c.command] : []) ?? []),
+    ...(command !== undefined ? [command] : []),
+  ])], [request.content, command]);
   // Claude often sends the same sentence as title and description: say it once.
   const description = request.description && request.description.trim() !== request.title.trim() ? request.description : undefined;
 
@@ -110,7 +113,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
 
   const choose = (opt: PermissionOption | undefined) => {
     if (!opt || ('truncated' in request && ALLOW_KINDS.has(opt.kind)) || answered) return;
-    if (planEmpty && ALLOW_KINDS.has(opt.kind)) return;
+    if ((planEmpty || blockedAllow) && ALLOW_KINDS.has(opt.kind)) return;
     setAnswered(true);
     const sent = extrasFor(opt);
     void (sent ? onRespond(request.requestId, opt.optionId, sent) : onRespond(request.requestId, opt.optionId)).then((ok) => {
@@ -159,7 +162,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       <button
         key={opt.optionId}
         type="button"
-        disabled={answered || ((planEmpty || 'truncated' in request) && ALLOW_KINDS.has(opt.kind))}
+        disabled={answered || ((planEmpty || blockedAllow || 'truncated' in request) && ALLOW_KINDS.has(opt.kind))}
         onClick={(e) => { if (!isRepeatClick(e)) choose(opt); }}
         onKeyDown={swallowHeldKey}
         className={`flex items-center gap-2.5 ${full ? 'min-h-[30px] py-1' : 'h-[30px]'} px-2 rounded-md text-[12.5px] text-left disabled:opacity-50 min-w-0 ${isPrimary ? 'bg-surface-0 text-ctp-text ring-1 ring-surface-1' : 'text-ctp-subtext1 hover:bg-surface-0/60'}`}
@@ -258,6 +261,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       <div {...rootProps} className={rootClass}>
         {heading}
         {details}
+        {request.contentUnavailable && <p className="text-xs text-ctp-subtext0" role="status">Part of this request can’t be shown. You can deny it here.</p>}
         {preview}
         {optionButtons}
         {planEditor}
@@ -277,6 +281,7 @@ export function PermissionCard({ request, plan, queueSize, agentName, extras, on
       <div className="min-h-[48px] max-h-[calc(min(40vh,320px)-6rem)] flex flex-col gap-2 overflow-y-auto" data-testid="chat-permission-body">
         {heading}
         {details}
+        {request.contentUnavailable && <p className="text-xs text-ctp-subtext0" role="status">Part of this request can’t be shown. You can deny it here.</p>}
         {preview}
         {planEditor}
         {extraOptions.length > 0 && (

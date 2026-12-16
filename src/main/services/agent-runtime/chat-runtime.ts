@@ -47,6 +47,7 @@ import {
   type QueueStopFreezeHandle,
   type RuntimeExitInfo,
   type RuntimePendingSnapshot,
+  type ChatPendingAsksSnapshot,
   type ContentBlock,
   type MessageDelivery,
   type MessageSource,
@@ -234,6 +235,11 @@ export interface PendingPermissionRequest {
   requestId: string;
   title: string;
   description?: string;
+  content?: ChatEventDataMap['permission_request']['content'];
+  contentUnavailable?: boolean;
+  toolKind?: ChatEventDataMap['permission_request']['toolKind'];
+  toolCallReported?: boolean | 'update';
+  locations?: ChatEventDataMap['permission_request']['locations'];
   toolName?: string;
   rawInput?: unknown;
   options: readonly PermissionOption[];
@@ -247,6 +253,9 @@ export interface PendingPermissionRequest {
 
 export class ChatAgentRuntime implements AgentRuntime {
   readonly kind = 'chat' as const;
+  private readonly requestRunId = randomUUID();
+
+  getRequestRunId(): string { return this.requestRunId; }
   readonly agentId: string;
 
   private session: ChatDriverSession | undefined;
@@ -402,6 +411,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private resumingQueue = false;
   /** Questions awaiting an answer, so a late or duplicate answer is ignored. */
   private readonly questions = new Set<string>();
+  private readonly questionRequests = new Map<string, ChatPendingAsksSnapshot['questions'][number]>();
   /** Turn ownership of open questions so turn_ended retires only turn-owned waits (#5261). */
   private readonly questionTurns = new Map<string, string | undefined>();
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
@@ -1151,6 +1161,25 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'turn_ended': {
+        // Match the existing turn inference before retiring its asks for publication.
+        if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
+        // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+        if (draft.turnId !== undefined) {
+          for (const [id, pending] of [...this.permissions.entries()]) {
+            if (pending.turnId !== undefined && pending.turnId === draft.turnId) {
+              this.settlePermission(id, 'ask', 'turn ended');
+            }
+          }
+          for (const id of new Set([...this.questions, ...this.questionRequests.keys()])) {
+            const qTurn = this.questionTurns.get(id);
+            if (qTurn !== undefined && qTurn === draft.turnId) {
+              this.questions.delete(id);
+              this.questionRequests.delete(id);
+              this.routedQuestions.delete(id);
+              this.questionTurns.delete(id);
+            }
+          }
+        }
         // A native start ends only with its own turn: an end naming another turn ends none.
         const submissions = this.session?.sendWithReceipt ? this.nativeSubmissions.get(this.session) : undefined;
         const ending = draft.turnId ?? this.turnId;
@@ -1194,6 +1223,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
         this.questionTurns.set(draft.data.requestId, ownerTurn);
         await this.offerQuestion(draft.data);
+        if (!this.opts.routeQuestion) {
+          this.questions.add(draft.data.requestId);
+          this.questionRequests.set(draft.data.requestId, structuredClone({ ...draft.data, ts: this.now(), turnId: ownerTurn }));
+        }
         break;
       }
       case 'permission_request': {
@@ -1203,12 +1236,14 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'permission_resolved':
+        this.permissionRequests.delete(draft.data.requestId);
         if (!draft.turnId) {
           const ownerTurn = this.permissions.get(draft.data.requestId)?.turnId;
           if (ownerTurn) draft.turnId = ownerTurn;
         }
         break;
       case 'question_resolved':
+        this.questionRequests.delete(draft.data.requestId);
         if (!draft.turnId) {
           const ownerTurn = this.questionTurns.get(draft.data.requestId);
           if (ownerTurn) draft.turnId = ownerTurn;
@@ -1260,22 +1295,6 @@ export class ChatAgentRuntime implements AgentRuntime {
           submissions.current = undefined;
           if (!submissions.inFlight) { submissions.observed.clear(); submissions.overflowed = false; }
         }
-        // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
-        if (draft.turnId !== undefined) {
-          for (const [id, pending] of [...this.permissions.entries()]) {
-            if (!pending.settled && pending.turnId !== undefined && pending.turnId === draft.turnId) {
-              this.settlePermission(id, 'ask', 'turn ended');
-            }
-          }
-          for (const id of [...this.questions]) {
-            const qTurn = this.questionTurns.get(id);
-            if (qTurn !== undefined && qTurn === draft.turnId) {
-              this.questions.delete(id);
-              this.routedQuestions.delete(id);
-              this.questionTurns.delete(id);
-            }
-          }
-        }
         const endedTurn = draft.turnId ?? this.turnId;
         if (endedTurn !== undefined) {
           for (const [key, turn] of this.toolCallTurns) {
@@ -1307,14 +1326,6 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
         break;
       case 'question':
-        // With a router, offerQuestion already opened it, and an answer may
-        // have closed it again while the event was written.
-        if (!this.opts.routeQuestion) {
-          this.questions.add(draft.data.requestId);
-          if (!this.questionTurns.has(draft.data.requestId)) {
-            this.questionTurns.set(draft.data.requestId, draft.turnId);
-          }
-        }
         // A routed question waits on the parent, not the user: the turn stays running.
         if (this.questions.has(draft.data.requestId) && !this.routedQuestions.has(draft.data.requestId)) {
           await this.setState('waiting_input');
@@ -1323,6 +1334,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'question_resolved': {
         const session = this.session;
         this.questions.delete(draft.data.requestId);
+        this.questionRequests.delete(draft.data.requestId);
         this.routedQuestions.delete(draft.data.requestId);
         this.questionTurns.delete(draft.data.requestId);
         if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
@@ -1361,7 +1373,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       });
     }
     // Gone while routing (answered, or the session ended or was cleared).
-    if (!route || !this.questions.has(question.requestId)) return;
+    if (!this.questions.has(question.requestId)) return;
+    this.questionRequests.set(question.requestId, structuredClone({ ...question, ts: this.now(), turnId: this.questionTurns.get(question.requestId) }));
+    if (!route) return;
     this.routedQuestions.set(question.requestId, { ...question });
     question.routedTo = route;
   }
@@ -2770,6 +2784,20 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch { return undefined; } // telemetry-exempt: unavailable launch.
   }
 
+  /** Copies of live pending cards only, bound to the live runtime session. */
+  getPendingAsks(): ChatPendingAsksSnapshot | undefined {
+    if (this.ended || !this.session) return undefined;
+    return structuredClone({
+      runId: this.requestRunId,
+      sessionId: this.sessionId,
+      permissions: [...this.permissionRequests.values()].filter((p) => {
+        const live = this.permissions.get(p.requestId);
+        return live && this.permissionOrigins.get(live)?.kind === 'ordinary';
+      }).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, contentUnavailable: p.contentUnavailable, toolKind: p.toolKind, toolCallReported: p.toolCallReported, locations: p.locations, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
+      questions: [...this.questionRequests.values()].filter((q) => !this.routedQuestions.has(q.requestId)),
+    });
+  }
+
   /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
     // Only a request with a live, unsettled permission entry is pending.
@@ -2817,6 +2845,11 @@ export class ChatAgentRuntime implements AgentRuntime {
       requestId: data.requestId,
       title: data.title,
       ...(data.description !== undefined && { description: data.description }),
+      ...(data.content !== undefined && { content: data.content }),
+      ...(data.contentUnavailable !== undefined && { contentUnavailable: data.contentUnavailable }),
+      ...(data.toolKind !== undefined && { toolKind: data.toolKind }),
+      ...(data.toolCallReported !== undefined && { toolCallReported: data.toolCallReported }),
+      ...(data.locations !== undefined && { locations: data.locations }),
       ...(data.toolName !== undefined && { toolName: data.toolName }),
       ...(data.rawInput !== undefined && { rawInput: data.rawInput }),
       options: data.options.map((o) => ({ ...o })),
@@ -2889,17 +2922,19 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
+    const request = this.questionRequests.get(requestId);
     const undo = this.answerHere('q', requestId, session);
     try {
       await session.answerQuestion(requestId, answers);
     } catch (err) {
-      if (this.isSameLiveSession(session)) {
+      if (this.isSameLiveSession(session) && (request ? this.questionRequests.get(requestId) === request : this.questionTurns.has(requestId))) {
         this.questions.add(requestId);
         undo();
       }
       throw err;
     }
     if (!this.isSameLiveSession(session)) return;
+    this.questionRequests.delete(requestId);
     const ownerTurn = this.questionTurns.get(requestId);
     this.routedQuestions.delete(requestId);
     this.questionTurns.delete(requestId);
@@ -3338,6 +3373,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const id of [...this.permissions.keys()]) this.settlePermission(id);
     this.permissionRequests.clear();
     this.questions.clear();
+    this.questionRequests.clear();
     this.questionTurns.clear();
     this.routedQuestions.clear();
   }

@@ -1303,6 +1303,7 @@ export function createBridgeMock() {
       getRuntimeSettings: async () => ({}),
       saveRuntimeSettings: asyncNoop,
       getAgentRuntime: async () => ({ chat: false, chatAvailable: false }),
+      getPendingAsks: async () => undefined,
       listCheckpoints: async () => [],
       getChanges: async () => ({ available: false, files: [] }),
       revertTurn: async () => ({ reverted: [], conflicts: [], skipped: [] }),

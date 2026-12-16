@@ -158,6 +158,8 @@ export function toToolContent(content: ToolCallContent[] | null | undefined): Ch
       out.push({ type: 'diff', path: c.path, ...(typeof c.oldText === 'string' && { oldText: c.oldText }), newText: c.newText });
     } else if (c?.type === 'content' && c.content?.type === 'text') {
       out.push({ type: 'text', text: c.content.text });
+    } else if (c?.type === 'content' && c.content?.type === 'resource' && c.content.resource !== null && typeof c.content.resource === 'object' && 'text' in c.content.resource && typeof c.content.resource.text === 'string') {
+      out.push({ type: 'text', text: `${c.content.resource.uri}\n${c.content.resource.text}` });
     }
     // Terminal content needs the client terminal capability, which Clubhouse
     // doesn't advertise; other content blocks have no tool-output form yet.
@@ -165,7 +167,12 @@ export function toToolContent(content: ToolCallContent[] | null | undefined): Ch
   return out;
 }
 
-function locations(fields: ToolCallFields) {
+export function hasUnshownToolContent(content: ToolCallContent[] | null | undefined): boolean {
+  if (content == null) return false;
+  return !Array.isArray(content) || toToolContent(content)!.length !== content.length;
+}
+
+export function locations(fields: ToolCallFields) {
   return Array.isArray(fields.locations)
     ? fields.locations.filter((l) => typeof l?.path === 'string').map((l) => ({ path: l.path, ...(typeof l.line === 'number' && { line: l.line }) }))
     : undefined;
@@ -207,6 +214,10 @@ export interface UpdateEffects {
 export class AcpUpdateMapper {
   private run: { kind: string; messageId: string } | undefined;
   private counter = 0;
+  /** Whether this session reported a call's start (true) or only a later update of it. */
+  private readonly reportedToolCalls = new Map<string, true | 'update'>();
+
+  reportedToolCall(id: string): boolean | 'update' { return this.reportedToolCalls.get(id) ?? false; }
 
   constructor(private readonly driverId: ChatDriverId) {}
 
@@ -236,6 +247,7 @@ export class AcpUpdateMapper {
       }
       case 'tool_call': {
         if (typeof u.toolCallId !== 'string') return { drafts: [], effects: {} };
+        this.reportedToolCalls.set(u.toolCallId, true);
         this.breakRun();
         const content = toToolContent(u.content);
         const locs = locations(u);
@@ -251,6 +263,7 @@ export class AcpUpdateMapper {
               ...(u.rawInput !== undefined && { rawInput: u.rawInput }),
               ...(locs?.length && { locations: locs }),
               ...(content?.length && { content }),
+              ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
             },
           }],
           effects: {},
@@ -258,6 +271,7 @@ export class AcpUpdateMapper {
       }
       case 'tool_call_update': {
         if (typeof u.toolCallId !== 'string') return { drafts: [], effects: {} };
+        if (!this.reportedToolCalls.has(u.toolCallId)) this.reportedToolCalls.set(u.toolCallId, 'update');
         const status = toolStatus(u.status);
         const content = toToolContent(u.content);
         return {
@@ -268,6 +282,7 @@ export class AcpUpdateMapper {
               ...(status && { status }),
               ...(typeof u.title === 'string' && { title: u.title }),
               ...(content && { content }),
+              ...(hasUnshownToolContent(u.content) && { contentUnavailable: true }),
               ...(u.rawOutput !== undefined && { rawOutput: u.rawOutput }),
             },
           }],

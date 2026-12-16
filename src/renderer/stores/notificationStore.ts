@@ -49,6 +49,7 @@ interface NotificationState {
     agentId?: string,
     projectId?: string,
     attention?: { message: string; title?: string },
+    requestKey?: string,
   ) => void;
   clearNotification: (agentId: string, projectId: string) => void;
 }
@@ -72,7 +73,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     await window.clubhouse.app.saveNotificationSettings(merged);
   },
 
-  checkAndNotify: (agentName, eventKind, detail, agentId, projectId, attention) => {
+  checkAndNotify: (agentName, eventKind, detail, agentId, projectId, attention, requestKey) => {
     const s = get().settings;
     if (!s || !s.enabled) return;
 
@@ -85,7 +86,10 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     let title = '';
     let body = '';
 
-    if (eventKind === 'permission_request' && s.permissionNeeded) {
+    if (eventKind === 'question' && s.permissionNeeded) {
+      title = `${agentName} has a question`;
+      body = 'Waiting for your answer.';
+    } else if (eventKind === 'permission_request' && s.permissionNeeded) {
       title = `${agentName} needs permission`;
       body = detail ? `Wants to use ${detail}` : 'Agent is waiting for approval';
     } else if (eventKind === 'stop' && (s.agentIdle || s.agentStopped)) {
@@ -104,8 +108,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }
 
     // The operating system's sound, unless the person switched it off for this event.
-    const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind);
-    window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
+    const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind === 'question' ? 'permission_request' : eventKind);
+    if (requestKey === undefined) window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
+    else window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId, requestKey);
   },
 
   clearNotification: (agentId, projectId) => {

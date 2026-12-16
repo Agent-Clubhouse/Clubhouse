@@ -148,9 +148,10 @@ export function registerAppHandlers(): void {
   ));
 
   ipcMain.handle(IPC.APP.SEND_NOTIFICATION, withHostValidatedArgs(
-    [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true })],
-    (_event, title, body, silent, agentId, projectId) => {
-      notificationService.sendNotification(title, body, silent, agentId, projectId);
+    [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true }), stringArg({ optional: true })],
+    (_event, title, body, silent, agentId, projectId, requestKey) => {
+      if (requestKey === undefined) notificationService.sendNotification(title, body, silent, agentId, projectId);
+      else notificationService.sendNotification(title, body, silent, agentId, projectId, requestKey);
     }, IPC.APP.SEND_NOTIFICATION,
   ));
 

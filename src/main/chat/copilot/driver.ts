@@ -1,4 +1,5 @@
 import { LogRedactor } from '../../../shared/log-redaction';
+import { randomUUID } from 'node:crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -381,6 +382,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** The CLI exited; set before the driver closes its own turn and requests. */
   private exited = false;
   private nextRequest = 0;
+  /** In every request id, so a later run of the same session never repeats one. */
+  private readonly requestTag = randomUUID();
   private turnTokens: TokenUsage | undefined;
   private sessionTokens: TokenUsage | undefined;
   private context: { used: number; size: number } | undefined;
@@ -932,7 +935,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     }
     if (this.closing || this.finished) return { kind: 'reject' };
     if (!this.turnRunning) this.beginTurn('system');
-    const requestId = `perm-${++this.nextRequest}`;
+    const requestId = `perm-${this.requestTag}-${++this.nextRequest}`;
     const view = copilotPermissionView(request);
     const toolCallId = 'toolCallId' in request ? request.toolCallId : undefined;
     if (toolCallId && view.content) {
@@ -983,7 +986,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private onQuestion(request: UserInputRequest): Promise<UserInputResponse> | UserInputResponse {
     if (this.closing || this.finished) return { answer: '', wasFreeform: true };
     if (!this.turnRunning) this.beginTurn('system');
-    const requestId = `question-${++this.nextRequest}`;
+    const requestId = `question-${this.requestTag}-${++this.nextRequest}`;
     const choices = request.choices ?? [];
     const toolCallId = this.openCall('ask_user');
     return new Promise((resolve) => {
@@ -1024,7 +1027,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     const source = context.elicitationSource || 'An MCP server';
     const schema = context.requestedSchema;
     const hasFields = context.mode !== 'url' && !!schema && Object.keys(schema.properties).length > 0;
-    const requestId = `elicit-${++this.nextRequest}`;
+    const requestId = `elicit-${this.requestTag}-${++this.nextRequest}`;
     return new Promise((resolve) => {
       this.pending.set(requestId, {
         answer: (optionId) => {
@@ -1054,7 +1057,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   }
 
   private askElicitationFields(message: string, schema: NonNullable<ElicitationContext['requestedSchema']>, resolve: (r: ElicitationResult) => void): void {
-    const requestId = `elicit-${++this.nextRequest}`;
+    const requestId = `elicit-${this.requestTag}-${++this.nextRequest}`;
     this.pendingQuestions.set(requestId, {
       answer: (answers) => resolve({ action: 'accept', content: elicitationContent(schema, answers) }),
       cancel: () => resolve({ action: 'cancel' }),
@@ -1067,7 +1070,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private onPlan(request: ExitPlanModeRequest): Promise<ExitPlanModeResult> | ExitPlanModeResult {
     if (this.closing || this.finished) return { approved: false };
     if (!this.turnRunning) this.beginTurn('system');
-    const requestId = `plan-${++this.nextRequest}`;
+    const requestId = `plan-${this.requestTag}-${++this.nextRequest}`;
     const toolCallId = this.openCall('exit_plan_mode');
     const markdown = request.planContent || request.summary;
     const action = copilotPlanAction(request);

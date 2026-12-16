@@ -28,6 +28,9 @@ import { startCancelledError } from './start-abort';
 
 const mockSpawn = vi.mocked(spawn);
 
+/** The chat's id for a request, as the card would send it back. */
+const requestIdOf = (event: ChatEventDraft): string => (event.data as { requestId: string }).requestId;
+
 /** Returns null to leave the request unanswered. */
 type Handler = (params: unknown) => { result?: unknown; error?: { code: number; message: string } } | null;
 
@@ -114,8 +117,8 @@ describe('CodexChatDriver', () => {
 
   beforeEach(() => useServer());
 
-  async function startSession(opts: Partial<ChatDriverStartOptions> = {}) {
-    const session = await new CodexChatDriver().start({ ...baseOpts, ...opts });
+  async function startSession(opts: Partial<ChatDriverStartOptions> = {}, driver = new CodexChatDriver()) {
+    const session = await driver.start({ ...baseOpts, ...opts });
     const iterator = session.events[Symbol.asyncIterator]();
     const next = async (): Promise<ChatEventDraft> => {
       const r = await iterator.next();
@@ -134,6 +137,34 @@ describe('CodexChatDriver', () => {
     };
     return { session, next, take, rest };
   }
+
+  it.each(['resume', 'new driver'] as const)('refuses old cards after %s of the same session', async (replacement) => {
+    for (const kind of ['permission', 'question'] as const) {
+      const driver = new CodexChatDriver();
+      const ask = async (currentDriver: CodexChatDriver) => {
+        useServer();
+        const run = await startSession({ resumeNativeSessionId: fx.THREAD_ID }, currentDriver);
+        await skipStart(run.take);
+        server.send(kind === 'permission' ? { ...fx.commandApprovalRequest, id: 7 } : { method: 'item/tool/requestUserInput', id: 7, params: { threadId: fx.THREAD_ID, turnId: fx.TURN_ID, itemId: 'same', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q', header: '', question: 'Synthetic choice?', isOther: true, isSecret: false, options: null }] } });
+        return { ...run, provider: server, requestId: requestIdOf(await run.next()) };
+      };
+      const old = await ask(driver);
+      await old.session.close();
+      const current = await ask(replacement === 'resume' ? driver : new CodexChatDriver());
+      try {
+        expect(current.session.nativeSessionId).toBe(old.session.nativeSessionId);
+        const replies = () => current.provider.received.filter((message) => message.id !== undefined && message.method === undefined);
+        const before = replies().length;
+        if (kind === 'permission') await expect(current.session.respondPermission(old.requestId, 'accept')).rejects.toThrow();
+        else await expect(current.session.answerQuestion(old.requestId, { q: 'Yes' })).rejects.toThrow();
+        expect(replies()).toHaveLength(before);
+        if (kind === 'permission') await current.session.respondPermission(current.requestId, 'accept');
+        else await current.session.answerQuestion(current.requestId, { q: 'Yes' });
+        expect(replies()).toHaveLength(before + 1);
+        expect(replies().at(-1)?.id).toBe(7);
+      } finally { await current.session.close(); }
+    }
+  });
 
   // ── Start and resume ─────────────────────────────────────────────────────
 
@@ -582,9 +613,10 @@ describe('CodexChatDriver', () => {
         permissions: { network: { enabled: true }, fileSystem: null },
       },
     });
-    expect(await take(1)).toMatchObject([{ type: 'permission_request', data: { requestId: '12' } }]);
+    const [request] = await take(1);
+    expect(request).toMatchObject({ type: 'permission_request', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
 
-    await session.respondPermission('12', 'grantForSession');
+    await session.respondPermission(requestIdOf(request), 'grantForSession');
 
     expect(server.received[server.received.length - 1]).toEqual({
       id: 12,
@@ -619,7 +651,7 @@ describe('CodexChatDriver', () => {
     server.send({ ...fx.commandApprovalRequest, id: 9, params: { ...fx.commandApprovalRequest.params, threadId: 'subagent-thread' } });
 
     const [request] = await take(1);
-    expect(request).toMatchObject({ type: 'permission_request', data: { requestId: '9', subagentId: 'subagent-thread' } });
+    expect(request).toMatchObject({ type: 'permission_request', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/), subagentId: 'subagent-thread' } });
   });
 
   it('interrupt is a no-op when idle and targets the active turn otherwise', async () => {
@@ -946,18 +978,19 @@ describe('CodexChatDriver', () => {
 
     server.send(fx.commandApprovalRequest);
     const [request] = await take(1);
-    expect(request).toMatchObject({ type: 'permission_request', data: { requestId: '0' } });
+    expect(request).toMatchObject({ type: 'permission_request', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
 
-    await session.respondPermission('0', 'execpolicy');
+    const requestId = requestIdOf(request);
+    await session.respondPermission(requestId, 'execpolicy');
 
     expect(server.received[server.received.length - 1]).toEqual({
       id: 0,
       result: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'install'] } } },
     });
     expect(await take(1)).toEqual([
-      { type: 'permission_resolved', data: { requestId: '0', optionId: 'execpolicy', decision: 'allow', by: 'user' } },
+      { type: 'permission_resolved', data: { requestId, optionId: 'execpolicy', decision: 'allow', by: 'user' } },
     ]);
-    await expect(session.respondPermission('0', 'accept')).rejects.toThrow('No open Codex permission request 0');
+    await expect(session.respondPermission(requestId, 'accept')).rejects.toThrow(`No open Codex permission request ${requestId}`);
   });
 
   it('round-trips a file-change approval', async () => {
@@ -965,8 +998,8 @@ describe('CodexChatDriver', () => {
     await skipStart(take);
 
     server.send(fx.fileChangeApprovalRequest);
-    await take(1);
-    await session.respondPermission('1', 'decline');
+    const [request] = await take(1);
+    await session.respondPermission(requestIdOf(request), 'decline');
 
     expect(server.received[server.received.length - 1]).toEqual({ id: 1, result: { decision: 'decline' } });
   });
@@ -1010,13 +1043,15 @@ describe('CodexChatDriver', () => {
         questions: [{ id: 'q1', header: '', question: 'Which?', isOther: true, isSecret: false, options: null }],
       },
     });
-    expect(await take(1)).toMatchObject([{ type: 'question', data: { requestId: '8' } }]);
+    const [question] = await take(1);
+    expect(question).toMatchObject({ type: 'question', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
+    const requestId = requestIdOf(question);
 
-    await session.answerQuestion('8', { q1: 'the app' });
+    await session.answerQuestion(requestId, { q1: 'the app' });
 
     expect(server.received[server.received.length - 1]).toEqual({ id: 8, result: { answers: { q1: { answers: ['the app'] } } } });
-    expect(await take(1)).toEqual([{ type: 'question_resolved', data: { requestId: '8', answers: { q1: 'the app' } } }]);
-    await expect(session.answerQuestion('8', {})).rejects.toThrow('No open Codex question 8');
+    expect(await take(1)).toEqual([{ type: 'question_resolved', data: { requestId, answers: { q1: 'the app' } } }]);
+    await expect(session.answerQuestion(requestId, {})).rejects.toThrow(`No open Codex question ${requestId}`);
   });
 
   // ── Ending ───────────────────────────────────────────────────────────────
@@ -1105,13 +1140,16 @@ describe('CodexChatDriver', () => {
     await skipStart(take);
     server.send(fx.completedTurnNotifications[1]);
     server.send(fx.commandApprovalRequest);
-    await take(2);
+    const opened = await take(2);
+    const permission = opened.find((event) => event.type === 'permission_request');
+    const requestId = permission?.type === 'permission_request' ? permission.data.requestId : undefined;
+    expect(requestId).toBeDefined();
 
     server.exit(1);
 
     const events = await rest();
     expect(events.map((e) => e.type)).toEqual(['error', 'turn_ended', 'permission_resolved', 'session_ended']);
-    expect(events[2]).toEqual({ type: 'permission_resolved', data: { requestId: '0', decision: 'cancelled', by: 'agent' } });
+    expect(events[2]).toEqual({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } });
   });
 
   it('a crash after interrupt() ends the turn as cancelled, with no error', async () => {
@@ -1171,13 +1209,16 @@ describe('CodexChatDriver', () => {
         questions: [{ id: 'q1', header: '', question: 'Which?', isOther: true, isSecret: false, options: null }],
       },
     });
-    await take(2);
+    const opened = await take(2);
+    const question = opened.find((event) => event.type === 'question');
+    const requestId = question?.type === 'question' ? question.data.requestId : undefined;
+    expect(requestId).toBeDefined();
 
     server.exit(1);
 
     const events = await rest();
     expect(events.map((e) => e.type)).toEqual(['error', 'turn_ended', 'question_resolved', 'session_ended']);
-    expect(events[2]).toEqual({ type: 'question_resolved', data: { requestId: '8', answers: {}, cancelled: true } });
+    expect(events[2]).toEqual({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } });
   });
 
   it('a crash after the turn finished adds no turn_ended', async () => {
@@ -1232,11 +1273,11 @@ describe('CodexChatDriver', () => {
 
     const events = await take(6);
     expect(events[0]).toMatchObject({ type: 'turn_started', turnId: fx.TURN_ID });
-    expect(events[1]).toMatchObject({ type: 'permission_request', turnId: fx.TURN_ID, data: { requestId: '0' } });
-    expect(events[2]).toMatchObject({ type: 'question', turnId: fx.TURN_ID, data: { requestId: '41' } });
-    expect(events[3]).toMatchObject({ type: 'permission_request', data: { requestId: '42', subagentId: 'subagent-thread' } });
+    expect(events[1]).toMatchObject({ type: 'permission_request', turnId: fx.TURN_ID, data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
+    expect(events[2]).toMatchObject({ type: 'question', turnId: fx.TURN_ID, data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
+    expect(events[3]).toMatchObject({ type: 'permission_request', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/), subagentId: 'subagent-thread' } });
     expect(events[3].turnId).toBeUndefined();
-    expect(events[4]).toMatchObject({ type: 'permission_request', data: { requestId: '43' } });
+    expect(events[4]).toMatchObject({ type: 'permission_request', data: { requestId: expect.stringMatching(/^codex-[a-f0-9-]+-[1-9][0-9]*$/) } });
     expect(events[4].turnId).toBeUndefined();
     expect(events[5]).toMatchObject({ type: 'turn_ended', turnId: fx.TURN_ID, data: { stopReason: 'cancelled' } });
   });

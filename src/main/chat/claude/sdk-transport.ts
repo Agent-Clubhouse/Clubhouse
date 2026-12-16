@@ -102,7 +102,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       disallowedTools: opts.disallowedTools,
       additionalDirectories: opts.additionalDirectories,
       canUseTool: async (toolName, input, o) => {
-        const requestId = (o as { requestId?: string }).requestId ?? o.toolUseID;
+        const requestId = this.chatRequestId((o as { requestId?: string }).requestId ?? o.toolUseID);
         // The SDK passes these at run time but leaves them out of its public types.
         const extra = o as { decisionReasonType?: unknown; decisionReasonCode?: unknown };
         const result = await this.awaitPermission({

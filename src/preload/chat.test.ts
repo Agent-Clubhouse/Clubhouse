@@ -110,3 +110,33 @@ describe('remote File staging', () => {
     expect(mocks.invoke).toHaveBeenCalledWith(IPC.CHAT.STAGE_ATTACHMENT, 'local', { path: '/controller/private.png', name: 'shot.png' });
   });
 });
+
+
+it('keeps legacy question IPC arguments and forwards an optional session witness', async () => {
+  await chat.chat.answerQuestion('controller', 'q1', { choice: 'yes' });
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'q1', { choice: 'yes' });
+  await chat.chat.answerQuestion('controller', 'q1', { choice: 'yes' }, 'rendered-session');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'q1', { choice: 'yes' }, 'rendered-session');
+});
+
+
+it('reads the local pending snapshot without transcript arguments', async () => {
+  await chat.chat.getPendingAsks('controller');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.GET_PENDING_ASKS, 'controller');
+});
+
+
+it('forwards the optional permission session witness while retaining legacy arguments', async () => {
+  await chat.chat.respondPermission('controller', 'p', 'allow');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'p', 'allow', undefined);
+  await chat.chat.respondPermission('controller', 'p', 'allow', undefined, 'snapshot-session');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'p', 'allow', undefined, 'snapshot-session');
+});
+
+
+it('forwards both optional controller witnesses without altering legacy calls', async () => {
+  await chat.chat.respondPermission('controller', 'perm-1', 'allow', undefined, 'session', 'fixture-run');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'perm-1', 'allow', undefined, 'session', 'fixture-run');
+  await chat.chat.answerQuestion('controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
+});

@@ -1,3 +1,5 @@
+import { ControllerAskCard } from './ControllerAskView';
+import { useControllerSnapshot } from './controllerAsks';
 /**
  * What waits on the person, on the voice call screen, under the Dispatcher's
  * avatar: the whole Needs you queue (useWaitingQueue, from the same hooks the
@@ -164,6 +166,12 @@ function AppRequest({ request }: { request: GrantRequest }) {
 
 /** The existing answer for one kind of request, or where it is answered. */
 function Answer({ item }: { item: NeedsAttentionItem }) {
+  const controllerId = useDispatcherStore((s) => s.state?.agentId);
+  const controllerSnapshot = useControllerSnapshot(item.agent.id);
+  if (item.agent.id === controllerId && (item.reason === 'permission' || item.reason === 'question')) {
+    const requestId = item.chatRequestId ?? item.requestId;
+    return controllerSnapshot && requestId ? <ControllerAskCard key={`${controllerSnapshot.runId}:${controllerSnapshot.sessionId}:${requestId}`} agentId={item.agent.id} snapshot={controllerSnapshot} kind={item.reason} requestId={requestId} name={item.agent.name} /> : null;
+  }
   const { agent, reason, message } = item;
   const note = (text: string) => (
     <div className="flex flex-col gap-1 text-sm" data-testid="voice-call-approval-note">
@@ -192,7 +200,7 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
         />
       );
     case 'question':
-      return <ChatQuestion agent={agent} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
+      return <ChatQuestion agent={agent} requestId={item.requestId} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
     case 'grant_request':
       return <GrantReview agent={agent} message={message} />;
     case 'dispose_request':
@@ -232,6 +240,8 @@ function useGuardedAnswer(
   useEffect(() => { locks.current.clear(); setLocked(new Set()); }, [agentId, sessionId]);
   const answer = async (id: string, send: () => Promise<boolean>) => {
     const now = drawn.current;
+    const dispatcher = useDispatcherStore.getState().state;
+    if (dispatcher?.agentId === agentId && !dispatcher.workRunning) return false;
     if (now.agentId !== agentId || now.sessionId !== sessionId
       || (expectedRequestId !== undefined && id !== expectedRequestId)
       || actions.isSessionCurrent?.(sessionId ?? null) === false
@@ -336,17 +346,17 @@ function ChatPermission({
   );
 }
 
-/** A chat agent's oldest question, answered as its chat answers it. */
-function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
+/** The explicitly selected question, answered through the existing chat action. */
+function ChatQuestion({ agent, requestId, fallback }: { agent: Agent; requestId?: string; fallback: ReactNode }) {
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const state = useChatState(agent.id);
-  const question = state?.pendingQuestions[0];
+  const question = requestId ? state?.pendingQuestions.find((q) => q.requestId === requestId) : state?.pendingQuestions[0];
   const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? [], 'question', question?.requestId);
   const busy = useAnswering(agent.id, question?.requestId ?? '') || guarded.locked.has(question?.requestId ?? '');
   // One draft per request, as ChatView keeps them: the next question in the queue never opens with this one's choices.
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   if (!question) return fallback;
-  const id = question.requestId;
+  const id = `${state?.sessionId}:${question.requestId}`;
   return (
     <QuestionCard
       key={id}

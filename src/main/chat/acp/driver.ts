@@ -56,6 +56,9 @@ import {
   toChatQuestions,
   toElicitationContent,
   toPermissionOptions,
+  toToolContent,
+  locations,
+  hasUnshownToolContent,
   toStopReason,
 } from './mapper';
 import {
@@ -313,6 +316,8 @@ class AcpDriverSession implements ChatDriverSession {
   private readonly permissions = new Map<string, PendingPermission>();
   private readonly questions = new Map<string, PendingQuestion>();
   private requestCounter = 0;
+  /** In every request id, so a later run of the same session never repeats one. */
+  private readonly requestTag = randomUUID();
   private binaryPath: string | undefined;
   private cwd: string | undefined;
   private planLimitsAbort: AbortController | undefined;
@@ -964,7 +969,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (this.closing || req?.sessionId !== this.sessionId || !Array.isArray(req.options)) {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     }
-    const requestId = `acp-permission-${++this.requestCounter}`;
+    const requestId = `acp-permission-${this.requestTag}-${++this.requestCounter}`;
     const turnId = this.turn?.id;
     const toolCall = req.toolCall ?? { toolCallId: '' };
     return new Promise((resolve) => {
@@ -982,6 +987,11 @@ class AcpDriverSession implements ChatDriverSession {
           ...(toolCall.toolCallId && { toolCallId: toolCall.toolCallId }),
           ...(typeof toolCall.name === 'string' && { toolName: toolCall.name }),
           ...(toolCall.rawInput !== undefined && { rawInput: toolCall.rawInput }),
+          content: toToolContent(toolCall.content),
+          locations: locations(toolCall),
+          ...(toolCall.kind && { toolKind: toolCall.kind }),
+          toolCallReported: this.mapper.reportedToolCall(toolCall.toolCallId),
+          contentUnavailable: hasUnshownToolContent(toolCall.content),
           options: toPermissionOptions(req.options),
         },
       });
@@ -995,7 +1005,7 @@ class AcpDriverSession implements ChatDriverSession {
       this.push({ type: 'notice', data: { level: 'warn', code: 'question_unsupported', message: `The agent asked "${req.message}" with a form chat can't show, so it was declined.` } });
       return Promise.resolve({ action: 'decline' });
     }
-    const requestId = `acp-question-${++this.requestCounter}`;
+    const requestId = `acp-question-${this.requestTag}-${++this.requestCounter}`;
     const turnId = this.turn?.id;
     return new Promise((resolve) => {
       this.questions.set(requestId, { request: req, resolve, ...(turnId && { turnId }) });

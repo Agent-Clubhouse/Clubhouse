@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { commandForRequest } from './view-model';
 import { PermissionCard, QuestionCard } from './ApprovalDock';
 import type { PendingPermission, PendingQuestion } from '../../../stores/chatStore';
 import type { ChatQuestion } from '../../../../shared/chat';
@@ -16,6 +17,15 @@ const request = (over: Partial<PendingPermission> = {}): PendingPermission => ({
 });
 
 describe('PermissionCard', () => {
+  it('keeps a command and linked diff visible beside ordinary request text', () => {
+    const permission = request({ rawInput: { command: 'printf synthetic' }, content: [{ type: 'text', text: 'CLI context' }] });
+    render(<PermissionCard request={permission} queueSize={1} agentName="Synthetic agent" command={commandForRequest([], permission)} diffs={[{ type: 'diff', path: '/synthetic/a', oldText: 'old', newText: 'new' }]} onRespond={vi.fn(async () => true)} />);
+    const card = screen.getByTestId('chat-permission');
+    expect(card).toHaveTextContent('CLI context');
+    expect(card).toHaveTextContent('printf synthetic');
+    expect(card).toHaveTextContent('/synthetic/a');
+  });
+
   it('blocks preview approval by click and keyboard until the full request replaces it', () => {
     const respond = vi.fn(async () => true);
     const preview = { ...request(), truncated: { originalBytes: 300000 } };

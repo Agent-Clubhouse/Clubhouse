@@ -542,6 +542,11 @@ describe('app-handlers', () => {
     expect(notificationService.sendNotification).toHaveBeenCalledWith('Title', 'Body', true, 'a1', 'p1');
   });
 
+  it('SEND_NOTIFICATION forwards an optional exact request token', async () => {
+    await handleHandlers.get(IPC.APP.SEND_NOTIFICATION)!({}, 'Title', 'Body', true, 'a1', 'p1', 'request-token');
+    expect(notificationService.sendNotification).toHaveBeenCalledWith('Title', 'Body', true, 'a1', 'p1', 'request-token');
+  });
+
   it('CLOSE_NOTIFICATION delegates to notificationService.closeNotification', async () => {
     const handler = handleHandlers.get(IPC.APP.CLOSE_NOTIFICATION)!;
     await handler({}, 'a1', 'p1');
