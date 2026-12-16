@@ -6,16 +6,18 @@ import { DEFAULT_PROJECT_STATE, type ProjectState, type ProjectStateChange, type
 /** A fake main: hydrate and op calls resolve when the test says, broadcasts are pushed by hand. */
 function fakeMain(owner?: SyncCase) {
   let onChange: ((change: ProjectStateChange) => void) | null = null;
-  const hydrates: Array<{ legacy: ProjectState; resolve: (s: ProjectState) => void; reject: (e: unknown) => void }> = [];
+  const hydrates: Array<{ legacy: ProjectState; promise: Promise<ProjectState>; resolve: (s: ProjectState) => void; reject: (e: unknown) => void }> = [];
   const ops: Array<{ clientId: string; seq: number; op: ProjectStateOp; resolve: () => void; reject: (e: unknown) => void }> = [];
   const api: ProjectStateApi = {
     hydrateState: vi.fn((legacy) => {
-      let release!: () => void;
-      const promise = new Promise<ProjectState>((resolve, reject) => {
-        release = () => resolve(state());
-        hydrates.push({ legacy, resolve: (value) => { owner?.check(); resolve(value); }, reject: (error) => { owner?.check(); reject(error); } });
+      let resolve!: (value: ProjectState) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<ProjectState>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
       });
-      owner?.track(promise, release);
+      hydrates.push({ legacy, promise, resolve: (value) => { owner?.check(); resolve(value); }, reject: (error) => { owner?.check(); reject(error); } });
+      owner?.track(promise, () => resolve(state()));
       return promise;
     }),
     applyStateOp: vi.fn((clientId, seq, op) => {
@@ -32,7 +34,6 @@ function fakeMain(owner?: SyncCase) {
   owner?.stops.push(() => { onChange = null; });
   return { api, hydrates, ops, broadcast: (change: ProjectStateChange) => { owner?.check(); onChange?.(change); }, subscribed: () => onChange !== null };
 }
-const flush = () => new Promise((r) => setTimeout(r, 0));
 const state = (s: Partial<ProjectState> = {}): ProjectState => ({ ...DEFAULT_PROJECT_STATE, ...s });
 
 // The direct-sync cases own only fake-main work, not chromeStore or its timers.
@@ -198,12 +199,17 @@ describe('startProjectStateSync (#2458)', () => {
 
 describe('chromeStore with the main-process sync (#2458)', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     localStorage.clear();
     useChromeStore.setState({ pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 7 });
   });
   afterEach(() => {
     connectProjectStateSync(undefined);
-    vi.useRealTimers();
+    try {
+      vi.runAllTimers();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hands main the localStorage copy, then shows main\'s state and keeps the cache current', async () => {
@@ -214,7 +220,6 @@ describe('chromeStore with the main-process sync (#2458)', () => {
     connectProjectStateSync(main.api);
     expect(main.hydrates[0].legacy).toEqual({ pinnedProjectIds: ['saved'], inactiveProjectIds: ['gone'], projectActivity: { saved: 5 }, idleDays: 14 });
 
-    vi.useFakeTimers();
     main.hydrates[0].resolve({ pinnedProjectIds: ['saved'], inactiveProjectIds: ['gone'], projectActivity: { saved: 5 }, idleDays: 14 });
     await vi.advanceTimersByTimeAsync(0);
     expect(useChromeStore.getState()).toMatchObject({ pinnedProjectIds: ['saved'], inactiveProjectIds: ['gone'], idleDays: 14 });
@@ -236,7 +241,7 @@ describe('chromeStore with the main-process sync (#2458)', () => {
     fresh.connectProjectStateSync(main.api);
     // Main holds no pins (unpinned since): the same as this window's untouched defaults.
     main.hydrates[0].resolve(state());
-    await flush();
+    await main.hydrates[0].promise;
     fresh.ensureChromeStateLoaded();
     expect(fresh.useChromeStore.getState()).toMatchObject({ pinnedProjectIds: [], sidebarWidth: 300 });
     fresh.connectProjectStateSync(undefined);
@@ -246,7 +251,7 @@ describe('chromeStore with the main-process sync (#2458)', () => {
     const main = fakeMain();
     connectProjectStateSync(main.api);
     main.hydrates[0].resolve(state());
-    await flush();
+    await main.hydrates[0].promise;
     const store = useChromeStore.getState();
     store.togglePinned('p');
     store.markProjectInactive('p'); // pinned: refused, nothing sent
