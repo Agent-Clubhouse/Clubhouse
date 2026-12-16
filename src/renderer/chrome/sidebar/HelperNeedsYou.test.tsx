@@ -1307,7 +1307,7 @@ describe('controller asks', () => {
     const hook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
     expect(hook.result.current).toHaveLength(1);
     expect(hook.result.current[0]).toMatchObject({ agent: { name: 'Dispatcher' }, chatRequestId: 'chat-request', controllerHelper: true });
-    const respond = vi.spyOn(useChatStore.getState(), 'respondPermission').mockResolvedValue(true);
+    const respond = vi.spyOn(useChatStore.getState(), 'respondPermission').mockResolvedValue(undefined);
     render(<DispatcherHelperView agentId="controller" />);
     expect(screen.getByTestId('dispatcher-helper-view-note')).toHaveTextContent('Dispatcher’s permission prompts');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Allow' })); });
