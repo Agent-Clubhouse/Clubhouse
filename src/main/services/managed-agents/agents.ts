@@ -432,13 +432,10 @@ async function planConvert(projectPath: string, agent: DurableAgentConfig, workt
   const notes: string[] = [];
   const onDisk = await readInstructionsOf(provider, worktreePath);
   const instructions = await instructionsToKeep(projectPath, agent, onDisk);
-  // Antigravity (#3792): delivery adds a block to AGENTS.md and keeps the rest, so the file's text stays where it
-  // is and isn't copied into a block too, which would give the agent it twice.
+  // Antigravity (#3793): MCP servers stay merged in `.agents/mcp_config.json`, while managed AGENTS.md is owned outright by Clubhouse (#5893).
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
-  const staysInFile = antigravity && !!onDisk.trim();
-  if (staysInFile) notes.push(`${conv.legacyInstructionsFile} stays as it is. Antigravity keeps reading it, and Clubhouse adds the agent's setup in a block of its own.`);
   // The same checks createPart runs, so the preview and Keep agree.
-  let keepInstructions = !staysInFile && !!instructions.trim();
+  let keepInstructions = !!instructions.trim();
   if (keepInstructions) {
     const checked = validatePayload('block', { content: instructions });
     if (checked.ok === false) {

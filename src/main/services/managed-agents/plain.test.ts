@@ -30,6 +30,7 @@ import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import { BUILTIN_BLOCK_IDS, BUILTIN_SKILL_IDS } from './builtins';
 import { deliverManagedSetup } from './delivery';
+import { ANTIGRAVITY_BLOCK_BEGIN, ANTIGRAVITY_BLOCK_END } from './antigravity-instructions';
 import { backupInstructions } from './before-managed';
 import { backupMcpFile } from './mcp-backup';
 import { linesAddedSince, previewSwitchToPlain, switchToPlain, withAddedLines, type PlainDeps } from './plain';
@@ -301,35 +302,47 @@ describe('what was added since (#2927)', () => {
   });
 });
 
-describe('Switch to plain on Antigravity (#3792)', () => {
+describe('Switch to plain on Antigravity (#3792, #5893)', () => {
   const agyConv = { configDir: '.agents', skillsDir: 'skills', skillsRoot: '.agents/skills', mcpConfigFile: '.agents/mcp_config.json', legacyInstructionsFile: 'AGENTS.md', localSettingsFile: 'hooks.json', settingsFormat: 'json' };
   const agy = () => provider(agyConv, 'antigravity-cli');
-  // CRLF, multibyte and bytes that aren't UTF-8: the person's text, outside Clubhouse's block.
-  const MINE = Buffer.concat([Buffer.from('# Project rules\r\nUse tabs. é😀\r\n'), Buffer.from([0xff, 0xfe]), Buffer.from('\r\nlast')]);
   const agentsMd = () => fs.readFileSync(path.join(wt, 'AGENTS.md'));
   beforeEach(() => { setAntigravityReceiptStore(memoryReceiptStore()); });
 
   async function deliveredOnAntigravity(): Promise<void> {
-    fs.writeFileSync(path.join(wt, 'AGENTS.md'), MINE);
     const rules = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'Managed rules.' } }));
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
     deps = { ...deps, providerFor: async () => agy() };
     await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy() }));
-    expect(agentsMd().subarray(agentsMd().length - MINE.length).equals(MINE)).toBe(true);
+    expect(agentsMd().toString('utf-8')).toBe('Managed rules.');
   }
 
-  it('keeps the delivered text as the person\'s, taking out only the markers, when nothing is brought back', async () => {
+  it('keeps the delivered AGENTS.md when nothing is brought back, and restores the before-managed copy when chosen', async () => {
+    await backupInstructions(agent.id, 'AGENTS.md', BEFORE_INSTRUCTIONS);
+    await deliveredOnAntigravity();
+    const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
+    expect(preview.instructions).toMatchObject({ file: 'AGENTS.md', exists: true, changedSince: false, addedLines: 0 });
+    expect(preview.instructions.before?.result).toBe(BEFORE_INSTRUCTIONS);
+    await user(() => switchToPlain(deps, project, agent.id, { restoreInstructions: true, token: preview.token }));
+    expect(agentsMd().toString('utf-8')).toBe(BEFORE_INSTRUCTIONS);
+    expect(agent.managed).toBeUndefined();
+  });
+
+  it('keeps the managed AGENTS.md as the person\'s when switching to plain without restoring', async () => {
     await deliveredOnAntigravity();
     const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
     expect(preview.instructions).toMatchObject({ file: 'AGENTS.md', exists: true, changedSince: false, addedLines: 0, before: null });
     await user(() => switchToPlain(deps, project, agent.id, { token: preview.token }));
-    expect(agentsMd().equals(Buffer.concat([Buffer.from('Managed rules.\n'), MINE]))).toBe(true);
+    expect(agentsMd().toString('utf-8')).toBe('Managed rules.');
     expect(agent.managed).toBeUndefined();
   });
 
-  it('brings back AGENTS.md without Clubhouse\'s block, the person\'s bytes exactly', async () => {
+  it('still unwraps or strips a legacy marked AGENTS.md from an earlier Clubhouse version', async () => {
+    const MINE = Buffer.concat([Buffer.from('# Project rules\r\nUse tabs. é😀\r\n'), Buffer.from([0xff, 0xfe]), Buffer.from('\r\nlast')]);
+    const rules = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'Managed rules.' } }));
+    agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
+    deps = { ...deps, providerFor: async () => agy() };
+    fs.writeFileSync(path.join(wt, 'AGENTS.md'), Buffer.concat([Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN}\nManaged rules.\n${ANTIGRAVITY_BLOCK_END}\n`), MINE]));
     await backupInstructions(agent.id, 'AGENTS.md', MINE.toString('utf-8'));
-    await deliveredOnAntigravity();
     const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
     expect(preview.instructions.before?.result).toBe(MINE.toString('utf-8'));
     await user(() => switchToPlain(deps, project, agent.id, { restoreInstructions: true, token: preview.token }));

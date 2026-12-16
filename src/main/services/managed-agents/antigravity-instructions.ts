@@ -1,12 +1,14 @@
 import { sameExactFileIdentity } from '../../util/exact-file-identity';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 /**
- * Antigravity managed instructions (#3792). Antigravity reads the worktree's
- * `AGENTS.md`, which may hold the project's own text, so Clubhouse writes only
- * a marked block in it and keeps every byte outside the block as it was.
+ * Antigravity managed instructions (#3792, #5893). For managed agents,
+ * Clubhouse owns `AGENTS.md` outright and replaces it cleanly with the
+ * rendered managed instructions on every start or provider switch — no prior
+ * file text is preserved or merged. Only unmanaged/plain agents have
+ * user-owned instruction files.
  *
  * Antigravity documents a 24,000-byte per-file limit and doesn't say what
- * happens past it, so a file that would be larger is refused with its size
+ * happens past it, so instructions that exceed it are refused with their size
  * and the fix: nothing is written and the start doesn't go ahead. Text is
  * never cut to fit. The 20,000-token aggregate budget also counts the
  * person's own global rules, which Clubhouse can't see, so a delivery is
@@ -38,19 +40,9 @@ function instructionsPath(worktree: string): string {
   return path.join(worktree, ANTIGRAVITY_PATHS.instructions);
 }
 
-/** What every Clubhouse marker line starts with, so an edited or cut-short one is noticed rather than read as text. */
+/** What every legacy Clubhouse marker line starts with, so an edited or cut-short one is noticed rather than read as text. */
 const BEGIN_FAMILY = Buffer.from('<!-- BEGIN clubhouse-managed', 'utf-8');
 const END_FAMILY = Buffer.from('<!-- END clubhouse-managed', 'utf-8');
-
-/** Whether any line starts like a Clubhouse Antigravity marker, valid or not. */
-export function hasAntigravityMarkerLine(file: Buffer): boolean {
-  for (const family of [BEGIN_FAMILY, END_FAMILY]) {
-    for (let i = file.indexOf(family); i !== -1; i = file.indexOf(family, i + 1)) {
-      if (i === 0 || file[i - 1] === 0x0a) return true;
-    }
-  }
-  return false;
-}
 
 const markersRefused = () => new ManagedStartRefused('antigravity_instructions_markers',
   `${ANTIGRAVITY_PATHS.instructions} has Clubhouse's block markers more than once, out of order or edited, so Clubhouse can't tell its text from yours. Nothing was written. Leave one BEGIN and one END clubhouse-managed line exactly as Clubhouse wrote them, or remove both.`);
@@ -90,13 +82,6 @@ export function parseAntigravityInstructions(file: Buffer): Parsed {
   if (file[stop] === 0x0d && file[stop + 1] === 0x0a) stop += 2;
   else if (file[stop] === 0x0a) stop += 1;
   return { before: file.subarray(0, begins[0]), after: file.subarray(stop), hasBlock: true };
-}
-
-/** The block for `instructions`; none for empty instructions. */
-function blockFor(instructions: string): Buffer {
-  if (!instructions) return Buffer.alloc(0);
-  const body = instructions.endsWith('\n') ? instructions : `${instructions}\n`;
-  return Buffer.concat([BEGIN, Buffer.from('\n'), Buffer.from(body, 'utf-8'), END, Buffer.from('\n')]);
 }
 
 /** The file as it is, refusing a link or anything other than a plain file: Clubhouse writes only inside the worktree. */
@@ -147,7 +132,7 @@ function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
 
 function changedRefused(): ManagedStartRefused {
   return new ManagedStartRefused('antigravity_instructions_changed',
-    `${ANTIGRAVITY_PATHS.instructions} changed while Clubhouse was writing its block, so Clubhouse left it as it is. Wake the agent again.`);
+    `${ANTIGRAVITY_PATHS.instructions} changed while Clubhouse was writing it, so Clubhouse left it as it is. Wake the agent again.`);
 }
 
 async function sameAs(file: string, expected: Buffer | null): Promise<boolean> {
@@ -203,29 +188,20 @@ export interface AntigravityInstructionsPlan {
 }
 
 /**
- * Work out the new `AGENTS.md` without writing it: the person's text kept byte
- * for byte, with Clubhouse's block in place of the old one (or first, when
- * there was none). Throws ManagedStartRefused when the file would pass the
- * per-file limit, its markers are ambiguous, or it's a link.
+ * Work out the new `AGENTS.md` without writing it: Clubhouse owns the file
+ * outright for managed agents and replaces any prior content cleanly with the
+ * rendered managed instructions. Throws ManagedStartRefused when the rendered
+ * instructions exceed Antigravity's per-file limit, or when `AGENTS.md` is a
+ * link or not a plain file.
  */
 export async function planAntigravityInstructions(worktree: string, instructions: string): Promise<AntigravityInstructionsPlan> {
   const file = instructionsPath(worktree);
-  if (instructions.includes(ANTIGRAVITY_BLOCK_BEGIN) || instructions.includes(ANTIGRAVITY_BLOCK_END)) {
-    throw new ManagedStartRefused('antigravity_instructions_markers',
-      `The agent's instructions contain Clubhouse's ${ANTIGRAVITY_PATHS.instructions} block markers. Nothing was written. Remove the clubhouse-managed BEGIN and END lines from its instruction blocks.`);
-  }
   const existing = await readOwnFile(file);
-  // Everything outside a block is the person's, even text that matches the instructions (an earlier
-  // Codex start writes AGENTS.md whole, but equal text isn't proof Clubhouse wrote it), so it is kept.
-  const parsed: Parsed = existing ? parseAntigravityInstructions(existing.bytes) : { before: Buffer.alloc(0), after: Buffer.alloc(0), hasBlock: false };
-  const block = blockFor(instructions);
-  const next = Buffer.concat(parsed.hasBlock ? [parsed.before, block, parsed.after] : [block, parsed.before]);
+  const next = Buffer.from(instructions, 'utf-8');
   if (next.length > ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES) {
-    const yours = parsed.before.length + parsed.after.length;
     throw new ManagedStartRefused('antigravity_instructions_too_large',
-      `${ANTIGRAVITY_PATHS.instructions} would be ${formatBytes(next.length)} bytes, over Antigravity's ${formatBytes(ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES)}-byte per-file limit `
-      + `(the agent's instructions: ${formatBytes(block.length)} bytes; text outside Clubhouse's block: ${formatBytes(yours)} bytes). `
-      + 'Nothing was written and the agent did not start. Shorten the agent\'s instruction blocks in its builder, or move some of the text in AGENTS.md elsewhere. Clubhouse never cuts text to fit.');
+      `${ANTIGRAVITY_PATHS.instructions} would be ${formatBytes(next.length)} bytes, over Antigravity's ${formatBytes(ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES)}-byte per-file limit. `
+      + 'Nothing was written and the agent did not start. Shorten the agent\'s instruction blocks in its builder. Clubhouse never cuts text to fit.');
   }
   const receipt: AntigravityInstructionsReceipt = {
     file: ANTIGRAVITY_PATHS.instructions, bytes: next.length, maxBytes: ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, status: 'within_per_file_limit_aggregate_unverified',
@@ -245,29 +221,39 @@ export async function commitAntigravityInstructions(plan: AntigravityInstruction
 }
 
 /**
- * Take Clubhouse's block out of `AGENTS.md`, for a start on another CLI.
- * Everything else stays byte for byte. When nothing else is left, the file
- * goes unless git tracks it (or can't say). A link, a non-file or unreadable
- * markers are left alone and logged.
+ * Clean up `AGENTS.md` when a managed agent starts on a CLI that doesn't use
+ * `AGENTS.md` (Claude Code, Copilot). An untracked plain `AGENTS.md` is
+ * removed so no stale managed instruction file is left behind; a tracked file
+ * (or one git can't classify) is kept, with any legacy Clubhouse Antigravity
+ * block stripped if present. A link or non-file is always left alone.
  */
 export async function removeAntigravityInstructionsBlock(worktree: string, isTracked: (rel: string) => Promise<boolean | null>): Promise<void> {
   const file = instructionsPath(worktree);
   let existing;
-  let parsed: Parsed;
   try {
     existing = await readOwnFile(file);
     if (!existing) return;
+  } catch (err) {
+    if (!isManagedStartRefused(err)) throw err;
+    // A link or non-file was never written by Clubhouse (delivery refuses them), so leave it alone.
+    return;
+  }
+  const tracked = await isTracked(ANTIGRAVITY_PATHS.instructions);
+  if (tracked === false) {
+    await replaceIfUnchanged(file, existing.bytes, null, existing.mode);
+    return;
+  }
+  let parsed: Parsed;
+  try {
     parsed = parseAntigravityInstructions(existing.bytes);
   } catch (err) {
     if (!isManagedStartRefused(err)) throw err;
-    // A link or non-file was never written by Clubhouse (delivery refuses them), so there is no block of its own to take out.
     if (err.code === 'antigravity_instructions_markers') appLog('core:managed', 'warn', 'AGENTS.md has unreadable Clubhouse markers; its Antigravity block was left in', { meta: { code: err.code } });
     return;
   }
   if (!parsed.hasBlock) return;
   const rest = Buffer.concat([parsed.before, parsed.after]);
-  const remove = rest.length === 0 && (await isTracked(ANTIGRAVITY_PATHS.instructions)) === false;
-  await replaceIfUnchanged(file, existing.bytes, remove ? null : rest, existing.mode);
+  await replaceIfUnchanged(file, existing.bytes, rest, existing.mode);
 }
 
 /**
