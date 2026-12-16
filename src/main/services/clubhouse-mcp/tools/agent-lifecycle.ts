@@ -33,6 +33,11 @@ import {
   savePreservedQueue,
   type ProviderMoveBootstrapResult,
 } from '../../provider-move-bootstrap';
+import {
+  clearMoveHandoff,
+  readMoveHandoff,
+  type ProviderMoveHandoff,
+} from '../../provider-move-handoff';
 
 function jsonResult(value: unknown, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) };
@@ -472,10 +477,19 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       : undefined;
     const preservedQueued = await readPreservedQueue(targetId);
     let bootstrap: ProviderMoveBootstrapResult | undefined;
+    let moveHandoff: ProviderMoveHandoff | null = null;
     let effectiveMissionRouted = missionRouted;
     let initialDeliveredIds: string[] = [];
     if (pendingMove) {
-      bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
+      if (pendingMove.handoffId) {
+        const loaded = await readMoveHandoff(targetId);
+        if (loaded && loaded.handoffId === pendingMove.handoffId) {
+          moveHandoff = loaded;
+        }
+      }
+      bootstrap = moveHandoff
+        ? await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued, { moveHandoff })
+        : await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
       initialDeliveredIds = bootstrap.deliveredQueuedIds
         ?? (bootstrap.preservedQueuedCount > 0
           ? preservedQueued.slice(0, bootstrap.preservedQueuedCount).map((m) => m.messageId)
@@ -532,7 +546,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             : 'It is not running after the start: it may have exited at once. Check get_status for why.',
       }, failed);
     }
-    // Clear one-shot bootstrap flag and preserved queue only after the target actually started.
+    // Clear one-shot bootstrap flag, consumed move handoff, and preserved queue only after the target actually started.
     const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
     if (moveToClear) {
       try {
@@ -543,6 +557,16 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         // telemetry-exempt: wake already succeeded; log metadata only.
         appLog('core:mcp', 'warn', 'wake_agent: could not clear providerMove.bootstrapPending', {
           meta: { callerId, targetId, error: errorText(err) },
+        });
+      }
+    }
+    if (moveHandoff) {
+      try {
+        await clearMoveHandoff(targetId, moveHandoff.handoffId);
+      } catch (err) {
+        // telemetry-exempt: wake already succeeded; log metadata only.
+        appLog('core:mcp', 'warn', 'wake_agent: could not clear move handoff', {
+          meta: { callerId, targetId, handoffId: moveHandoff.handoffId, error: errorText(err) },
         });
       }
     }
@@ -598,6 +622,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           bootstrapPreservedQueued: deliveredQueuedCount,
           ...(remainingQueuedCount > 0 && { bootstrapPreservedQueuedRemaining: remainingQueuedCount }),
           bootstrapTruncated: bootstrap.truncated || remainingQueuedCount > 0,
+          ...(moveHandoff && { bootstrapHandoffDelivered: true, bootstrapHandoffId: moveHandoff.handoffId }),
         }),
         ...(!bootstrap && deliveredQueuedCount > 0 && {
           preservedQueuedDelivered: deliveredQueuedCount,
@@ -621,6 +646,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           itemCount: bootstrap.itemCount,
           preservedQueuedCount: deliveredQueuedCount,
           ...(remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
+          ...(moveHandoff && { handoffDelivered: true, handoffId: moveHandoff.handoffId }),
           truncated: bootstrap.truncated || remainingQueuedCount > 0,
         },
       }),

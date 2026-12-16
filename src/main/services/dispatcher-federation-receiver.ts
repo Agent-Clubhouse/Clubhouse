@@ -263,12 +263,12 @@ const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; argNames: re
   },
   preview_remote_agent_provider: {
     tool: 'preview_provider',
-    argNames: ['provider', 'contractVersion', 'model', 'effort'],
+    argNames: ['provider', 'contractVersion', 'model', 'effort', 'requireHandoff', 'handoffId'],
     validArgs: (toolArgs) => isValidDispatcherProviderArgs(false, toolArgs),
   },
   change_remote_agent_provider: {
     tool: 'change_provider',
-    argNames: ['provider', 'expectedState', 'contractVersion', 'model', 'effort', 'reason', 'resetsAt', 'bootstrap'],
+    argNames: ['provider', 'expectedState', 'contractVersion', 'model', 'effort', 'requireHandoff', 'handoffId', 'reason', 'resetsAt', 'bootstrap'],
     validArgs: (toolArgs) => isValidDispatcherProviderArgs(true, toolArgs),
   },
 };

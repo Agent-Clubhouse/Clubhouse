@@ -50,6 +50,7 @@ import { registerVoiceContextTools } from './voice-context-tools';
 import { registerVoiceOfferTools } from './voice-offer-tools';
 import { registerVoiceSettingsTools } from './voice-settings-tools';
 import { registerTelemetryExportTools } from './telemetry-export-tools';
+import { registerMoveHandoffTools } from './move-handoff-tools';
 
 export function registerClubhouseMcpTools(): void {
   registerProviderUsageTools();
@@ -99,4 +100,5 @@ export function registerClubhouseMcpTools(): void {
   registerVoiceSettingsTools();
   registerTelemetryExportTools();
   registerScribeTools();
+  registerMoveHandoffTools();
 }

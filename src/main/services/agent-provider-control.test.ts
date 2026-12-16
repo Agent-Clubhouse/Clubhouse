@@ -10,7 +10,11 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { agentRegistry } from './agent-registry';
 import { withAgentActivity, withAgentTransition } from './agent-transition';
 import { changeAgentProvider, previewAgentProvider, verifyProviderStartPreview } from './agent-provider-control';
-const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void) }));
+const w = vi.hoisted(() => ({ defaults: {} as any, wrapper: undefined as any, config: {} as any, peers: [] as any[], missingPart: false, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void), handoff: null as import('./provider-move-handoff').ProviderMoveHandoff | null }));
+vi.mock('./provider-move-handoff', async (original) => ({
+  ...await original<typeof import('./provider-move-handoff')>(),
+  readMoveHandoff: vi.fn(async (agentId: string) => (w.handoff && w.handoff.agentId === agentId ? structuredClone(w.handoff) : null)),
+}));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async (id: string) => w.missingPart && id === 'missing-part' ? null : ({ entry: { name: id, source: { kind: 'library' }, headRevision: w.revision }, content: id === 'text' ? { kind: 'block', content: w.blockContent } : id === 'skill' ? { kind: 'skill', skillName: 'my-skill', files: [] } : { kind: 'mcp', serverKey: 'clubhouse' }, droppedEnvValues: [] }) }) }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: async () => { if (w.readFailed) throw new Error('postcommit saved read failed'); return w.config; },
@@ -41,7 +45,7 @@ const actor = { key: 'phone:paired', assertAuthorized: () => {}, assertCommitAut
 const preview = () => previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
 beforeEach(() => {
   w.config = { id: 'a', name: 'Agent', orchestrator: 'claude-code', lastSessionId: 'claude-native', sessionHistory: [{ sessionId: 'claude-native', orchestrator: 'claude-code' }], worktreePath: '/fixture/work', orchestration: { control: 'hands-off' }, mcpIds: ['workiq'] };
-  w.readFailed = false; w.wrapper = undefined; w.peers = []; w.missingPart = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined;
+  w.readFailed = false; w.wrapper = undefined; w.peers = []; w.missingPart = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined; w.handoff = null;
   vi.mocked(updateDurableConfig).mockClear(); vi.mocked(agentRegistry.get).mockReturnValue(undefined);
   dispatcherModels.byHand = false;
 });
@@ -735,5 +739,131 @@ describe('transition reservation', () => {
     expect(await preview()).toMatchObject({ canSave: true });
     dispatcherModels.byHand = false;
     expect(await previewAgentProvider('/dispatcher', 'a', 'codex-cli', actor)).toMatchObject({ canSave: true });
+  });
+});
+
+describe('handoff-gated provider moves (#5886)', () => {
+  const sampleHandoff = (overrides: Partial<import('./provider-move-handoff').ProviderMoveHandoff> = {}): import('./provider-move-handoff').ProviderMoveHandoff => ({
+    version: 1,
+    handoffId: 'handoff-1',
+    agentId: 'a',
+    projectPath: '/fixture',
+    writtenAt: '2026-12-16T12:00:00.000Z',
+    fromProvider: 'claude-code',
+    summary: 'In flight: finishing provider move handoff tests.',
+    worktree: { branch: 'feat/move', head: 'abc1234', dirtyFiles: 2 },
+    helpers: [
+      {
+        helperId: 'h1',
+        name: 'impl-helper',
+        project: 'Fixture',
+        status: 'sleeping',
+        branch: 'helper/b1',
+        provider: 'codex-cli',
+        model: 'gpt-5.4',
+        dirty: 1,
+        ahead: 1,
+        behind: 0,
+      },
+    ],
+    digest: '1'.repeat(64),
+    ...overrides,
+  });
+
+  it('blocks preview and change with move_handoff_missing when requireHandoff is true and no handoff was written', async () => {
+    const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
+    expect(p).toMatchObject({
+      blocked: 'move_handoff_missing',
+      canSave: false,
+      moveHandoff: { present: false },
+    });
+
+    await expect(
+      changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, { requireHandoff: true }),
+    ).rejects.toMatchObject({ code: 'move_handoff_missing' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+    expect(w.config.orchestrator).toBe('claude-code');
+  });
+
+  it('blocks with move_handoff_missing when a specific handoffId does not match what is on disk', async () => {
+    w.handoff = sampleHandoff({ handoffId: 'handoff-actual' });
+    const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { handoffId: 'handoff-expected' });
+    expect(p).toMatchObject({
+      blocked: 'move_handoff_missing',
+      canSave: false,
+      moveHandoff: { present: true, handoffId: 'handoff-actual', helperCount: 1 },
+    });
+    await expect(
+      changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, { handoffId: 'handoff-expected' }),
+    ).rejects.toMatchObject({ code: 'move_handoff_missing' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('binds handoffId and digest into expectedState and fails with stale_state when handoff disappears or changes between preview and apply', async () => {
+    w.handoff = sampleHandoff({ handoffId: 'handoff-1', digest: 'a'.repeat(64) });
+    const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
+    expect(p).toMatchObject({
+      blocked: null,
+      canSave: true,
+      moveHandoff: {
+        present: true,
+        handoffId: 'handoff-1',
+        writtenAt: '2026-12-16T12:00:00.000Z',
+        helperCount: 1,
+        summaryBytes: Buffer.byteLength(w.handoff.summary, 'utf8'),
+      },
+    });
+
+    // Deleted between preview and apply -> fails closed with stale_state.
+    w.handoff = null;
+    await expect(
+      changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, { requireHandoff: true }),
+    ).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+
+    // Modified / different digest between preview and apply -> fails closed with stale_state.
+    w.handoff = sampleHandoff({ handoffId: 'handoff-1', digest: 'b'.repeat(64) });
+    await expect(
+      changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, { requireHandoff: true }),
+    ).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+
+    // Omitting requireHandoff on apply when preview required it -> fails closed with stale_state.
+    w.handoff = sampleHandoff({ handoffId: 'handoff-1', digest: 'a'.repeat(64) });
+    await expect(
+      changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, {}),
+    ).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('persists handoffId and bootstrapPending on providerMove while preserving identity, history, and orchestration', async () => {
+    w.handoff = sampleHandoff({ handoffId: 'handoff-ready', digest: 'c'.repeat(64) });
+    const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
+    expect(p.canSave).toBe(true);
+
+    const changed = await changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor, {}, {
+      requireHandoff: true,
+      reason: 'manual_handoff',
+      bootstrap: false,
+    });
+    expect(changed).toMatchObject({
+      status: 'changed',
+      savedProvider: 'codex-cli',
+      providerMove: {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'manual_handoff',
+        handoffId: 'handoff-ready',
+        bootstrapPending: true,
+      },
+    });
+    expect(w.config.providerMove).toMatchObject({
+      handoffId: 'handoff-ready',
+      bootstrapPending: true,
+    });
+    expect(w.config.lastSessionId).toBeUndefined();
+    expect(w.config.sessionHistory).toEqual([{ sessionId: 'claude-native', orchestrator: 'claude-code' }]);
+    expect(w.config.orchestration).toEqual({ control: 'hands-off' });
+    expect(w.config.mcpIds).toEqual(['workiq']);
   });
 });
