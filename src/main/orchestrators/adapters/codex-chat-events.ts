@@ -251,8 +251,8 @@ export class CodexChatEventMapper {
       case 'account/rateLimits/updated': {
         const limits = rateLimitWindows(notification.params.rateLimits);
         const reached = notification.params.rateLimits.rateLimitReachedType;
-        return limits.length > 0 || reached !== undefined
-          ? [{ type: 'usage', data: { scope: 'session', limits, ...(reached !== undefined && { planLimitReached: reached !== null }) } }]
+        return limits.length > 0 || reached != null
+          ? [{ type: 'usage', data: { scope: 'session', limits, ...(reached != null && { planLimitReached: true as const }) } }]
           : [];
       }
       case 'error': {

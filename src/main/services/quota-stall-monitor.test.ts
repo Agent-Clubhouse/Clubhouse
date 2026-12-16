@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseCodexRateLimits } from '../orchestrators/quota-probes';
 import { CodexChatEventMapper } from '../orchestrators/adapters/codex-chat-events';
 import type { ServerNotification } from '../orchestrators/adapters/codex-protocol';
 import type { ChatEvent } from '../../shared/chat';
@@ -678,7 +679,7 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     } finally { stop(); }
   });
 
-  it.each([false, true])('honors and clears live Codex explicit limits with windows=%s (#5870)', async (withWindows) => {
+  it.each([false, true])('preserves sparse Codex reports and clears via full reads with windows=%s (#5870)', async (withWindows) => {
     const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
     h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
     H.registrations.set('a', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
@@ -696,6 +697,11 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     const stop = watchSessionQuota();
     startQuotaStallMonitor({ coalesceMs: 100 });
     try {
+      send(null);
+      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(h.delivered).toHaveLength(0);
       send('rate_limit_reached');
       expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
       await vi.advanceTimersByTimeAsync(200);
@@ -706,7 +712,16 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
       send(undefined);
       expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
       send(null);
-      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
+      const fullRead = (reached: string | null) => parseCodexRateLimits({
+        primary: withWindows ? { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 } : null,
+        secondary: null,
+        rateLimitReachedType: reached,
+      }, Date.now());
+      H.providers.set('codex-cli', { readPlanQuota: async () => fullRead('rate_limit_reached') });
+      expect((await forceProviderQuota('codex-cli')).quota.state).toBe('exhausted');
+      H.providers.set('codex-cli', { readPlanQuota: async () => fullRead(null) });
+      expect((await forceProviderQuota('codex-cli')).quota.state).not.toBe('exhausted');
       await vi.advanceTimersByTimeAsync(200);
       await flushQuotaStallAlerts();
       expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts)).toHaveLength(3);

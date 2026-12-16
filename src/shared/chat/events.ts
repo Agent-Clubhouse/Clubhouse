@@ -638,7 +638,7 @@ export interface ChatEventDataMap {
     context?: { used: number; size: number; window?: 'input' | 'total' };
     limits?: UsageLimit[];
     /** Explicit account-wide limit report; omitted when the provider supplied no report. */
-    planLimitReached?: boolean;
+    planLimitReached?: true;
   };
   mode_changed: { level: PermissionLevel; nativeMode?: string };
   model_changed: {

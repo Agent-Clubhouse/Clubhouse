@@ -442,9 +442,9 @@ const SESSION_WINDOWS_LEFT_OUT = new Set(['overage', 'week_oauth_apps', 'week_ov
  * window into the next, and a limit said to be reached doesn't survive a newer
  * percent that shows room (#5294).
  */
-function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number, planLimitReached?: boolean): boolean {
-  // An explicit account report replaces the previous report even below 95%.
-  // Omission leaves earlier evidence intact; null at the adapter becomes false.
+function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number, planLimitReached?: true): boolean {
+  // A non-null account report replaces the previous report even below 95%.
+  // Sparse live updates with null or omission leave earlier evidence intact.
   if (planLimitReached !== undefined) {
     entry.windows = entry.windows.filter((w) => w.name !== 'window' || w.usedPercent !== undefined).map(({ limitReached: _old, ...w }) => w);
   }
@@ -757,7 +757,7 @@ export function watchSessionQuota(): () => void {
       return;
     }
     if (event.type !== 'usage') return;
-    const { limits = [], planLimitReached } = event.data as { limits?: UsageLimit[]; planLimitReached?: boolean };
+    const { limits = [], planLimitReached } = event.data as { limits?: UsageLimit[]; planLimitReached?: true };
     if (!limits.length && planLimitReached === undefined) return;
     const registration = agentRegistry.get(event.agentId);
     if (!registration?.orchestrator) return;
