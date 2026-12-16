@@ -124,6 +124,7 @@ import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/he
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { getAgentGrantRevision } from '../../agent-grants-store';
+import type { TemplateGrant } from '../../../../shared/agent-grant-changes';
 import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
 import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
@@ -1007,7 +1008,9 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       }, agentRegistry.get(orchestratorId)?.launchCap, launch.access);
       assertExecutionPolicy(helperProvider, 'chat', executionPolicy);
       // The helper template's Clubhouse permissions, capped by what the orchestrator holds (#2971).
-      const helperGrants = capToHolder(orchestratorId, templateSettings?.grants ?? [], { elsewhere: target.cross });
+      // Capped again as they are saved: the orchestrator's can be lowered while the helper is made.
+      const capGrants = (grants: readonly TemplateGrant[]) => capToHolder(orchestratorId, grants, { elsewhere: target.cross });
+      const helperGrants = capGrants(templateSettings?.grants ?? []);
       // The approval setting and orchestration can change while this start
       // waits above: they are read again under the policy lock, and checked
       // once more, synchronously, as the helper's first record is accepted.
@@ -1015,7 +1018,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         inject: async (created) => {
           await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
-          if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants);
+          if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants, undefined, capGrants);
         },
         injectRequired: true,
         writePrecondition,

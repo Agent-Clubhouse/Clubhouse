@@ -856,6 +856,50 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     }
   });
 
+  it.each([
+    ['lowered while the helper is made', 'before', 'off'],
+    ['lowered by a change already queued ahead of the save', 'queued', 'off'],
+    ['unchanged', 'never', 'allow'],
+  ] as const)('limits a template\'s permissions to what the orchestrator holds as they are saved: %s', async (_name, when, mode) => {
+    fs.mkdirSync((await import('electron')).app.getPath('userData'), { recursive: true });
+    const view = { action: 'connection.read', target: { kind: 'any' } } as const;
+    const name = `late-${when}`;
+    const helperId = `helper_${name}`;
+    const before = recipientGrantStore.getAgentGrantChanges('orch');
+    const creation = controllableCreation();
+    let lowering: Promise<unknown> | undefined;
+    let finished = false;
+    try {
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [{ ...view, mode: 'allow' }] }));
+      const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
+        name: `Late ${when}`, description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+        settings: { grants: [{ ...view, mode: 'allow' }] },
+      }));
+      const result = await callTool('orch', 'start_helper', { name, task: 'Check the saved connections.', template: template.id });
+      expect(result.isError).toBeFalsy();
+      const [, , options] = mockStartDurableCreation.mock.calls[0];
+      const service = managedAgents();
+      const saveSetup = service.saveSetup.bind(service);
+      const spy = vi.spyOn(service, 'saveSetup').mockImplementation(async (...args: Parameters<typeof saveSetup>) => {
+        const saved = await saveSetup(...args);
+        if (when !== 'never') lowering = recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [{ ...view, mode: 'off' }] }));
+        if (when === 'before') await lowering;
+        return saved;
+      });
+      try { await options.inject(agents.get(helperId)); } finally { spy.mockRestore(); }
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([{ ...view, mode }]);
+      creation.ready(helperId); finished = true;
+      await _settleHelperStartsForTesting();
+    } finally {
+      if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
+      await _settleHelperStartsForTesting();
+      await lowering;
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => before);
+      await recipientGrantStore.updateAgentGrantChanges(helperId, () => undefined);
+      forgetMcpCaller(helperId); running.delete(helperId); agentRegistry.untrack(helperId);
+    }
+  });
+
   it('persists an explicit Codex policy from the helper template and refuses unsupported or higher choices (#3686)', async () => {
     const t = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
       name: 'Codex helper policy', description: '', setup: { blocks: [], skills: [], mcps: [] },

@@ -403,8 +403,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"d989fbd3f66c525503f1104817ea597adbc4fb79564953ca86048daca530dea1"},
-    {"file":"src/main/services/managed-agents/agents.ts","sha256":"7f44dc432feae837668d4a704730c0cfb7671ea2cb27ea65cc9c0cdc3e76ac2d"},
-    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"99f3defcf545f36b9f439794bd1aa208aaa5137c95ad705bbc5136f240d2d33a"},
+    {"file":"src/main/services/managed-agents/agents.ts","sha256":"b8556c7f8d7267bffde23f463d5cf18d6308c033769b8332e19995ad93221048"},
+    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"6b4ab897d4f19e6e43be3d57e286abce756e8f0ea99dcf16cfc8f29eddba2c6c"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"a5c53f7f970d68ae05804f48f29f5f7ac7fafb8e5642a8319970b2341930d7d9"}
   ],
   "deferred": [
