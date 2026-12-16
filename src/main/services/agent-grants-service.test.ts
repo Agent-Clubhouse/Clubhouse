@@ -168,3 +168,13 @@ it.each(['connection.manage', 'connection.read'] as const)('locks a narrower vie
     expect(own?.coveredBy).toBeUndefined();
   }
 });
+
+it.each(['ask', 'off'] as const)('uses the agent project for its own view row when that project is explicitly %s', async mode => {
+  mocks.changes = { changes: [{ action: 'connection.read', target: { kind: 'project', project: { path: '/p' } }, mode }] };
+  const here = await readAgentGrants('/p', 'o1');
+  expect(row(here, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
+  const elsewhere = await readAgentGrants('/q', 'o1');
+  expect(row(elsewhere, 'connection.read', 'self')).toMatchObject({ mode: 'allow', followsConnections: true });
+  const saved = await setAgentGrant('/p', 'o1', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'ask' });
+  expect(row(saved, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
+});

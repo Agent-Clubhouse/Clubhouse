@@ -43,4 +43,26 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     expect(helpers?.actions).toContain('View connections');
     expect(templateGrantSummary(undefined).groups.find((g) => g.label === 'Its helpers')).toBeUndefined();
   });
+
+  it.each(['ask', 'off'] as const)('keeps helper viewing allowed when the template sets its own view to %s', mode => {
+    const { groups } = templateGrantSummary({ orchestrate: true }, [{ action: 'connection.read', target: { kind: 'self' }, mode }]);
+    const helpers = groups.find(g => g.label === 'Its helpers')?.actions;
+    expect(helpers).toContain('View connections');
+    expect(helpers).not.toContain('View connections (asks first)');
+    const own = groups.find(g => g.label === 'Itself')?.actions;
+    if (mode === 'ask') expect(own).toContain('View connections (asks first)');
+    else expect(own?.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('omits the refused Dispatcher connected view and the broad any claim', () => {
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
+    const groups = grantSummaryGroups(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [...saved.changes] });
+    const connected = groups.find(g => g.label === 'Connected agents');
+    const any = groups.find(g => g.label === 'Every agent, project and library');
+    expect(connected).toBeDefined();
+    expect(any).toBeDefined();
+    expect(connected?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+    expect(any?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections');
+  });
 });

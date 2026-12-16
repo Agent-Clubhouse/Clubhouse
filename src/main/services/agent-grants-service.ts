@@ -86,11 +86,11 @@ async function configOf(projectPath: string, agentId: string): Promise<DurableAg
   return config;
 }
 
-export function viewOf(agentId: string, config: DurableAgentConfig): AgentGrantsView {
+export function viewOf(agentId: string, config: DurableAgentConfig, projectPath: string): AgentGrantsView {
   const facts = factsOf(agentId, config);
   const saved = getAgentGrantChanges(agentId);
   return {
-    rows: grantRows(defaultGrants(facts), saved, facts, readAgentGrantChangesForDisplay(agentId).state === 'ok'),
+    rows: grantRows(defaultGrants(facts), saved, facts, readAgentGrantChangesForDisplay(agentId).state === 'ok', projectPath),
     carried: carriedGrants(saved),
     helper: facts.helper,
     dispatcher: facts.dispatcher,
@@ -100,7 +100,7 @@ export function viewOf(agentId: string, config: DurableAgentConfig): AgentGrants
 
 export async function readAgentGrants(projectPath: string, agentId: string): Promise<AgentGrantsView> {
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
-  return viewOf(agentId, await configOf(projectPath, agentId));
+  return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
 }
 
 /**
@@ -160,17 +160,17 @@ export async function setAgentGrant(projectPath: string, agentId: string, change
   if (row) {
     await setControlRow(projectPath, agentId, row, checked.mode, facts.control);
     recordGrantChange({ agentId, layer: 'control', mode: checked.mode, action: checked.action, target: checked.target });
-    return viewOf(agentId, await configOf(projectPath, agentId));
+    return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
   }
   const defaults = defaultGrants(facts);
-  const modeBefore = grantRows(defaults, getAgentGrantChanges(agentId), facts).find((r) => grantKey(r) === grantKey(checked))?.mode ?? 'off';
+  const modeBefore = grantRows(defaults, getAgentGrantChanges(agentId), facts, true, projectPath).find((r) => grantKey(r) === grantKey(checked))?.mode ?? 'off';
   await updateAgentGrantChanges(agentId, (current) => {
-    const row = grantRows(defaults, current, facts).find((r) => grantKey(r) === grantKey(checked));
+    const row = grantRows(defaults, current, facts, true, projectPath).find((r) => grantKey(r) === grantKey(checked));
     if (row?.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
     return withGrantChange(current, { ...checked, by: 'user', at: new Date().toISOString() }, defaults);
   });
   if (modeBefore !== checked.mode) recordGrantChange({ agentId, layer: 'own', mode: checked.mode, action: checked.action, target: checked.target });
-  return viewOf(agentId, config);
+  return viewOf(agentId, config, projectPath);
 }
 
 /** Reset to defaults: clears the person's changes, keeping what its template sets (#2971). */
@@ -181,7 +181,7 @@ export async function resetAgentGrants(projectPath: string, agentId: string): Pr
   const hadOwn = (getAgentGrantChanges(agentId)?.changes.length ?? 0) > 0;
   await updateAgentGrantChanges(agentId, withoutOwnChanges);
   if (hadOwn) recordGrantChange({ agentId, layer: 'own', mode: 'reset' });
-  return viewOf(agentId, config);
+  return viewOf(agentId, config, projectPath);
 }
 
 /**

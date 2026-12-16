@@ -314,8 +314,9 @@ export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGra
   const out = grants.filter(g => g.action !== 'connection.read');
   for (const target of targets.values()) {
     const evidence = { caller, grants, saved, verified: true, dispatcher };
-    const own = target.kind === 'self' ? connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision : undefined;
-    const mode = own ? own.outcome === 'refuse' ? 'off' : own.outcome : connectionReadScope(evidence, target);
+    const exact = target.kind !== 'any' && target.kind !== 'project'
+      ? connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision : undefined;
+    const mode = exact ? exact.outcome === 'refuse' ? 'off' : exact.outcome : connectionReadScope(evidence, target);
     if (mode !== 'off') out.push({ action: 'connection.read', target, mode });
   }
   return out;
@@ -377,7 +378,7 @@ export interface GrantRow {
 }
 
 /** Every row to show: each default, plus each saved change that isn't one. */
-export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean; dispatcher?: boolean }, verified = true): GrantRow[] {
+export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean; dispatcher?: boolean }, verified = true, projectPath = '/own'): GrantRow[] {
   const changes = new Map((saved?.changes ?? []).map((c) => [grantKey(c), c]));
   const template = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
   const rows: GrantRow[] = [];
@@ -423,7 +424,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     });
   }
   if (!facts?.scribe) {
-    const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath: '/own' };
+    const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
     const dispatcher = facts?.dispatcher ?? defaults.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
     const grants = applyGrantChanges(defaults, saved, facts);
     const baseSaved = { changes: (saved?.changes ?? []).filter(g => g.action !== 'connection.read'), template: saved?.template };

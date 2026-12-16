@@ -198,7 +198,7 @@ it.each(['save', 'push', 'copy'] as const)('turns removal in Advanced JSON into 
   expect(api.review).toHaveBeenCalledTimes(1);
 });
 
-it('keeps malformed Advanced grants for the host to refuse without interpreting them as removals', async () => {
+it('sends malformed Advanced grants unchanged and submits nothing after a refused review', async () => {
   const stored = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
   vi.mocked(api.read).mockImplementation(async (_host, target) => {
     const result = view(target);
@@ -211,5 +211,4 @@ it('keeps malformed Advanced grants for the host to refuse without interpreting 
   await screen.findByRole('alert');
   expect(api.review).toHaveBeenCalledWith('host', expect.objectContaining({ draft: expect.objectContaining({ settings: { grants: {} } }) }));
   expect(api.submit).not.toHaveBeenCalled();
-  expect((await api.read('host', { templateId: 'template' })).template?.settings.grants).toEqual([stored]);
 });

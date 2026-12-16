@@ -74,6 +74,7 @@ vi.mock('../../agent-config', () => ({
     return () => { configListeners.delete(listener); };
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
+  peekDurableConfigs: vi.fn(async (projectPath: string) => [...agents.values()].filter(agent => isAt(projectPath, agent.id))),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
   setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: {
     pendingTask?: string | null;
@@ -181,7 +182,7 @@ vi.mock('../../helper-index', () => ({
 /** Registered local projects (#2515), and the git common dir of each path (null: not a repository). */
 const projects: Array<{ id: string; name: string; path: string; displayName?: string }> = [];
 const gitDirs = new Map<string, string | null>();
-vi.mock('../../project-store', () => ({ list: async () => [...projects] }));
+vi.mock('../../project-store', () => ({ list: async () => [...projects], peekProjects: async () => [...projects] }));
 vi.mock('../../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] }) }));
 const mockContextCheck = vi.fn();
 vi.mock('../../context-window', () => ({ contextWindowCheck: (...args: unknown[]) => mockContextCheck(...args) }));
@@ -819,6 +820,10 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
       registerConnectionTools();
       const read = await callTool(helperId, 'list_connections', { agent: 'orch' });
       expect(refusalReasonOf(read)).toBe(mode === 'ask' ? 'ask_first' : 'no_grant');
+      const readText = read.content.map(block => block.text ?? '').join('\n');
+      expect(readText).toContain(mode === 'ask' ? 'View connections (connection.read) on your orchestrator'
+        : "You don't have the Clubhouse permission connection.read on your orchestrator.");
+      expect(readText).not.toContain('"connections"');
       dropGrantRequestsFor(helperId);
       const { applyTemplateGrants } = await import('../../agent-grants-service');
       const off = { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' } as const;
@@ -830,7 +835,9 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
       expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([off]);
       const afterPush = await callTool(helperId, 'list_connections', { agent: 'orch' });
       expect(refusalReasonOf(afterPush)).toBe('no_grant');
-      expect(JSON.stringify(read)).not.toContain('"connections"');
+      const afterPushText = afterPush.content.map(block => block.text ?? '').join('\n');
+      expect(afterPushText).toContain("You don't have the Clubhouse permission connection.read on your orchestrator.");
+      expect(afterPushText).not.toContain('"connections"');
     } finally {
       if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
       try { await _settleHelperStartsForTesting(); }
