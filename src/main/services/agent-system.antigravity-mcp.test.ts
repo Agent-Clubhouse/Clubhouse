@@ -149,7 +149,7 @@ const mockCleanupStaleJsonInTomlConfigs = vi.fn();
 const mockStripLegacyClubhouseBridgeToml = vi.fn(async (..._args: unknown[]) => false);
 const mockDeliverForSpawn = vi.fn(async (..._args: unknown[]) => {});
 const mockManagedProviderStartGuard = vi.hoisted(() => vi.fn(async () => () => {}));
-vi.mock('./managed-provider-transition', () => ({ managedProviderStartGuard: mockManagedProviderStartGuard }));
+vi.mock('./managed-provider-transition', async (original) => ({ ...await original<typeof import('./managed-provider-transition')>(), managedProviderStartGuard: mockManagedProviderStartGuard }));
 const mockQuickLaunchFor = vi.fn();
 vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),

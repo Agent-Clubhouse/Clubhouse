@@ -173,19 +173,19 @@ function assertManagedDeliveryBase(projectPath: string, agent: DurableAgentConfi
   }
   return launchSettingsEvidence(projectPath);
 }
-function isReadOnlyManagedLane(
-  agent: DurableAgentConfig,
-  provider: OrchestratorProvider,
-  resolved: Awaited<ReturnType<typeof resolveManagedSetup>>,
-  targetParts: readonly string[],
+/** Whether a managed durable agent uses the pre-write read-only Codex terminal lane (no skills, flat target path). */
+export function usesReadOnlyManagedLane(
+  agent: Pick<DurableAgentConfig, 'runtimeMode' | 'contextWindow' | 'managed'>,
+  provider: Pick<OrchestratorProvider, 'id' | 'conventions' | 'buildMcpArgs'>,
+  skillCount: number = (agent.managed?.skills.length ?? 0) + managedGrantedSkillIds(agent as DurableAgentConfig).length,
 ): boolean {
-  return provider.id === 'codex-cli'
-    && provider.conventions.settingsFormat === 'toml'
-    && !!provider.buildMcpArgs
-    && resolved.skills.length === 0
-    && resolveRuntimeMode(provider.id, agent.runtimeMode).mode === 'terminal'
-    && !agent.contextWindow
-    && targetParts.length === 1;
+  if (provider.id !== 'codex-cli'
+    || provider.conventions.settingsFormat !== 'toml'
+    || !provider.buildMcpArgs
+    || skillCount !== 0
+    || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
+    || !!agent.contextWindow) return false;
+  return splitSafeRelPath(instructionsFileRel(provider as OrchestratorProvider)).length === 1;
 }
 function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>, root: RootState): void {
   if (resolved.missing.length) return refuse('managed_parts_missing');
@@ -245,7 +245,7 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
   const effectiveAgent = current.id === provider.id ? agent : { ...agent, contextWindow: undefined };
   const launchEvidence = assertManagedDeliveryBase(projectPath, effectiveAgent, resolved);
-  const delivery: ManagedProviderDelivery = isReadOnlyManagedLane(effectiveAgent, provider, resolved, targetParts)
+  const delivery: ManagedProviderDelivery = usesReadOnlyManagedLane(effectiveAgent, provider, resolved.skills.length)
     ? 'read_only_managed'
     : 'managed_at_wake';
   if (delivery === 'read_only_managed') assertNoAmbientSkills(root.real);

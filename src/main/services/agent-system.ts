@@ -13,7 +13,7 @@ import { captureFederationInputs, prepareFederationInputs } from './dispatcher-f
 import { redactSpawnArgs } from '../../shared/log-redaction';
 import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
-import { managedProviderStartGuard } from './managed-provider-transition';
+import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
 import { resolveRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
@@ -31,7 +31,7 @@ import * as freeAgentSettings from './free-agent-settings';
 import * as orchestratorSettings from './orchestrator-settings';
 import * as configPipeline from './config-pipeline';
 import { getDurableConfig, initializeDurableProject, addSessionEntry, updateDurableConfig } from './agent-config';
-import { managedGrantedSkillIds, type QuickManagedLaunch } from './managed-agents/delivery';
+import type { QuickManagedLaunch } from './managed-agents/delivery';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import { cleanupStaleJsonInTomlConfigs, stripLegacyClubhouseBridgeToml } from './toml-config-cleanup';
 import { readProjectAgentDefaults, readLaunchWrapper, readDefaultMcps, readMcpConfigs } from './agent-settings-service';
@@ -666,14 +666,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       const isolatedWorktree = !!firstConfig?.worktreePath
         && path.resolve(params.cwd) === path.resolve(firstConfig.worktreePath)
         && path.resolve(firstConfig.worktreePath) !== path.resolve(params.projectPath);
-      const targetMode = resolveRuntimeMode(selected.id, firstConfig?.runtimeMode).mode;
-      const readOnlyExpected = selected.id === 'codex-cli'
-        && selected.conventions.settingsFormat === 'toml'
-        && !!selected.buildMcpArgs
-        && targetMode === 'terminal'
-        && (firstConfig?.managed?.skills.length ?? 0) === 0
-        && managedGrantedSkillIds(firstConfig!).length === 0
-        && !firstConfig?.contextWindow;
+      const readOnlyExpected = !!firstConfig && usesReadOnlyManagedLane(firstConfig, selected);
       if (!isolatedWorktree || readOnlyExpected) throw new MobileControlError('managed_delivery_unsupported');
       strictManagedAtWake = true;
       strictManagedSelectedProvider = selected.id;
