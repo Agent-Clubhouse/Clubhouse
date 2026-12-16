@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GRANT_ACTION_LABELS, applyGrantChanges, connectionReadScope, connectionReadDecision, hasConnectionRead, connectionReadSummary, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
+  GRANT_ACTION_LABELS, applyGrantChanges, connectionReadScope, connectionReadDecision, connectionReadTarget, hasConnectionRead, connectionReadSummary, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
   isExplicitDefaultGrantChoice, withGrantChange, withoutOwnChanges, withTemplateGrants,
 } from './agent-grant-changes';
 import { GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
@@ -373,6 +373,46 @@ describe('view availability and whole-scope ceilings', () => {
 
 describe('typical connection-view summaries', () => {
   const caller = { kind: 'agent', agentId: 'owner', projectPath: '/p' } as const;
+
+  it.each(['ask', 'off'] as const)('keeps the project-any typical view allowed with a literal /other %s exception', mode => {
+    const target = { kind: 'project', project: 'any' } as const;
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: { path: '/other' } }, mode },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges([], mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true };
+    expect(connectionReadTarget(target, caller)).toEqual({ kind: 'agent' });
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', projectPath: '/other' }).decision.outcome).toBe(mode === 'ask' ? 'ask' : 'refuse');
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', projectPath: '/p' }).decision.outcome).toBe('allow');
+    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@project:any')).toMatchObject({ mode: 'allow', varies: true });
+    expect(grantRows([], mutable, undefined, true, '/p').find(g => grantKey(g) === 'connection.read@project:any')).toMatchObject({ mode: 'allow', followsConnections: true });
+  });
+
+  it.each([
+    { connected: 'ask', wake: 'allow', wider: undefined, ordinary: 'ask', waking: 'allow', varies: true },
+    { connected: 'ask', wake: 'off', wider: undefined, ordinary: 'ask', waking: 'ask', varies: false },
+    { connected: 'allow', wake: 'off', wider: undefined, ordinary: 'allow', waking: 'allow', varies: false },
+    { connected: 'ask', wake: 'allow', wider: 'allow', ordinary: 'allow', waking: 'allow', varies: false },
+  ] as const)('combines relation choices: connected=$connected, Wake=$wake, wider=$wider', ({ connected, wake, wider, ordinary, waking, varies }) => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: connected },
+      { action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: wake },
+      ...(wider ? [{ action: 'connection.read', target: { kind: 'any' }, mode: wider } as const] : []),
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true, dispatcher: true };
+    const peer = { kind: 'agent', agentId: 'peer', relations: ['connected'] } as const;
+    expect(connectionReadDecision(evidence, { ...peer, relations: [...peer.relations], wakeOn: false }).decision.outcome).toBe(ordinary);
+    expect(connectionReadDecision(evidence, { ...peer, relations: [...peer.relations], wakeOn: true }).decision.outcome).toBe(waking);
+    const summary = connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@connected');
+    expect(summary).toMatchObject({ mode: ordinary });
+    expect(!!summary?.varies).toBe(varies);
+  });
+
   it.each([
     { manage: 'allow', rows: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], relation: 'self', related: 'ask', typical: 'allow', varies: true },
     { manage: 'ask', rows: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }], relation: 'connected', related: 'refuse', typical: 'ask', varies: true },

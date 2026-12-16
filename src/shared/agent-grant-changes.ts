@@ -294,7 +294,8 @@ export function connectionReadTarget(scope: GrantTarget, caller: GrantCaller): G
     case 'connected': return { kind: 'agent', relations: ['connected'], isDispatcher: scope.onlyDispatcher === true, wakeOn: scope.wakeOn === true };
     case 'group_members': return { kind: 'agent', relations: ['group_member'] };
     case 'remote_dispatcher': return { kind: 'agent', remoteDispatcher: true, isDispatcher: true };
-    case 'project': return { kind: 'agent', projectPath: scope.project === 'own' ? caller.projectPath : typeof scope.project === 'string' ? '/other' : scope.project.path };
+    case 'project': return scope.project === 'any' ? { kind: 'agent' }
+      : { kind: 'agent', projectPath: scope.project === 'own' ? caller.projectPath : scope.project.path };
     case 'group_project': return { kind: 'group_project', ...('id' in scope ? { groupProjectId: scope.id } : { groupRole: scope.role }) };
     case 'app': return { kind: 'app' };
     case 'action': return { kind: 'action', actionId: scope.id };
@@ -315,15 +316,17 @@ export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGra
   const evidence = { caller, grants, saved, verified: true, dispatcher };
   const explicit = explicitConnectionReads(evidence);
   for (const target of targets.values()) {
-    // A relation line describes a typical agent; another relation can change a specific call.
+    // Lines describe typical agents; overlapping choices can change a specific call.
+    // A simple Itself choice does not annotate every relation line.
     const decision = connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision;
     if (decision.outcome === 'refuse') continue;
     const mode = decision.outcome;
-    const varies = (target.kind === 'any' || target.kind === 'project') && explicit.some(row => {
+    const varies = target.kind !== 'self' && explicit.some(row => {
       if (targetKey(row.target) === targetKey(target) || !connectionTargetsOverlap(row.target, target)) return false;
-      // Wider explicit choices can override this exception throughout the overlap.
-      const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) || widerOrSame(other.target, target))
-        .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, 'off');
+      if (row.target.kind === 'self' && target.kind !== 'any' && target.kind !== 'project') return false;
+      // Only choices covering both scopes can override this exception throughout the overlap.
+      const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) && widerOrSame(other.target, target))
+        .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, row.mode);
       return overlapMode !== mode;
     });
     out.push({ action: 'connection.read', target, mode, ...(varies && { varies: true as const }) });

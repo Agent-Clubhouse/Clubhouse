@@ -78,6 +78,18 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     expect(text).toContain('View my own connections, after asking you');
   });
 
+  it('marks the connected Ask line when Wake-on viewing is explicitly allowed', () => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'ask' },
+      { action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: 'allow' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain("View connections for agents connected to me, except where you've set it differently, after asking you");
+    expect(text).not.toContain('View connections for agents connected to me, after asking you');
+  });
+
   it('answers the Dispatcher\'s defaults in the five groups, in order', () => {
     const groups = dispatcherCapabilities(DISPATCHER);
     expect(groups.map((g) => g.id)).toEqual(CAPABILITY_GROUPS.map((g) => g.id));

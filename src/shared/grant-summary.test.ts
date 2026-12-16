@@ -74,4 +74,15 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     expect(groups.find(g => g.label === 'Every agent, project and library')?.actions).toContain('View connections (except where set differently)');
     expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections (asks first)');
   });
+
+  it.each(['ask', 'off'] as const)('shows an allowed Every project view with a literal project %s exception', mode => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'project', project: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: { path: '/other' } }, mode },
+    ], '/p');
+    expect(groups.find(g => g.label === 'Every project')?.actions).toContain('View connections (except where set differently)');
+    const literal = groups.find(g => g.label === 'Project /other')?.actions ?? [];
+    if (mode === 'ask') expect(literal).toContain('View connections (asks first)');
+    else expect(literal.some(action => action.startsWith('View connections'))).toBe(false);
+  });
 });
