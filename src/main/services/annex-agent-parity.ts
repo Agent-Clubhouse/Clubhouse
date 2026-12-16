@@ -32,7 +32,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
-import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
+import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
@@ -643,10 +643,12 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: view };
     } catch (err) {
       if (!authorized()) return revoked();
+      if (err instanceof GrantUndoError) {
+        if (err.code === 'agent_not_found') return refuse(404, 'agent_not_found');
+        if (err.code === 'grant_change_not_found') return refuse(404, 'grant_change_not_found', err.message);
+        if (err.code === 'grant_change_already_undone') return refuse(409, 'grant_change_already_undone', err.message);
+      }
       if (err instanceof Error) {
-        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
-        if (err.message === 'Permission change not found.') return refuse(404, 'grant_change_not_found', err.message);
-        if (err.message === 'This permission change was already undone.') return refuse(409, 'grant_change_already_undone', err.message);
         const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
         return refuse(400, 'grant_refused', message);
       }

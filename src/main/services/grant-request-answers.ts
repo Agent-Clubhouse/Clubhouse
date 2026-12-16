@@ -191,6 +191,7 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
         await setAgentGrant(request.projectPath, request.agentId, { action: request.actions[0], target: request.target, mode: 'allow' });
       }
     } catch (err) {
+      // telemetry-exempt: user-facing answer error returned directly to the approval caller
       // Stale TOCTOU mismatch: never restore the invalidated request.
       if (isStaleGrantChangeError(err)) {
         finishGrantAnswer(requestId);

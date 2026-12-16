@@ -16,6 +16,7 @@ vi.mock('../../dispatcher-presence', () => ({ getDispatcherPresence: () => ({ re
 vi.mock('../../dispatcher-federation', () => ({ remoteFederationController: () => ({ agentId: 'remote-controller', enabled: true }) }));
 vi.mock('../../annex-agent-calls', () => ({
   captureControllerPublication: () => ({ epoch: { sender: 'a', receiver: 'b' }, current: () => fixture.current }),
+  currentRemoteCaller: () => undefined,
   forwardPreparedAgentCall: fixture.forward, remoteMachineOf: () => undefined,
 }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));

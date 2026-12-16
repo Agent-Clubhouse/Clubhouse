@@ -24,6 +24,7 @@ import {
   createAnnexAgentParityHost,
   type AnnexAgentParityDeps,
 } from './annex-agent-parity';
+import { GrantUndoError } from './agent-grants-service';
 
 const PROJECT_A: Project = { id: 'proj_a', name: 'Project A', path: '/workspace/a' };
 const PROJECT_B: Project = { id: 'proj_b', name: 'Project B', path: '/workspace/b' };
@@ -494,9 +495,19 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     expect(ok.status).toBe(200);
     expect(deps.undoAgentGrantChange).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'gh_1');
 
-    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new Error('This permission change was already undone.'));
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('grant_change_already_undone'));
     expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
       status: 409, body: { error: 'grant_change_already_undone', message: 'This permission change was already undone.' },
+    });
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('grant_change_not_found'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 404, body: { error: 'grant_change_not_found', message: 'Permission change not found.' },
+    });
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('agent_not_found'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 404, body: { error: 'agent_not_found' },
     });
   });
 });

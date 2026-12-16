@@ -99,7 +99,7 @@ import { withLocalCausalCall } from './dispatcher-federation-local-work';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
 import { _resetDispatcherGateForTesting, setDispatcherAgent, setDispatcherChatAgent } from './clubhouse-mcp/dispatcher-gate';
-import { clearMcpCaller, setMcpCaller } from './clubhouse-mcp/mcp-call-gate';
+import { forgetMcpCaller, setMcpCaller } from './clubhouse-mcp/mcp-call-gate';
 import { capToHolder } from './clubhouse-mcp/grant-check';
 import { _resetForTesting as resetRegistry, callTool, getScopedToolList } from './clubhouse-mcp/tool-registry';
 import { registerGrantRequestTools } from './clubhouse-mcp/tools/grant-request-tools';
@@ -153,7 +153,7 @@ beforeEach(() => {
 
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) {
     agentRegistry.untrack(id);
-    clearMcpCaller(id);
+    forgetMcpCaller(id);
   }
 
   const registerAgent = (id: string, projectPath: string, cfg: Partial<DurableAgentConfig>) => {

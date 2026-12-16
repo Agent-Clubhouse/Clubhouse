@@ -39,6 +39,23 @@ export class GrantChangeStaleError extends Error {
   }
 }
 
+export type GrantUndoErrorCode = 'agent_not_found' | 'grant_change_not_found' | 'grant_change_already_undone';
+
+/** Typed error for undoAgentGrantChange failure modes (#5889). */
+export class GrantUndoError extends Error {
+  readonly code: GrantUndoErrorCode;
+  constructor(code: GrantUndoErrorCode, message?: string) {
+    const defaultMessage = code === 'agent_not_found'
+      ? 'Agent not found'
+      : code === 'grant_change_not_found'
+        ? 'Permission change not found.'
+        : 'This permission change was already undone.';
+    super(message ?? defaultMessage);
+    this.name = 'GrantUndoError';
+    this.code = code;
+  }
+}
+
 export interface SetAgentGrantOptions {
   /** Atomic TOCTOU check: expected effective mode before applying. */
   expectedBeforeMode?: GrantChangeMode;
@@ -414,7 +431,8 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
     throw new Error('Invalid permission change id.');
   }
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
-  const config = await configOf(projectPath, agentId);
+  const config = await getDurableConfig(projectPath, agentId, { forLaunch: true });
+  if (!config) throw new GrantUndoError('agent_not_found');
   const facts = factsOf(agentId, config);
   const defaults = defaultGrants(facts);
   const at = new Date().toISOString();
@@ -426,8 +444,8 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
     agentId,
     (current, _currentRevision, currentHistory) => {
       const entry = currentHistory.find((e) => e.id === historyEntryId);
-      if (!entry) throw new Error('Permission change not found.');
-      if (entry.undoneAt) throw new Error('This permission change was already undone.');
+      if (!entry) throw new GrantUndoError('grant_change_not_found');
+      if (entry.undoneAt) throw new GrantUndoError('grant_change_already_undone');
       undoneEntry = entry;
       beforeUndoMode = inspectRowState(agentId, defaults, current, facts, projectPath, entry).mode;
       const key = grantKey(entry);
@@ -539,7 +557,7 @@ export function readAgentHoldsActionForDisplay(agentId: string, config: DurableA
   const value = action === 'connection.read'
     ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved: saved.value, verified: true, ...facts })
     : grants.some(grant => grant.action === action);
-  options.receipts?.push({ current: () => { try { const now = readAgentHoldsActionForDisplay(agentId, config, action); return now.state === 'ok' && now.value === value; } catch { return false; } } });
+  options.receipts?.push({ current: () => { try { const now = readAgentHoldsActionForDisplay(agentId, config, action); return now.state === 'ok' && now.value === value; } catch { /* telemetry-exempt: display receipt check fails closed to false */ return false; } } });
   return { state: 'ok', value, inputs: saved.inputs };
 }
 
@@ -551,6 +569,6 @@ export function readAgentReachForDisplay(agentId: string, config: DurableAgentCo
   const facts = factsOf(agentId, config);
   const value = reachRows({ rows: grantRows(defaultGrants(facts), saved.value, facts) });
   const signature = JSON.stringify(value);
-  options.receipts?.push({ current: () => { try { const now = readAgentReachForDisplay(agentId, config); return now.state === 'ok' && JSON.stringify(now.value) === signature; } catch { return false; } } });
+  options.receipts?.push({ current: () => { try { const now = readAgentReachForDisplay(agentId, config); return now.state === 'ok' && JSON.stringify(now.value) === signature; } catch { /* telemetry-exempt: display receipt check fails closed to false */ return false; } } });
   return { state: 'ok', value, inputs: saved.inputs };
 }
