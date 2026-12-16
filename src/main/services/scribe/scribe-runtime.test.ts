@@ -608,11 +608,16 @@ describe('ScribeRuntime (#4755)', () => {
     await runtime.start();
     const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
 
-    const resolvers: Array<() => void> = [];
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        resolvers.push(() => resolve({ helperAgentId: `h_${req.scribeId}`, completed: true }));
-      });
+    let releasePasses!: () => void;
+    const gate = new Promise<void>((resolve) => { releasePasses = resolve; });
+    let signalAllEntered!: () => void;
+    const allEntered = new Promise<void>((resolve) => { signalAllEntered = resolve; });
+    let entered = 0;
+    passHandler = async (req) => {
+      if (++entered === MAX_CONCURRENT_SCRIBE_PASSES) signalAllEntered();
+      await gate;
+      return { helperAgentId: `h_${req.scribeId}`, completed: true };
+    };
 
     for (let i = 1; i <= MAX_CONCURRENT_SCRIBE_PASSES + 1; i++) {
       const id = `concurrent-${i}`;
@@ -628,14 +633,24 @@ describe('ScribeRuntime (#4755)', () => {
     const runs = Array.from({ length: MAX_CONCURRENT_SCRIBE_PASSES + 1 }, (_, idx) =>
       runtime.runPass(`concurrent-${idx + 1}`),
     );
-    for (let spin = 0; spin < 50 && launchedPasses.length < MAX_CONCURRENT_SCRIBE_PASSES; spin++) {
-      await new Promise((r) => setTimeout(r, 5));
+    const unexpected = new Promise<never>((_, reject) => {
+      let capped = 0;
+      // One pass may report the concurrency cap before the others enter.
+      for (const run of runs) {
+        void run.then(({ status, reason }) => {
+          if (status === 'skipped' && reason === 'concurrency_cap' && ++capped === 1) return;
+          reject(new Error(`Pass settled before all passes entered: ${status}${reason ? ' (' + reason + ')' : ''}`));
+        }, reject);
+      }
+    });
+    try {
+      await Promise.race([allEntered, unexpected]);
+      // Only MAX_CONCURRENT_SCRIBE_PASSES run simultaneously; the 4th is skipped/deferred cleanly.
+      expect(launchedPasses).toHaveLength(MAX_CONCURRENT_SCRIBE_PASSES);
+    } finally {
+      releasePasses();
+      await Promise.allSettled(runs);
     }
-
-    // Only MAX_CONCURRENT_SCRIBE_PASSES run simultaneously; the 4th is skipped/deferred cleanly.
-    expect(launchedPasses).toHaveLength(MAX_CONCURRENT_SCRIBE_PASSES);
-
-    for (const resolve of resolvers) resolve();
     const results = await Promise.all(runs);
     expect(results.filter((r) => r.status === 'skipped' && r.reason === 'concurrency_cap')).toHaveLength(1);
 
