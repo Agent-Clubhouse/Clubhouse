@@ -334,7 +334,10 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     purgeServerConfig.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     setup(ON);
     render(<AnnexNetworkSettingsView />);
+    const removeElsewhere = /Remove this computer on your other devices too, then pair each one again\./;
+    expect(screen.getByText(removeElsewhere)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText(removeElsewhere)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm reset' }));
     expect(screen.getByRole('button', { name: 'Confirm reset' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
@@ -345,6 +348,7 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(screen.queryByRole('button', { name: 'Confirm reset' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reset' })).toBeEnabled();
     expect(screen.queryByText(/Reset didn.t finish/)).not.toBeInTheDocument();
+    expect(screen.getByText(removeElsewhere)).toBeInTheDocument();
   });
 
   it('keeps the confirmation and says so when the reset fails, without the raw error', async () => {

@@ -333,7 +333,7 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
       <SettingsSection title="Reset">
         <SettingsField
           label="Reset Annex Network"
-          help="Stop Annex and delete this computer's identity, certificate and every pairing. Each device will need to pair again."
+          help="Stop Annex and delete this computer's identity, certificate and every pairing. Remove this computer on your other devices too, then pair each one again."
         >
           {confirmReset ? (
             <>
