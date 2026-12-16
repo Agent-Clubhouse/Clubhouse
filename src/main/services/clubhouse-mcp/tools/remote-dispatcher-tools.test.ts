@@ -12,9 +12,12 @@ vi.mock('../../dispatcher/dispatcher-service', () => ({
   isDispatcherAgentId: () => false,
   resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
 }));
-vi.mock('../../agent-grants-service', () => ({ effectiveAgentGrants: async (project: string, id: string) => {
-  const { callerGrants } = await import('../grant-check'); return [...callerGrants(id), ...(fixture.effectiveExtra ? [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] : [])];
-} }));
+vi.mock('../../agent-grants-service', () => ({
+  effectiveAgentGrants: async (project: string, id: string) => {
+    const { callerGrants } = await import('../grant-check'); return [...callerGrants(id), ...(fixture.effectiveExtra ? [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] : [])];
+  },
+  inspectAgentGrantRow: () => undefined,
+}));
 vi.mock('../../dispatcher-presence', () => ({ getDispatcherPresence: () => ({ remotes: [{ machineId: fixture.machine, machineName: 'Laptop', address: `remote-controller@${fixture.machine}`, label: 'Dispatcher on Laptop', state: 'offline', dispatcherName: 'Dispatcher', link: { state: 'paused' } }] }) }));
 vi.mock('../../dispatcher-federation', () => ({ remoteFederationController: () => ({ agentId: 'remote-controller', enabled: true }) }));
 vi.mock('../../annex-agent-calls', () => ({

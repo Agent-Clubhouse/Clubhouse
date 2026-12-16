@@ -30,6 +30,10 @@ import { appendSettingsAudit, currentSettingsOrigin } from './settings-audit';
 
 const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 
+function optionalExport<T extends object, K extends keyof T>(mod: T, key: K): T[K] | undefined {
+  return Object.prototype.hasOwnProperty.call(mod, key) ? mod[key] : undefined;
+}
+
 /** Thrown when a queued permission change request no longer matches the agent's current saved state. */
 export class GrantChangeStaleError extends Error {
   readonly code = 'grant_change_stale';
@@ -224,7 +228,7 @@ async function configOf(projectPath: string, agentId: string): Promise<DurableAg
 export function viewOf(agentId: string, config: DurableAgentConfig, projectPath: string): AgentGrantsView {
   const facts = factsOf(agentId, config);
   const saved = agentGrantsStore.getAgentGrantChanges(agentId);
-  const history = agentGrantsStore.getAgentGrantHistory?.(agentId) ?? [];
+  const history = optionalExport(agentGrantsStore, 'getAgentGrantHistory')?.(agentId) ?? [];
   return {
     rows: grantRows(defaultGrants(facts), saved, facts, agentGrantsStore.readAgentGrantChangesForDisplay(agentId).state === 'ok', projectPath),
     carried: carriedGrants(saved),
@@ -300,7 +304,7 @@ export async function setAgentGrant(
   if (row) {
     grantRequests.dropCallApprovalsFor(agentId);
     await setControlRow(projectPath, agentId, row, checked.mode, facts.control);
-    grantRequests.withdrawPendingGrantRequestsFor?.(agentId);
+    optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
     recordGrantChange({ agentId, layer: 'control', mode: checked.mode, origin: options?.by ?? 'user', action: checked.action, target: checked.target });
     return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
   }
@@ -357,7 +361,7 @@ export async function setAgentGrant(
   );
   // A one-time approval was given under the old setting: it doesn't outlive a change (#2970).
   grantRequests.dropCallApprovalsFor(agentId);
-  grantRequests.withdrawPendingGrantRequestsFor?.(agentId);
+  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   if (shouldRecordHistory) {
     emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode);
   }
@@ -449,7 +453,7 @@ export async function applySelfGrantChange(
     },
   );
   grantRequests.dropCallApprovalsFor(agentId);
-  grantRequests.withdrawPendingGrantRequestsFor?.(agentId);
+  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode, 'self_change');
   recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode: modeBefore, origin: 'self', action: checked.action, target: checked.target });
   return { view: viewOf(agentId, config, projectPath), beforeMode: modeBefore, afterMode: checked.mode, historyEntryId };
@@ -459,7 +463,7 @@ export async function applySelfGrantChange(
  * Losslessly undo one recorded permission change (#5889). Human settings surfaces only.
  */
 export async function undoAgentGrantChange(projectPath: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> {
-  if (!agentGrantsStore.isPersonSettingsSurface?.()) {
+  if (!optionalExport(agentGrantsStore, 'isPersonSettingsSurface')?.()) {
     throw new Error('Only a person can undo permission changes.');
   }
   if (!isValidGrantHistoryEntryId(historyEntryId)) {
@@ -514,7 +518,7 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
     },
   );
   grantRequests.dropCallApprovalsFor(agentId);
-  grantRequests.withdrawPendingGrantRequestsFor?.(agentId);
+  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   if (undoneEntry) {
     emitGrantAudit(agentId, undoneEntry.action, undoneEntry.target.kind, beforeUndoMode, afterUndoMode, 'undo');
     recordGrantChange({ agentId, layer: 'own', mode: afterUndoMode, beforeMode: beforeUndoMode, origin: 'undo', action: undoneEntry.action, target: undoneEntry.target });
@@ -529,7 +533,7 @@ export async function resetAgentGrants(projectPath: string, agentId: string): Pr
   grantRequests.dropCallApprovalsFor(agentId);
   const hadOwn = (agentGrantsStore.getAgentGrantChanges(agentId)?.changes.length ?? 0) > 0;
   await agentGrantsStore.updateAgentGrantChanges(agentId, withoutOwnChanges);
-  grantRequests.withdrawPendingGrantRequestsFor?.(agentId);
+  optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   if (hadOwn) {
     void appendSettingsAudit({
       ...currentSettingsOrigin(),

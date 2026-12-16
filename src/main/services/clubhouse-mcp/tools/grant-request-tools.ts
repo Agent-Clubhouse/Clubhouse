@@ -54,6 +54,10 @@ const text = (t: string, isError = false): McpToolResult => ({ content: [{ type:
 const MODE_RANK: Readonly<Record<GrantChangeMode, number>> = { off: 0, ask: 1, allow: 2 };
 const GROUP_PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
+function optionalExport<T extends object, K extends keyof T>(mod: T, key: K): T[K] | undefined {
+  return Object.prototype.hasOwnProperty.call(mod, key) ? mod[key] : undefined;
+}
+
 /** Main-only TOCTOU snapshot attached to `kind: 'grant'` Needs You requests. */
 export interface GrantChangeApprovalSnapshot {
   readonly kind: 'grant_change';
@@ -104,8 +108,10 @@ function isTriggeredByRemote(agentId: string): boolean {
   if (federationTurnInputs(agentId).length > 0) return true;
   if (hasDirectRemoteWireInput(agentId)) return true;
   try {
-    if (localCausalWork.localCallInputs?.().length) return true;
-    if (localCausalWork.hasActiveLocalCausalInput?.(agentId)) return true;
+    const getLocalCallInputs = optionalExport(localCausalWork, 'localCallInputs');
+    if (typeof getLocalCallInputs === 'function' && getLocalCallInputs().length > 0) return true;
+    const checkActiveLocalWork = optionalExport(localCausalWork, 'hasActiveLocalCausalInput');
+    if (typeof checkActiveLocalWork === 'function' && checkActiveLocalWork(agentId)) return true;
   } catch {
     // telemetry-exempt: unknown causal ancestry or unreadable local causal work fails closed to human approval
     return true;
@@ -251,8 +257,9 @@ export function registerGrantRequestTools(): void {
       }
 
       const key = grantKey(checked);
-      const inspected = typeof agentGrantsService.inspectAgentGrantRow === 'function'
-        ? await agentGrantsService.inspectAgentGrantRow(projectPath, canonicalAgentId, checked)
+      const inspectRow = optionalExport(agentGrantsService, 'inspectAgentGrantRow');
+      const inspected = typeof inspectRow === 'function'
+        ? await inspectRow(projectPath, canonicalAgentId, checked)
         : undefined;
       const explicitConnReads = [...(evidence.saved?.template ?? []), ...(evidence.saved?.changes ?? [])]
         .filter((c) => c.action === 'connection.read');
