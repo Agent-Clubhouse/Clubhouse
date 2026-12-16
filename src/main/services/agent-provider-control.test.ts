@@ -10,8 +10,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { agentRegistry } from './agent-registry';
 import { withAgentActivity, withAgentTransition } from './agent-transition';
 import { changeAgentProvider, previewAgentProvider, verifyProviderStartPreview } from './agent-provider-control';
-const w = vi.hoisted(() => ({ defaults: {} as any, config: {} as any, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void) }));
-vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async (id: string) => ({ entry: { name: id, source: { kind: 'library' }, headRevision: w.revision }, content: id === 'text' ? { kind: 'block', content: 'same' } : { kind: 'mcp', serverKey: 'clubhouse' }, droppedEnvValues: [] }) }) }));
+const w = vi.hoisted(() => ({ defaults: {} as any, config: {} as any, readFailed: false, aliasAllowed: true, syntheticCodexAlias: false, beforeAck: undefined as undefined | (() => void), afterWrite: undefined as undefined | (() => void), catalogEfforts: ['high', 'low'] as string[], inventoryReadable: true, available: true, instructions: 'same', blockContent: 'same', runtime: 'terminal', running: false, beforeEffect: undefined as undefined | (() => void), commitFailed: false, revision: 1, captureFailed: false, beforeCommit: undefined as undefined | (() => void), beforeAvailability: undefined as undefined | (() => void) }));
+vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async (id: string) => ({ entry: { name: id, source: { kind: 'library' }, headRevision: w.revision }, content: id === 'text' ? { kind: 'block', content: w.blockContent } : { kind: 'mcp', serverKey: 'clubhouse' }, droppedEnvValues: [] }) }) }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: async () => { if (w.readFailed) throw new Error('postcommit saved read failed'); return w.config; },
   peekCachedDurableConfig: () => w.config,
@@ -20,12 +20,12 @@ vi.mock('./agent-config', () => ({
   updateDurableConfig: vi.fn(async (_p, _id, update, check, precondition, onPersisted) => { w.beforeCommit?.(); await check?.(); await precondition?.prepare(); w.beforeEffect?.(); precondition?.check(w.config); if (w.commitFailed) throw new Error('disk full'); const changed = (w.config.orchestrator || w.defaults.orchestrator || 'claude-code') !== update.orchestrator; if (changed) { for (const session of w.config.sessionHistory ?? []) session.orchestrator ??= w.config.orchestrator || 'claude-code'; delete w.config.lastSessionId; delete w.config.model; delete w.config.effort; delete w.config.routing; delete w.config.contextWindow; } if (update.model !== undefined) { if ((update.model === 'default' ? undefined : update.model) !== w.config.model) { delete w.config.effort; delete w.config.routing; } if (update.model === 'default') delete w.config.model; else w.config.model = update.model; } if (update.effort !== undefined) { if (update.effort === null) delete w.config.effort; else w.config.effort = update.effort; } if (update.providerTransition) w.config.providerTransition = update.providerTransition; w.config.orchestrator = update.orchestrator; w.beforeAck?.(); onPersisted?.(structuredClone(w.config)); w.afterWrite?.(); }),
 }));
 vi.mock('./agent-system', () => ({
-  resolveOrchestrator: async (_p: string, id = w.defaults.orchestrator || 'claude-code') => ({ id, conventions: { settingsFormat: id === 'codex-cli' ? 'toml' : 'json', legacyInstructionsFile: id === 'codex-cli' ? 'AGENTS.md' : 'CLAUDE.md' }, buildMcpArgs: () => [], acceptsModel: (model: string, list: import('../orchestrators/types').ModelList) => w.aliasAllowed && (id === 'codex-cli' && !w.syntheticCodexAlias ? CodexCliProvider.prototype.acceptsModel(model, list) : ClaudeCodeProvider.prototype.acceptsModel(model, list)), peekModels: () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), getCapabilities: () => ({ permissions: true }), inspectInstructions: async () => id === 'codex-cli' ? w.instructions : 'same' }),
+  resolveOrchestrator: async (_p: string, id = w.defaults.orchestrator || 'claude-code') => ({ id, conventions: { settingsFormat: id === 'codex-cli' ? 'toml' : 'json', legacyInstructionsFile: id === 'codex-cli' || id === 'antigravity-cli' ? 'AGENTS.md' : 'CLAUDE.md' }, buildMcpArgs: () => [], acceptsModel: (model: string, list: import('../orchestrators/types').ModelList) => w.aliasAllowed && (id === 'codex-cli' && !w.syntheticCodexAlias ? CodexCliProvider.prototype.acceptsModel(model, list) : ClaudeCodeProvider.prototype.acceptsModel(model, list)), peekModels: () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'fixture-model', label: 'Fixture', isDefault: true, efforts: w.catalogEfforts }, { id: 'externally-selected-model', label: 'Another valid model', efforts: w.catalogEfforts }] }), getCapabilities: () => ({ permissions: true }), inspectInstructions: async () => id === 'codex-cli' || id === 'antigravity-cli' ? w.instructions : 'same' }),
   checkAvailability: async () => { w.beforeAvailability?.(); return { available: w.available }; },
   isAgentRunning: () => w.running, isAgentStopping: () => false,
   waitForAgentStopped: async () => !w.running,
 }));
-vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'claude-code' }, { id: 'codex-cli' }] }));
+vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'antigravity-cli' }] }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => w.defaults, readLaunchWrapper: async () => undefined }));
 vi.mock('./free-agent-settings');
 vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, resolveRuntimeMode: () => ({ mode: w.runtime }) }));
@@ -41,7 +41,7 @@ const actor = { key: 'phone:paired', assertAuthorized: () => {}, assertCommitAut
 const preview = () => previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
 beforeEach(() => {
   w.config = { id: 'a', name: 'Agent', orchestrator: 'claude-code', lastSessionId: 'claude-native', sessionHistory: [{ sessionId: 'claude-native', orchestrator: 'claude-code' }], worktreePath: '/fixture/work', orchestration: { control: 'hands-off' }, mcpIds: ['workiq'] };
-  w.readFailed = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.running = false; w.beforeAvailability = undefined;
+  w.readFailed = false; w.aliasAllowed = true; w.syntheticCodexAlias = false; w.beforeAck = undefined; w.afterWrite = undefined; w.catalogEfforts = ['high', 'low']; w.inventoryReadable = true; w.beforeEffect = undefined; w.commitFailed = false; w.revision = 1; w.defaults = {}; w.beforeCommit = undefined; w.runtime = 'terminal'; w.captureFailed = false; w.available = true; w.instructions = 'same'; w.blockContent = 'same'; w.running = false; w.beforeAvailability = undefined;
   vi.mocked(updateDurableConfig).mockClear(); vi.mocked(agentRegistry.get).mockReturnValue(undefined);
   dispatcherModels.byHand = false;
 });
@@ -462,6 +462,43 @@ describe('guided provider control', () => {
   it('detects an intervening lifecycle even if the saved config did not change', async () => {
     const p = await preview(); await withAgentActivity('a', async () => {});
     await expect(changeAgentProvider('/fixture', 'a', 'codex-cli', p.expectedState, actor)).rejects.toMatchObject({ code: 'stale_state' });
+  });
+  it('blocks previewing a managed switch to Antigravity when rendered instructions exceed 24,000 bytes (#5893)', async () => {
+    w.config.orchestrator = 'codex-cli';
+    w.config.managed = { version: 1, blocks: ['text'], skills: [], mcps: [] };
+    w.blockContent = 'a'.repeat(24_000);
+    const fits = await previewAgentProvider('/fixture', 'a', 'antigravity-cli', actor);
+    expect(fits).toMatchObject({ canSave: true, blocked: null, instructions: 'equivalent' });
+
+    // 12,001 two-byte characters = 24,002 bytes > 24,000 bytes.
+    w.blockContent = 'é'.repeat(12_001);
+    const tooLarge = await previewAgentProvider('/fixture', 'a', 'antigravity-cli', actor);
+    expect(tooLarge).toMatchObject({ canSave: false, blocked: 'antigravity_instructions_too_large' });
+    await expect(changeAgentProvider('/fixture', 'a', 'antigravity-cli', tooLarge.expectedState, actor)).rejects.toMatchObject({ code: 'antigravity_instructions_too_large' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+
+    // Editing the managed block over the limit between preview and apply invalidates expectedState.
+    await expect(changeAgentProvider('/fixture', 'a', 'antigravity-cli', fits.expectedState, actor)).rejects.toMatchObject({ code: 'stale_state' });
+    expect(updateDurableConfig).not.toHaveBeenCalled();
+
+    // V2 managed preview also surfaces antigravity_instructions_too_large before saving.
+    if (managedProviderPlatformCapability().supported) {
+      const v2TooLarge = await previewAgentProvider('/fixture', 'a', 'antigravity-cli', actor, undefined, { contractVersion: 2 });
+      expect(v2TooLarge).toMatchObject({ canSave: false, blocked: 'antigravity_instructions_too_large' });
+    }
+
+    // Back within the limit: switch saves cleanly.
+    w.blockContent = 'a'.repeat(15_000);
+    const ok = await previewAgentProvider('/fixture', 'a', 'antigravity-cli', actor);
+    expect(ok).toMatchObject({ canSave: true, blocked: null });
+    await expect(changeAgentProvider('/fixture', 'a', 'antigravity-cli', ok.expectedState, actor)).resolves.toMatchObject({ status: 'changed', savedProvider: 'antigravity-cli' });
+  });
+  it('does not apply the managed Antigravity byte-limit check to unmanaged/plain agents (#5893)', async () => {
+    w.config.orchestrator = 'codex-cli';
+    delete w.config.managed;
+    w.blockContent = 'é'.repeat(12_001);
+    const p = await previewAgentProvider('/fixture', 'a', 'antigravity-cli', actor);
+    expect(p).toMatchObject({ canSave: true, blocked: null });
   });
 });
 describe('transition reservation', () => {

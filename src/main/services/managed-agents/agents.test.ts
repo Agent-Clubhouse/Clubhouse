@@ -886,19 +886,21 @@ describe('applying settings a template or the builder carries (#2895)', () => {
   });
 });
 
-describe('convertToManaged on Antigravity (#3792)', () => {
-  it('leaves AGENTS.md and its MCP servers where they are instead of copying them into the setup', async () => {
+describe('convertToManaged on Antigravity (#3792, #5893)', () => {
+  it('imports AGENTS.md as a managed instruction block while keeping MCP servers in .agents/mcp_config.json', async () => {
     h.conventions = { configDir: '.agents', skillsDir: 'skills', skillsRoot: '.agents/skills', mcpConfigFile: '.agents/mcp_config.json', legacyInstructionsFile: 'AGENTS.md', settingsFormat: 'json' };
     h.agents.get('ada')!.orchestrator = 'antigravity-cli';
     h.instructions = '# Project rules\r\nUse tabs. é\r\n';
     const mcp = '{ "mcpServers": { "mine": { "command": "mine" } } }\n';
     write('.agents/mcp_config.json', mcp);
     const preview = await user(() => previewConvert('/p', 'ada'));
-    expect(preview.notes.join(' ')).toMatch(/AGENTS\.md stays as it is/);
+    expect(preview.notes.join(' ')).not.toMatch(/AGENTS\.md stays as it is/);
     expect(preview.notes.join(' ')).toMatch(/stay in that file/);
     const setup = await user(() => convertToManaged('/p', 'ada', { keep: true }));
-    // No block from the file (it would be read twice) and no part for the person's server (it would collide on merge).
-    expect(setup.blocks.filter((id) => !id.startsWith('builtin-'))).toEqual([]);
+    // AGENTS.md is owned by Clubhouse once managed, so keep brings it over as a block; MCP servers still stay merged.
+    const customBlocks = setup.blocks.filter((id) => !id.startsWith('builtin-'));
+    expect(customBlocks).toHaveLength(1);
+    expect((await service.headContent(customBlocks[0]))?.content).toEqual({ kind: 'block', content: h.instructions });
     expect(setup.mcps).toEqual([CLUBHOUSE_MCP_PART_ID]);
     expect(fs.readFileSync(path.join(wt, '.agents', 'mcp_config.json'), 'utf-8')).toBe(mcp);
   });

@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../../shared/types';
 
-// Each test's home folder is its own, so app data (the copy Codex delivery keeps) is real files under the test's folder.
 const h = vi.hoisted(() => ({ home: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => h.home } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -57,8 +56,6 @@ function other(id: 'claude-code' | 'codex-cli'): OrchestratorProvider {
 
 const agentsMd = () => path.join(wt, 'AGENTS.md');
 const sha = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-/** Bytes Clubhouse adds around instructions that end without a newline. */
-const OVERHEAD = Buffer.byteLength(ANTIGRAVITY_BLOCK_BEGIN) + 1 + 1 + Buffer.byteLength(ANTIGRAVITY_BLOCK_END) + 1;
 
 async function blockPart(content: string) {
   return user(() => service.createPart({ name: `Rules ${Math.random()}`, content: { kind: 'block', content } }));
@@ -102,14 +99,14 @@ beforeEach(() => {
 });
 afterEach(() => { removeTestTempDirSync(root); });
 
-describe('Antigravity managed delivery (#3792)', () => {
-  it('writes the managed block to AGENTS.md and skills to .agents/skills, records the per-file receipt, and writes no GEMINI.md', async () => {
+describe('Antigravity managed delivery (#3792, #5893)', () => {
+  it('writes managed instructions cleanly to AGENTS.md (without markers) and skills to .agents/skills, records the per-file receipt, and writes no GEMINI.md', async () => {
     const rules = await blockPart('Work on @@StandbyBranch.');
     const skill = await user(() => service.createPart({ name: 'Ship', content: { kind: 'skill', skillName: 'ship', files: [{ path: 'SKILL.md', content: '# Ship' }] } }));
     agent.managed = { version: 1, blocks: [rules.id], skills: [skill.id], mcps: [] };
     const record = await deliver();
     const text = fs.readFileSync(agentsMd(), 'utf-8');
-    expect(text).toBe(`${ANTIGRAVITY_BLOCK_BEGIN}\nWork on cool-gazelle/standby.\n${ANTIGRAVITY_BLOCK_END}\n`);
+    expect(text).toBe('Work on cool-gazelle/standby.');
     expect(record?.instructionsLimit).toEqual({ file: 'AGENTS.md', bytes: Buffer.byteLength(text), maxBytes: 24_000, status: 'within_per_file_limit_aggregate_unverified' });
     expect(record?.provider).toBe(ANTIGRAVITY_PROVIDER_ID);
     expect(fs.readFileSync(path.join(wt, '.agents', 'skills', 'ship', 'SKILL.md'), 'utf-8')).toBe('# Ship');
@@ -119,24 +116,23 @@ describe('Antigravity managed delivery (#3792)', () => {
     expect(fs.existsSync(path.join(wt, '.agents', 'mcp_config.json'))).toBe(false);
   });
 
-  it('keeps the person\'s text byte for byte and replaces only the block, where it is', async () => {
-    // CRLF, no trailing newline, and bytes that aren't valid UTF-8: all must survive.
-    const mine = Buffer.concat([Buffer.from('# Project rules\r\nUse tabs. é😀\r\n'), Buffer.from([0xff, 0xfe, 0x00]), Buffer.from('\r\nlast line')]);
-    fs.writeFileSync(agentsMd(), mine);
+  it('replaces any prior AGENTS.md cleanly on managed agents (unmarked, legacy marked, or broken markers) and writes nothing when unchanged', async () => {
     const rules = await blockPart('one');
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    await deliver();
-    const first = fs.readFileSync(agentsMd());
-    const block1 = Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN}\none\n${ANTIGRAVITY_BLOCK_END}\n`);
-    expect(first.equals(Buffer.concat([block1, mine]))).toBe(true);
+    for (const prior of [
+      '# Prior text\nshould not be merged\n',
+      `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\nleftover\n`,
+      `${ANTIGRAVITY_BLOCK_BEGIN} edited\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
+      `${ANTIGRAVITY_BLOCK_BEGIN}\na\n${ANTIGRAVITY_BLOCK_END}\n${ANTIGRAVITY_BLOCK_BEGIN}\nb\n${ANTIGRAVITY_BLOCK_END}\n`,
+    ]) {
+      fs.writeFileSync(agentsMd(), prior);
+      await deliver();
+      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('one');
+    }
 
-    // The person moves the block to the end and adds text after it; an edit replaces it in place.
-    const after = Buffer.from('\r\ntrailing é\n');
-    fs.writeFileSync(agentsMd(), Buffer.concat([mine, Buffer.from('\n'), block1, after]));
     await user(() => service.updatePart({ id: rules.id, expectedRevision: rules.revision, content: { kind: 'block', content: 'two' } }));
     await deliver();
-    const block2 = Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN}\ntwo\n${ANTIGRAVITY_BLOCK_END}\n`);
-    expect(fs.readFileSync(agentsMd()).equals(Buffer.concat([mine, Buffer.from('\n'), block2, after]))).toBe(true);
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('two');
 
     // The same setup again writes nothing.
     const mtime = fs.statSync(agentsMd()).mtimeMs;
@@ -144,23 +140,43 @@ describe('Antigravity managed delivery (#3792)', () => {
     expect(fs.statSync(agentsMd()).mtimeMs).toBe(mtime);
   });
 
+  it('replaces prior unmarked Codex AGENTS.md on Codex → Antigravity switch without doubling past 24,000 bytes (#5893)', async () => {
+    // 15,000 bytes fits under 24,000 bytes on its own, but doubling it (30,000 bytes) would fail.
+    const body = 'a'.repeat(15_000);
+    const rules = await blockPart(body);
+    agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
+
+    await deliver(other('codex-cli'));
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(body);
+
+    const record = await deliver();
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(body);
+    expect(fs.statSync(agentsMd()).size).toBe(15_000);
+    expect(record?.instructionsLimit?.bytes).toBe(15_000);
+
+    // Updating the managed block after the switch overwrites the prior Codex file cleanly too.
+    const updated = 'b'.repeat(18_000);
+    await user(() => service.updatePart({ id: rules.id, expectedRevision: rules.revision, content: { kind: 'block', content: updated } }));
+    const nextRecord = await deliver();
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(updated);
+    expect(nextRecord?.instructionsLimit?.bytes).toBe(18_000);
+  });
+
   it('delivers exactly 24,000 bytes and refuses 24,001, counting multibyte text in bytes, with nothing written', async () => {
     expect(ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES).toBe(24_000);
-    // 1,000 characters, 4,000 bytes: the limit is in bytes, not characters.
-    const mine = '😀'.repeat(1_000);
-    expect(Buffer.byteLength(mine)).toBe(4_000);
-    const fill = 24_000 - OVERHEAD - 4_000;
-    const at = await blockPart('é'.repeat(Math.floor(fill / 2)) + 'x'.repeat(fill % 2));
-    fs.writeFileSync(agentsMd(), mine);
+    // 1,000 emoji (4,000 bytes) + 10,000 two-byte chars (20,000 bytes) = 24,000 bytes.
+    const exact = '😀'.repeat(1_000) + 'é'.repeat(10_000);
+    expect(Buffer.byteLength(exact)).toBe(24_000);
+    const at = await blockPart(exact);
     agent.managed = { version: 1, blocks: [at.id], skills: [], mcps: [] };
     const record = await deliver();
     expect(fs.statSync(agentsMd()).size).toBe(24_000);
     expect(record?.instructionsLimit?.bytes).toBe(24_000);
-    expect(fs.readFileSync(agentsMd()).subarray(24_000 - 4_000).toString('utf-8')).toBe(mine);
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(exact);
 
     // One byte more: refused, the file exactly as it was, skills not written, no record.
     const skill = await user(() => service.createPart({ name: 'Ship', content: { kind: 'skill', skillName: 'ship', files: [{ path: 'SKILL.md', content: '# Ship' }] } }));
-    await user(() => service.updatePart({ id: at.id, expectedRevision: at.revision, content: { kind: 'block', content: 'é'.repeat(Math.floor(fill / 2)) + 'x'.repeat(fill % 2) + 'x' } }));
+    await user(() => service.updatePart({ id: at.id, expectedRevision: at.revision, content: { kind: 'block', content: `${exact}x` } }));
     agent.managed = { version: 1, blocks: [at.id], skills: [skill.id], mcps: [] };
     const before = snapshot(wt);
     const err = await deliver().catch((e: unknown) => e);
@@ -169,17 +185,16 @@ describe('Antigravity managed delivery (#3792)', () => {
     const message = (err as Error).message;
     expect(message).toContain('24,001 bytes');
     expect(message).toContain('24,000-byte per-file limit');
-    expect(message).toContain('text outside Clubhouse\'s block: 4,000 bytes');
+    expect(message).not.toContain('text outside Clubhouse\'s block');
     expect(message).toMatch(/Shorten the agent's instruction blocks/);
     expect(message).toMatch(/never cuts text/);
     expect(snapshot(wt)).toEqual(before);
     expect(fs.existsSync(path.join(wt, '.agents', 'skills', 'ship'))).toBe(false);
   });
 
-  it('refuses when multibyte text passes the limit in bytes though not in characters', async () => {
-    const mine = 'é'.repeat(12_000); // 12,000 characters, 24,000 bytes
-    fs.writeFileSync(agentsMd(), mine);
-    const rules = await blockPart('x');
+  it('refuses when multibyte managed instructions pass the limit in bytes though not in characters', async () => {
+    fs.writeFileSync(agentsMd(), 'prior content');
+    const rules = await blockPart('é'.repeat(12_001)); // 12,001 characters, 24,002 bytes
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
     const hash = sha(agentsMd());
     await expect(deliver()).rejects.toMatchObject({ code: 'antigravity_instructions_too_large' });
@@ -197,19 +212,13 @@ describe('Antigravity managed delivery (#3792)', () => {
     expect(fs.lstatSync(agentsMd()).isSymbolicLink()).toBe(true);
   });
 
-  it('refuses repeated or unpaired markers instead of guessing, and instructions that contain a marker', async () => {
-    const rules = await blockPart('x');
-    agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    for (const body of [`${ANTIGRAVITY_BLOCK_BEGIN}\na\n${ANTIGRAVITY_BLOCK_END}\n${ANTIGRAVITY_BLOCK_BEGIN}\nb\n${ANTIGRAVITY_BLOCK_END}\n`, `mine\n${ANTIGRAVITY_BLOCK_BEGIN}\nno end\n`, `${ANTIGRAVITY_BLOCK_END}\n${ANTIGRAVITY_BLOCK_BEGIN}\n`]) {
-      fs.writeFileSync(agentsMd(), body);
-      await expect(deliver()).rejects.toMatchObject({ code: 'antigravity_instructions_markers' });
-      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(body);
-    }
-    fs.rmSync(agentsMd());
-    const sneaky = await blockPart(`a\n${ANTIGRAVITY_BLOCK_END}\nb`);
-    agent.managed = { version: 1, blocks: [sneaky.id], skills: [], mcps: [] };
-    await expect(deliver()).rejects.toMatchObject({ code: 'antigravity_instructions_markers' });
-    expect(fs.existsSync(agentsMd())).toBe(false);
+  it('leaves an unmanaged/plain agent\'s AGENTS.md completely untouched (#5893)', async () => {
+    const userContent = '# My own AGENTS.md\nDo not touch this.\n';
+    fs.writeFileSync(agentsMd(), userContent);
+    delete agent.managed;
+    const record = await deliver();
+    expect(record).toBeNull();
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(userContent);
   });
 
   it('merges managed MCP servers into the person\'s MCP file, keeping their entries, and removes ones taken out of the setup', async () => {
@@ -264,214 +273,84 @@ describe('Antigravity managed delivery (#3792)', () => {
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
     const err = await deliver().catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'antigravity_delivery_incomplete' });
+    expect((err as Error).message).not.toContain('text outside Clubhouse\'s block');
     expect(isManagedStartRefused(err)).toBe(true);
   });
 
-  it('switching to another CLI takes out only the block; an AGENTS.md Clubhouse alone wrote goes', async () => {
-    const rules = await blockPart('x');
+  it('switching Antigravity → Claude Code removes untracked AGENTS.md (unmarked or legacy marked) and leaves symlinks untouched (#5893)', async () => {
+    const rules = await blockPart('managed text');
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    const mine = Buffer.from('# mine\r\nkeep é\n');
-    fs.writeFileSync(agentsMd(), mine);
-    await deliver();
-    await deliver(other('claude-code'));
-    expect(fs.readFileSync(agentsMd()).equals(mine)).toBe(true);
 
-    fs.rmSync(agentsMd());
+    // Normal Antigravity delivery followed by switch to Claude Code: stale untracked AGENTS.md is removed.
     await deliver();
-    expect(fs.existsSync(agentsMd())).toBe(true);
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('managed text');
     await deliver(other('claude-code'));
     expect(fs.existsSync(agentsMd())).toBe(false);
+    expect(fs.readFileSync(path.join(wt, 'CLAUDE.md'), 'utf-8')).toBe('managed text');
+
+    // Legacy marked or broken-marker untracked AGENTS.md is also cleaned up without refusing.
+    for (const legacy of [
+      `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
+      `${ANTIGRAVITY_BLOCK_BEGIN} edited\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
+    ]) {
+      fs.writeFileSync(agentsMd(), legacy);
+      await deliver(other('claude-code'));
+      expect(fs.existsSync(agentsMd())).toBe(false);
+    }
+
+    // A symlink AGENTS.md is never deleted or modified through the link.
+    const target = path.join(root, 'outside.md');
+    fs.writeFileSync(target, 'outside');
+    try { fs.symlinkSync(target, agentsMd()); } catch { return; /* no symlink rights (Windows without developer mode) */ }
+    await deliver(other('claude-code'));
+    expect(fs.lstatSync(agentsMd()).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(target, 'utf-8')).toBe('outside');
   });
 
-  it('keeps an AGENTS.md git tracks when only the block was in it', async () => {
+  it('keeps a git-tracked AGENTS.md when switching to Claude Code and strips any legacy Clubhouse block', async () => {
     execFileSync('git', ['init', '-q'], { cwd: wt });
-    fs.writeFileSync(agentsMd(), '');
+    fs.writeFileSync(agentsMd(), `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\n`);
     execFileSync('git', ['add', 'AGENTS.md'], { cwd: wt });
     const rules = await blockPart('x');
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    await deliver();
     await deliver(other('claude-code'));
     expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('');
-  });
 
-  describe('Codex over an AGENTS.md an Antigravity start left', () => {
-    const copiesDir = () => path.join(h.home, '.clubhouse-dev', 'managed-agents', 'before-managed', agent.id);
-    const copies = () => (fs.existsSync(copiesDir()) ? fs.readdirSync(copiesDir()).sort().map((n) => ({ name: n, bytes: fs.readFileSync(path.join(copiesDir(), n)) })) : []);
-    // The person's text, with bytes that aren't UTF-8.
-    const MINE = Buffer.concat([Buffer.from('mine é\r\n'), Buffer.from([0xff, 0xfe, 0x00]), Buffer.from('\nend')]);
-    const withBlock = Buffer.concat([Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\n`), MINE]);
-
-    async function codexSetup() {
-      const rules = await blockPart('codex text');
-      agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    }
-
-    it('copies the exact bytes to app data, then writes AGENTS.md whole as before; never over an earlier copy', async () => {
-      await codexSetup();
-      // An earlier copy from a switch to managed stays as it was.
-      fs.mkdirSync(copiesDir(), { recursive: true });
-      fs.writeFileSync(path.join(copiesDir(), 'AGENTS.md'), 'earlier copy');
-      fs.writeFileSync(agentsMd(), withBlock);
-      const record = await deliver(other('codex-cli'));
-      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
-      expect(record?.instructionsLimit).toBeUndefined();
-      const kept = copies();
-      expect(kept).toHaveLength(2);
-      expect(kept.find((c) => c.name === 'AGENTS.md')!.bytes.toString()).toBe('earlier copy');
-      const copy = kept.find((c) => c.name !== 'AGENTS.md')!;
-      expect(copy.name).toMatch(/^AGENTS\.md\.\d+$/);
-      expect(copy.bytes.equals(withBlock)).toBe(true);
-      // Codex's own file now: no block, so no more copies.
-      await deliver(other('codex-cli'));
-      expect(copies()).toHaveLength(2);
-    });
-
-    it('makes no copy for a file with only Clubhouse\'s block, or no Antigravity markers', async () => {
-      await codexSetup();
-      fs.writeFileSync(agentsMd(), `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\n`);
-      await deliver(other('codex-cli'));
-      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
-      fs.writeFileSync(agentsMd(), 'plain project text\n');
-      await deliver(other('codex-cli'));
-      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
-      expect(copies()).toEqual([]);
-    });
-
-    it('refuses, writing nothing, when no copy can be made: names used up, or app data not writable', async () => {
-      await codexSetup();
-      fs.writeFileSync(agentsMd(), withBlock);
-      const before = snapshot(wt);
-      const stamp = 1_795_500_000_000;
-      vi.spyOn(Date, 'now').mockReturnValue(stamp);
-      fs.mkdirSync(copiesDir(), { recursive: true });
-      for (let n = 0; n < 100; n++) fs.writeFileSync(path.join(copiesDir(), n === 0 ? 'AGENTS.md' : n === 1 ? `AGENTS.md.${stamp}` : `AGENTS.md.${stamp}-${n}`), `earlier ${n}`);
-      const err = await deliver(other('codex-cli')).catch((e: unknown) => e);
-      expect(isManagedStartRefused(err)).toBe(true);
-      expect(err).toMatchObject({ code: 'antigravity_codex_backup_failed' });
-      expect((err as Error).message).toMatch(/did not start/);
-      expect(snapshot(wt)).toEqual(before);
-      expect(copies()).toHaveLength(100);
-      expect(copies().every((c) => c.bytes.toString().startsWith('earlier'))).toBe(true);
-
-      // App data's folder for copies is a file: the copy fails the same way.
-      fs.rmSync(copiesDir(), { recursive: true });
-      fs.writeFileSync(copiesDir(), 'in the way');
-      await expect(deliver(other('codex-cli'))).rejects.toMatchObject({ code: 'antigravity_codex_backup_failed' });
-      expect(snapshot(wt)).toEqual(before);
-    });
-
-    it('refuses, writing nothing, over unreadable Antigravity markers', async () => {
-      await codexSetup();
-      for (const body of [
-        Buffer.concat([Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN} edited\nold\n${ANTIGRAVITY_BLOCK_END}\n`), MINE]),
-        Buffer.concat([Buffer.from(`${ANTIGRAVITY_BLOCK_BEGIN}\na\n${ANTIGRAVITY_BLOCK_END}\n${ANTIGRAVITY_BLOCK_BEGIN}\nb\n${ANTIGRAVITY_BLOCK_END}\n`), MINE]),
-        Buffer.concat([MINE, Buffer.from(`\n${ANTIGRAVITY_BLOCK_END}\n`)]),
-      ]) {
-        fs.writeFileSync(agentsMd(), body);
-        const err = await deliver(other('codex-cli')).catch((e: unknown) => e);
-        expect(isManagedStartRefused(err)).toBe(true);
-        expect(err).toMatchObject({ code: 'antigravity_instructions_markers' });
-        expect((err as Error).message).toMatch(/Codex won't write over it/);
-        expect(fs.readFileSync(agentsMd()).equals(body)).toBe(true);
-      }
-      expect(copies()).toEqual([]);
-    });
-
-    it('refuses an AGENTS.md whose text can\'t be known, never reading a non-file; keeps Codex as before where it can be', async () => {
-      await codexSetup();
-      const posix = process.platform !== 'win32';
-      // A folder: Codex's write fails as it always did, and it is not a refusal.
-      fs.mkdirSync(agentsMd());
-      const dirErr = await deliver(other('codex-cli')).catch((e: unknown) => e);
-      expect(dirErr).toBeInstanceOf(Error);
-      expect(isManagedStartRefused(dirErr)).toBe(false);
-      fs.rmSync(agentsMd(), { recursive: true });
-      if (posix) {
-        // A FIFO is never opened (a read would block): refused.
-        execFileSync('mkfifo', [agentsMd()]);
-        await expect(deliver(other('codex-cli'))).rejects.toMatchObject({ code: 'antigravity_instructions_unsafe' });
-        expect(fs.lstatSync(agentsMd()).isFIFO()).toBe(true);
-        fs.rmSync(agentsMd());
-        // A file that can't be read: its text is unknown, so refused, and it stays as it was.
-        if (process.getuid?.() !== 0) {
-          fs.writeFileSync(agentsMd(), withBlock);
-          fs.chmodSync(agentsMd(), 0o200);
-          await expect(deliver(other('codex-cli'))).rejects.toMatchObject({ code: 'antigravity_instructions_unsafe' });
-          fs.chmodSync(agentsMd(), 0o644);
-          expect(fs.readFileSync(agentsMd()).equals(withBlock)).toBe(true);
-          fs.rmSync(agentsMd());
-        }
-      }
-      try { fs.symlinkSync(path.join(root, 'nowhere.md'), agentsMd()); } catch { return; /* no symlink rights (Windows without developer mode) */ }
-      // A link to nothing holds no text: Codex writes through it as before.
-      await deliver(other('codex-cli'));
-      expect(fs.readFileSync(path.join(root, 'nowhere.md'), 'utf-8')).toBe('codex text');
-      fs.rmSync(agentsMd());
-      // A link to a folder: not a plain file, refused.
-      fs.mkdirSync(path.join(root, 'a-folder'));
-      fs.symlinkSync(path.join(root, 'a-folder'), agentsMd());
-      await expect(deliver(other('codex-cli'))).rejects.toMatchObject({ code: 'antigravity_instructions_unsafe' });
-      fs.rmSync(agentsMd());
-      // A link to a file without markers: Codex as before.
-      fs.writeFileSync(path.join(root, 'plain.md'), 'plain\n');
-      fs.symlinkSync(path.join(root, 'plain.md'), agentsMd());
-      await deliver(other('codex-cli'));
-      expect(fs.readFileSync(path.join(root, 'plain.md'), 'utf-8')).toBe('codex text');
-      expect(copies()).toEqual([]);
-    });
-
-    it('refuses a linked AGENTS.md with Antigravity markers, and writes through no link', async () => {
-      await codexSetup();
-      const target = path.join(root, 'elsewhere.md');
-      fs.writeFileSync(target, withBlock);
-      try { fs.symlinkSync(target, agentsMd()); } catch { return; /* no symlink rights (Windows without developer mode) */ }
-      await expect(deliver(other('codex-cli'))).rejects.toMatchObject({ code: 'antigravity_instructions_unsafe' });
-      expect(fs.readFileSync(target).equals(withBlock)).toBe(true);
-      expect(fs.lstatSync(agentsMd()).isSymbolicLink()).toBe(true);
-      expect(copies()).toEqual([]);
-    });
-  });
-
-  it('keeps untracked text that equals the instructions as the person\'s, through a delivery and a switch away', async () => {
-    // Equal text isn't proof Clubhouse wrote it (an earlier Codex start would also leave it), so it is kept.
-    fs.writeFileSync(agentsMd(), 'same text');
-    const rules = await blockPart('same text');
-    agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    await deliver();
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(`${ANTIGRAVITY_BLOCK_BEGIN}\nsame text\n${ANTIGRAVITY_BLOCK_END}\nsame text`);
+    // A tracked AGENTS.md without legacy markers stays intact when switching to Claude Code.
+    fs.writeFileSync(agentsMd(), 'tracked repo instructions');
     await deliver(other('claude-code'));
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('same text');
-  });
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('tracked repo instructions');
+  }, 15_000); // Real Git plus managed delivery took 5,250ms on Windows CI.
 
-  it('reads markers only as whole lines: CRLF is fine, extra text on a marker line or an edited marker is refused', async () => {
-    const rules = await blockPart('new');
+  it('switching Antigravity → Codex replaces AGENTS.md cleanly without refusing on prior markers (#5893)', async () => {
+    const rules = await blockPart('codex text');
     agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    const crlf = `mine\r\n${ANTIGRAVITY_BLOCK_BEGIN}\r\nold\r\n${ANTIGRAVITY_BLOCK_END}\r\nafter\r\n`;
-    fs.writeFileSync(agentsMd(), crlf);
+
+    // Fresh Antigravity delivery → Codex.
     await deliver();
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(`mine\r\n${ANTIGRAVITY_BLOCK_BEGIN}\nnew\n${ANTIGRAVITY_BLOCK_END}\nafter\r\n`);
-    for (const body of [
-      `${ANTIGRAVITY_BLOCK_BEGIN} my note\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
-      `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}trailing\n`,
-      `<!-- BEGIN clubhouse-managed antigravity-cli -->\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
-      `mine\n<!-- END clubhouse-managed\n`,
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
+    const record = await deliver(other('codex-cli'));
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
+    expect(record?.instructionsLimit).toBeUndefined();
+
+    // Legacy valid or malformed markers in AGENTS.md never block a managed Codex start.
+    for (const legacy of [
+      `${ANTIGRAVITY_BLOCK_BEGIN}\nold\n${ANTIGRAVITY_BLOCK_END}\nextra\n`,
+      `${ANTIGRAVITY_BLOCK_BEGIN} edited\nold\n${ANTIGRAVITY_BLOCK_END}\n`,
+      `${ANTIGRAVITY_BLOCK_BEGIN}\na\n${ANTIGRAVITY_BLOCK_END}\n${ANTIGRAVITY_BLOCK_BEGIN}\nb\n${ANTIGRAVITY_BLOCK_END}\n`,
     ]) {
-      fs.writeFileSync(agentsMd(), body);
-      await expect(deliver(), body).rejects.toMatchObject({ code: 'antigravity_instructions_markers' });
-      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(body);
+      fs.writeFileSync(agentsMd(), legacy);
+      await deliver(other('codex-cli'));
+      expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('codex text');
     }
-    // A marker in the middle of a line is the person's text.
-    fs.writeFileSync(agentsMd(), `see ${ANTIGRAVITY_BLOCK_BEGIN}\n`);
-    await deliver();
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(`${ANTIGRAVITY_BLOCK_BEGIN}\nnew\n${ANTIGRAVITY_BLOCK_END}\nsee ${ANTIGRAVITY_BLOCK_BEGIN}\n`);
   });
 
-  it('never writes over an edit made between reading AGENTS.md and writing it', async () => {
-    fs.writeFileSync(agentsMd(), 'mine\n');
+  it('never writes over a concurrent change between planning AGENTS.md and committing it', async () => {
+    fs.writeFileSync(agentsMd(), 'before\n');
     const plan = await planAntigravityInstructions(wt, 'managed');
-    fs.writeFileSync(agentsMd(), 'mine, edited meanwhile\n');
+    fs.writeFileSync(agentsMd(), 'changed meanwhile\n');
     await expect(commitAntigravityInstructions(plan)).rejects.toMatchObject({ code: 'antigravity_instructions_changed' });
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('mine, edited meanwhile\n');
+    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('changed meanwhile\n');
     // Created meanwhile, where there was no file.
     fs.rmSync(agentsMd());
     const fresh = await planAntigravityInstructions(wt, 'managed');
@@ -480,16 +359,4 @@ describe('Antigravity managed delivery (#3792)', () => {
     expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('new file\n');
     expect(fs.readdirSync(wt).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
-
-  it('keeps a tracked AGENTS.md that happens to match the instructions as the project\'s text', async () => {
-    execFileSync('git', ['init', '-q'], { cwd: wt });
-    fs.writeFileSync(agentsMd(), 'same text');
-    execFileSync('git', ['add', 'AGENTS.md'], { cwd: wt });
-    const rules = await blockPart('same text');
-    agent.managed = { version: 1, blocks: [rules.id], skills: [], mcps: [] };
-    await deliver();
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe(`${ANTIGRAVITY_BLOCK_BEGIN}\nsame text\n${ANTIGRAVITY_BLOCK_END}\nsame text`);
-    await deliver(other('claude-code'));
-    expect(fs.readFileSync(agentsMd(), 'utf-8')).toBe('same text');
-  }, 15_000); // Real Git plus managed delivery took 5,250ms on Windows CI.
 });

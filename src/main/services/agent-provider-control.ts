@@ -21,6 +21,8 @@ import type { DurableAgentConfig, DurableConfigUpdates, ProviderMoveProvenance }
 import type { ProviderControlReceipt, ProviderNextWake, ProviderSelection } from '../../shared/mobile-control';
 import { isDeepStrictEqual } from 'node:util';
 import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderPlan } from './managed-provider-transition';
+import { renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
+import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
 import { stringifyWithExactIntegers } from '../util/exact-json';
 
@@ -43,6 +45,18 @@ export interface ProviderControlActor {
 /** Main-only witness, never serialized in a preview receipt. */
 export interface ProviderPreviewWitness { catalogFingerprint?: string; markerStale?: boolean; assertCurrent?: (agent: DurableAgentConfig) => void }
 const hash = (value: unknown): string => createHash('sha256').update(stringifyWithExactIntegers(value)).digest('hex');
+
+/** Verify a managed agent's rendered instructions fit Antigravity's per-file limit (#5893). */
+async function checkManagedAntigravityInstructionsLimit(projectPath: string, config: DurableAgentConfig): Promise<{ blocked: string | null; fingerprint: string }> {
+  const { managedAgents } = await import('./managed-agents');
+  const resolved = await resolveManagedSetup(managedAgents(), config.managed!, config);
+  const rendered = await renderManagedInstructions(projectPath, config, resolved);
+  const bytes = Buffer.byteLength(rendered, 'utf-8');
+  return {
+    blocked: bytes > ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES ? 'antigravity_instructions_too_large' : null,
+    fingerprint: hash(rendered),
+  };
+}
 const snapshot = (value: DurableAgentConfig): DurableAgentConfig => JSON.parse(JSON.stringify(value));
 const fail = (code: string): never => { throw new MobileControlError(code, 409); };
 
@@ -115,22 +129,34 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   let managedPreparation: 'create' | 'keep' | null = null;
   let managedPlan: ManagedProviderPlan | undefined;
   try {
-    if (intent && config.managed) {
-      const plan = await previewManagedProviderTransition(projectPath, config, current, provider, { reestablishMarker: true });
-      managedPlan = plan;
-      if (witness) witness.markerStale = plan.markerStale;
-      instructionFingerprint = plan.fingerprint;
-      managedBlocked = plan.blocked;
-      managedPreparation = plan.target ? 'keep' : 'create';
-      instructions = plan.blocked ? 'different' : 'equivalent';
-    } else {
-      if (!current.inspectInstructions || !provider.inspectInstructions) throw new Error('instruction_inspection_unsupported');
-      const [before, after] = await Promise.all([current.inspectInstructions(cwd), provider.inspectInstructions(cwd)]);
-      instructionFingerprint = hash([before, after]);
-      instructions = before === after ? 'equivalent' : 'different';
+    let antigravityFingerprint: string | null = null;
+    if (config.managed && providerId === ANTIGRAVITY_PROVIDER_ID) {
+      const limit = await checkManagedAntigravityInstructionsLimit(projectPath, config);
+      antigravityFingerprint = limit.fingerprint;
+      if (limit.blocked) {
+        managedBlocked = limit.blocked;
+        instructionFingerprint = limit.fingerprint;
+        instructions = 'different';
+      }
+    }
+    if (!managedBlocked) {
+      if (intent && config.managed) {
+        const plan = await previewManagedProviderTransition(projectPath, config, current, provider, { reestablishMarker: true });
+        managedPlan = plan;
+        if (witness) witness.markerStale = plan.markerStale;
+        instructionFingerprint = antigravityFingerprint ? hash([plan.fingerprint, antigravityFingerprint]) : plan.fingerprint;
+        managedBlocked = plan.blocked;
+        managedPreparation = plan.target ? 'keep' : 'create';
+        instructions = plan.blocked ? 'different' : 'equivalent';
+      } else {
+        if (!current.inspectInstructions || !provider.inspectInstructions) throw new Error('instruction_inspection_unsupported');
+        const [before, after] = await Promise.all([current.inspectInstructions(cwd), provider.inspectInstructions(cwd)]);
+        instructionFingerprint = antigravityFingerprint ? hash([before, after, antigravityFingerprint]) : hash([before, after]);
+        instructions = before === after ? 'equivalent' : 'different';
+      }
     }
   } catch (err) {
-    if (intent && config.managed) managedBlocked = err instanceof MobileControlError ? err.code : 'managed_instructions_unreadable';
+    if ((intent || providerId === ANTIGRAVITY_PROVIDER_ID) && config.managed) managedBlocked = err instanceof MobileControlError ? err.code : 'managed_instructions_unreadable';
     /* telemetry-exempt: unreadable instructions block without logging their contents. */
   }
   const activeProvider = agentRegistry.get(agentId)?.orchestrator ?? null;

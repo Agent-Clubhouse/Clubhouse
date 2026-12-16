@@ -3,8 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DurableAgentConfig } from '../../shared/types';
-import type { OrchestratorProvider } from '../orchestrators/types';
 import { removeTestTempDir } from '../../../test/temp-dir';
 
 type Representation = 'exact' | 'number' | 'mixed' | 'missing' | 'zero-dev' | 'zero-ino';
@@ -92,56 +90,32 @@ vi.mock('fs/promises', async original => {
   };
 });
 
-import { deliverManagedSetup } from './managed-agents/delivery';
-import { ANTIGRAVITY_BLOCK_BEGIN, ANTIGRAVITY_BLOCK_END, commitAntigravityInstructions, planAntigravityInstructions } from './managed-agents/antigravity-instructions';
-import { createAssetCatalogStore } from './asset-catalog/store';
-import { createManagedAgentsService } from './managed-agents/service';
-import { createManagedStateStore } from './managed-agents/state-store';
-import { _resetSettingsAuditForTesting, withSettingsSurface } from './settings-audit';
+import { commitAntigravityInstructions, planAntigravityInstructions } from './managed-agents/antigravity-instructions';
 import { readProjectMcpIdsForSettings } from './agent-settings-service';
 
-type Reader = 'codex' | 'antigravity' | 'mcp';
+type Reader = 'antigravity' | 'mcp';
 beforeEach(() => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-file-identities-'));
   fixture.home = path.join(fixture.root, 'app'); fs.mkdirSync(fixture.home);
   fixture.file = ''; fixture.replacement = ''; fixture.replace = fixture.replaced = false;
   fixture.boundary = 'open'; fixture.observed = fixture.advanceTime = fixture.timeChanged = fixture.refuseOverwrite = false;
   fixture.difference = 'ino'; fixture.representation = 'exact'; fixture.publications = 0;
-  _resetSettingsAuditForTesting(false);
 });
-afterEach(async () => { _resetSettingsAuditForTesting(false); await removeTestTempDir(fixture.root); });
+afterEach(async () => { await removeTestTempDir(fixture.root); });
 
 function selected(kind: Reader) {
   const directory = path.join(fixture.root, kind === 'mcp' ? '.clubhouse' : 'worktree'); fs.mkdirSync(directory);
   fixture.file = path.join(directory, kind === 'mcp' ? 'settings.json' : 'AGENTS.md');
   fixture.replacement = path.join(directory, 'replacement'); fixture.boundary = kind === 'mcp' ? 'stat' : 'open';
-  const body = kind === 'mcp' ? JSON.stringify({ defaultMcps: ['configured'] })
-    : `# Custom text\n${ANTIGRAVITY_BLOCK_BEGIN}\nOld managed text\n${ANTIGRAVITY_BLOCK_END}\n`;
+  const body = kind === 'mcp' ? JSON.stringify({ defaultMcps: ['configured'] }) : 'Old managed text\n';
   fs.writeFileSync(fixture.file, body); fs.writeFileSync(fixture.replacement, body);
   return { directory, body };
 }
 
 async function consume(kind: Reader, directory: string) {
   if (kind === 'mcp') return readProjectMcpIdsForSettings(fixture.root);
-  if (kind === 'antigravity') {
-    const plan = await planAntigravityInstructions(directory, 'New managed text');
-    await commitAntigravityInstructions(plan); return plan;
-  }
-  const agent: DurableAgentConfig = { id: 'fixture', name: 'Fixture', color: 'blue', createdAt: '2026-12-01T00:00:00Z', worktreePath: directory };
-  const service = createManagedAgentsService({
-    catalog: createAssetCatalogStore({ dir: path.join(fixture.root, 'catalog') }),
-    state: createManagedStateStore(path.join(fixture.root, 'managed')),
-    listProjects: async () => [], listAgents: async () => [], getAgent: async () => agent,
-    setManagedSetup: async () => {}, isRunning: () => false,
-  });
-  const block = await withSettingsSurface('ui', undefined, () => service.createPart({ name: 'Fixture rules', content: { kind: 'block', content: 'New managed text' } }));
-  agent.managed = { version: 1, blocks: [block.id], skills: [], mcps: [] };
-  const provider = {
-    id: 'codex-cli', displayName: 'Fixture Codex',
-    conventions: { configDir: '.codex', skillsDir: 'skills', skillsRoot: '.agents/skills', mcpConfigFile: '.codex/config.toml', legacyInstructionsFile: 'AGENTS.md', settingsFormat: 'toml' },
-    writeInstructions: async (dir: string, text: string) => { fixture.publications++; fs.writeFileSync(path.join(dir, 'AGENTS.md'), text); },
-  } as unknown as OrchestratorProvider;
-  return withSettingsSurface('ui', undefined, () => deliverManagedSetup({ service, projectPath: fixture.root, agent, provider, backupRoot: path.join(fixture.root, 'backup') }));
+  const plan = await planAntigravityInstructions(directory, 'New managed text');
+  await commitAntigravityInstructions(plan); return plan;
 }
 
 async function refused(kind: Reader, directory: string, body: string) {
@@ -151,7 +125,7 @@ async function refused(kind: Reader, directory: string, body: string) {
   expect(fixture.publications).toBe(0); expect(fs.readFileSync(fixture.file, 'utf8')).toBe(body);
 }
 
-describe.each(['codex', 'antigravity', 'mcp'] as const)('%s synthetic exact file identity', kind => {
+describe.each(['antigravity', 'mcp'] as const)('%s synthetic exact file identity', kind => {
   describe.each(['dev', 'ino'] as const)('%s', difference => {
     it.each([false, true])('keeps the same file and distinguishes a replacement (replaced=%s)', async replaced => {
       const { directory, body } = selected(kind); fixture.replace = replaced; fixture.difference = difference;
