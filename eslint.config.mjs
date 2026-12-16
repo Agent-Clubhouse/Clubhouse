@@ -319,6 +319,7 @@ export default tseslint.config(
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
       'src/renderer/features/agents/settings/**/*.{ts,tsx}',
       'src/renderer/features/agents/states/**/*.{ts,tsx}',
+      'src/main/services/asset-catalog/**/*.ts',
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
