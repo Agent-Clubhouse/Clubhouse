@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadScope, hasConnectionRead, carriedGrants, isExplicitDefaultGrantChoice, isHelperControlRow, shaped, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantChanges, type AgentGrantsView, type GrantChange, type GrantChangeHistoryEntry, type GrantChangeMode, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -71,6 +71,41 @@ export interface SelfGrantChangeResult {
   beforeMode: GrantChangeMode;
   afterMode: GrantChangeMode;
   historyEntryId: string;
+}
+
+export interface InspectedGrantRow {
+  mode: GrantChangeMode;
+  coveredBy?: string;
+  coveredByLabel?: string;
+  askedBy?: string;
+  askedByLabel?: string;
+  followsConnections?: boolean;
+}
+
+/** Single-source-of-truth row inspection matching setAgentGrant / applySelfGrantChange (#5889). */
+export async function inspectAgentGrantRow(
+  projectPath: string,
+  agentId: string,
+  checked: Pick<GrantChange, 'action' | 'target'>,
+): Promise<InspectedGrantRow> {
+  ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
+  const config = await configOf(projectPath, agentId);
+  const facts = factsOf(agentId, config);
+  const defaults = defaultGrants(facts);
+  const saved = agentGrantsStore.getAgentGrantChanges(agentId);
+  const state = inspectRowState(agentId, defaults, saved, facts, projectPath, checked);
+  const rows = grantRows(defaults, saved, facts, true, projectPath);
+  const key = grantKey(checked);
+  const wider = (mode: 'allow' | 'ask') => rows.find((other) => other.action === checked.action && other.mode === mode
+    && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
+    && grantKey(other) !== key && widerOrSame(other.target, checked.target) && !widerOrSame(checked.target, other.target));
+  const widerAllow = wider('allow');
+  const widerAsk = wider('ask');
+  return {
+    ...state,
+    ...(widerAllow && { coveredByLabel: grantTargetLabel(widerAllow.target) }),
+    ...(widerAsk && { askedByLabel: grantTargetLabel(widerAsk.target) }),
+  };
 }
 
 function inspectRowState(

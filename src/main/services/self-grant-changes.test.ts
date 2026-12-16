@@ -95,7 +95,10 @@ import {
 import {
   markFederationInputOwnershipUnknown, prepareFederationInput, startFederationTurnTracking, withFederationInput,
 } from './dispatcher-federation-context';
-import { withLocalCausalCall } from './dispatcher-federation-local-work';
+import {
+  _setLocalWorkStoreForTesting, _settleLocalWorkForTesting,
+  activateLocalCausalInput, bindLocalCausalInputs, hasActiveLocalCausalInput,
+} from './dispatcher-federation-local-work';
 import { withRemoteManagementAuthority } from './remote-management-authority';
 import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
 import { _resetDispatcherGateForTesting, setDispatcherAgent, setDispatcherChatAgent } from './clubhouse-mcp/dispatcher-gate';
@@ -143,6 +146,7 @@ beforeEach(() => {
   enableSettingsAudit();
   _resetGrantRequestsForTesting();
   _resetRemoteTurnProvenanceForTesting();
+  _setLocalWorkStoreForTesting(undefined);
   _resetDispatcherGateForTesting();
   resetRegistry();
   fx.configs.clear();
@@ -182,8 +186,10 @@ beforeEach(() => {
   registerGrantRequestTools();
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const stop of stopTrackers.splice(0)) stop();
+  await _settleLocalWorkForTesting();
+  _setLocalWorkStoreForTesting(undefined);
   _resetSettingsAuditForTesting();
   _resetGrantRequestsForTesting();
   _resetRemoteTurnProvenanceForTesting();
@@ -552,14 +558,19 @@ describe('3. Mandatory Security Invariants (#5889)', () => {
     await assertDowngraded('unknownAncestry', () =>
       callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Unknown ancestry' }));
 
-    // 4. localCallInputs().length > 0 (caller 'orch' has federated input, triggers local call)
-    stopTrackers.push(startFederationTurnTracking('orch'));
-    prepareFederationInput('orch', makeFederatedRequest('local-1'))?.accepted('prompt');
-    // Reset a1's federation context so only localCallInputs triggers downgrade.
+    // 4. Delegated local causal work propagation (orch delegates federated work to a1)
+    // Reset a1's federation context so only active local causal work triggers downgrade.
     for (const stop of stopTrackers.splice(0, 1)) stop();
-    await assertDowngraded('localCallInputs', () =>
-      withLocalCausalCall('orch', {}, () =>
-        callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Local causal call' })));
+    const boundLocalWork = await bindLocalCausalInputs('orch', 'a1', 'task-1', { message: 'delegated' }, [makeFederatedRequest('local-1')]);
+    const rollbackLocalWork = await activateLocalCausalInput('a1', boundLocalWork);
+    try {
+      expect(hasActiveLocalCausalInput('a1')).toBe(true);
+      await assertDowngraded('localCausalWork', () =>
+        callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Local causal work' }));
+    } finally {
+      await rollbackLocalWork();
+    }
+    expect(hasActiveLocalCausalInput('a1')).toBe(false);
 
     // 5. Direct cross-machine agent wire turn provenance
     const direct = prepareDirectRemoteWireInput('a1', 'prompt');

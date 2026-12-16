@@ -8,7 +8,10 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fixture.di
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: () => ({ projectPath: fixture.dir }) } }));
 vi.mock('../../agent-config', () => ({ getDurableConfig: async () => ({ id: 'sender', name: 'Project agent' }) }));
-vi.mock('../../dispatcher/dispatcher-service', () => ({ isDispatcherAgentId: () => false }));
+vi.mock('../../dispatcher/dispatcher-service', () => ({
+  isDispatcherAgentId: () => false,
+  resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
+}));
 vi.mock('../../agent-grants-service', () => ({ effectiveAgentGrants: async (project: string, id: string) => {
   const { callerGrants } = await import('../grant-check'); return [...callerGrants(id), ...(fixture.effectiveExtra ? [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] : [])];
 } }));

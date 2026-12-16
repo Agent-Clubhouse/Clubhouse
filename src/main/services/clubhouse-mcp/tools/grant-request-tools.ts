@@ -32,7 +32,7 @@ import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { isDispatcherAgentId, resolveDispatcherIdentity } from '../../dispatcher/dispatcher-service';
 import { federationAncestryKnown, federationTurnInputs, hasFederationInputScope } from '../../dispatcher-federation-context';
-import { localCallInputs } from '../../dispatcher-federation-local-work';
+import * as localCausalWork from '../../dispatcher-federation-local-work';
 import { listGrantRequests, recordGrantRequest, type CallApprovalScope } from '../../grant-requests';
 import { grantRequestPlaces } from '../../grant-request-places';
 import { appLog } from '../../log-service';
@@ -104,9 +104,10 @@ function isTriggeredByRemote(agentId: string): boolean {
   if (federationTurnInputs(agentId).length > 0) return true;
   if (hasDirectRemoteWireInput(agentId)) return true;
   try {
-    if (localCallInputs().length > 0) return true;
+    if (localCausalWork.localCallInputs?.().length) return true;
+    if (localCausalWork.hasActiveLocalCausalInput?.(agentId)) return true;
   } catch {
-    // telemetry-exempt: unknown causal ancestry on local call inputs fails closed to human approval
+    // telemetry-exempt: unknown causal ancestry or unreadable local causal work fails closed to human approval
     return true;
   }
   return false;
@@ -250,14 +251,21 @@ export function registerGrantRequestTools(): void {
       }
 
       const key = grantKey(checked);
+      const inspected = typeof agentGrantsService.inspectAgentGrantRow === 'function'
+        ? await agentGrantsService.inspectAgentGrantRow(projectPath, canonicalAgentId, checked)
+        : undefined;
       const explicitConnReads = [...(evidence.saved?.template ?? []), ...(evidence.saved?.changes ?? [])]
         .filter((c) => c.action === 'connection.read');
       const hasExplicitConnRead = explicitConnReads.some((c) => grantKey(c) === key);
-      const followsConnections = action === 'connection.read' && !hasExplicitConnRead;
+      const followsConnections = inspected
+        ? inspected.followsConnections === true
+        : (action === 'connection.read' && !hasExplicitConnRead);
 
-      const beforeMode: GrantChangeMode = action === 'connection.read'
-        ? connectionReadScope(evidence, checked.target)
-        : (grants.find((g) => grantKey(g) === key)?.mode ?? 'off');
+      const beforeMode: GrantChangeMode = inspected
+        ? inspected.mode
+        : action === 'connection.read'
+          ? connectionReadScope(evidence, checked.target)
+          : (grants.find((g) => grantKey(g) === key)?.mode ?? 'off');
 
       // No meta-escalation: never raise grant.self.write or grant.request via request_grant.
       if ((action === 'grant.self.write' || action === 'grant.request') && MODE_RANK[afterMode] > MODE_RANK[beforeMode]) {
@@ -265,23 +273,31 @@ export function registerGrantRequestTools(): void {
       }
 
       // Check wider covering rows (Allow locks this row; Ask adds a disclosure when setting to Off).
-      const widerRows = action === 'connection.read'
-        ? explicitConnReads.map((c) => ({ action: c.action, target: c.target, mode: c.mode }))
-        : grants.filter((g) => g.action === action).map((g) => ({ action: g.action, target: g.target, mode: g.mode as GrantChangeMode }));
-      const widerAllow = widerRows.find((other) => other.mode === 'allow'
-        && grantKey(other) !== key
-        && widerOrSame(other.target, checked.target)
-        && !widerOrSame(checked.target, other.target));
-      if (widerAllow) {
-        return text(`A wider permission for ${action} (${grantTargetLabel(widerAllow.target)}) already allows this. Request a change on that wider scope instead.`, true);
-      }
-      const widerAsk = afterMode === 'off'
-        ? widerRows.find((other) => other.mode === 'ask'
+      let coveredByLabel: string | undefined;
+      let widerAskLabel: string | undefined;
+      if (inspected) {
+        if (inspected.coveredBy) coveredByLabel = inspected.coveredByLabel ?? inspected.coveredBy;
+        if (afterMode === 'off' && inspected.askedByLabel) widerAskLabel = inspected.askedByLabel;
+      } else {
+        const widerRows = action === 'connection.read'
+          ? explicitConnReads.map((c) => ({ action: c.action, target: c.target, mode: c.mode }))
+          : grants.filter((g) => g.action === action).map((g) => ({ action: g.action, target: g.target, mode: g.mode as GrantChangeMode }));
+        const widerAllow = widerRows.find((other) => other.mode === 'allow'
           && grantKey(other) !== key
           && widerOrSame(other.target, checked.target)
-          && !widerOrSame(checked.target, other.target))
-        : undefined;
-      const widerAskLabel = widerAsk ? grantTargetLabel(widerAsk.target) : undefined;
+          && !widerOrSame(checked.target, other.target));
+        if (widerAllow) coveredByLabel = grantTargetLabel(widerAllow.target);
+        const widerAsk = afterMode === 'off'
+          ? widerRows.find((other) => other.mode === 'ask'
+            && grantKey(other) !== key
+            && widerOrSame(other.target, checked.target)
+            && !widerOrSame(checked.target, other.target))
+          : undefined;
+        widerAskLabel = widerAsk ? grantTargetLabel(widerAsk.target) : undefined;
+      }
+      if (coveredByLabel) {
+        return text(`A wider permission for ${action} (${coveredByLabel}) already allows this. Request a change on that wider scope instead.`, true);
+      }
 
       // No-op check (preserving explicit connection.read pinning when mode is explicitly supplied, and explicit own-connection Ask pinning).
       const isConnectionReadPin = action === 'connection.read' && followsConnections && args.mode !== undefined;
