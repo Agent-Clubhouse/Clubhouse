@@ -117,7 +117,7 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
     ['src/main/services/dispatcher/dispatcher-service.ts', 1],
     ['src/main/services/dispatcher/__state_write_probe.ts', 1],
     ['src/main/services/dispatcher/nested/__state_write_probe.ts', 1],
-    ['src/main/services/asset-catalog/store.ts', 1],
+    ['src/main/services/asset-catalog/store.ts', 2],
   ])('is not enabled in %s, where the telemetry severity is unchanged', async (file, severity) => {
     expect(await lint(probe(''), file)).toEqual([[telemetryRuleId, severity]]);
     expect(await lint(probe(exempt), file)).toEqual([]);
