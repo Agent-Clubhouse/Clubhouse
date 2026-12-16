@@ -108,6 +108,8 @@ export type DispatcherDelivery =
 
 /** One delivery at a time per Dispatcher session. */
 const queues = new Map<string, Promise<unknown>>();
+/** Admission barrier, independent of a send that may be stuck inside the old provider. */
+const recoveryHolds = new Map<string, Promise<void>>();
 /** Only a session started without input can be safely moved out of the terminal, whose turn state is unknown. */
 const idleStarts = new Map<string, { registration: NonNullable<ReturnType<typeof agentRegistry.get>>; requested: string }>();
 
@@ -128,7 +130,11 @@ function untouched(agentId: string): boolean {
 class ControllerReceivedInputError extends Error {}
 
 function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+  const admitted = async () => {
+    while (recoveryHolds.has(key)) await recoveryHolds.get(key);
+    return fn();
+  };
+  const run = (queues.get(key) ?? Promise.resolve()).then(admitted, admitted);
   const tail = run.catch((): void => undefined);
   queues.set(key, tail);
   void tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
@@ -309,12 +315,26 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise
  * provider stops the controller in here, so no hand-off reaches the old
  * conversation as it ends. `fn` must not deliver or wake, which would wait on itself.
  */
-export function holdDispatcherDeliveries<T>(targetId: string, fn: () => Promise<T>): Promise<T> {
-  return inOrder(dispatcherInboxId(targetId), fn);
+export async function holdDispatcherDeliveries<T>(targetId: string, fn: () => Promise<T>): Promise<T> {
+  const key = dispatcherInboxId(targetId);
+  // Install before yielding: new admissions stop at once, even when a previous send
+  // never resolves. The runtime owns settling that send as unknown during recovery.
+  const previous = recoveryHolds.get(key);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  recoveryHolds.set(key, held);
+  try {
+    await previous;
+    return await fn();
+  } finally {
+    if (recoveryHolds.get(key) === held) recoveryHolds.delete(key);
+    release();
+  }
 }
 
 /** For tests. */
 export function _resetDispatcherDeliveryForTesting(): void {
   queues.clear();
+  recoveryHolds.clear();
   idleStarts.clear();
 }

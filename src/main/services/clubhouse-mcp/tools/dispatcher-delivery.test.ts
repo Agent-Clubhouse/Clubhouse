@@ -102,6 +102,25 @@ describe('messages to the Dispatcher (#3037)', () => {
   });
 
   describe('holding deliveries while the controller restarts (#3818)', () => {
+    it('enters recovery despite an unresponsive send, then admits waiting local and remote news once in order', async () => {
+      running = true;
+      let settleOld!: () => void;
+      const gate = new Promise<void>((resolve) => { settleOld = resolve; });
+      mocks.sendMessage.mockImplementationOnce(() => gate);
+      const first = deliverToDispatcher(request({ text: 'old in flight' }));
+      await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+      let release!: () => void;
+      const recovering = new Promise<void>((resolve) => { release = resolve; });
+      const entered = vi.fn();
+      const hold = holdDispatcherDeliveries('disp', async () => { entered(); await recovering; settleOld(); });
+      const local = deliverToDispatcher(request({ text: 'queued local', taskId: 'local' }));
+      const remote = deliverToDispatcher(request({ text: 'queued remote', taskId: 'remote', wakeAsReceiver: true, queueRemoteNews: true }));
+      await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1));
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([hold, first, local, remote]);
+      expect(mocks.sendMessage.mock.calls.map(([text]) => text)).toEqual(['old in flight', 'queued local', 'queued remote']);
+    });
     /** A hold whose `fn` runs until released, recording when it starts. */
     function held(order: string[], ending: 'resolve' | 'throw') {
       let release!: () => void;

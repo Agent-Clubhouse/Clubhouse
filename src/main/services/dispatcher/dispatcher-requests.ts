@@ -45,6 +45,8 @@ export type RequestEnding = 'failed' | 'cancelled' | 'timed_out';
 export type RequestTurn = 'sending' | 'awaiting' | 'in_turn' | 'past';
 
 export interface DispatcherRequest {
+  /** Accepted by a replaced process; never silently replayed or withdrawn as unsent. */
+  outcomeUnknown?: true;
   /** Main-only lineage captured when local work is created, never accepted from tool args. */
   federationInputs?: FederatedRequest[];
   id: string;
@@ -152,6 +154,7 @@ const listeners = new Set<() => void>();
 
 export type RequestEndedHandler = (request: DispatcherRequest, ending: RequestEnding, detail?: string) => void;
 let endedHandler: RequestEndedHandler | null = null;
+let recoveringWork = false;
 
 export function getRequestsPath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-requests.json');
@@ -300,6 +303,7 @@ function reopen(r: DispatcherRequest, now: number): BeginResult {
   r.handedOffAt = now;
   delete r.endedAt;
   delete r.turnEndedAt;
+  delete r.outcomeUnknown;
   changed(now);
   return { kind: 'again', request: copy(r), previous };
 }
@@ -336,6 +340,7 @@ export function withdrawRequest(begun: BeginResult, now = Date.now()): void {
   const all = load(now);
   const i = all.findIndex((r) => r.id === begun.request.id);
   if (i < 0) return;
+  if (all[i].outcomeUnknown) return;
   if (begun.kind === 'new') all.splice(i, 1);
   else all[i] = copy(begun.previous);
   changed(now);
@@ -409,6 +414,9 @@ export function noteHandedOff(id: string, delivery: MessageDelivery | 'woke', ma
 
 /** One of the Dispatcher's own chat events. The caller filters to its agent. */
 export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
+  // The replacement owns the old session's outcomes. Its stop/turn events must
+  // neither cancel unsent requests nor generate one chat update per request.
+  if (recoveringWork) return;
   const all = load(now);
   switch (event.type) {
     case 'turn_started': {
@@ -457,6 +465,47 @@ export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
     default:
       return;
   }
+}
+
+/** Hold request accounting while the runtime replaces its process and retains unsent input. */
+export function beginWorkRequestRecovery(): {
+  finish(restoredTaskIds: readonly string[], unknownTaskIds: readonly string[]): string[];
+  abort(): void;
+} {
+  if (recoveringWork) throw new Error('Work recovery is already under way.');
+  recoveringWork = true;
+  const waiting = waitingRequests();
+  let finished = false;
+  return {
+    finish(restoredTaskIds, unknownTaskIds) {
+      if (finished) return [];
+      finished = true;
+      const restored = new Set(restoredTaskIds);
+      const unknown = new Set([...waiting.ids, ...unknownTaskIds]);
+      const ended: string[] = [];
+      const now = Date.now();
+      for (const r of load(now)) {
+        if (r.status !== 'under_way') continue;
+        if (restored.has(r.id)) {
+          r.turn = 'awaiting';
+          delete r.turnEndedAt;
+        } else if (unknown.has(r.id)) {
+          // No automatic retry, and no claim that an accepted action did not run.
+          r.status = 'failed';
+          r.outcomeUnknown = true;
+          r.turn = 'past';
+          r.endedAt = now;
+          ended.push(r.id);
+        }
+      }
+      turns.open = false;
+      turns.error = undefined;
+      recoveringWork = false;
+      changed(now);
+      return ended;
+    },
+    abort() { if (!finished) { finished = true; recoveringWork = false; schedule(); } },
+  };
 }
 
 /** The requests a controller conversation owes an outcome, taken before Start fresh replaces it (#3240). */
@@ -588,6 +637,7 @@ export function restoreRequest(previous: DispatcherRequest, now = Date.now()): v
 
 /** End the requests that ran out of time. The timer calls this; tests may too. */
 export function checkRequestTimeouts(now = Date.now()): void {
+  if (recoveringWork) return;
   const due = load(now).filter((r) => {
     const deadline = requestDeadline(r);
     return deadline !== null && deadline <= now;
@@ -600,7 +650,7 @@ export function checkRequestTimeouts(now = Date.now()): void {
 function schedule(): void {
   if (timer) clearTimeout(timer);
   timer = null;
-  if (!endedHandler) return;
+  if (!endedHandler || recoveringWork) return;
   const deadlines = (requests ?? []).map(requestDeadline).filter((d): d is number => d !== null);
   if (!deadlines.length) return;
   const delay = Math.min(Math.max(0, Math.min(...deadlines) - Date.now()), 2 ** 31 - 1);
@@ -617,6 +667,7 @@ export async function _resetDispatcherRequestsForTesting(): Promise<void> {
   saving = Promise.resolve();
   listeners.clear();
   endedHandler = null;
+  recoveringWork = false;
   Object.assign(turns, { started: 0, ended: 0, open: false, openSeq: 0, error: undefined, last: null });
 }
 

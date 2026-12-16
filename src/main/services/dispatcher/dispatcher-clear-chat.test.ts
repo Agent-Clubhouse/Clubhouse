@@ -13,6 +13,7 @@ vi.mock('../agent-config', () => ({
   getDurableConfig: vi.fn(async () => ({ id: 'work', lastSessionId: 'saved-native' })),
 }));
 vi.mock('../agent-runtime/stale-session', () => ({ noteNextStartNotice: vi.fn() }));
+vi.mock('../clubhouse-mcp/tools/dispatcher-delivery', () => ({ holdDispatcherDeliveries: async (_id: string, fn: () => Promise<unknown>) => fn() }));
 vi.mock('../agent-system', () => ({ isAgentRunning: vi.fn(() => false) }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
 vi.mock('./dispatcher-service', () => ({
@@ -27,6 +28,8 @@ import * as agentConfig from '../agent-config';
 import { getAgentRuntime } from '../agent-runtime';
 import { agentRegistry } from '../agent-registry';
 import * as staleSession from '../agent-runtime/stale-session';
+import { _resetDispatcherRequestsForTesting, beginRequest, getRequest, noteHandedOff, noteWorkEvent, setRequestEndedHandler, workTurnMark } from './dispatcher-requests';
+import type { ChatEvent } from '../../../shared/chat';
 import { clearDispatcherChat, getClearChatGeneration, startDispatcherFresh, startDispatcherWorkFresh } from './dispatcher-clear-chat';
 import { getDispatcherChatPath, getDispatcherMemoryPath, getDispatcherPath } from './dispatcher-paths';
 
@@ -50,7 +53,9 @@ function snapshot(dir: string): Record<string, string> {
 const memory = () => getDispatcherMemoryPath();
 const newsFile = () => path.join(h.base, 'dispatcher-news.json');
 
-beforeEach(() => {
+beforeEach(async () => {
+  await _resetDispatcherRequestsForTesting();
+  fs.rmSync(path.join(h.base, 'dispatcher-requests.json'), { force: true });
   vi.clearAllMocks();
   fs.rmSync(memory(), { recursive: true, force: true });
   for (const sub of ['agents', 'timeline', 'topics']) fs.mkdirSync(path.join(memory(), sub), { recursive: true });
@@ -101,324 +106,144 @@ describe('Clear chat', () => {
   });
 });
 
-describe('the inspector session start (#3912)', () => {
-  const runtimeClear = vi.fn(async () => undefined);
 
-  function registeredAt(id: string, at: number): void {
-    vi.setSystemTime(at);
-    agentRegistry.register(id, { projectPath: id === 'chat' ? getDispatcherChatPath() : getDispatcherPath(), orchestrator: 'claude-code', runtime: 'chat' });
-  }
+const emptyRecovery = () => ({ restoredMessageIds: [], unknownMessageIds: [], restoredTaskIds: [], unknownTaskIds: [], withdrawnApprovalCount: 0 });
+const event = (type: ChatEvent['type'], data: unknown) => ({ type, data, agentId: 'work', sessionId: 'old', ts: Date.now(), seq: 1 } as ChatEvent);
 
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.mocked(getAgentRuntime).mockReturnValue({ clearContext: runtimeClear } as unknown as ReturnType<typeof getAgentRuntime>);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.mocked(getAgentRuntime).mockReturnValue(undefined);
-    agentRegistry.untrack('chat');
-    agentRegistry.untrack('work');
-  });
+describe('one Dispatcher restart', () => {
+  afterEach(() => { vi.useRealTimers(); vi.mocked(getAgentRuntime).mockReturnValue(undefined); });
 
-  it('moves to the clear when a running chat is cleared in place', async () => {
-    registeredAt('chat', 1_000);
-    expect(agentRegistry.conversationStartedAt('chat')).toBe(1_000);
-    vi.setSystemTime(9_000);
-    await expect(clearDispatcherChat({ isRunning: () => true, prepareStart: async () => undefined, runningProvider: () => 'claude-code' }))
-      .resolves.toEqual({ cleared: 'now' });
-    expect(runtimeClear).toHaveBeenCalledTimes(1);
-    expect(agentRegistry.conversationStartedAt('chat')).toBe(9_000);
-  });
-
-  it('moves to the clear when a running controller starts fresh in place', async () => {
-    registeredAt('work', 2_000);
-    vi.setSystemTime(7_000);
-    await expect(startDispatcherWorkFresh('user', {
-      isRunning: () => true, runningProvider: () => 'claude-code', workSessionId: async () => null,
-      prepareStart: async () => undefined, takeWaiting: () => ({ ids: [], started: 0 }), endWaiting: () => undefined,
-      addNotice: async () => undefined,
-    })).resolves.toBe('now');
-    expect(runtimeClear).toHaveBeenCalledTimes(1);
-    expect(agentRegistry.conversationStartedAt('work')).toBe(7_000);
-  });
-
-  it('stays at the spawn when the clear fails', async () => {
-    registeredAt('chat', 1_000);
-    runtimeClear.mockRejectedValueOnce(new Error('busy'));
-    vi.setSystemTime(9_000);
-    await expect(clearDispatcherChat({ isRunning: () => true, prepareStart: async () => undefined, runningProvider: () => 'claude-code' })).rejects.toThrow('busy');
-    expect(agentRegistry.conversationStartedAt('chat')).toBe(1_000);
-  });
-});
-
-describe('Start fresh (#3240)', () => {
-  it('automatic work recovery leaves an active chat turn alone', async () => {
-    const restartChat = vi.fn();
-    const clearChat = vi.fn();
-    await startDispatcherFresh('work', {
-      isRunning: (id) => id === 'chat', restartChat, clearChat,
-    }, 'repeated_failures');
-    expect(restartChat).not.toHaveBeenCalled();
-    expect(clearChat).not.toHaveBeenCalled();
-  });
-
-  it('reports a failed chat resume without clearing its saved session or starting an empty chat', async () => {
-    const clearChat = vi.fn();
-    await expect(startDispatcherFresh('work', {
-      isRunning: (id) => id === 'chat', clearChat,
-      restartChat: async () => { throw new Error('Could not resume saved conversation'); },
-    })).rejects.toThrow('Could not resume saved conversation');
-    expect(clearChat).not.toHaveBeenCalled();
+  it.each(['work', 'both'] as const)('repairs both processes for %s, resumes the same chat, and never clears it', async (scope) => {
+    const order: string[] = [];
+    const restartChat = vi.fn(async () => { order.push('resume:chat'); });
+    const clearContext = vi.fn();
+    const notices: string[] = [];
+    const result = await startDispatcherFresh(scope, {
+      isRunning: () => true, workSessionId: async () => 'old-work',
+      prepareStart: async () => { order.push('prepare'); },
+      restartWork: async () => { order.push('fresh:work'); return emptyRecovery(); },
+      quarantine: async () => { order.push('quarantine'); }, restartChat, clearContext,
+      addNotice: async (id, notice) => { if (id === 'chat') notices.push(notice.message); },
+    });
+    expect(result).toEqual(scope === 'both' ? { work: 'now', chat: 'now' } : { work: 'now' });
+    expect(order).toEqual(['prepare', 'fresh:work', 'quarantine', 'resume:chat']);
+    expect(clearContext).not.toHaveBeenCalled();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('Your chat and its context are kept.');
     expect(agentConfig.updateSessionId).not.toHaveBeenCalledWith(getDispatcherChatPath(), 'chat', null);
   });
 
-  it('quarantines a running controller conversation, starts a new one now, and says so in both conversations', async () => {
-    const order: string[] = [];
-    const notices: Array<[string, string]> = [];
-    const chatMessages: string[] = [];
-    const result = await startDispatcherFresh('work', {
-      restartChat: async () => { order.push('resume:chat'); },
-      isRunning: () => true,
-      workSessionId: async () => 'bad-native',
-      quarantine: async (dir, id, sid) => { order.push(`quarantine:${dir === getDispatcherPath()}:${id}:${sid}`); },
-      prepareStart: async (dir, id) => { order.push(`prepare:${dir === getDispatcherPath()}:${id}`); },
-      clearContext: async (id) => { order.push(`clear:${id}`); },
-      takeWaiting: () => { order.push('take-waiting'); return { ids: ['req_1'], started: 4 }; },
-      endWaiting: (w) => { order.push(`end-waiting:${w.ids.join(',')}`); },
-      addNotice: async (id, notice) => { notices.push([id, notice.code]); if (id === 'chat') chatMessages.push(notice.message); },
-    });
-    expect(result).toEqual({ work: 'now' });
-    // Quarantined before the new conversation starts, so its end can't restore the old id;
-    // the requests the old conversation would have read end once it is gone.
-    // Requests are taken before the clear, so a hand-off that lands during it isn't among them.
-    expect(order).toEqual(['quarantine:true:work:bad-native', 'prepare:true:work', 'take-waiting', 'clear:work', 'end-waiting:req_1', 'resume:chat']);
-    expect(notices).toEqual([['work', 'started_fresh'], ['chat', 'dispatcher_work_started_fresh']]);
-    expect(chatMessages.at(-1)).toContain('Dispatcher restarted.');
-    // Work in progress in the old conversation is gone, so the chat says to ask again.
-    expect(chatMessages.at(-1)).toContain('Ask again for anything that was in progress.');
+  it('only restarts work automatically, leaving an active chat turn alone', async () => {
+    const restartChat = vi.fn();
+    await startDispatcherFresh('work', { isRunning: () => true, restartChat,
+      prepareStart: async () => {}, restartWork: async () => emptyRecovery(), addNotice: async () => {},
+    }, 'repeated_failures');
+    expect(restartChat).not.toHaveBeenCalled();
   });
 
-  it('quarantines a sleeping controller\'s saved session and tells its next start and the chat\'s', async () => {
-    const endWaiting = vi.fn();
-    const result = await startDispatcherWorkFresh('repeated_failures', { isRunning: () => false, endWaiting });
-    // Nothing was running, so nothing was cut short.
-    expect(endWaiting).not.toHaveBeenCalled();
-    expect(result).toBe('next_start');
+  it('reports failed resume and retains the saved conversation, with no empty fallback', async () => {
+    await expect(startDispatcherFresh('work', { isRunning: (id) => id === 'chat',
+      restartChat: async () => { throw new Error('Could not resume saved conversation'); },
+    })).rejects.toThrow('Could not resume');
+    expect(agentConfig.updateSessionId).not.toHaveBeenCalledWith(getDispatcherChatPath(), 'chat', null);
+  });
+
+  it('leaves sleeping agents asleep and accepts the phone legacy both wire scope', async () => {
+    const restartChat = vi.fn();
+    expect(await startDispatcherFresh('both', { isRunning: () => false, restartChat })).toEqual({ work: 'next_start', chat: 'next_start' });
+    expect(restartChat).not.toHaveBeenCalled();
     expect(agentConfig.quarantineSession).toHaveBeenCalledWith(getDispatcherPath(), 'work', 'saved-native');
-    expect(staleSession.noteNextStartNotice).toHaveBeenCalledWith('work', expect.objectContaining({
-      code: 'started_fresh', level: 'warn',
-      message: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
-    }));
+    expect(staleSession.noteNextStartNotice).toHaveBeenCalledWith('chat', expect.objectContaining({ code: 'dispatcher_work_started_fresh' }));
   });
 
-  it('forgets the resume id when there is no session to quarantine', async () => {
-    const forget = vi.fn(async () => undefined);
-    await startDispatcherWorkFresh('user', { isRunning: () => false, workSessionId: async () => null, forgetSession: forget });
-    expect(forget).toHaveBeenCalledWith(getDispatcherPath(), 'work');
+  it('passes runtime authority, automatic safety and queue hold until accounting completes', async () => {
+    const restartProcess = vi.fn(async () => emptyRecovery());
+    const setRecoveryHold = vi.fn();
+    const assertAuthorized = vi.fn();
+    vi.mocked(getAgentRuntime).mockReturnValue({ restartProcess, setRecoveryHold } as unknown as ReturnType<typeof getAgentRuntime>);
+    await startDispatcherWorkFresh('repeated_failures', { isRunning: () => true, prepareStart: async () => {}, assertAuthorized, workSessionId: async () => null });
+    expect(restartProcess).toHaveBeenCalledWith({ mode: 'fresh', automatic: true, holdAfterRestart: true, assertAuthorized });
+    expect(setRecoveryHold).toHaveBeenCalledWith(false);
+  });
+
+  it('continues queued requests in order, never replays unknown ones, and emits one combined update', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_800_000_000_000);
+    const make = (text: string) => {
+      const begun = beginRequest(text);
+      if (begun.kind !== 'new') throw new Error(begun.kind);
+      noteHandedOff(begun.request.id, 'queued', workTurnMark());
+      return begun.request.id;
+    };
+    const accepted = make('May have run');
+    noteWorkEvent(event('turn_started', { trigger: 'prompt' }));
+    const first = make('First queued');
+    const second = make('Second queued from another computer');
+    const perRequest = vi.fn();
+    setRequestEndedHandler(perRequest);
+    const notices: string[] = [];
+    const sent: string[] = [];
+    await startDispatcherFresh('work', { isRunning: () => true, prepareStart: async () => {}, restartChat: async () => {},
+      restartWork: async () => {
+        // The provider's cancellation/end during replacement must not kill its unsent queue.
+        noteWorkEvent(event('turn_ended', { stopReason: 'cancelled' }));
+        noteWorkEvent(event('session_ended', { reason: 'stopped' }));
+        sent.push('first-message', 'second-message');
+        return { ...emptyRecovery(), restoredMessageIds: [...sent], restoredTaskIds: [first, second], unknownMessageIds: ['accepted-message'], unknownTaskIds: [accepted], withdrawnApprovalCount: 1 };
+      }, addNotice: async (id, notice) => { if (id === 'chat') notices.push(notice.message); },
+    });
+    expect(sent).toEqual(['first-message', 'second-message']);
+    expect(getRequest(first)).toMatchObject({ status: 'under_way', turn: 'awaiting' });
+    expect(getRequest(second)).toMatchObject({ status: 'under_way', turn: 'awaiting' });
+    expect(getRequest(accepted)?.status).toBe('failed');
+    expect(perRequest).not.toHaveBeenCalled();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('unknown outcome and was not repeated');
+    expect(notices[0]).toContain('Queued messages are continuing in order');
+    expect(notices[0]).toContain('Pending approvals and questions were withdrawn');
+  });
+
+  it('coalesces repeated clicks into one full restart including chat resume and notice', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const restartWork = vi.fn(async () => { await gate; return emptyRecovery(); });
+    const restartChat = vi.fn(async () => {});
+    const deps = { isRunning: () => true, prepareStart: async () => {}, restartWork, restartChat, addNotice: async () => {} };
+    const a = startDispatcherFresh('work', deps), b = startDispatcherFresh('work', deps);
+    release();
+    await Promise.all([a, b]);
+    expect(restartWork).toHaveBeenCalledTimes(1);
+    expect(restartChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('failed close keeps request and queue custody with no quarantine or false cancellation', async () => {
+    const begun = beginRequest('Keep me');
+    if (begun.kind !== 'new') throw new Error(begun.kind);
+    noteHandedOff(begun.request.id, 'queued', workTurnMark());
+    await expect(startDispatcherWorkFresh('user', { isRunning: () => true, prepareStart: async () => {},
+      restartWork: async () => { throw new Error('Close refused'); },
+    })).rejects.toThrow('Close refused');
+    expect(agentConfig.quarantineSession).not.toHaveBeenCalled();
+    expect(getRequest(begun.request.id)?.status).toBe('under_way');
+  });
+
+  it('refuses changed provider rather than dropping private queue metadata through sleep', async () => {
+    const restartWork = vi.fn();
+    await expect(startDispatcherWorkFresh('user', { isRunning: () => true, runningProvider: () => 'claude-code',
+      savedProvider: async () => 'codex-cli', restartWork,
+    })).rejects.toThrow('saved CLI changed');
+    expect(restartWork).not.toHaveBeenCalled();
     expect(agentConfig.quarantineSession).not.toHaveBeenCalled();
   });
 
-  it('accepts the legacy both scope while keeping the saved chat and everything else on disk', async () => {
-    const before = snapshot(h.base);
-    const clearChat = vi.fn(async () => ({ cleared: 'next_start' as const }));
-    const result = await startDispatcherFresh('both', { isRunning: () => false, workSessionId: async () => 'bad-native', clearChat });
-    expect(result).toEqual({ work: 'next_start', chat: 'next_start' });
-    expect(clearChat).not.toHaveBeenCalled();
-    expect(staleSession.noteNextStartNotice).toHaveBeenCalledWith('chat', expect.objectContaining({
-      code: 'dispatcher_work_started_fresh', message: expect.stringContaining('Dispatcher restarted.'),
-    }));
-    // Only the two conversations' resume ids change: agents, connections, Actions and settings are never written.
-    expect(snapshot(h.base)).toEqual(before);
-    expect(agentConfig.quarantineSession).toHaveBeenCalledTimes(1);
-    expect(agentConfig.updateSessionId).not.toHaveBeenCalled();
-  });
-
-  it('refuses before the Dispatcher is set up', async () => {
-    await expect(startDispatcherFresh('work', { workAgentId: () => null })).rejects.toThrow(/not set up/);
-  });
-});
-
-describe('strict verification before Dispatcher lifecycle writes (#3686)', () => {
-  it.each(['sleeping-chat', 'running-work', 'sleeping-work'] as const)('refuses %s before recovery, session changes or preparation', async (mode) => {
-    const verifyPolicy = vi.fn().mockRejectedValue(new Error('Cannot verify the saved execution policy'));
-    const workSessionId = vi.fn(async () => 'old-native');
+  it('checks saved policy and remote authorization before mutation', async () => {
     const quarantine = vi.fn();
-    const forgetSession = vi.fn();
-    const prepareStart = vi.fn();
-    const deps = { verifyPolicy, workSessionId, quarantine, forgetSession, prepareStart, isRunning: () => mode === 'running-work' };
-    await expect(mode === 'sleeping-chat' ? clearDispatcherChat(deps) : startDispatcherWorkFresh('user', deps)).rejects.toThrow('Cannot verify');
-    expect(workSessionId).not.toHaveBeenCalled();
+    await expect(startDispatcherWorkFresh('user', { verifyPolicy: async () => { throw new Error('Cannot verify saved execution policy'); }, quarantine })).rejects.toThrow('Cannot verify');
+    let allowed = true;
+    await expect(startDispatcherFresh('work', { isRunning: () => false, quarantine,
+      workSessionId: async () => { allowed = false; return 'old-session'; },
+      assertAuthorized: () => { if (!allowed) throw new Error('revoked'); },
+    })).rejects.toThrow('revoked');
     expect(quarantine).not.toHaveBeenCalled();
-    expect(forgetSession).not.toHaveBeenCalled();
-    expect(prepareStart).not.toHaveBeenCalled();
   });
-});
-
-describe('a saved provider the running session isn\'t on (#3191)', () => {
-  /** A Dispatcher whose agents run on Claude Code while their records name Codex. A stop really stops the agent. */
-  function moved(order: string[] = []) {
-    const running = new Set(['chat', 'work']);
-    let holding = false;
-    const deps = {
-      runningProvider: (id: string) => (running.has(id) ? 'claude-code' : undefined),
-      savedProvider: async () => 'codex-cli',
-      isRunning: (id: string) => running.has(id),
-      stopRunning: vi.fn(async (dir: string, id: string, provider: string) => {
-        order.push(`stop:${dir === (id === 'chat' ? getDispatcherChatPath() : getDispatcherPath())}:${id}:${provider}${holding ? ':held' : ''}`);
-        running.delete(id);
-      }),
-      holdDeliveries: async <T,>(_id: string, fn: () => Promise<T>): Promise<T> => {
-        order.push('hold');
-        holding = true;
-        try { return await fn(); } finally { holding = false; order.push('release'); }
-      },
-      prepareStart: vi.fn(async (_dir: string, id: string) => { order.push(`prepare:${id}`); }),
-      clearContext: vi.fn(async () => undefined),
-      forgetSession: vi.fn(async (_dir: string, id: string) => { order.push(`forget:${id}`); }),
-      quarantine: vi.fn(async (_dir: string, _id: string, sid: string) => { order.push(`quarantine:${sid}`); }),
-      workSessionId: async () => 'old-native',
-      takeWaiting: vi.fn(() => { order.push(`take${holding ? ':held' : ''}`); return { ids: ['req_1'], started: 2 }; }),
-      endWaiting: vi.fn((w: { ids: string[] }) => { order.push(`end:${w.ids.join(',')}`); }),
-      noteNextStart: vi.fn((id: string, notice: { code: string }) => { order.push(`note:${id}:${notice.code}`); }),
-      wakeWork: vi.fn(async () => { order.push(`wake${holding ? ':held' : ''}`); }),
-    };
-    return { deps, running, order };
-  }
-
-  it('stops a running chat on its old provider instead of clearing it there, writing nothing before it has stopped', async () => {
-    const { deps, order } = moved();
-    const result = await clearDispatcherChat(deps);
-    expect(result).toEqual({ cleared: 'next_start' });
-    // Its next start prepares it, as any start does.
-    expect(order).toEqual(['stop:true:chat:claude-code', 'forget:chat']);
-    expect(deps.clearContext).not.toHaveBeenCalled();
-  });
-
-  it('leaves a chat whose stop fails as it was: nothing prepared, its resume id kept', async () => {
-    const { deps } = moved();
-    deps.stopRunning.mockRejectedValueOnce(new Error('Could not stop it.'));
-    await expect(clearDispatcherChat(deps)).rejects.toThrow('Could not stop it.');
-    expect(deps.prepareStart).not.toHaveBeenCalled();
-    expect(deps.forgetSession).not.toHaveBeenCalled();
-  });
-
-  it('clears a running chat in place when it already runs on its saved provider', async () => {
-    const { deps } = moved();
-    const result = await clearDispatcherChat({ ...deps, savedProvider: async () => 'claude-code' });
-    expect(result).toEqual({ cleared: 'now' });
-    expect(deps.stopRunning).not.toHaveBeenCalled();
-    expect(deps.clearContext).toHaveBeenCalledWith('chat');
-  });
-
-  it('stops the controller with hand-offs held, then sets its session aside, ends what it owed and starts it again idle', async () => {
-    const { deps, order } = moved();
-    const result = await startDispatcherWorkFresh('user', deps);
-    expect(result).toBe('now');
-    expect(order).toEqual([
-      'hold', 'stop:true:work:claude-code:held', 'quarantine:old-native', 'take:held', 'end:req_1', 'note:work:started_fresh', 'release',
-      // Started outside the hold: the start goes through the same delivery queue.
-      'wake',
-    ]);
-    expect(deps.clearContext).not.toHaveBeenCalled();
-    expect(deps.prepareStart).not.toHaveBeenCalled();
-  });
-
-  it('starts fresh in place, with no second restart, when a wake queued ahead of the hold already moved it to the saved provider', async () => {
-    const { deps, order } = moved();
-    let provider = 'claude-code';
-    deps.runningProvider = () => provider;
-    const hold = deps.holdDeliveries;
-    // The queued wake runs first and restarts the idle controller on Codex.
-    deps.holdDeliveries = async <T,>(id: string, fn: () => Promise<T>): Promise<T> => { provider = 'codex-cli'; return hold(id, fn); };
-    const result = await startDispatcherWorkFresh('user', deps);
-    expect(result).toBe('now');
-    expect(deps.stopRunning).not.toHaveBeenCalled();
-    expect(deps.wakeWork).not.toHaveBeenCalled();
-    // Its new conversation is the one set aside and cleared.
-    expect(order).toEqual(['hold', 'release', 'quarantine:old-native', 'prepare:work', 'take', 'end:req_1']);
-    expect(deps.clearContext).toHaveBeenCalledWith('work');
-  });
-
-  it('ends a request the old conversation took during the stop, since the requests are read once it has stopped', async () => {
-    const { deps, running } = moved();
-    const owed = ['req_1'];
-    // The old conversation takes one more hand-off as it stops.
-    deps.stopRunning.mockImplementationOnce(async () => { owed.push('req_during_stop'); running.delete('work'); });
-    // Whatever is under way when the requests are read.
-    deps.takeWaiting.mockImplementation(() => ({ ids: [...owed], started: 3 }));
-    await startDispatcherWorkFresh('user', deps);
-    expect(deps.endWaiting).toHaveBeenCalledWith({ ids: ['req_1', 'req_during_stop'], started: 3 });
-  });
-
-  it('leaves the controller as it was when the stop fails: session, resume id and requests untouched, nothing started', async () => {
-    const { deps } = moved();
-    deps.stopRunning.mockRejectedValueOnce(new Error('Could not stop it.'));
-    await expect(startDispatcherWorkFresh('user', deps)).rejects.toThrow('Could not stop it.');
-    expect(deps.quarantine).not.toHaveBeenCalled();
-    expect(deps.forgetSession).not.toHaveBeenCalled();
-    expect(deps.prepareStart).not.toHaveBeenCalled();
-    expect(deps.takeWaiting).not.toHaveBeenCalled();
-    expect(deps.endWaiting).not.toHaveBeenCalled();
-    expect(deps.noteNextStart).not.toHaveBeenCalled();
-    expect(deps.wakeWork).not.toHaveBeenCalled();
-  });
-
-  it('treats a controller still running after its stop as a failed stop, and writes nothing', async () => {
-    const { deps } = moved();
-    deps.stopRunning.mockImplementationOnce(async () => undefined);
-    await expect(startDispatcherWorkFresh('user', deps)).rejects.toThrow('still runs on its old provider');
-    expect(deps.quarantine).not.toHaveBeenCalled();
-    expect(deps.endWaiting).not.toHaveBeenCalled();
-    expect(deps.wakeWork).not.toHaveBeenCalled();
-  });
-
-  it('reports a controller that stopped but did not start again as starting at its next message', async () => {
-    const { deps } = moved();
-    deps.wakeWork.mockRejectedValueOnce(new Error('No CLI.'));
-    expect(await startDispatcherWorkFresh('user', deps)).toBe('next_start');
-  });
-
-  it('runs one restart per agent: a second request while one is under way joins it, failure included, and a later one runs again', async () => {
-    const { deps, running } = moved();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    deps.stopRunning.mockImplementationOnce(async () => { await gate; running.delete('work'); });
-    const first = startDispatcherWorkFresh('user', deps);
-    const second = startDispatcherWorkFresh('user', deps);
-    release();
-    await expect(Promise.all([first, second])).resolves.toEqual(['now', 'now']);
-    expect(deps.stopRunning).toHaveBeenCalledTimes(1);
-    expect(deps.wakeWork).toHaveBeenCalledTimes(1);
-    running.add('work');
-    deps.stopRunning.mockRejectedValueOnce(new Error('Could not stop it.'));
-    const a = startDispatcherWorkFresh('user', deps);
-    const b = startDispatcherWorkFresh('user', deps);
-    await expect(a).rejects.toThrow('Could not stop it.');
-    await expect(b).rejects.toThrow('Could not stop it.');
-    expect(deps.stopRunning).toHaveBeenCalledTimes(2);
-  });
-
-  it('legacy both restarts the chat process without clearing its conversation', async () => {
-    const { deps } = moved();
-    const restartChat = vi.fn(async () => undefined);
-    const result = await startDispatcherFresh('both', { ...deps, restartChat });
-    expect(result).toEqual({ work: 'now', chat: 'now' });
-    expect(deps.stopRunning.mock.calls.map((c) => c[1])).toEqual(['work']);
-    expect(restartChat).toHaveBeenCalledWith('chat');
-    expect(deps.clearContext).not.toHaveBeenCalled();
-  });
-});
-
-it('stops a remote restart when authorization changes during the session read', async () => {
-  let allowed = true;
-  const quarantine = vi.fn();
-  await expect(startDispatcherFresh('work', {
-    workAgentId: () => 'guarded-work',
-    verifyPolicy: async () => {},
-    isRunning: () => false,
-    workSessionId: async () => { allowed = false; return 'old-session'; },
-    assertAuthorized: () => { if (!allowed) throw new Error('revoked'); },
-    quarantine,
-  })).rejects.toThrow('revoked');
-  expect(quarantine).not.toHaveBeenCalled();
 });

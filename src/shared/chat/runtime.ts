@@ -349,9 +349,13 @@ export interface AgentRuntime {
     assertAuthorized?: () => void;
     /** Never withdraw a person's pending permission or question. */
     automatic?: boolean;
+    /** Leave restored input held until the caller finishes request bookkeeping. */
+    holdAfterRestart?: boolean;
   }): Promise<{
     restoredMessageIds: string[];
     unknownMessageIds: string[];
+    restoredTaskIds: string[];
+    unknownTaskIds: string[];
     withdrawnApprovalCount: number;
   }>;
   /** Hold unsent work for explicit recovery; does not interrupt or settle input in flight. */
