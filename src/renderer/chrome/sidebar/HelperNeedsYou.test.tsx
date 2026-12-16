@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
-import { render, cleanup, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
+import { renderHook, render, cleanup, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 
 vi.mock('../../panels/AccessoryPanel', async (orig) => ({
   ...(await orig<typeof import('../../panels/AccessoryPanel')>()),
@@ -9,6 +9,10 @@ vi.mock('../../panels/AccessoryPanel', async (orig) => ({
 
 vi.mock('./ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
+import { initControllerAskNotifications } from '../../app-event-bridge';
+import { useNotificationStore } from '../../stores/notificationStore';
+import { DispatcherRow, DispatcherWorkRow } from './DispatcherRow';
+import { useLocalNeedsAttention } from './useNeedsAttention';
 import { ChromeSidebar } from '../ChromeSidebar';
 import {
   needsAttentionKey,
@@ -1288,4 +1292,68 @@ it('ChatView inline question navigation supersedes an absent permission target u
   expect(answer).toHaveBeenCalledExactlyOnceWith(agent.id, 'question-c', { choice: 'yes' });
   act(() => { usePendingPermissionStore.getState().selectTarget(target); });
   expect(within(pinned).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
+});
+
+
+describe('controller asks', () => {
+  it('lists a mirrored controller request once, answers its chat id, and retires it on settlement or stop', async () => {
+    const state = { ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' };
+    useDispatcherStore.getState().setState(state);
+    const chat = createChatViewState('controller');
+    chat.sessionId = 'session';
+    chat.pendingPermissions = [{ requestId: 'chat-request', title: 'Review synthetic action', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }], ts: NOW }];
+    useChatStore.setState({ agents: { controller: chat }, live: { controller: true }, loaded: { controller: true } });
+    usePendingPermissionStore.getState().addPending({ requestId: 'queue-request', chatRequestId: 'chat-request', agentId: 'controller', toolName: 'synthetic_tool', message: 'Review synthetic action', createdAt: NOW, timeoutMs: 60_000 });
+    const hook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
+    expect(hook.result.current).toHaveLength(1);
+    expect(hook.result.current[0]).toMatchObject({ agent: { name: 'Dispatcher' }, chatRequestId: 'chat-request', controllerHelper: true });
+    const respond = vi.spyOn(useChatStore.getState(), 'respondPermission').mockResolvedValue(true);
+    render(<DispatcherHelperView agentId="controller" />);
+    expect(screen.getByTestId('dispatcher-helper-view-note')).toHaveTextContent('Dispatcher’s permission prompts');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Allow' })); });
+    expect(respond).toHaveBeenCalledWith('controller', 'chat-request', 'allow', undefined);
+    act(() => { useDispatcherStore.getState().setState({ ...state, workRunning: false }); });
+    expect(hook.result.current).toHaveLength(0);
+    act(() => {
+      useChatStore.setState({ agents: { controller: { ...chat, pendingPermissions: [] } } });
+      usePendingPermissionStore.getState().removePending('queue-request');
+      useDispatcherStore.getState().setState(state);
+    });
+    expect(hook.result.current).toHaveLength(0);
+  });
+});
+
+
+it('uses needs-you dots and sends one settings-gated notification for controller queue/chat copies', () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' });
+  const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+  const stop = initControllerAskNotifications();
+  try {
+    act(() => { usePendingPermissionStore.getState().addPending({ requestId: 'queue-one', chatRequestId: 'chat-one', agentId: 'controller', toolName: 'synthetic_tool', message: 'Review action', createdAt: NOW, timeoutMs: 60_000 }); });
+    const chat = createChatViewState('controller');
+    chat.turnStartedAt = NOW;
+    chat.pendingPermissions = [{ requestId: 'chat-one', title: 'Review action', toolName: 'synthetic_tool', options: [], ts: NOW }];
+    act(() => { useChatStore.setState({ agents: { controller: chat }, live: { controller: true } }); });
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Dispatcher', 'permission_request', 'synthetic_tool', 'controller', DISPATCHER_PROJECT_ID);
+    render(<><DispatcherRow agent={makeAgent('dispatcher', DISPATCHER_PROJECT_ID)} requestsUnderWay={1} active={false} onSelect={() => {}} /><DispatcherWorkRow agentId="controller" running active={false} /></>);
+    expect(screen.getByTestId('dispatcher-row').querySelector('[data-dot]')).toHaveAttribute('data-dot', 'needs');
+    expect(screen.getByTestId('dispatcher-work-row').querySelector('[data-dot]')).toHaveAttribute('data-dot', 'needs');
+  } finally { stop(); }
+});
+
+
+it('lists the live controller question and sends only the clicked answer to its request id', async () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' });
+  const chat = createChatViewState('controller');
+  chat.sessionId = 'question-session';
+  chat.pendingQuestions = [{ requestId: 'question-one', ts: NOW, questions: [{ id: 'choice', prompt: 'Proceed with the synthetic task?', options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] }];
+  useChatStore.setState({ agents: { controller: chat }, live: { controller: true }, loaded: { controller: true } });
+  const answer = vi.spyOn(useChatStore.getState(), 'answerQuestion').mockResolvedValue(undefined);
+  const hook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
+  expect(hook.result.current).toHaveLength(1);
+  expect(hook.result.current[0]).toMatchObject({ reason: 'question', requestId: 'question-one' });
+  render(<DispatcherHelperView agentId="controller" />);
+  expect(answer).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Yes' })); });
+  expect(answer).toHaveBeenCalledExactlyOnceWith('controller', 'question-one', { choice: 'yes' });
 });

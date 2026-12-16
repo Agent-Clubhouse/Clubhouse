@@ -7,15 +7,17 @@ import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory, type ChatActions } from '../agents/chat/useChatSession';
-import { PermissionCard } from '../agents/chat/ApprovalDock';
+import { PermissionCard, QuestionCard } from '../agents/chat/ApprovalDock';
 import { ApprovalAgentContext, InlineApprovalContext } from '../agents/chat/InlineApproval';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
+import { useDispatcherStore } from './dispatcherStore';
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
 import { useDispatcherDebugHelpers, useDispatcherDebugScribes } from './dispatcherDebug';
 import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus } from './debug-format';
 import { requestErrorText } from './inspector/inspector-text';
+import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
 /**
@@ -30,6 +32,7 @@ import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
  * errors carry their time, with those of an ended run marked as such.
  */
 export function DispatcherWorkView({ agentId }: { agentId: string }) {
+  const waiting = useControllerWaiting();
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
@@ -41,6 +44,7 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
   const fresh = startedFreshNotice(stored);
   const startedAt = state.runs[0]?.startedAt ?? state.sessionStartedAt;
+  if (waiting) return <DispatcherHelperView agentId={agentId} />;
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-work-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
@@ -324,6 +328,8 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
  * answers it automatically. No composer: the Dispatcher is in charge of it.
  */
 export function DispatcherHelperView({ agentId }: { agentId: string }) {
+  const dispatcher = useDispatcherStore((s) => s.state);
+  const controller = dispatcher?.agentId === agentId;
   const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);
@@ -335,7 +341,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const activeSince = activeRunSince(stored);
   const runList = state.runs;
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
-  const name = helper?.name ?? agentId;
+  const name = controller ? dispatcher?.config?.name || 'Dispatcher' : helper?.name ?? 'Helper';
 
   const pending = state.pendingPermissions;
   const [selectedRequest, selectRequest] = useState<string | null>(null);
@@ -449,7 +455,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-helper-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
         <h2 className="font-medium text-ctp-subtext0">{name}</h2>
-        <p data-testid="dispatcher-helper-view-note">A helper the Dispatcher started. The Dispatcher is in charge of it; you can answer its permission prompts here.</p>
+        <p data-testid="dispatcher-helper-view-note">{controller ? 'You can answer the Dispatcher’s permission prompts and questions here.' : 'A helper the Dispatcher started. The Dispatcher is in charge of it; you can answer its permission prompts here.'}</p>
         {helper && <p data-testid="dispatcher-helper-view-status">{helperStatusLine(helper, Date.now())}</p>}
         {helper?.task && <p className="truncate" title={helper.task} data-testid="dispatcher-helper-view-task">{helper.task}</p>}
       </div>
@@ -467,6 +473,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
         </InlineApprovalContext.Provider>
         </ApprovalAgentContext.Provider>
       </div>
+      {controller && state.pendingQuestions.map((question) => <QuestionCard key={question.requestId} request={question} autoFocus={false} onAnswer={actions.answerQuestion} />)}
       {(permission || activeQueuePermission) && (
         <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0 flex flex-col gap-1.5" data-testid="dispatcher-helper-permission">
           {activeQueuePermission && (

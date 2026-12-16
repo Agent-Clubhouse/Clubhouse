@@ -1,3 +1,4 @@
+import { useControllerWaiting } from './useNeedsAttention';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
@@ -36,6 +37,7 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
   loadError?: string | null;
   onSelect: () => void;
 }) {
+  const controllerWaiting = useControllerWaiting();
   const ref = useRef<HTMLDivElement>(null);
   // AgentRow leaves the tab stop to its tree, as ProjectTree sets it.
   useLayoutEffect(() => {
@@ -50,9 +52,9 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
     );
   }
   const chatDot = agentDot(agent, detailed);
-  const dot = dispatcherDot(chatDot, requestsUnderWay);
+  const dot = controllerWaiting ? 'needs' : dispatcherDot(chatDot, requestsUnderWay);
   // Working only on a request: the hover card says so, never how the work is divided.
-  const shownDetailed = dot !== chatDot && detailed
+  const shownDetailed = controllerWaiting ? { state: 'needs_permission' as const, message: 'Needs you', toolName: '', timestamp: Date.now() } : dot !== chatDot && detailed
     ? { ...detailed, state: 'working' as const, message: dispatcherWorkingText(requestsUnderWay) }
     : detailed;
   return (
@@ -178,12 +180,13 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   active: boolean;
   onSelect?: () => void;
 }) {
+  const waiting = useControllerWaiting();
   // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
   useHoldChatItems(onSelect ? agentId : undefined);
   const inTurn = useChatStore((s) => !!agentId && !!s.agents[agentId]?.turnStartedAt);
   // Only the active run's last turn counts (#3242): errors kept from ended runs are history.
   const failing = useChatStore((s) => !!agentId && activeRunFailing(s.agents[agentId]));
-  const dot: AgentDot = !running ? 'sleeping' : inTurn ? 'working' : failing ? 'error' : 'idle';
+  const dot: AgentDot = !running ? 'sleeping' : waiting ? 'needs' : inTurn ? 'working' : failing ? 'error' : 'idle';
   return (
     <div role="tree" aria-label={onSelect ? `${DISPATCHER_CONTROLLER_NAME} (debug)` : DISPATCHER_CONTROLLER_NAME} data-testid="dispatcher-work-row" className="flex-shrink-0 px-1.5 pb-1">
       <GroupRow

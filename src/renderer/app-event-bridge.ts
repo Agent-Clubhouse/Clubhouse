@@ -111,6 +111,7 @@ function initWindowListeners(): (() => void)[] {
   removers.push(
     window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
+      if (agentId === useDispatcherStore.getState().state?.agentId) { openDispatcher({ helper: agentId }); return; }
       if (isDispatcherProjectId(projectId) || isDispatcherAgent({ id: agentId, projectId })) { openDispatcher(); return; }
       closeDispatcher();
       useProjectStore.getState().setActiveProject(projectId);
@@ -949,6 +950,7 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initToolActivityListener());
   cleanups.push(initProtocolActionListener());
   cleanups.push(initChatEventListener());
+  cleanups.push(initControllerAskNotifications());
   // Releases chat state for agents that are gone or that nobody views (#4463).
   cleanups.push(initChatRelease());
 
@@ -960,4 +962,31 @@ export function initAppEventBridge(): () => void {
   };
   previousCleanup = teardown;
   return teardown;
+}
+
+/** Observe concrete asks, so queue mirrors and chat copies notify only once. */
+export function initControllerAskNotifications(): () => void {
+  const seen = new Set<string>();
+  const check = () => {
+    const state = useDispatcherStore.getState().state;
+    if (!state?.workRunning || !state.agentId) return;
+    const id = state.agentId;
+    const chat = useChatStore.getState();
+    const active = chat.live[id] === true ? chat.agents[id] : undefined;
+    const requests = new Map<string, string | undefined>();
+    for (const p of Object.values(usePendingPermissionStore.getState().byRequestId)) {
+      if (p.agentId === id) requests.set(p.chatRequestId ?? p.requestId, p.toolName);
+    }
+    for (const p of active?.pendingPermissions ?? []) requests.set(p.requestId, p.toolName);
+    for (const q of active?.pendingQuestions ?? []) requests.set(q.requestId, undefined);
+    for (const [requestId, tool] of requests) {
+      const key = `${id}:${requestId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', 'permission_request', tool, id, DISPATCHER_PROJECT_ID);
+    }
+  };
+  const off = [useChatStore.subscribe(check), usePendingPermissionStore.subscribe(check), useDispatcherStore.subscribe(check)];
+  check();
+  return () => off.forEach((unsubscribe) => unsubscribe());
 }

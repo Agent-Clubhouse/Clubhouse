@@ -17,7 +17,7 @@ import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
-import { useLiveChatPendingPermissions } from '../../stores/chatStore';
+import { useChatStore, useLiveChatPendingPermissions } from '../../stores/chatStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore, isRemoteAgentId, namespacedAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
@@ -83,6 +83,8 @@ export function useLocalNeedsAttention(
     return mergeQueueAndChatPermissions(localQueue, localChat);
   }, [pendingPermissionsById, liveChatPending]);
   const dispatcherHelpers = useDispatcherHelpers();
+  const controllerLive = useChatStore((s) => !!dispatcherState?.agentId && s.live[dispatcherState.agentId] === true);
+  const controllerQuestions = useChatStore((s) => dispatcherState?.agentId ? s.agents[dispatcherState.agentId]?.pendingQuestions : undefined);
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
   const needsProjectIds = useMemo(
     () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
@@ -98,7 +100,19 @@ export function useLocalNeedsAttention(
       grantRequests,
       localPendingPermissions,
     );
-    if (!dispatcherAgentId || dispatcherHelpers.length === 0) return items;
+    if (!dispatcherAgentId) return items;
+    const controllerId = dispatcherState?.agentId;
+    const controllerAgent = { id: controllerId, projectId: DISPATCHER_PROJECT_ID, name: dispatcherState?.config?.name || 'Dispatcher', kind: 'durable', status: 'running', color: 'indigo' } as Agent;
+    if (controllerId && dispatcherState?.workRunning) {
+      for (const perm of localPendingPermissions.filter((p) => p.agentId === controllerId)) {
+        items.push({ agent: controllerAgent, at: perm.createdAt, reason: 'permission', requestId: perm.requestId,
+          chatRequestId: perm.chatRequestId, requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
+          unlinkedQueueSource: perm.unlinkedQueueSource, controllerHelper: true, message: permissionRequestMessage(perm) });
+      }
+      for (const question of (controllerLive ? controllerQuestions : []) ?? []) {
+        items.push({ agent: controllerAgent, at: question.ts, reason: 'question', requestId: question.requestId, controllerHelper: true, message: 'Has a question for you' });
+      }
+    }
     // Controller helpers are isolated from agentStore (#4749); surface their live CLI approvals once per request (#5261).
     const helperItems: NeedsAttentionItem[] = [];
     const seenHelperIds = new Set<string>();
@@ -141,8 +155,8 @@ export function useLocalNeedsAttention(
         });
       }
     }
-    return helperItems.length > 0 ? [...items, ...helperItems].sort((a, b) => a.at - b.at) : items;
-  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState?.agentId]);
+    return [...items, ...helperItems].sort((a, b) => a.at - b.at);
+  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerLive, controllerQuestions]);
 }
 
 /** `localNeeds` and the agents waiting on every connected computer, oldest first. */
@@ -228,4 +242,16 @@ export function useWaitingQueue(): { queue: WaitingEntry[]; projectNames: Record
   const appRequests = useAppGrantRequests();
   const queue = useMemo(() => waitingEntries(items, appRequests), [items, appRequests]);
   return { queue, projectNames };
+}
+
+/** Concrete live controller asks, including safety checks in Full access. */
+export function useControllerWaiting(): boolean {
+  const state = useDispatcherStore((s) => s.state);
+  const chatWaiting = useChatStore((s) => {
+    const id = state?.agentId;
+    const chat = id ? s.agents[id] : undefined;
+    return !!id && s.live[id] === true && !!chat && (chat.pendingPermissions.length > 0 || chat.pendingQuestions.length > 0);
+  });
+  const queueWaiting = usePendingPermissionStore((s) => Object.values(s.byRequestId).some((p) => p.agentId === state?.agentId));
+  return !!state?.workRunning && (chatWaiting || queueWaiting);
 }
