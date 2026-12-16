@@ -126,7 +126,7 @@ Read token-free, with no prompt. Checked on one login on Claude Code 2.1.312 and
 | `known` | Under 80% used | Eligible |
 | `low` | 80% up to 95% used | Used after headroom and temporarily unmeasured providers, before the last resort |
 | `near_limit` | 95% or more used, and the provider hasn't said the limit is reached. Quota remains. | Skipped, our own reserve: `quota_near_limit` |
-| `exhausted` | The provider reported the limit reached: a `rejected` status, `rateLimitReachedType`, or a `rate_limited` error | Skipped: `quota_exhausted` |
+| `exhausted` | The provider reported the limit reached: a `rejected` status or `rateLimitReachedType` | Skipped: `quota_exhausted` |
 | `unknown` | No current reading. `unknownReason`: `not_read`, `stale` (over 15 minutes old), `not_applicable` (for example an API key), `read_failed`, `not_supported` | Never scored. Temporarily unmeasured providers precede `low`; `not_supported` comes strictly last |
 
 The UI and telemetry never say exhausted while quota remains. Used percent alone never produces `exhausted`, even at 100%.
@@ -215,7 +215,7 @@ Classified from existing signals: `auth_required`, `account_issue`, `rate_limite
 | Class | Signal | Cooldown (Auto only, per provider) | Retry |
 |---|---|---|---|
 | `auth` | Login required, account issue | 10 minutes | Allowed before delivery |
-| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The provider said so, so the state becomes `exhausted`. | Allowed before delivery |
+| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The error alone does not mark the plan exhausted. A fresh reading with room can end the cooldown early. | Allowed before delivery |
 | `availability` | Spawn failed, missing binary, model rejected | 5 minutes | Allowed before delivery |
 | `task` | Anything else after delivery: tool failure, context overflow, exit | None | Never |
 

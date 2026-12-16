@@ -442,8 +442,13 @@ const SESSION_WINDOWS_LEFT_OUT = new Set(['overage', 'week_oauth_apps', 'week_ov
  * window into the next, and a limit said to be reached doesn't survive a newer
  * percent that shows room (#5294).
  */
-function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number): boolean {
-  let merged = false;
+function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number, planLimitReached?: boolean): boolean {
+  // An explicit account report replaces the previous report even below 95%.
+  // Omission leaves earlier evidence intact; null at the adapter becomes false.
+  if (planLimitReached !== undefined) {
+    entry.windows = entry.windows.filter((w) => w.name !== 'window' || w.usedPercent !== undefined).map(({ limitReached: _old, ...w }) => w);
+  }
+  let merged = planLimitReached !== undefined;
   for (const limit of limits) {
     if (SESSION_WINDOWS_LEFT_OUT.has(limit.window)) continue;
     const known = entry.windows.find((w) => w.name === limit.window);
@@ -471,6 +476,12 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
     };
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];
     merged = true;
+  }
+  if (planLimitReached === true) {
+    const names = new Set(limits.map((limit) => limit.window));
+    const fullest = entry.windows.filter((w) => names.has(w.name)).sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0];
+    if (fullest) fullest.limitReached = true;
+    else entry.windows.push({ name: 'window', limitReached: true, asOf: now });
   }
   if (merged) {
     entry.notApplicable = false;
@@ -746,8 +757,8 @@ export function watchSessionQuota(): () => void {
       return;
     }
     if (event.type !== 'usage') return;
-    const limits = (event.data as { limits?: UsageLimit[] }).limits;
-    if (!limits?.length) return;
+    const { limits = [], planLimitReached } = event.data as { limits?: UsageLimit[]; planLimitReached?: boolean };
+    if (!limits.length && planLimitReached === undefined) return;
     const registration = agentRegistry.get(event.agentId);
     if (!registration?.orchestrator) return;
     // Antigravity's authoritative quota is bucket-structured (`agy_bucket` from `agy usage --json`);
@@ -755,7 +766,7 @@ export function watchSessionQuota(): () => void {
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
       const now = Date.now();
-      if (!mergeSessionLimits(entryFor(registration.orchestrator), limits, now)) return;
+      if (!mergeSessionLimits(entryFor(registration.orchestrator), limits, now, planLimitReached)) return;
       recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
       emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
     } catch (err) {

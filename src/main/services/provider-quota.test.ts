@@ -780,7 +780,7 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     await readProviderQuota('claude-code');
     await noteProviderFailure('claude-code', 'quota');
     expect(peekProviderQuota('claude-code', { now: NOW })).toMatchObject({
-      state: 'known',
+      state: 'low',
       limitingWindow: 'fiveHour',
     });
   });
