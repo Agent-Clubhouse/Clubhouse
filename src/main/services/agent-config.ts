@@ -5531,6 +5531,64 @@ async function setParentAgentGuardedInner(
   if (releasing) helpersEnded([agentId]);
 }
 
+/** Parameters for atomically reassigning a helper's managing orchestrator (#5888). */
+export interface TransferHelperParentParams {
+  expectedParentId: string;
+  newParentId: string;
+  /** The new manager's project path; stored as `parentProjectPath` only when it differs from the helper's project. */
+  newParentProjectPath: string;
+  /** Optional predicate run under `withAgentActivity` right before committing; return a refusal reason to abort. */
+  guard?: (agent: Readonly<DurableAgentConfig>) => string | null;
+}
+
+/**
+ * Atomically reassign a helper's managing orchestrator (`parentAgentId` and
+ * `parentProjectPath`) without touching its worktree, branch, session or files
+ * (#5888). Serialized under `withAgentActivity` so concurrent config edits,
+ * wakes or disposals cannot interleave.
+ */
+async function transferHelperParentGuardedInner(
+  projectPath: string,
+  helperId: string,
+  params: TransferHelperParentParams,
+): Promise<DurableAgentConfig> {
+  const { expectedParentId, newParentId, newParentProjectPath, guard } = params;
+  const sameProject = await isSameProject(projectPath, newParentProjectPath);
+  const { agents, agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(helperId);
+  if (!agent) throw new Error('Helper not found');
+  if (isDisposedAgent(agent)) throw new Error('A disposed helper cannot be transferred');
+  if (!agent.parentAgentId) throw new Error('Only helper agents can be transferred');
+  if (agent.parentAgentId !== expectedParentId) {
+    throw new Error('Helper ownership changed while preparing the transfer');
+  }
+  if (agent.creation?.state === 'creating') {
+    throw new Error('A helper that is still being created cannot be transferred');
+  }
+  if (agent.creation?.state === 'failed') {
+    throw new Error('A helper that failed to create cannot be transferred');
+  }
+  if (newParentId === helperId) {
+    throw new Error('A helper cannot be its own parent');
+  }
+  if (sameProject) {
+    const error = parentLinkError(agents, helperId, newParentId);
+    if (error) throw new Error(error);
+    if (isDisposedAgent(agentsById.get(newParentId))) {
+      throw new Error('A disposed agent cannot manage helpers');
+    }
+  }
+  if (guard) {
+    const refusal = guard(agent);
+    if (refusal) throw new Error(refusal);
+  }
+  agent.parentAgentId = newParentId;
+  if (sameProject) delete agent.parentProjectPath;
+  else agent.parentProjectPath = newParentProjectPath;
+  await writeAgents(projectPath, agents);
+  return cloneAgent(agent);
+}
+
 /**
  * Record how a helper's parent took its work (#2229). Only a live helper of
  * `parentAgentId` can be handed off. Returns the stored record. Never disposes.
@@ -6690,4 +6748,8 @@ export async function deleteUnregister(...args: Parameters<typeof deleteUnregist
 
 export async function setParentAgent(...args: Parameters<typeof setParentAgentGuardedInner>): ReturnType<typeof setParentAgentGuardedInner> {
   return withAgentActivity(args[1], () => setParentAgentGuardedInner(...args));
+}
+
+export async function transferHelperParent(...args: Parameters<typeof transferHelperParentGuardedInner>): ReturnType<typeof transferHelperParentGuardedInner> {
+  return withAgentActivity(args[1], () => transferHelperParentGuardedInner(...args));
 }
