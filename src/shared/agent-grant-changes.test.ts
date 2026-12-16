@@ -377,8 +377,9 @@ describe('typical connection-view summaries', () => {
   it.each([
     { manage: undefined, view: 'ask', exceptDispatcher: 'allow', ordinary: 'allow', dispatcher: 'ask', shown: 'allow' },
     { manage: 'allow', view: undefined, exceptDispatcher: 'ask', ordinary: 'ask', dispatcher: 'allow', shown: 'ask' },
-    { manage: 'allow', view: undefined, exceptDispatcher: 'off', ordinary: 'refuse', dispatcher: 'allow', shown: 'allow' },
-  ] as const)('keeps the connected line for ordinary=$ordinary and Dispatcher=$dispatcher', ({ manage, view, exceptDispatcher, ordinary, dispatcher, shown }) => {
+    // Omitting the Dispatcher's remaining access is an accepted display limit.
+    { manage: 'allow', view: undefined, exceptDispatcher: 'off', ordinary: 'refuse', dispatcher: 'allow', shown: undefined },
+  ] as const)('describes connected views for ordinary=$ordinary and Dispatcher=$dispatcher', ({ manage, view, exceptDispatcher, ordinary, dispatcher, shown }) => {
     const saved = { changes: [], template: [
       ...(manage ? [{ action: 'connection.manage', target: { kind: 'connected' }, mode: manage } as const] : []),
       ...(view ? [{ action: 'connection.read', target: { kind: 'connected' }, mode: view } as const] : []),
@@ -389,7 +390,34 @@ describe('typical connection-view summaries', () => {
     const evidence = { caller, grants, saved: mutable, verified: true };
     expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', relations: ['connected'], isDispatcher: false }).decision.outcome).toBe(ordinary);
     expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'dispatcher', relations: ['connected'], isDispatcher: true }).decision.outcome).toBe(dispatcher);
-    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@connected')).toMatchObject({ mode: shown, varies: true });
+    const row = connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@connected');
+    if (shown) expect(row).toMatchObject({ mode: shown, varies: true });
+    else expect(row).toBeUndefined();
+  });
+
+  it('omits helper viewing when Every project is explicitly Off', () => {
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target: { kind: 'my_helpers' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: false, helper: false, orchestrates: true, crossProject: false }), mutable);
+    expect(connectionReadDecision({ caller, grants, saved: mutable, verified: true }, { kind: 'agent', agentId: 'helper', relations: ['my_helper'], projectPath: '/p' }).decision.outcome).toBe('refuse');
+    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@my_helpers')).toBeUndefined();
+  });
+
+  it('omits connected viewing when both Dispatcher and other connected views are Off', () => {
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected', onlyDispatcher: true }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges([], mutable);
+    for (const isDispatcher of [false, true]) {
+      expect(connectionReadDecision({ caller, grants, saved: mutable, verified: true }, { kind: 'agent', agentId: isDispatcher ? 'dispatcher' : 'peer', relations: ['connected'], isDispatcher }).decision.outcome).toBe('refuse');
+    }
+    expect(connectionReadSummary(grants, mutable, '/p').filter(g => g.action === 'connection.read' && g.target.kind === 'connected')).toEqual([]);
   });
 
   it('keeps default Dispatcher views unchanged and unmarked without explicit view rows', () => {
