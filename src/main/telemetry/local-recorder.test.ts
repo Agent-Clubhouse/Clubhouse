@@ -611,13 +611,15 @@ describe('local recorder diag lines (#2299)', () => {
 
   it('reports drops on each metric window, before the cap window rolls (#2662)', async () => {
     let t = 0;
-    const h = harness({ diagWindowBytes: 0, now: () => t, metricIntervalMs: 100, capsWindowMs: 1_000_000, flushIntervalMs: 10 });
+    const now = vi.fn(() => t);
+    const h = harness({ diagWindowBytes: 0, now, metricIntervalMs: 100, capsWindowMs: 1_000_000, flushIntervalMs: 10 });
     h.rec.writeDiag(line('dropped one', 'error'));
     t = 100;
     await vi.waitFor(() => expect(h.records().filter((r) => r.t === 'dropped')).toEqual([expect.objectContaining({ diag: 1 })]));
     // A quiet window adds nothing; the next drop is a delta.
     t = 200;
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => expect(now.mock.results).toContainEqual({ type: 'return', value: 200 }));
+    await h.rec.flushQueued();
     expect(h.records().filter((r) => r.t === 'dropped')).toHaveLength(1);
     h.rec.writeDiag(line('dropped two', 'error'));
     h.rec.writeDiag(line('dropped three', 'error'));
