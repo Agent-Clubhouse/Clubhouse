@@ -1,4 +1,6 @@
+import { createHash } from 'crypto';
 import { deleteReviewError } from '../../shared/delete-agents';
+import { reviewApprovalView } from '../../shared/approval-routing';
 /**
  * The user's answer to a Clubhouse permission request (#2970). Only the
  * user's own surfaces call this: Needs you, and `grant.answer` (#3205) from
@@ -17,10 +19,11 @@ import { deleteReviewError } from '../../shared/delete-agents';
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
 import { answerFileOfferRequest } from './file-offer-requests';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
-import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
+import { GRANT_MODE_LABELS, type GrantRequest, type GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
+import type { GrantChangeApprovalSnapshot } from './clubhouse-mcp/tools/grant-request-tools';
 import { deliverHelperUpdate } from './clubhouse-mcp/tools/helper-delivery';
-import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer, queueAnswerFor, restoreGrantRequest, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
+import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer, queueAnswerFor, restoreGrantRequest, takenGrantRequestScope, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { onAgentInputReady } from './agent-input-ready';
 import { getAgentRuntime } from './agent-runtime';
@@ -106,8 +109,20 @@ export function _resetKeptAnswerDeliveryForTesting(): void {
   deliversOnStart = null;
 }
 
+function isGrantChangeApprovalSnapshot(value: unknown): value is GrantChangeApprovalSnapshot {
+  return !!value && typeof value === 'object' && (value as { kind?: unknown }).kind === 'grant_change';
+}
+
+function isStaleGrantChangeError(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'grant_change_stale';
+}
+
 function what(request: GrantRequest): string {
   if (request.kind === 'call') return `your ${request.toolName ?? 'tool'} call`;
+  if (request.grantChangeReview) {
+    const r = request.grantChangeReview;
+    return `${r.actionLabel} (${r.action}) on ${r.targetLabel} (${GRANT_MODE_LABELS[r.beforeMode]} → ${GRANT_MODE_LABELS[r.afterMode]})`;
+  }
   const action = request.actions[0];
   return `${GRANT_ACTION_LABELS[action] ?? action} (${action}) on ${request.where}`;
 }
@@ -123,10 +138,17 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
     if (updateMode !== undefined || reviewedDigest !== undefined) return { ok: false, error: 'This request is a file offer: accept or decline it.' };
     return answerFileOfferRequest(requestId, allow, assertAuthorized);
   }
-  if (pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement || pending?.toolName?.startsWith('handoff.by_hand.')) {
+  if (pending?.kind === 'grant' || pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement || pending?.toolName?.startsWith('handoff.by_hand.')) {
     const { surface, actorId } = currentSettingsOrigin();
     if (surface !== 'ui' && !(assertAuthorized && actorId && (surface === 'annex_desktop' || surface === 'mobile'))) {
       return { ok: false, error: 'Only a human approval UI can answer this request.' };
+    }
+  }
+  if (pending?.grantChangeReview && reviewedDigest !== undefined) {
+    const view = reviewApprovalView(pending);
+    const expected = view?.canonical ? createHash('sha256').update(view.canonical).digest('hex') : null;
+    if (!expected || expected !== reviewedDigest) {
+      return { ok: false, error: 'The request changed or was not fully reviewed.' };
     }
   }
   if (peekGrantRequest(requestId)?.update) {
@@ -140,10 +162,40 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
   const key = grantRequestKey(requestId);
   const request = takeGrantRequest(requestId, allow);
   if (!request || key === null) return { ok: false, error: 'This request has expired or was already answered.' };
+  const scope = takenGrantRequestScope(requestId);
   if (allow && request.kind === 'grant' && request.target) {
     try {
-      await setAgentGrant(request.projectPath, request.agentId, { action: request.actions[0], target: request.target, mode: 'allow' });
+      const snapshot = isGrantChangeApprovalSnapshot(scope?.snapshot) ? scope.snapshot : undefined;
+      if (snapshot) {
+        await setAgentGrant(
+          request.projectPath,
+          request.agentId,
+          { action: snapshot.action, target: snapshot.target, mode: snapshot.afterMode },
+          {
+            expectedBeforeMode: snapshot.expectedBeforeMode,
+            expectedGrantRevision: snapshot.expectedGrantRevision,
+            ...(request.reason && { reason: request.reason }),
+          },
+        );
+      } else if (request.grantChangeReview) {
+        await setAgentGrant(
+          request.projectPath,
+          request.agentId,
+          { action: request.grantChangeReview.action, target: request.grantChangeReview.target, mode: request.grantChangeReview.afterMode },
+          {
+            expectedBeforeMode: request.grantChangeReview.beforeMode,
+            ...(request.reason && { reason: request.reason }),
+          },
+        );
+      } else {
+        await setAgentGrant(request.projectPath, request.agentId, { action: request.actions[0], target: request.target, mode: 'allow' });
+      }
     } catch (err) {
+      // Stale TOCTOU mismatch: never restore the invalidated request.
+      if (isStaleGrantChangeError(err)) {
+        finishGrantAnswer(requestId);
+        return { ok: false, error: errorText(err) };
+      }
       // Put back, so the user can decline it or change the permissions page instead.
       restoreGrantRequest(request, key);
       return { ok: false, error: errorText(err) };
@@ -165,6 +217,7 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
   if (request.remoteCreateReview || request.remoteProjectManagement || request.toolName?.startsWith('handoff.by_hand.')) return { ok: true };
   if (!allow) tell(request, `The user declined ${what(request)}. Don't ask again for the same thing; carry on without it or ask them in your reply.`);
   else if (request.kind === 'call') tell(request, `The user allowed ${what(request)}. Make the same call again, with the same arguments, to run it once.`);
+  else if (request.grantChangeReview) tell(request, `The user allowed changing ${what(request)}. The change is active now.`);
   else tell(request, `The user allowed ${what(request)}. You have it now.`);
   return { ok: true };
 }

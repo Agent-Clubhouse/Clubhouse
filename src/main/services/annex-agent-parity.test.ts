@@ -11,6 +11,7 @@ import {
   agentDisposeChecksPath,
   agentGrantsPath,
   agentGrantsResetPath,
+  agentGrantsUndoPath,
   agentHelperAccessPath,
   agentHelpersPath,
   agentRemoveDisposedPath,
@@ -96,6 +97,13 @@ function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentPari
       dispatcher: false,
       orchestrates: true,
     })),
+    undoAgentGrantChange: vi.fn(async (): Promise<AgentGrantsView> => ({
+      rows: [],
+      carried: [],
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+    })),
     restoreFromBackup: vi.fn(async () => ({ restoredCount: 2, agents: [makeConfig({ id: 'a1' }), makeConfig({ id: 'a2' })] })),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
@@ -136,6 +144,7 @@ describe('remote-agent-parity shared validators and paths (#4666)', () => {
     expect(agentTurnOffOrchestrationPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration');
     expect(agentSessionNamePath('orch_1', 'sess_1')).toBe('/api/v1/agents/orch_1/sessions/sess_1/name');
     expect(agentGrantsResetPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/reset');
+    expect(agentGrantsUndoPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/undo');
     expect(agentBackupRestorePath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup/restore');
   });
 });
@@ -468,5 +477,26 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     const restoreRes = await host.restoreFromBackup('proj_a', {}, () => true);
     expect(restoreRes).toEqual({ status: 409, body: { error: 'restore_refused', message: 'Could not restore agent settings from backup.' } });
     expect(JSON.stringify(restoreRes.body)).not.toContain('/Users/alice');
+  });
+
+  it('validates and forwards undoAgentGrantChange parity requests (#5889)', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: '../bad' }, () => true)).toEqual({
+      status: 400, body: { error: 'invalid_body' },
+    });
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1', extra: true }, () => true)).toEqual({
+      status: 400, body: { error: 'invalid_body' },
+    });
+
+    const ok = await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true);
+    expect(ok.status).toBe(200);
+    expect(deps.undoAgentGrantChange).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'gh_1');
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new Error('This permission change was already undone.'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 409, body: { error: 'grant_change_already_undone', message: 'This permission change was already undone.' },
+    });
   });
 });

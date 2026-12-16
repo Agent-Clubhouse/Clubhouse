@@ -1,6 +1,7 @@
 import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
 import { BrowserEvaluateReview } from '../agents/BrowserEvaluateReview';
 import { DeleteAgentsReview } from '../agents/DeleteAgentsReview';
+import { GrantChangeReviewCard } from '../agents/GrantRequestList';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
@@ -93,7 +94,7 @@ export function RemoteApprovals({ reviewsOnly = false, machine }: { reviewsOnly?
   const everyItem = useFollowerApprovals();
   // Only one computer's, when asked (a voice call's screen shows its host's).
   const allItems = useMemo(() => (machine ? everyItem.filter((item) => item.machine === machine.toLowerCase()) : everyItem), [everyItem, machine]);
-  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.reviewUnavailable) : allItems;
+  const items = reviewsOnly ? allItems.filter((item) => item.request?.browserEvaluateReview || item.request?.deleteReview || item.request?.remoteCreateReview || item.request?.grantChangeReview || item.request?.reviewUnavailable) : allItems;
   // Answered here, until their computer's next snapshot drops them: no second answer, and they don't hold the head.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState(false);
@@ -199,6 +200,7 @@ export function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & 
         {item.request.details && <pre className="max-h-40 overflow-auto text-xs whitespace-pre-wrap break-words">{item.request.details}</pre>}
         {item.request.browserEvaluateReview && <BrowserEvaluateReview review={item.request.browserEvaluateReview} expiresAt={item.request.expiresAt} />}
         {item.request.deleteReview && <DeleteAgentsReview review={item.request.deleteReview} />}
+        {item.request.grantChangeReview && <GrantChangeReviewCard review={item.request.grantChangeReview} />}
         {item.request.remoteCreateReview && <div className="text-ctp-subtext1">
           <p>{item.request.remoteCreateReview.machineName} asks to create {item.request.remoteCreateReview.name}.</p>
           <p>Scope: {item.request.remoteCreateReview.scopeLabel}</p>

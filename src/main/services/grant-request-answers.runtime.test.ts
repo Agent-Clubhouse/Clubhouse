@@ -12,6 +12,7 @@ import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { publishAgentInputReady } from './agent-input-ready';
 import { _resetKeptAnswerDeliveryForTesting, answerGrantRequest } from './grant-request-answers';
 import { recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
+import { withSettingsSurface } from './settings-audit';
 import { HELPER_UPDATE_WINDOW_MS } from './clubhouse-mcp/tools/helper-delivery';
 
 /** A chat runtime that is registered but has no session until `open()`. */
@@ -40,14 +41,14 @@ afterEach(() => { vi.useRealTimers(); clearChatRuntimes(); _resetKeptAnswerDeliv
 async function keptDecline(): Promise<void> {
   const r = recordGrantRequest('g', { kind: 'grant', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], target: { kind: 'app' }, where: 'the app' });
   if (!r.ok) throw new Error('not recorded');
-  expect(await answerGrantRequest(r.request.requestId, false)).toEqual({ ok: true });
+  expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(r.request.requestId, false))).toEqual({ ok: true });
   await settle();
 }
 
 it('a handshake before the session exists keeps the answer, and the finished start delivers it once', async () => {
   const r = recordGrantRequest('g', { kind: 'grant', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], target: { kind: 'app' }, where: 'the app' });
   if (!r.ok) throw new Error('not recorded');
-  expect(await answerGrantRequest(r.request.requestId, false)).toEqual({ ok: true });
+  expect(await withSettingsSurface('ui', undefined, () => answerGrantRequest(r.request.requestId, false))).toEqual({ ok: true });
   await settle();
 
   // The agent wakes: its chat runtime registers, and the handshake comes before openSession.

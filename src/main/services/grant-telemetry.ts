@@ -84,6 +84,8 @@ export function recordGrantChange(input: {
   agentId: string;
   layer: 'own' | 'template' | 'control';
   mode: 'off' | 'ask' | 'allow' | 'reset';
+  beforeMode?: 'off' | 'ask' | 'allow';
+  origin?: 'user' | 'dispatcher' | 'self' | 'undo';
   action?: GrantAction;
   target?: GrantTarget;
   /** A template push: every action it set or took away. */
@@ -102,6 +104,8 @@ export function recordGrantChange(input: {
       detail: {
         ...(input.target && { target: input.target.kind }),
         ...(input.action && { action: input.action }),
+        ...(input.beforeMode && { beforeMode: input.beforeMode }),
+        ...(input.origin && { origin: input.origin }),
         ...(input.actions && { actions: [...new Set(input.actions)].slice(0, 8) }),
       },
     });

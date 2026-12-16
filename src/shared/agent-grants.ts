@@ -68,6 +68,7 @@ export const GRANT_ACTIONS = [
   'browser.read',
   'browser.act',
   'grant.request', // ask for a grant for itself
+  'grant.self.write', // change its own Clubhouse permissions (never, ask first, always)
   // Annex Network (#3068): this machine's devices. No action lets an agent finish a pairing.
   'annex.read', // strictly local status; never probes or contacts a peer
   'device.read', // names, and whether each is online
@@ -122,7 +123,7 @@ export type GrantTarget =
 export type GrantMode = 'allow' | 'ask';
 
 /** Where a grant comes from, shown beside it. */
-export type GrantSource = 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'parent';
+export type GrantSource = 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'parent' | 'self';
 
 export interface Grant {
   action: GrantAction;

@@ -26,12 +26,13 @@ import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/ag
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import {
   isValidFriendlySessionName,
+  isValidGrantHistoryEntryId,
   isValidHelperProvider,
   isValidParityId,
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
-import { readAgentGrants, resetAgentGrants, setAgentGrant } from './agent-grants-service';
+import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
@@ -88,6 +89,7 @@ export interface AnnexAgentParityDeps {
   updateSessionName: (projectPath: string, agentId: string, sessionId: string, friendlyName: string | null) => Promise<void>;
   setAgentGrant: (projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>) => Promise<AgentGrantsView>;
   resetAgentGrants: (projectPath: string, agentId: string) => Promise<AgentGrantsView>;
+  undoAgentGrantChange?: (projectPath: string, agentId: string, historyEntryId: string) => Promise<AgentGrantsView>;
   restoreFromBackup: (projectPath: string) => Promise<{ restoredCount: number; agents: DurableAgentConfig[] }>;
   broadcastSnapshotRefresh: () => void;
   /** Helper ownership: a helper's state as the desktop's Helpers row shows it. */
@@ -117,6 +119,7 @@ const DEFAULT_DEPS: AnnexAgentParityDeps = {
     agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName),
   setAgentGrant: (projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change),
   resetAgentGrants: (projectPath, agentId) => resetAgentGrants(projectPath, agentId),
+  undoAgentGrantChange: (projectPath, agentId, historyEntryId) => undoAgentGrantChange(projectPath, agentId, historyEntryId),
   restoreFromBackup: (projectPath) => agentConfig.restoreFromBackup(projectPath),
   broadcastSnapshotRefresh: () => {},
 };
@@ -129,6 +132,10 @@ const KNOWN_GRANT_REFUSAL_MESSAGES = new Set([
   'To stop it starting or removing helpers, turn off Let this agent orchestrate.',
   'Removing helpers asks first, which asks before starting them too. Set Delete agents and remove helpers to Allow first.',
   'Saved grants unavailable.',
+  'Only a person can undo permission changes.',
+  'Invalid permission change id.',
+  'Permission change not found.',
+  'This permission change was already undone.',
 ]);
 
 const KNOWN_RESTORE_REFUSAL_MESSAGES = new Set([
@@ -351,6 +358,42 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     } catch (err) {
       if (!authorized()) return revoked();
       if (err instanceof Error && err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+      throw err;
+    }
+  }
+
+  async function undoAgentGrantChangeRoute(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['historyEntryId'])) || !isValidGrantHistoryEntryId(rawBody.historyEntryId)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    try {
+      const undo = deps.undoAgentGrantChange ?? undoAgentGrantChange;
+      const view = await undo(project.path, agentId, rawBody.historyEntryId);
+      if (!authorized()) return revoked();
+      return { status: 200, body: view };
+    } catch (err) {
+      if (!authorized()) return revoked();
+      if (err instanceof Error) {
+        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+        if (err.message === 'Permission change not found.') return refuse(404, 'grant_change_not_found', err.message);
+        if (err.message === 'This permission change was already undone.') return refuse(409, 'grant_change_already_undone', err.message);
+        const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
+        return refuse(400, 'grant_refused', message);
+      }
       throw err;
     }
   }
@@ -611,6 +654,42 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     }
   }
 
+  async function undoAgentGrantChangeRoute(
+    projectIdRaw: string,
+    agentIdRaw: string,
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<AgentParityReply> {
+    if (!authorized()) return revoked();
+    const projectId = decodeParityId(projectIdRaw);
+    const agentId = decodeParityId(agentIdRaw);
+    if (!projectId || !agentId) return refuse(400, 'invalid_id');
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['historyEntryId'])) || !isValidGrantHistoryEntryId(rawBody.historyEntryId)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    const project = await resolveProject(projectId, true);
+    if (!authorized()) return revoked();
+    if (!project) return refuse(404, 'project_not_found');
+
+    try {
+      const undo = deps.undoAgentGrantChange ?? undoAgentGrantChange;
+      const view = await undo(project.path, agentId, rawBody.historyEntryId);
+      if (!authorized()) return revoked();
+      return { status: 200, body: view };
+    } catch (err) {
+      if (!authorized()) return revoked();
+      if (err instanceof Error) {
+        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+        if (err.message === 'Permission change not found.') return refuse(404, 'grant_change_not_found', err.message);
+        if (err.message === 'This permission change was already undone.') return refuse(409, 'grant_change_already_undone', err.message);
+        const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
+        return refuse(400, 'grant_refused', message);
+      }
+      throw err;
+    }
+  }
+
   async function restoreFromBackupRoute(
     projectIdRaw: string,
     rawBody: unknown,
@@ -662,6 +741,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     updateSessionName: updateSessionNameRoute,
     setAgentGrant: setAgentGrantRoute,
     resetAgentGrants: resetAgentGrantsRoute,
+    undoAgentGrantChange: undoAgentGrantChangeRoute,
     restoreFromBackup: restoreFromBackupRoute,
   };
 }

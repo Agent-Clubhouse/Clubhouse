@@ -184,6 +184,12 @@ export function finishGrantAnswer(requestId: string): void {
   answering.delete(requestId);
 }
 
+/** Main-only scope captured when a request was taken for answering. */
+export function takenGrantRequestScope(requestId: string): CallApprovalScope | undefined {
+  const scope = answering.get(requestId)?.scope;
+  return scope ? structuredClone(scope) : undefined;
+}
+
 /** The key a waiting request was recorded under; null when it isn't waiting. */
 export function grantRequestKey(requestId: string): string | null {
   return pending.get(requestId)?.key ?? null;
@@ -254,6 +260,18 @@ export function dropCallApprovalsFor(agentId: string): void {
 /** Also invalidates an already consumed scoped approval at a later asynchronous effect boundary. */
 export function callApprovalVersion(agentId: string): number {
   return approvalVersions.get(agentId) ?? 0;
+}
+
+/** Drop pending `kind: 'grant'` requests for an agent whose permissions changed. */
+export function withdrawPendingGrantRequestsFor(agentId: string): string[] {
+  const ids = [...pending.values()]
+    .filter((e) => e.request.agentId === agentId && e.request.kind === 'grant')
+    .map((e) => e.request.requestId);
+  if (ids.length === 0) return [];
+  for (const id of ids) pending.delete(id);
+  schedule();
+  emit({ kind: 'closed', requestIds: ids, reason: 'withdrawn' });
+  return ids;
 }
 
 /** Drop an agent's waiting requests, approvals and kept answers (it was deleted). Returns their ids. */

@@ -55,6 +55,7 @@ beforeEach(() => {
   window.clubhouse.agent.getGrantTools = vi.fn(async () => ({ 'agent.message': ['send_file', 'send_message', 'wake_agent'] }));
   window.clubhouse.agent.setGrant = vi.fn(async () => defaultsView());
   window.clubhouse.agent.resetGrants = vi.fn(async () => defaultsView());
+  window.clubhouse.agent.undoGrantChange = vi.fn(async () => defaultsView());
 });
 
 describe('Clubhouse permissions page (#2971)', () => {
@@ -341,6 +342,7 @@ describe('remote Clubhouse permissions (#4666)', () => {
     window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({ 'agent.message': ['send_message'] }));
     window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => defaultsView());
     window.clubhouse.annexClient.agentResetGrants = vi.fn(async () => defaultsView());
+    window.clubhouse.annexClient.agentUndoGrantChange = vi.fn(async () => defaultsView());
   });
 
   it('reads grants and tools from the selected host without calling local IPC or local connection summaries', async () => {
@@ -371,5 +373,65 @@ describe('remote Clubhouse permissions (#4666)', () => {
     fireEvent.click(resetBtn);
     await waitFor(() => expect(window.clubhouse.annexClient.agentResetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1'));
     expect(window.clubhouse.agent.resetGrants).not.toHaveBeenCalled();
+  });
+});
+
+describe('self-permission controls, warnings, history, and undo (#5889)', () => {
+  it('shows confirmation warning before allowing grant.self.write and saves only after confirmation', async () => {
+    const view: AgentGrantsView = {
+      ...defaultsView(),
+      rows: [row({ action: 'grant.self.write', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source: 'every_agent' })],
+    };
+    const allowedView: AgentGrantsView = {
+      ...view,
+      rows: [row({ action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow', defaultMode: 'ask', source: 'user' })],
+    };
+    window.clubhouse.agent.getGrants = vi.fn(async () => view);
+    window.clubhouse.agent.setGrant = vi.fn(async () => allowedView);
+
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'Change own permissions (Itself)' });
+    fireEvent.click(within(group).getByRole('radio', { name: 'Allow' }));
+
+    expect(screen.getByTestId('grant-self-write-allow-warning')).toBeInTheDocument();
+    expect(window.clubhouse.agent.setGrant).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('grant-self-write-confirm-allow'));
+    await waitFor(() => expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(
+      PROJECT, 'lead', { action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' },
+    ));
+    expect(await screen.findByTestId('grant-self-write-active-warning')).toBeInTheDocument();
+  });
+
+  it('displays Changed by itself badge, inline Undo, Recent permission changes, and Undo all self-changes', async () => {
+    const viewWithSelf: AgentGrantsView = {
+      ...defaultsView(),
+      rows: [
+        row({ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow', defaultMode: 'off', source: 'self' }),
+      ],
+      history: [
+        {
+          id: 'gh_self_1',
+          at: '2026-12-16T00:00:00.000Z',
+          action: 'settings.app.write',
+          target: { kind: 'app' },
+          beforeMode: 'off',
+          afterMode: 'allow',
+          by: 'self',
+          reason: 'Tune app settings',
+        },
+      ],
+    };
+    window.clubhouse.agent.getGrants = vi.fn(async () => viewWithSelf);
+    window.clubhouse.agent.undoGrantChange = vi.fn(async () => defaultsView());
+
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const rowEl = await screen.findByTestId('agent-grant-row-settings.app.write@app');
+    expect(rowEl).toHaveTextContent('Changed by itself');
+    expect(screen.getByTestId('agent-grants-history')).toHaveTextContent('Off → Allow');
+    expect(screen.getByTestId('agent-grants-history')).toHaveTextContent('Tune app settings');
+
+    fireEvent.click(screen.getByTestId('agent-grant-row-undo-settings.app.write@app'));
+    await waitFor(() => expect(window.clubhouse.agent.undoGrantChange).toHaveBeenCalledWith(PROJECT, 'lead', 'gh_self_1'));
   });
 });

@@ -119,6 +119,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   // Plumbing, not something to offer: the model list feeds a picker, and asking for a permission is how any agent asks.
   'models.read': null,
   'grant.request': null,
+  'grant.self.write': null,
   'browser.read': null,
   'browser.act': null,
   // Board access requires membership and an active binding, independently of canvas presence.
