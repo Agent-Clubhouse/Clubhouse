@@ -546,11 +546,9 @@ function inputCommand(input: unknown): string | undefined {
 /**
  * The command a permission request would run, so the card never asks to
  * approve one blind: from the request's input (Claude's Bash), else from its
- * execute tool call (Codex, Copilot). Undefined when the request's own content
- * already shows it, or when it isn't a command.
+ * execute tool call (Codex, Copilot). Undefined when it isn't a command.
  */
 export function commandForRequest(items: ChatItem[], req: PendingPermission): string | undefined {
-  if (req.content?.some((c) => c.type === 'text' || c.type === 'terminal')) return undefined;
   const fromInput = inputCommand(req.rawInput);
   if (fromInput) return fromInput;
   if (!req.toolCallId) return undefined;

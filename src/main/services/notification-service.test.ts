@@ -35,7 +35,7 @@ vi.mock('electron', () => {
       }
     },
     BrowserWindow: {
-      getAllWindows: vi.fn().mockReturnValue([]),
+      getAllWindows: (): unknown[] => [],
     },
   };
 });

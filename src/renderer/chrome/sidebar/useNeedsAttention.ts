@@ -1,4 +1,4 @@
-import { useControllerAsks } from '../../features/dispatcher/controllerAsks';
+import { useControllerAsks, useControllerSnapshot } from '../../features/dispatcher/controllerAsks';
 /**
  * The Needs you queue. This computer's part: every local agent waiting on the
  * person, oldest first (selectNeedsAttention), with the requests that live in their
@@ -85,6 +85,7 @@ export function useLocalNeedsAttention(
   }, [pendingPermissionsById, liveChatPending]);
   const dispatcherHelpers = useDispatcherHelpers();
   const controllerAsks = useControllerAsks();
+  const controllerSnapshot = useControllerSnapshot(dispatcherState?.agentId ?? '');
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
   const needsProjectIds = useMemo(
     () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
@@ -108,10 +109,10 @@ export function useLocalNeedsAttention(
         const perm = ask.permission;
         items.push({ agent: controllerAgent, at: perm.createdAt, reason: 'permission', requestId: perm.requestId,
           chatRequestId: perm.chatRequestId, requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
-          unlinkedQueueSource: perm.unlinkedQueueSource, controllerHelper: true, message: permissionRequestMessage(perm) });
+          unlinkedQueueSource: perm.unlinkedQueueSource, controllerHelper: true, runId: controllerSnapshot?.runId, message: permissionRequestMessage(perm) });
       } else if (ask.question) {
         const question = ask.question;
-        items.push({ agent: controllerAgent, at: question.ts, reason: 'question', requestId: question.requestId, controllerHelper: true, message: 'Has a question for you' });
+        items.push({ agent: controllerAgent, at: question.ts, reason: 'question', requestId: question.requestId, controllerHelper: true, runId: controllerSnapshot?.runId, message: 'Has a question for you' });
       }
     }
     // Controller helpers are isolated from agentStore (#4749); surface their live CLI approvals once per request (#5261).
@@ -157,7 +158,7 @@ export function useLocalNeedsAttention(
       }
     }
     return [...items, ...helperItems].sort((a, b) => a.at - b.at);
-  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerAsks]);
+  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerAsks, controllerSnapshot?.runId]);
 }
 
 /** `localNeeds` and the agents waiting on every connected computer, oldest first. */

@@ -132,3 +132,11 @@ it('forwards the optional permission session witness while retaining legacy argu
   await chat.chat.respondPermission('controller', 'p', 'allow', undefined, 'snapshot-session');
   expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'p', 'allow', undefined, 'snapshot-session');
 });
+
+
+it('forwards both optional controller witnesses without altering legacy calls', async () => {
+  await chat.chat.respondPermission('controller', 'perm-1', 'allow', undefined, 'session', 'fixture-run');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'perm-1', 'allow', undefined, 'session', 'fixture-run');
+  await chat.chat.answerQuestion('controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'question-1', { choice: 'yes' }, 'session', 'fixture-run');
+});

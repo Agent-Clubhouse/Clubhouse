@@ -261,7 +261,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
         this.onControlRequest(msg);
         return;
       case 'control_cancel_request':
-        if (typeof msg.request_id === 'string') this.cancelPermission(msg.request_id);
+        if (typeof msg.request_id === 'string') this.cancelNativePermission(msg.request_id);
         return;
       default:
         this.pushWire(msg as ClaudeWireMessage);
@@ -290,7 +290,11 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     const requestId = typeof msg.request_id === 'string' ? msg.request_id : '';
     const request = isObj(msg.request) ? msg.request : {};
     if (request.subtype === 'can_use_tool') {
-      const body = permissionRequestFromWire(requestId, request);
+      if (this.hasNativePermission(requestId)) {
+        this.log('warn', 'Claude request reuses an id still in flight; ignored');
+        return;
+      }
+      const body = permissionRequestFromWire(this.chatRequestId(requestId), request);
       if (body.kind !== 'permission_request') return;
       // A request the CLI cancelled (control_cancel_request) gets no response.
       void this.awaitPermission(body).then((result) => { if (result) this.respondControl(requestId, result); });

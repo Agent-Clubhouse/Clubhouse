@@ -54,53 +54,94 @@ export function readControllerAsks(): ControllerAsk[] {
 }
 
 /** Snapshot-bound actions; neither controller asks nor their answers use chat history state. */
-export async function answerControllerAsk(agentId: string, sessionId: string, kind: 'permission' | 'question', requestId: string, answer: string | ChatQuestionAnswers, extras?: PermissionResponseExtras): Promise<boolean> {
+export async function answerControllerAsk(agentId: string, sessionId: string, runId: string, kind: 'permission' | 'question', requestId: string, answer: string | ChatQuestionAnswers, extras?: PermissionResponseExtras): Promise<boolean> {
   const snapshot = currentControllerSnapshot(agentId);
-  if (!snapshot || snapshot.sessionId !== sessionId || !(kind === 'permission' ? snapshot.permissions : snapshot.questions).some((p) => p.requestId === requestId)) return false;
+  if (!snapshot || snapshot.sessionId !== sessionId || snapshot.runId !== runId || !(kind === 'permission' ? snapshot.permissions : snapshot.questions).some((p) => p.requestId === requestId)) return false;
   try {
     const result = kind === 'permission'
-      ? await window.clubhouse.chat.respondPermission(agentId, requestId, answer as string, extras, sessionId)
-      : await window.clubhouse.chat.answerQuestion(agentId, requestId, answer as ChatQuestionAnswers, sessionId);
+      ? await window.clubhouse.chat.respondPermission(agentId, requestId, answer as string, extras, sessionId, runId)
+      : await window.clubhouse.chat.answerQuestion(agentId, requestId, answer as ChatQuestionAnswers, sessionId, runId);
     if (result && result.status === 'rejected') throw new Error(result.message);
     return true;
-  } catch (error) {
+  } catch (error) { // telemetry-exempt: shown as a toast, and the request stays open to answer again
     useToastStore.getState().addToast(error instanceof Error ? error.message : "Couldn't answer the request", 'error');
     return false;
   }
 }
 
-/** At most one host read and one queued refresh. Only a read begun after the latest event may apply. */
+/** Coalesce each active attachment; obsolete attachments cannot block or overwrite it. */
 export function initControllerAskSync(): () => void {
   let agentId: string | null = null;
   let revision = 0;
+  let attachment = 0;
   let inFlight = false;
   let queued = false;
+  let immediateRetry = true;
   let disposed = false;
-  const pump = () => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retryOrigin: number | undefined;
+  let delayedAttempt = 0;
+  const cancelSchedule = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    retryOrigin = undefined;
+    delayedAttempt = 0;
+  };
+  const later = (ticket: number, lane: number): void => {
+    const delays = [2_000, 10_000, 30_000];
+    if (disposed || ticket !== revision || lane !== attachment || delayedAttempt === delays.length) return;
+    retryOrigin ??= Date.now();
+    const delay = Math.max(0, retryOrigin + delays[delayedAttempt++] - Date.now());
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (disposed || ticket !== revision || lane !== attachment) return;
+      queued = true;
+      immediateRetry = false;
+      pump();
+    }, delay);
+  };
+  const pump = (): void => {
     if (disposed || inFlight || !queued || !agentId) return;
     queued = false;
     inFlight = true;
     const id = agentId;
     const ticket = revision;
+    const lane = attachment;
+    const retry = immediateRetry;
     void (async () => {
+      let failed = false;
       try {
         let snapshot: ChatPendingAsksSnapshot | undefined;
         try { snapshot = await window.clubhouse.chat.getPendingAsks(id); }
-        catch {
-          if (disposed || ticket !== revision) return;
+        catch { // telemetry-exempt: read again at once, then on a delay
+          if (disposed || ticket !== revision || lane !== attachment) return;
+          if (!retry) { failed = true; return; }
           try { snapshot = await window.clubhouse.chat.getPendingAsks(id); }
-          catch { return; }
+          catch { /* telemetry-exempt: read again on a delay */ failed = true; return; }
         }
-        if (!disposed && ticket === revision && id === agentId) useControllerAskStore.setState({ agentId: id, snapshot });
-      } finally { inFlight = false; pump(); }
+        if (!disposed && ticket === revision && lane === attachment && id === agentId) {
+          cancelSchedule();
+          useControllerAskStore.setState({ agentId: id, snapshot });
+        }
+      } finally {
+        if (lane === attachment) {
+          inFlight = false;
+          if (failed) later(ticket, lane);
+          pump();
+        }
+      }
     })();
   };
-  const request = () => { revision++; queued = true; pump(); };
+  const request = () => { cancelSchedule(); revision++; queued = true; immediateRetry = true; pump(); };
   const attach = () => {
+    cancelSchedule();
     const state = useDispatcherStore.getState().state;
     agentId = state?.workRunning ? state.agentId : null;
+    attachment++;
+    inFlight = false;
     revision++;
     queued = !!agentId;
+    immediateRetry = true;
     useControllerAskStore.setState({ agentId, snapshot: undefined });
     pump();
   };
@@ -110,5 +151,5 @@ export function initControllerAskSync(): () => void {
     if (next.state?.agentId !== previous.state?.agentId || next.state?.workRunning !== previous.state?.workRunning) attach();
   })];
   attach();
-  return () => { disposed = true; revision++; off.forEach((unsubscribe) => unsubscribe()); };
+  return () => { disposed = true; revision++; cancelSchedule(); off.forEach((unsubscribe) => unsubscribe()); };
 }

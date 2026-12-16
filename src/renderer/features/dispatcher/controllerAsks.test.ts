@@ -7,7 +7,7 @@ import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
 import { useChatStore } from '../../stores/chatStore';
 
 const state = { ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' };
-const snapshot = (id: string, sessionId = 'same-session'): ChatPendingAsksSnapshot => ({ sessionId, permissions: [], questions: [{ requestId: id, ts: 10, questions: [{ id: 'choice', prompt: 'Synthetic question?', allowFreeText: true }] }] });
+const snapshot = (id: string, sessionId = 'same-session'): ChatPendingAsksSnapshot => ({ runId: 'fixture-run', sessionId, permissions: [], questions: [{ requestId: id, ts: 10, questions: [{ id: 'choice', prompt: 'Synthetic question?', allowFreeText: true }] }] });
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -29,7 +29,7 @@ beforeEach(() => {
   useChatStore.setState({ agents: {}, live: {}, loaded: {}, loading: {} });
   useDispatcherStore.getState().setState(state);
 });
-afterEach(() => { useDispatcherStore.getState().setState(DISPATCHER_OFF); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); useDispatcherStore.getState().setState(DISPATCHER_OFF); vi.restoreAllMocks(); });
 
 it.each(['success', 'error'] as const)('keeps controller asks expired while A history buffers the full B run (%s)', async (outcome) => {
   const a = { ...event('session_started', 1, 'A'), data: { ...event('session_started', 1, 'A').data, resumed: false } } as ChatEvent;
@@ -102,7 +102,8 @@ it('ignores an old disposed reader completing after the newer reader', async () 
   } finally { second(); }
 });
 
-it('retries one failure, retains the same-agent snapshot after two failures, and waits for another event', async () => {
+it('retries once and retains the same-agent snapshot until another retry or event', async () => {
+  vi.useFakeTimers();
   const get = vi.spyOn(window.clubhouse.chat, 'getPendingAsks').mockRejectedValueOnce(new Error('first')).mockResolvedValue(snapshot('retained'));
   const stop = initControllerAskSync();
   try {
@@ -129,12 +130,77 @@ it('clears immediately on agent change or stop and never writes shared chat stat
   const stop = initControllerAskSync();
   try {
     await act(async () => {});
-    expect(await answerControllerAsk('controller', 'same-session', 'question', 'q', { choice: 'yes' })).toBe(true);
-    expect(send).toHaveBeenCalledWith('controller', 'q', { choice: 'yes' }, 'same-session');
+    expect(await answerControllerAsk('controller', 'same-session', 'fixture-run', 'question', 'q', { choice: 'yes' })).toBe(true);
+    expect(send).toHaveBeenCalledWith('controller', 'q', { choice: 'yes' }, 'same-session', 'fixture-run');
     act(() => { useDispatcherStore.getState().setState({ ...state, agentId: 'other' }); });
     expect(useControllerAskStore.getState().snapshot).toBeUndefined();
     act(() => { useDispatcherStore.getState().setState({ ...state, workRunning: false }); });
     expect(useControllerAskStore.getState().snapshot).toBeUndefined();
     expect(writes).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
+
+it('makes bounded delayed retries after the immediate retry, then stops until an event', async () => {
+  vi.useFakeTimers();
+  const get = vi.spyOn(window.clubhouse.chat, 'getPendingAsks').mockRejectedValue(new Error('offline'));
+  const stop = initControllerAskSync();
+  try {
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(get).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(get).toHaveBeenCalledTimes(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(get).toHaveBeenCalledTimes(5);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(get).toHaveBeenCalledTimes(5);
+    get.mockResolvedValue(snapshot('recovered'));
+    act(() => { emit(event('question', 40)); });
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(6);
+    expect(useControllerAskStore.getState().snapshot?.questions[0].requestId).toBe('recovered');
+  } finally { stop(); }
+});
+
+it.each(['event', 'agent', 'stop'] as const)('cancels delayed retries on %s', async (change) => {
+  vi.useFakeTimers();
+  const get = vi.spyOn(window.clubhouse.chat, 'getPendingAsks').mockRejectedValue(new Error('offline'));
+  const stop = initControllerAskSync();
+  try {
+    await act(async () => {});
+    get.mockResolvedValue(snapshot('fresh'));
+    act(() => {
+      if (change === 'event') emit(event('question', 2));
+      else useDispatcherStore.getState().setState({ ...state, agentId: change === 'agent' ? 'other' : state.agentId, workRunning: change !== 'stop' });
+    });
+    await act(async () => {});
+    const count = get.mock.calls.length;
+    expect(count).toBe(change === 'stop' ? 2 : 3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(get).toHaveBeenCalledTimes(count);
+  } finally { stop(); }
+});
+
+it.each(['agent', 'restart'] as const)('starts a fresh read on %s even when an obsolete read never settles', async (change) => {
+  const old = deferred<ChatPendingAsksSnapshot | undefined>();
+  const get = vi.spyOn(window.clubhouse.chat, 'getPendingAsks').mockReturnValueOnce(old.promise).mockResolvedValue(snapshot('fresh'));
+  const stop = initControllerAskSync();
+  try {
+    act(() => {
+      if (change === 'agent') useDispatcherStore.getState().setState({ ...state, agentId: 'other' });
+      else {
+        useDispatcherStore.getState().setState({ ...state, workRunning: false });
+        useDispatcherStore.getState().setState(state);
+      }
+    });
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(useControllerAskStore.getState().snapshot?.questions[0].requestId).toBe('fresh');
+    await act(async () => { old.resolve(snapshot('obsolete')); });
+    expect(useControllerAskStore.getState().snapshot?.questions[0].requestId).toBe('fresh');
   } finally { stop(); }
 });

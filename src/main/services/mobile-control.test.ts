@@ -1,4 +1,10 @@
+import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { PendingChatRequestError } from '../../shared/chat';
+import permissionFixture from '../../../test/fixtures/annex-mobile/commands/chat.permission.json';
+import questionFixture from '../../../test/fixtures/annex-mobile/commands/chat.question.json';
+import { CodexChatEventMapper } from '../orchestrators/adapters/codex-chat-events';
+import { commandApprovalRequest } from '../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
+vi.mock('./clubhouse-mcp/injection', () => ({ isInjectedClubhouseBridge: () => false }));
 import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
@@ -826,4 +832,58 @@ describe('managed creation Context schema (#4273)', () => {
   it.each([1000000, {}, []])('refuses malformed Context %j', contextWindow => {
     expect(() => parseMobileCommand({ ...command, contextWindow })).toThrow('invalid_command');
   });
+});
+
+describe('request records across runs', () => {
+  beforeEach(() => _forgetSentPermissionsForTest(0));
+  it.each(['phone', 'paired-computer'])('refuses an old %s record before or after the transcript read', async (principal) => {
+    for (const kind of ['permission', 'question'] as const) for (const timing of ['before', 'after'] as const) for (const oldId of ['perm-1', 'acp-question-2', '7', 'codex-12345678-1234-4123-8123-123456789abc-1']) {
+      const newId = 'codex-abcdefab-abcd-4abc-8abc-abcdefabcdef-1';
+      const options = [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }];
+      const ask = (requestId: string) => event(kind === 'permission' ? 'permission_request' : 'question', kind === 'permission' ? { requestId, title: 'Synthetic command', rawInput: { command: 'printf synthetic' }, options } : { requestId, questions: [{ id: 'q', prompt: 'Synthetic choice?', allowFreeText: true, multiSelect: false }] });
+      let liveId = timing === 'before' ? newId : oldId;
+      const rt = runtime([ask(liveId)]);
+      rt.getPendingPermissionOptions = (id) => id === liveId ? options as never : undefined;
+      rt.hasPendingQuestion = (id) => id === liveId;
+      vi.mocked(rt.readTranscript).mockImplementation(async () => {
+        const events = [ask(liveId)];
+        liveId = newId;
+        return { kind: 'chat', events };
+      });
+      const service = new MobileCommandService();
+      const input = { version: 1, epoch: service.epoch, commandId: 'old-record', agentId: 'agent-1', sessionId: 'session-1', type: kind === 'permission' ? 'chat.permission' : 'chat.question', requestId: oldId, ...(kind === 'permission' ? { optionId: 'allow' } : { answers: { q: 'yes' } }) };
+      const receipt = await service.execute(principal, input, (cmd) => executeChatCommand(cmd as never, rt, async () => true), principal === 'phone' ? 'mobile' : 'annex_desktop');
+      expect(receipt.body).toMatchObject({ status: 'rejected', error: { code: 'pending_request_not_found' } });
+      expect(rt.readTranscript).toHaveBeenCalledOnce();
+      expect(liveId).toBe(newId);
+      expect(rt.respondPermission).not.toHaveBeenCalled();
+      expect(rt.answerQuestion).not.toHaveBeenCalled();
+    }
+  });
+});
+
+it('round-trips a generated request id through the existing phone command contract', async () => {
+  _forgetSentPermissionsForTest(0);
+  const [draft] = new CodexChatEventMapper().mapServerRequest({ ...commandApprovalRequest, id: 'native:/?'.repeat(300) })!;
+  if (draft.type !== 'permission_request') throw new Error('Synthetic request missing');
+  const requestId = draft.data.requestId;
+  expect(requestId.length).toBeLessThanOrEqual(256);
+  expect(requestId).toMatch(/^[a-z0-9-]+$/);
+  expect(decodeURIComponent(encodeURIComponent(requestId))).toBe(requestId);
+  expect(new URLSearchParams(new URLSearchParams({ requestId }).toString()).get('requestId')).toBe(requestId);
+  for (const fixture of [permissionFixture, questionFixture]) {
+    const accepted = fixture.cases.find((entry) => entry.name === 'accepted')!.request;
+    const service = new MobileCommandService();
+    const request = { ...accepted, epoch: service.epoch, requestId };
+    expect(JSON.parse(JSON.stringify(parseMobileCommand(request)))).toMatchObject({ requestId });
+    const desktopAnswer = Object.fromEntries(Object.entries(request).filter(([key]) => !['version', 'epoch', 'commandId'].includes(key)));
+    expect(() => assertDesktopChatAnswer(desktopAnswer)).not.toThrow();
+    const pending = request.type === 'chat.permission'
+      ? event('permission_request', { requestId, title: 'Synthetic proposal', rawInput: { command: 'printf synthetic' }, options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] })
+      : event('question', { requestId, questions: [{ id: 'which', prompt: 'Synthetic choice?', allowFreeText: true }] });
+    const rt = runtime([pending]);
+    rt.getSessionId = () => accepted.sessionId;
+    const response = await service.execute('existing-phone', JSON.parse(JSON.stringify(request)), (cmd) => executeChatCommand(cmd as never, rt, async () => true));
+    expect(response.body).toMatchObject({ status: 'completed', result: { answered: true, requestId } });
+  }
 });

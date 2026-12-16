@@ -117,6 +117,43 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     return session;
   }
 
+  it.each(['resume', 'new driver'] as const)('refuses old cards after %s of the same session', async (replacement) => {
+    for (const kind of ['permission', 'question'] as const) {
+      const transports: ClaudeTransport[] = [];
+      const factory: ClaudeTransportFactory = (driverId, options) => {
+        const transport = transportFactory(driverId, options);
+        vi.spyOn(transport, 'respondToPermission');
+        transports.push(transport);
+        return transport;
+      };
+      const firstDriver = new ClaudeChatDriver(id, { createTransport: factory });
+      const options: ChatDriverStartOptions = { agentId: 'a1', provider: 'claude-code', cwd: tmp, binaryPath: FAKE_CLAUDE, level: 'ask', resumeNativeSessionId: 'shared-session' };
+      const first = await firstDriver.start(options);
+      const firstEvents = new Drafts(first.events);
+      await first.send([{ type: 'text', text: kind === 'permission' ? 'tool' : 'ask' }], 'prompt');
+      const old = await firstEvents.waitFor(kind === 'permission' ? 'permission_request' : 'question');
+      await first.close();
+      const nextDriver = replacement === 'resume' ? firstDriver : new ClaudeChatDriver(id, { createTransport: factory });
+      session = await nextDriver.start(options);
+      const currentEvents = new Drafts(session.events);
+      try {
+        await session.send([{ type: 'text', text: kind === 'permission' ? 'tool' : 'ask' }], 'prompt');
+        const current = await currentEvents.waitFor(kind === 'permission' ? 'permission_request' : 'question');
+        expect(session.nativeSessionId).toBe(first.nativeSessionId);
+        expect(current.data.requestId).not.toBe(old.data.requestId);
+        expect(current.data.requestId.length).toBeLessThanOrEqual(256);
+        if (kind === 'permission') await expect(session.respondPermission(old.data.requestId, 'allow')).rejects.toThrow(/No pending/);
+        else await expect(session.answerQuestion(old.data.requestId, { 'Which DB?': 'SQLite' })).rejects.toThrow(/No pending/);
+        expect(transports[1].respondToPermission).not.toHaveBeenCalled();
+        expect(currentEvents.of(kind === 'permission' ? 'permission_resolved' : 'question_resolved')).toHaveLength(0);
+        if (kind === 'permission') await session.respondPermission(current.data.requestId, 'allow');
+        else await session.answerQuestion(current.data.requestId, { 'Which DB?': 'SQLite' });
+        await currentEvents.waitFor('turn_ended');
+        expect(transports[1].respondToPermission).toHaveBeenCalledOnce();
+      } finally { await session.close(); session = null; }
+    }
+  });
+
   it('probes with the zero-token handshake', async () => {
     const probe = await driver.probe(FAKE_CLAUDE);
     expect(probe).toMatchObject({ handshakeOk: true, cliVersion: '2.1.300-fake' });

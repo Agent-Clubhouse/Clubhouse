@@ -1761,17 +1761,6 @@ export function useLiveChatPendingPermissions(): Record<string, PendingPermissio
   }));
 }
 
-/** Live questions for exact request selection in Needs you and call cards. */
-export function useLiveChatPendingQuestions(): Record<string, PendingQuestion[]> {
-  return useChatStore(useShallow((s) => {
-    const out: Record<string, PendingQuestion[]> = {};
-    for (const [id, a] of Object.entries(s.agents)) {
-      if (s.live[id] === true && a.pendingQuestions.length) out[id] = a.pendingQuestions;
-    }
-    return out;
-  }));
-}
-
 /** The chat view state of agents a chat runtime runs now (ChatStoreState.live). */
 export function liveChatAgent(s: Pick<ChatStoreState, 'agents' | 'live'>, agentId: string): ChatViewState | undefined {
   return s.live[agentId] === true ? s.agents[agentId] : undefined;

@@ -116,9 +116,9 @@ function initWindowListeners(): (() => void)[] {
         const snapshot = currentControllerSnapshot(agentId);
         const asks = readControllerAsks();
         const only = asks.length === 1 ? asks[0] : undefined;
-        const matches = only && requestKey === JSON.stringify([snapshot?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
+        const matches = only && requestKey === JSON.stringify([snapshot?.runId ?? null, snapshot?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
         usePendingPermissionStore.getState().selectTarget(matches ? {
-          agentId, kind: only.question ? 'question' : 'permission', requestId: only.question?.requestId ?? only.permission?.requestId, chatRequestId: only.permission?.chatRequestId, source: only.permission?.source ?? 'chat',
+          agentId, runId: snapshot?.runId, kind: only.question ? 'question' : 'permission', requestId: only.question?.requestId ?? only.permission?.requestId, chatRequestId: only.permission?.chatRequestId, source: only.permission?.source ?? 'chat',
         } : null);
         if (asks.length) openDispatcher({ helper: agentId });
         else openDispatcher();
@@ -990,14 +990,14 @@ export function initControllerAskNotifications(): () => void {
     const active = currentControllerSnapshot(id);
     const asks = readControllerAsks();
     if (!useNotificationStore.getState().settings) return;
-    const key = (requestId: string) => `${id}:${active?.sessionId ?? ''}:${requestId}`;
+    const key = (requestId: string) => `${id}:${active?.runId ?? ''}:${active?.sessionId ?? ''}:${requestId}`;
     const pendingKeys = new Set(asks.flatMap((ask) => ask.notificationIds.map(key)));
     for (const prior of seen) if (!pendingKeys.has(prior)) seen.delete(prior);
     for (const ask of asks) {
       const keys = ask.notificationIds.map(key);
       const notified = keys.some((identity) => seen.has(identity));
       keys.forEach((identity) => seen.add(identity));
-      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID, undefined, JSON.stringify([active?.sessionId ?? null, ask.question ? 'question' : 'permission', ask.notificationIds[0]]));
+      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID, undefined, JSON.stringify([active?.runId ?? null, active?.sessionId ?? null, ask.question ? 'question' : 'permission', ask.notificationIds[0]]));
     }
   };
   const off = [useControllerAskStore.subscribe(check), useDispatcherStore.subscribe(check),

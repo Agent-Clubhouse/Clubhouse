@@ -450,13 +450,13 @@ describe('approvals on the voice call screen', () => {
       setPending([]);
       const dispatcher = useDispatcherStore.getState().state!;
       useDispatcherStore.getState().setState({ ...dispatcher, workRunning: true });
-      useControllerAskStore.setState({ agentId: 'disp_ctl', snapshot: { sessionId: 'controller-session', permissions: [], questions: [question('controller-q1', [BRANCH]), question('controller-q2', [TARGET])] } });
+      useControllerAskStore.setState({ agentId: 'disp_ctl', snapshot: { runId: 'fixture-run', sessionId: 'controller-session', permissions: [], questions: [question('controller-q1', [BRANCH]), question('controller-q2', [TARGET])] } });
     });
     expect(questionCard()).toHaveTextContent('Which branch?');
     fireEvent.click(screen.getByTestId('voice-call-approval-next'));
     expect(questionCard()).toHaveTextContent('Deploy where?');
     fireEvent.click(within(questionCard()).getByRole('button', { name: /staging/ }));
-    await waitFor(() => expect(send).toHaveBeenCalledWith('disp_ctl', 'controller-q2', { target: 'staging' }, 'controller-session'));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('disp_ctl', 'controller-q2', { target: 'staging' }, 'controller-session', 'fixture-run'));
   });
 
   it("a chat agent's question shows as its own question card; Show chat hides the screen and the call goes on", async () => {
@@ -501,6 +501,8 @@ describe('approvals on the voice call screen', () => {
       setPending([]);
       setQuestions([question('qA', [BRANCH, TARGET]), question('qB', [BRANCH, TARGET])]);
     });
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 1');
+    expect(screen.queryByTestId('voice-call-approval-next')).toBeNull();
     fireEvent.click(within(questionCard()).getByRole('button', { name: /main/ }), { detail: 1 });
     fireEvent.click(within(questionCard()).getByRole('button', { name: /staging/ }), { detail: 1 });
     fireEvent.keyDown(questionCard(), { key: 'Enter' });

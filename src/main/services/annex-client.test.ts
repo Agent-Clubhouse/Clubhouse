@@ -9703,6 +9703,17 @@ describe('annex-client', () => {
       await expect(annexClient.answerRemoteChatInteraction(FP, { type: 'grant.answer' })).rejects.toThrow('Unsupported chat answer');
     });
 
+    it.each(['chat.permission', 'chat.question'])('returns the host refusal for an old %s record unchanged', async (type) => {
+      for (const requestId of ['perm-1', 'acp-question-2', '7', 'codex-12345678-1234-4123-8123-123456789abc-1']) {
+        const command = { type, agentId: 'a', sessionId: 'same-session', requestId, ...(type === 'chat.permission' ? { optionId: 'allow' } : { answers: { q: 'Yes' } }) };
+        if (!requests.length) answers.push({ status: 200, body: { epoch: 'e' } });
+        const refusal = { status: 'rejected', error: { code: 'pending_request_not_found', message: 'pending_request_not_found' } };
+        answers.push({ status: 409, body: refusal });
+        expect(await annexClient.answerRemoteChatInteraction(FP, command)).toEqual(refusal);
+        expect(requests.at(-1)).toMatchObject({ method: 'POST', body: command });
+      }
+    });
+
     it.each(['approve', 'decline'] as const)('routes helper %s only through its dedicated human answer path', async (answer) => {
       answers.push({ status: 200, body: { epoch: 'e' } }, { status: 200, body: { status: 'completed' } });
       expect(await annexClient.answerRemoteHelperRequest(FP, 'r', answer, true)).toMatchObject({ status: 'completed' });

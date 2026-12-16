@@ -236,6 +236,10 @@ export interface PendingPermissionRequest {
   title: string;
   description?: string;
   content?: ChatEventDataMap['permission_request']['content'];
+  contentUnavailable?: boolean;
+  toolKind?: ChatEventDataMap['permission_request']['toolKind'];
+  toolCallReported?: boolean | 'update';
+  locations?: ChatEventDataMap['permission_request']['locations'];
   toolName?: string;
   rawInput?: unknown;
   options: readonly PermissionOption[];
@@ -249,6 +253,9 @@ export interface PendingPermissionRequest {
 
 export class ChatAgentRuntime implements AgentRuntime {
   readonly kind = 'chat' as const;
+  private readonly requestRunId = randomUUID();
+
+  getRequestRunId(): string { return this.requestRunId; }
   readonly agentId: string;
 
   private session: ChatDriverSession | undefined;
@@ -2781,11 +2788,12 @@ export class ChatAgentRuntime implements AgentRuntime {
   getPendingAsks(): ChatPendingAsksSnapshot | undefined {
     if (this.ended || !this.session) return undefined;
     return structuredClone({
+      runId: this.requestRunId,
       sessionId: this.sessionId,
       permissions: [...this.permissionRequests.values()].filter((p) => {
         const live = this.permissions.get(p.requestId);
         return live && this.permissionOrigins.get(live)?.kind === 'ordinary';
-      }).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
+      }).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, contentUnavailable: p.contentUnavailable, toolKind: p.toolKind, toolCallReported: p.toolCallReported, locations: p.locations, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
       questions: [...this.questionRequests.values()].filter((q) => !this.routedQuestions.has(q.requestId)),
     });
   }
@@ -2838,6 +2846,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       title: data.title,
       ...(data.description !== undefined && { description: data.description }),
       ...(data.content !== undefined && { content: data.content }),
+      ...(data.contentUnavailable !== undefined && { contentUnavailable: data.contentUnavailable }),
+      ...(data.toolKind !== undefined && { toolKind: data.toolKind }),
+      ...(data.toolCallReported !== undefined && { toolCallReported: data.toolCallReported }),
+      ...(data.locations !== undefined && { locations: data.locations }),
       ...(data.toolName !== undefined && { toolName: data.toolName }),
       ...(data.rawInput !== undefined && { rawInput: data.rawInput }),
       options: data.options.map((o) => ({ ...o })),

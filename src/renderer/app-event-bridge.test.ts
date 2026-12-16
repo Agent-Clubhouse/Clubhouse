@@ -360,19 +360,28 @@ describe('initAppEventBridge', () => {
     const chat = createChatViewState('controller');
     chat.sessionId = 'original-session';
     chat.pendingQuestions = [{ requestId: 'A', ts: 10, questions: [] }, { requestId: 'B', ts: 20, questions: [] }];
-    useControllerAskStore.setState({ agentId: 'controller', snapshot: { sessionId: chat.sessionId, permissions: [], questions: chat.pendingQuestions } });
+    useControllerAskStore.setState({ agentId: 'controller', snapshot: { runId: 'fixture-run', sessionId: chat.sessionId, permissions: [], questions: chat.pendingQuestions } });
     const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
     try {
-      const tokenB = JSON.stringify(['original-session', 'question', 'B']);
+      const tokenB = JSON.stringify(['fixture-run', 'original-session', 'question', 'B']);
       clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
       expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
-      useControllerAskStore.setState({ snapshot: { sessionId: 'original-session', permissions: [], questions: [chat.pendingQuestions[0]] } });
+      useControllerAskStore.setState({ snapshot: { runId: 'fixture-run', sessionId: 'original-session', permissions: [], questions: [chat.pendingQuestions[0]] } });
       clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
       expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
-      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['original-session', 'question', 'A']));
+      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['fixture-run', 'original-session', 'question', 'A']));
       expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'A' });
       expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
-      useControllerAskStore.setState({ snapshot: { sessionId: 'original-session', permissions: [], questions: [] } });
+      useControllerAskStore.setState({ snapshot: { runId: 'replacement', sessionId: 'original-session', permissions: [], questions: [{ requestId: 'A', ts: 30, questions: [{ id: 'choice', prompt: 'Synthetic second operation?', allowFreeText: true }] }] } });
+      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['fixture-run', 'original-session', 'question', 'A']));
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      expect(useControllerAskStore.getState().snapshot?.questions[0].questions[0].prompt).toBe('Synthetic second operation?');
+      for (const oldId of ['perm-1', 'acp-question-2', '7']) {
+        clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['original-session', 'question', oldId]));
+        expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+        expect(useControllerAskStore.getState().snapshot?.questions[0].requestId).toBe('A');
+      }
+      useControllerAskStore.setState({ snapshot: { runId: 'fixture-run', sessionId: 'original-session', permissions: [], questions: [] } });
       clicked('controller', DISPATCHER_PROJECT_ID);
       expect(useDispatcherHelpersStore.getState().selected).toBeNull();
     } finally {
@@ -491,9 +500,10 @@ describe('initAppEventBridge', () => {
   });
 
   it('subscribes to chat events and unsubscribes on cleanup', () => {
-    expect(window.clubhouse.chat.onEvent).toHaveBeenCalledTimes(1);
+    // The chat store and the Dispatcher's open requests each listen.
+    expect(window.clubhouse.chat.onEvent).toHaveBeenCalledTimes(2);
     cleanup();
-    expect(mockRemovers.onChatEvent).toHaveBeenCalledTimes(1);
+    expect(mockRemovers.onChatEvent).toHaveBeenCalledTimes(2);
     cleanup = initAppEventBridge();
   });
 

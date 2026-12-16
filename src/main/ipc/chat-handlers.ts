@@ -407,18 +407,20 @@ export function registerChatHandlers(): void {
   ));
 
   ipcMain.handle(IPC.CHAT.RESPOND_PERMISSION, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), objectArg<PermissionResponseExtras>({ optional: true }), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
-    async (_event, agentId, requestId, optionId, extras, expectedSessionId) => {
+    [stringArg(), stringArg(), stringArg(), objectArg<PermissionResponseExtras>({ optional: true }), stringArg({ optional: true, minLength: 1, maxLength: 128 }), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, requestId, optionId, extras, expectedSessionId, expectedRunId) => {
       const runtime = requireChatRuntime(agentId);
+      if (expectedRunId !== undefined && runtime.getRequestRunId?.() !== expectedRunId) return { status: 'rejected' as const, reason: 'run_changed' as const, message: 'This request is no longer current. Review the current request.' };
       if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) return { status: 'rejected' as const, reason: 'session_changed' as const, message: 'The original chat session changed. Review the current request.' };
       await runtime.respondPermission(requestId, optionId, extras);
     }, IPC.CHAT.RESPOND_PERMISSION,
   ));
 
   ipcMain.handle(IPC.CHAT.ANSWER_QUESTION, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>(), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
-    async (_event, agentId, requestId, answers, expectedSessionId) => {
+    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>(), stringArg({ optional: true, minLength: 1, maxLength: 128 }), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, requestId, answers, expectedSessionId, expectedRunId) => {
       const runtime = requireChatRuntime(agentId);
+      if (expectedRunId !== undefined && runtime.getRequestRunId?.() !== expectedRunId) return { status: 'rejected' as const, reason: 'run_changed' as const, message: 'This request is no longer current. Review the current request.' };
       if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) return { status: 'rejected' as const, reason: 'session_changed' as const, message: 'The original chat session changed. Review the current question.' };
       await runtime.answerQuestion(requestId, answers);
     }, IPC.CHAT.ANSWER_QUESTION,

@@ -36,6 +36,7 @@ export interface NeedsAttentionItem {
   unlinkedQueueSource?: boolean;
   /** True when the item represents a local Dispatcher controller helper (routes to DispatcherHelperView). */
   controllerHelper?: boolean;
+  runId?: string;
   /** The satellite the agent runs on; absent for the local host. */
   hostId?: string;
   hostLabel?: string;
@@ -63,9 +64,9 @@ export interface PendingPermissionAttention {
  * - `(host, agentId, reason)` otherwise.
  */
 export function needsAttentionKey(
-  item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId' | 'chatRequestId' | 'requestSource'>,
+  item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId' | 'chatRequestId' | 'requestSource' | 'runId'>,
 ): string {
-  const host = item.hostId ?? 'local';
+  const host = `${item.hostId ?? 'local'}${item.runId ? `:${item.runId}` : ''}`;
   if (item.chatRequestId) return `${host}::${item.agent.id}::chat::${item.chatRequestId}`;
   if (item.requestId) return `${host}::${item.agent.id}::${item.requestSource ?? 'queue'}::${item.requestId}`;
   return `${host}::${item.agent.id}::${item.reason}`;

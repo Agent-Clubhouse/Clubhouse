@@ -31,7 +31,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { useAnswering, useLiveChatPendingQuestions } from '../../stores/chatStore';
+import { useAnswering } from '../../stores/chatStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
@@ -50,17 +50,8 @@ import { RemoteApproval, approvalLine } from './RemoteApprovals';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
-function useVoiceWaitingQueue() {
-  const { queue: ordinaryQueue, projectNames } = useWaitingQueue();
-  const questions = useLiveChatPendingQuestions();
-  const queue = useMemo<WaitingEntry[]>(() => ordinaryQueue.flatMap((entry) => entry.item?.reason === 'question' && !entry.item.requestId && questions[entry.item.agent.id]?.length
-    ? questions[entry.item.agent.id].map((question) => ({ at: entry.at, key: `${entry.key}:${question.requestId}`, item: { ...entry.item!, requestId: question.requestId } }))
-    : [entry]), [ordinaryQueue, questions]);
-  return { queue, projectNames };
-}
-
 export function VoiceCallApprovals() {
-  const { queue, projectNames } = useVoiceWaitingQueue();
+  const { queue, projectNames } = useWaitingQueue();
   return <ApprovalQueue queue={queue} projectNames={projectNames} />;
 }
 
@@ -78,7 +69,7 @@ type CallEntry = WaitingEntry | { key: string; at: number; item?: undefined; app
  * everywhere else; nothing here or in the voice folders can answer.
  */
 export function ComputerCallApprovals({ machine }: { machine: string }) {
-  const { queue: everything, projectNames } = useVoiceWaitingQueue();
+  const { queue: everything, projectNames } = useWaitingQueue();
   const satellites = useAnnexClientStore((s) => s.satellites);
   const everyApproval = useFollowerApprovals();
   const lower = machine.toLowerCase();
@@ -179,7 +170,7 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
   const controllerSnapshot = useControllerSnapshot(item.agent.id);
   if (item.agent.id === controllerId && (item.reason === 'permission' || item.reason === 'question')) {
     const requestId = item.chatRequestId ?? item.requestId;
-    return controllerSnapshot && requestId ? <ControllerAskCard key={`${controllerSnapshot.sessionId}:${requestId}`} agentId={item.agent.id} snapshot={controllerSnapshot} kind={item.reason} requestId={requestId} name={item.agent.name} /> : null;
+    return controllerSnapshot && requestId ? <ControllerAskCard key={`${controllerSnapshot.runId}:${controllerSnapshot.sessionId}:${requestId}`} agentId={item.agent.id} snapshot={controllerSnapshot} kind={item.reason} requestId={requestId} name={item.agent.name} /> : null;
   }
   const { agent, reason, message } = item;
   const note = (text: string) => (
@@ -359,7 +350,7 @@ function ChatPermission({
 function ChatQuestion({ agent, requestId, fallback }: { agent: Agent; requestId?: string; fallback: ReactNode }) {
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const state = useChatState(agent.id);
-  const question = state?.pendingQuestions.find((q) => q.requestId === requestId);
+  const question = requestId ? state?.pendingQuestions.find((q) => q.requestId === requestId) : state?.pendingQuestions[0];
   const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? [], 'question', question?.requestId);
   const busy = useAnswering(agent.id, question?.requestId ?? '') || guarded.locked.has(question?.requestId ?? '');
   // One draft per request, as ChatView keeps them: the next question in the queue never opens with this one's choices.

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import type { ClaudeChatEvent, ClaudeChatEventBody, ClaudePermissionMode, ClaudePermissionUpdate } from './events';
@@ -215,6 +216,7 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
       return false;
     }
     this.pendingPermissions.delete(requestId);
+    this.forgetRequest(requestId);
     this.log('info', 'Permission decision', { requestId, behavior: decision.behavior });
     pending.resolve(toWirePermissionResult(decision, pending.input, pending.toolUseId));
     return true;
@@ -246,6 +248,26 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
     this.queue.push(this.normalizer.emit(body));
   }
 
+  /** In every chat request id, so a later run of the same session never repeats one. */
+  private readonly requestTag = randomUUID();
+
+  /** The chat's id for a CLI request. Replies to the CLI carry its own id. */
+  private requestCounter = 0;
+  private readonly nativeRequests = new Map<string, string>();
+  protected chatRequestId(id: string): string {
+    const requestId = `claude-${this.requestTag}-${++this.requestCounter}`;
+    this.nativeRequests.set(id, requestId);
+    return requestId;
+  }
+  protected hasNativePermission(id: string): boolean { return this.nativeRequests.has(id); }
+  protected cancelNativePermission(id: string): void {
+    const requestId = this.nativeRequests.get(id);
+    if (requestId) this.cancelPermission(requestId);
+  }
+  private forgetRequest(requestId: string): void {
+    for (const [native, chat] of this.nativeRequests) if (chat === requestId) this.nativeRequests.delete(native);
+  }
+
   /**
    * Register a permission request and surface it. Resolves with the wire
    * PermissionResult once the user answers via respondToPermission, or with
@@ -258,6 +280,7 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   ): Promise<Record<string, unknown> | null> {
     return new Promise((resolve) => {
       if (signal?.aborted) {
+        this.forgetRequest(body.requestId);
         resolve(null);
         return;
       }
@@ -273,6 +296,7 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return;
     this.pendingPermissions.delete(requestId);
+    this.forgetRequest(requestId);
     pending.resolve(null);
     this.pushEvent({ kind: 'permission_cancelled', requestId });
   }
