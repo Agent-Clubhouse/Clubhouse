@@ -511,9 +511,9 @@ export function classifyStartFailure(err: unknown): StartFailureClass {
 }
 
 /**
- * Auto leaves this provider alone for a fixed while. A quota failure is the
- * provider saying its limit is reached, so the state says so too, until a read
- * says otherwise. Never throws.
+ * Auto leaves this provider alone for a fixed while. Runtime rate limits
+ * are cooldown evidence, not evidence that any plan window is exhausted.
+ * Only quota readings update plan windows. Never throws.
  */
 export async function noteProviderFailure(providerId: string, kind: StartFailureClass, resetsAt?: number): Promise<void> {
   try {
@@ -526,7 +526,6 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         .map((w) => w.resetsAt!)
         .sort((a, b) => b - a)[0]
       : undefined;
-    const isSynthetic = !(knownReset && knownReset > now);
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     if (kind === 'quota') {
       const activeWindows = entry.windows.filter((w) =>
@@ -568,22 +567,6 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         at: now,
         ...(anchor ?? {}),
       };
-      if (target) {
-        const { syntheticReset: _prevSynthetic, ...rest } = target;
-        entry.windows = [
-          ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
-          // The chosen bucket anchors reset/cooldown evidence, not the scope
-          // of a runtime failure that supplied no group or model identity.
-          { ...rest, limitReached: true, unscopedLimitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
-        ];
-      } else {
-        entry.windows = [
-          ...entry.windows.filter((w) => w.name !== 'window'),
-          { name: 'window', limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
-        ];
-      }
-      entry.source = 'session_event';
-      entry.notApplicable = false;
     } else {
       entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     }

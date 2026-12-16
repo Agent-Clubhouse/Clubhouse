@@ -21,6 +21,7 @@ import {
 import {
   _resetProviderQuotaForTesting,
   forceProviderQuota,
+  isProviderCoolingDownNow,
   isSyntheticQuotaReset,
   maskSyntheticQuotaView,
   onProviderQuotaSignal,
@@ -604,6 +605,58 @@ describe('quota-stall-monitor (remote Annex forwarding & satellite observation)'
 });
 
 describe('integration with provider-quota.ts (end-to-end signal wiring, zero secret leakage)', () => {
+  it.each(['codex-cli', 'claude-code', 'copilot-cli', 'antigravity-cli'])('keeps %s runtime cooldown separate from plan exhaustion (#5870)', async (provider) => {
+    const h = createHarness();
+    _setQuotaStallMonitorDepsForTesting({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider })));
+    H.registrations.set('a', { projectPath: '/repo', orchestrator: provider, runtime: 'chat' });
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    const usage = (limits: unknown[]) => H.chatListener!({ v: 2, type: 'usage', agentId: 'a', sessionId: 's', seq: 1, ts: Date.now(), data: { limits } } as ChatEvent);
+    try {
+      for (const known of [false, true]) {
+        if (known) {
+          H.providers.set(provider, { readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 42, resetsAt: IN_7D_MS, asOf: Date.now() }] }) });
+          await forceProviderQuota(provider);
+        }
+        for (const willRetry of [true, false]) {
+          H.chatListener!({ v: 2, type: 'error', agentId: 'a', sessionId: 's', seq: 2, ts: Date.now(), data: { code: 'rate_limited', willRetry } });
+          expect(isProviderCoolingDownNow(provider)).toBe(true);
+          expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+          await vi.advanceTimersByTimeAsync(200);
+          await flushQuotaStallAlerts();
+          const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+          expect(alerts.every((a) => a.agent.id === 'a' && a.trigger === 'runtime_rate_limit')).toBe(true);
+          if (!willRetry) expect(alerts.length).toBeGreaterThan(0);
+          if (known) {
+          H.providers.set(provider, { readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 42, resetsAt: IN_7D_MS, asOf: Date.now() }] }) });
+          await forceProviderQuota(provider);
+        }
+          await vi.advanceTimersByTimeAsync(200);
+          expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+        }
+      }
+      vi.setSystemTime(IN_2H_MS);
+      usage([{ window: 'week', utilization: 0.42, resetsAt: IN_7D_MS }]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(isProviderCoolingDownNow(provider)).toBe(false);
+      expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+      expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts).every((a) => a.agent.id === 'a')).toBe(true);
+    } finally { stop(); }
+  });
+
+  it.each([false, true])('still alerts every affected agent for provider limit=%s (#5870)', async (reported) => {
+    const h = createHarness();
+    _setQuotaStallMonitorDepsForTesting({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
+    H.providers.set('codex-cli', { readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: reported ? 42 : 100, ...(reported && { limitReached: true }), resetsAt: IN_7D_MS, asOf: Date.now() }] }) });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    await readProviderQuota('codex-cli');
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+    expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts).map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+  });
+
   it('propagates real readProviderQuota and chat rate_limited events without leaking raw error text or fake resets', async () => {
     const delivered: DispatcherDeliveryRequest[] = [];
     const secretMarker = 'sk-secret-token-should-never-appear-in-alerts';
