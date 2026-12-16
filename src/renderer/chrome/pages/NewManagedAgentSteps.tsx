@@ -1,3 +1,4 @@
+import { grantWithoutAuthor, unavailableConnectionReadGrants } from '../../../shared/agent-grant-changes';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -255,15 +256,15 @@ export function copySeed(c: { agent: Agent; setup: SetupDraft; orchestration?: O
 async function copiedSettingsOf(c: CopyCandidate): Promise<CopiedSettings | undefined> {
   try {
     const config = await window.clubhouse.agent.getDurableConfig(c.project.path, c.agent.id);
-    if (!config) return undefined;
-    // Its Clubhouse permissions over the defaults (#2971). Unreadable: copied without them.
+    if (!config) return { grants: unavailableConnectionReadGrants() };
+    // Its Clubhouse permissions over the defaults; unavailable reads stay restricted.
     const grants = await Promise.resolve()
       .then(() => window.clubhouse.agent.getGrants(c.project.path, c.agent.id))
-      .then((v) => v?.carried ?? [])
-      // telemetry-exempt: copied without its permissions; the rest of its settings still copy.
-      .catch((): GrantChange[] => []);
+      .then((v) => Array.isArray(v?.carried) ? v.carried : unavailableConnectionReadGrants())
+      // telemetry-exempt: unavailable permissions cannot introduce a viewing default.
+      .catch((): GrantChange[] => unavailableConnectionReadGrants());
     return {
-      ...(grants.length > 0 && { grants: grants.map((g) => ({ action: g.action, target: g.target, mode: g.mode })) }),
+      ...(grants.length > 0 && { grants: grants.map(grantWithoutAuthor) }),
       ...(config.access && { access: config.access }),
       ...(config.orchestration && { orchestration: config.orchestration }),
       ...(config.effort && { effort: config.effort }),
@@ -272,8 +273,8 @@ async function copiedSettingsOf(c: CopyCandidate): Promise<CopiedSettings | unde
       ...(config.helperTemplateId && { helperTemplateId: config.helperTemplateId }),
     };
   } catch {
-    // telemetry-exempt: the builder opens with these at their defaults, which the person can see and change.
-    return undefined;
+    // telemetry-exempt: unavailable permissions cannot introduce a viewing default.
+    return { grants: unavailableConnectionReadGrants() };
   }
 }
 

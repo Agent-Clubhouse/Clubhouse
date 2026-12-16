@@ -24,6 +24,9 @@ import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import { capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
+import * as grantsStore from '../agent-grants-store';
+import { defaultGrants, type GrantCallerFacts } from '../../../shared/default-grants';
+import { applyGrantChanges, migrateConnectionReadChanges } from '../../../shared/agent-grant-changes';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
@@ -36,7 +39,7 @@ function leadAndAdmin(groupProjectId: string): GrantChange[] {
   return (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: groupProjectId }, mode: 'allow' }));
 }
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
-import type { Grant, GrantCaller, GrantCallTarget, GrantSource } from '../../../shared/agent-grants';
+import type { GrantCallTarget } from '../../../shared/agent-grants';
 import type { ToolGroups } from './tool-registry';
 
 /**
@@ -475,72 +478,126 @@ describe('waking the Dispatcher by messaging it (#3037)', () => {
   });
 });
 
-describe('own connection read evidence (#5859)', () => {
-  beforeEach(setupCallers);
-  const declaration: ToolGrantDeclaration = { actions: ['connection.manage'], target: 'agent_arg', ownReadWithoutAsk: true };
-  const caller: GrantCaller = { kind: 'agent', agentId: 'plain', projectPath: PROJECT };
-  const self: GrantCallTarget = { kind: 'agent', agentId: 'plain', relations: ['self'] };
-  const defaults: Grant[] = [
-    { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', source: 'every_agent' },
-    { action: 'agent.read', target: { kind: 'self' }, mode: 'allow', source: 'every_agent' },
+describe('connection viewing preserves the literal pre-split decisions (#5861)', () => {
+  type Outcome = 'allow' | 'ask' | 'refuse';
+  type Query = 'own' | 'named' | 'connected' | 'helper' | 'far';
+  type Matrix = Record<Query, readonly (readonly Outcome[])[]>;
+  // At 9c73ec67. Rows: SELF, ANY, CONNECTED, MY_HELPERS. Columns: Allow, Ask first, Off.
+  const ordinary: Matrix = {
+    own: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'ask'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    named: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'ask'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    connected: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse']],
+    helper: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse']],
+    far: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']],
+  };
+  const orchestrator: Matrix = {
+    own: [['allow', 'ask', 'refuse'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    named: [['allow', 'ask', 'refuse'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    connected: ordinary.connected,
+    helper: [['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'ask', 'refuse']],
+    far: ordinary.far,
+  };
+  const dispatcher: Matrix = {
+    own: [['allow', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    named: [['allow', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    connected: [['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'ask', 'ask'], ['allow', 'allow', 'allow']],
+    helper: [['ask', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['allow', 'ask', 'ask']],
+    far: [['ask', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+  };
+  const noGrant = [['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']] as const;
+  const chat: Matrix = { own: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']], named: [], connected: ordinary.connected, helper: ordinary.helper, far: ordinary.far };
+  chat.named = chat.own;
+  const callers: Array<{ kind: string; facts: GrantCallerFacts; old: Matrix; defaults: Record<Query, Outcome> }> = [
+    { kind: 'ordinary', facts: { dispatcher: false, helper: false, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'helper', facts: { dispatcher: false, helper: true, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'quick', facts: { dispatcher: false, helper: false, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'orchestrator', facts: { dispatcher: false, helper: false, orchestrates: true, crossProject: false }, old: orchestrator, defaults: { own: 'allow', named: 'allow', connected: 'refuse', helper: 'allow', far: 'refuse' } },
+    { kind: 'dispatcher', facts: { dispatcher: true, helper: false, orchestrates: true, crossProject: true }, old: dispatcher, defaults: { own: 'ask', named: 'ask', connected: 'allow', helper: 'ask', far: 'ask' } },
+    { kind: 'chat', facts: { dispatcher: false, dispatcherChat: true, helper: false, orchestrates: false, crossProject: false }, old: chat, defaults: { own: 'refuse', named: 'refuse', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'scribe', facts: { dispatcher: false, scribe: true, helper: true, orchestrates: false, crossProject: false }, old: { own: noGrant, named: noGrant, connected: noGrant, helper: noGrant, far: noGrant }, defaults: { own: 'refuse', named: 'refuse', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
   ];
-  const check = (target = self, grants = defaults, args: Record<string, unknown> = {}, d = declaration) =>
-    checkToolGrantWithEvidence('plain', d, args, { caller, grants }, undefined, new Map([[d, [target]]]), false, args);
+  const declaration: ToolGrantDeclaration = { actions: ['connection.read'], target: 'agent_arg' };
+  const caller = { kind: 'agent' as const, agentId: 'viewer', projectPath: PROJECT };
+  const self: GrantCallTarget = { kind: 'agent', agentId: caller.agentId, relations: ['self'] };
+  const queries: Array<{ label: string; key: Query; args: Record<string, unknown>; target: GrantCallTarget }> = [
+    { label: 'omitted', key: 'own', args: {}, target: self },
+    { label: 'exact id', key: 'own', args: { agent: 'viewer' }, target: self },
+    { label: 'own name', key: 'named', args: { agent: 'Viewer name' }, target: self },
+    { label: 'own address', key: 'named', args: { agent: 'viewer@this-machine' }, target: self },
+    { label: 'connected other', key: 'connected', args: { agent: 'peer' }, target: { kind: 'agent', agentId: 'peer', relations: ['connected'] } },
+    { label: 'helper other', key: 'helper', args: { agent: 'child' }, target: { kind: 'agent', agentId: 'child', relations: ['my_helper'] } },
+    { label: 'other machine', key: 'far', args: { agent: 'viewer@another-machine' }, target: { kind: 'agent', agentId: 'viewer@another-machine', relations: [] } },
+  ];
+  const targets = [{ kind: 'self' }, { kind: 'any' }, { kind: 'connected' }, { kind: 'my_helpers' }] as const;
+  const modes = ['allow', 'ask', 'off'] as const;
+  const cases = callers.flatMap((person) => queries.flatMap((query) => (['changes', 'template'] as const).flatMap((layer) =>
+    targets.flatMap((target, ti) => modes.map((mode, mi) => ({ person, query, layer, target, ti, mode, old: person.old[query.key][ti][mi] }))))));
+  const oldReadRestrictions: Record<string, readonly Outcome[]> = {
+    ordinary: ['ask', 'allow', 'allow', 'allow'], helper: ['ask', 'allow', 'allow', 'allow'], quick: ['ask', 'allow', 'allow', 'allow'],
+    orchestrator: ['allow', 'allow', 'allow', 'allow'], dispatcher: ['ask', 'ask', 'ask', 'ask'],
+    chat: ['refuse', 'refuse', 'refuse', 'refuse'], scribe: ['refuse', 'refuse', 'refuse', 'refuse'],
+  };
+  const outcome = (check: ReturnType<typeof checkToolGrantWithEvidence>): Outcome => check.ok ? 'allow' : check.reason === 'ask_first' ? 'ask' : 'refuse';
 
-  it('asks without main-owned original arguments, including direct grant checks', () => {
-    const targets = new Map([[declaration, [self]]]);
-    expect(checkToolGrant('plain', declaration, {}, undefined, targets)).toMatchObject({ reason: 'ask_first' });
-    expect(checkToolGrantWithEvidence('plain', declaration, {}, { caller, grants: defaults }, undefined, targets)).toMatchObject({ reason: 'ask_first' });
+  it.each(cases)('$person.kind / $query.label / $layer / $target.kind / $mode (old=$old)', ({ person, query, layer, target, ti, mode, old }) => {
+    const saved = migrateConnectionReadChanges({ changes: [], [layer]: [{ action: 'connection.manage', target, mode }] });
+    const read = vi.spyOn(grantsStore, 'readAgentGrantChangesForDisplay').mockReturnValue({ state: 'ok', value: saved, inputs: [] });
+    try {
+      const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
+      const result = checkToolGrantWithEvidence(caller.agentId, declaration, query.args, { caller, grants }, undefined, new Map([[declaration, [query.target]]]), false, query.args);
+      const expected = person.kind === 'dispatcher' && query.key === 'own' && ti >= 2 ? 'allow' : old;
+      expect(outcome(result)).toBe(expected);
+    } finally { read.mockRestore(); }
   });
 
-  it('requires the flag and permits only an omitted or exact own id', () => {
-    expect(check()).toEqual({ ok: true });
-    expect(check(self, defaults, { agent: 'plain' })).toEqual({ ok: true });
-    for (const agent of ['Plain', ' plain ', 'Name', 'plain@machine', null, 0]) {
-      expect(check(self, defaults, { agent })).toMatchObject({ reason: 'ask_first' });
-    }
-    expect(check(self, defaults, {}, { ...declaration, ownReadWithoutAsk: undefined })).toMatchObject({ reason: 'ask_first' });
+  it.each(callers.flatMap((person) => queries.map((query) => ({ person, query }))))('$person.kind default / $query.label', ({ person, query }) => {
+    const read = vi.spyOn(grantsStore, 'readAgentGrantChangesForDisplay').mockReturnValue({ state: 'ok', value: undefined, inputs: [] });
+    try {
+      const grants = defaultGrants(person.facts);
+      const result = checkToolGrantWithEvidence(caller.agentId, declaration, query.args, { caller, grants }, undefined, new Map([[declaration, [query.target]]]), false, query.args);
+      expect(outcome(result)).toBe(person.kind === 'dispatcher' && query.key === 'own' ? 'allow' : person.defaults[query.key]);
+    } finally { read.mockRestore(); }
+  });
+
+  it.each(callers.flatMap((person) => (['changes', 'template'] as const).flatMap((layer) => targets.flatMap((target, ti) => (['ask', 'off'] as const).map((mode) => ({ person, layer, target, ti, mode }))))))('keeps old agent.read restrictions: $person.kind / $layer / $target.kind / $mode', ({ person, layer, target, ti, mode }) => {
+    const saved = migrateConnectionReadChanges({ changes: [], [layer]: [{ action: 'agent.read', target, mode }] });
+    const read = vi.spyOn(grantsStore, 'readAgentGrantChangesForDisplay').mockReturnValue({ state: 'ok', value: saved, inputs: [] });
+    try {
+      const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
+      const result = checkToolGrantWithEvidence(caller.agentId, declaration, {}, { caller, grants }, undefined, new Map([[declaration, [self]]]), false, {});
+      const old = oldReadRestrictions[person.kind][ti];
+      const expected = person.kind === 'dispatcher' && ti >= 2 ? 'allow' : old;
+      expect(outcome(result)).toBe(expected);
+    } finally { read.mockRestore(); }
   });
 
   it.each([
-    { kind: 'agent', relations: ['self'] },
-    { kind: 'agent', agentId: 'other', relations: ['self'] },
-  ] as GrantCallTarget[])('asks when resolved self identity is missing or differs: %j', (target) => {
-    expect(check(target)).toMatchObject({ reason: 'ask_first' });
-  });
-
-  it('requires the resolved self relation even when a broad default covers the target', () => {
-    const broad = defaults.map((g) => ({ ...g, target: { kind: 'any' as const } }));
-    expect(check({ kind: 'agent', agentId: 'plain', relations: [] }, broad)).toMatchObject({ reason: 'ask_first' });
-  });
-
-  it.each([undefined, 'structural', 'template', 'user', 'dispatcher', 'parent'] as Array<GrantSource | undefined>)('asks if any covering connection grant has source %s', (source) => {
-    // Keep the default first: checking only the grant selected by evaluateGrant is insufficient.
-    expect(check(self, [...defaults, { action: 'connection.manage', target: { kind: 'any' }, mode: 'ask', source }])).toMatchObject({ reason: 'ask_first' });
-  });
-
-  it('ignores non-covering connection grants and grants for other actions', () => {
-    expect(check(self, [...defaults,
-      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'ask', source: 'user' },
-      { action: 'agent.message', target: { kind: 'self' }, mode: 'ask', source: 'template' },
-    ])).toEqual({ ok: true });
-  });
-
-  it('never changes a refusal when there is no covering connection grant', () => {
-    expect(check(self, defaults.filter((g) => g.action !== 'connection.manage'))).toMatchObject({ reason: 'no_grant' });
-  });
-
-  it.each(['ask', 'off', 'missing'] as const)('asks when agent.read is %s in the supplied evidence', (mode) => {
-    const grants = defaults.filter((g) => g.action !== 'agent.read');
-    if (mode === 'ask') grants.push({ action: 'agent.read', target: { kind: 'self' }, mode, source: 'user' });
-    expect(check(self, grants)).toMatchObject({ reason: 'ask_first' });
-  });
-
-  it('keeps a saved template restriction absent from supplied evidence', async () => {
+    { own: 'allow', ownTarget: 'self', template: 'off', templateTarget: 'any', old: 'allow' },
+    { own: 'off', ownTarget: 'self', template: 'ask', templateTarget: 'any', old: 'ask' },
+    { own: 'allow', ownTarget: 'any', template: 'ask', templateTarget: 'self', old: 'allow' },
+    { own: 'off', ownTarget: 'any', template: 'allow', templateTarget: 'self', old: 'allow' },
+    { own: 'ask', ownTarget: 'self', template: 'allow', templateTarget: 'any', old: 'allow' },
+  ] as const)('keeps both old layers: $ownTarget=$own / template $templateTarget=$template (old=$old)', ({ own, ownTarget, template, templateTarget, old }) => {
+    const saved = migrateConnectionReadChanges({ changes: [{ action: 'connection.manage', target: { kind: ownTarget }, mode: own }], template: [{ action: 'connection.manage', target: { kind: templateTarget }, mode: template }] });
+    const read = vi.spyOn(grantsStore, 'readAgentGrantChangesForDisplay').mockReturnValue({ state: 'ok', value: saved, inputs: [] });
     try {
-      await updateAgentGrantChanges('plain', () => ({ changes: [], template: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'off' }] }));
-      expect(check()).toMatchObject({ reason: 'ask_first' });
-    } finally { await updateAgentGrantChanges('plain', () => undefined); }
+      const grants = applyGrantChanges(defaultGrants(callers[0].facts), saved);
+      expect(outcome(checkToolGrantWithEvidence(caller.agentId, declaration, {}, { caller, grants }, undefined, new Map([[declaration, [self]]]), false, {}))).toBe(old);
+    } finally { read.mockRestore(); }
+  });
+
+  it('a direct checkToolGrant call without original arguments still asks', () => {
+    setupCallers();
+    expect(checkToolGrant('plain', declaration, {}, undefined, new Map([[declaration, [{ ...self, agentId: 'plain' }]]])))
+      .toMatchObject({ reason: 'ask_first' });
+  });
+
+  it('keeps names and addresses asking without main-owned original arguments', () => {
+    const read = vi.spyOn(grantsStore, 'readAgentGrantChangesForDisplay').mockReturnValue({ state: 'ok', value: undefined, inputs: [] });
+    try {
+      const grants = defaultGrants(callers[0].facts);
+      expect(checkToolGrantWithEvidence(caller.agentId, declaration, {}, { caller, grants }, undefined, new Map([[declaration, [self]]]))).toMatchObject({ reason: 'ask_first' });
+    } finally { read.mockRestore(); }
   });
 });
 
@@ -650,6 +707,16 @@ describe('Ask first (#2970)', () => {
 
 describe('a helper template\'s permissions are capped by its orchestrator (#2971)', () => {
   beforeEach(setupCallers);
+
+  it('converts before capping and cannot pass a conditional own Allow as unconditional', () => {
+    const own = { target: { kind: 'self' }, mode: 'allow' } as const;
+    expect(capToHolder('plain', [{ ...own, action: 'connection.manage' }])).toEqual([
+      { ...own, action: 'connection.manage', mode: 'ask', connectionReadVersion: 1 },
+      { ...own, action: 'connection.read', mode: 'ask', legacyConnectionRead: true },
+    ]);
+    expect(capToHolder('plain', [{ ...own, action: 'connection.read' }])).toEqual([{ ...own, action: 'connection.read', mode: 'ask' }]);
+    expect(capToHolder('orchestrator', [{ ...own, action: 'connection.read' }])).toEqual([{ ...own, action: 'connection.read' }]);
+  });
 
   it('caps each entry to what the orchestrator holds, never dropping one (which would leave a wider default)', async () => {
     const app = { kind: 'app' as const };

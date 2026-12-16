@@ -49,6 +49,29 @@ describe('remote Dispatcher grants (#3348)', () => {
   });
 });
 
+describe('connection viewing (#5861)', () => {
+  it.each([
+    { dispatcher: false, helper: false, orchestrates: false, crossProject: false },
+    { dispatcher: false, helper: true, orchestrates: false, crossProject: false },
+    { dispatcher: false, helper: false, orchestrates: true, crossProject: true },
+    { dispatcher: true, helper: false, orchestrates: true, crossProject: true },
+  ])('allows self and retains the existing reach toward other agents: %j', facts => {
+    const grants = defaultGrants(facts);
+    const outcome = (action: 'connection.read' | 'connection.manage', relations: GrantCallTarget['relations']) =>
+      evaluateGrant({ caller: { kind: 'agent', agentId: 'caller' }, action, target: { kind: 'agent', agentId: 'caller', relations } }, grants).outcome;
+    expect(outcome('connection.read', ['self'])).toBe('allow');
+    for (const relations of [[], ['connected'], ['my_helper']] as const) {
+      expect(outcome('connection.read', relations)).toBe(outcome('connection.manage', relations));
+    }
+    expect(outcome('connection.manage', ['self'])).toBe(facts.orchestrates && !facts.dispatcher ? 'allow' : 'ask');
+  });
+
+  it.each(['scribe', 'dispatcherChat'] as const)('gives %s no connection viewing default', kind => {
+    expect(defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false, [kind]: true })
+      .some(g => g.action === 'connection.read')).toBe(false);
+  });
+});
+
 describe('connection management (#3336)', () => {
   it('asks before the Dispatcher connects an unconnected agent', () => {
     const grants = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });

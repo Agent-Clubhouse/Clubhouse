@@ -1,14 +1,14 @@
 /**
  * A template's Clubhouse permissions (#2971, part of #2921): what agents made
  * from it may do through Clubhouse, over the defaults for what the template
- * makes (an orchestrator or not). Each row is Off, Ask first or Allow; a row
- * set back to its default is dropped, except an explicit own-connection
- * Ask first. Starting and removing helpers follow Approvals above.
+ * makes (an orchestrator or not). Each row is Off, Ask first or Allow.
+ * Use default removes an explicit own-view choice. Starting and removing
+ * helpers follow Approvals above.
  */
 
 import { useMemo } from 'react';
 import { Button } from '../../components/Button';
-import { grantKey, grantRows, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { grantKey, grantRows, isExplicitConnectionReadChoice, independentConnectionChoice, migrateConnectionReadRows, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../shared/default-grants';
 import { templateGrantFacts } from '../../../shared/grant-summary';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -16,10 +16,10 @@ import { SectionHeading } from '../agents/agentSettingsUi';
 import { GrantRowField, groupGrantRows } from '../agents/AgentGrantsSettings';
 import { settingsHelp } from '../settings/SettingsLayout';
 
-/** Set a template row, retaining an explicit own-connection Ask first even at the default mode. */
+/** Set one independent permission; choosing its default removes the row. */
 export function withTemplateRow(grants: readonly TemplateGrant[] | undefined, row: GrantRow, mode: GrantChangeMode, defaultMode: GrantChangeMode): TemplateGrant[] | undefined {
-  const rest = (grants ?? []).filter((g) => grantKey(g) !== grantKey(row));
-  const next = mode === defaultMode && !isExplicitDefaultGrantChoice({ ...row, mode }) ? rest : [...rest, { action: row.action, target: row.target, mode }];
+  const rest = migrateConnectionReadRows(grants).filter((g) => grantKey(g) !== grantKey(row));
+  const next = mode === defaultMode && !isExplicitConnectionReadChoice({ ...row, mode }) ? rest : [...rest, independentConnectionChoice({ action: row.action, target: row.target, mode })];
   return next.length > 0 ? next : undefined;
 }
 
@@ -29,7 +29,7 @@ export function TemplateGrantsSection({ settings, onChange }: {
 }) {
   const defaults = useMemo(() => defaultGrants(templateGrantFacts(settings.orchestration)), [settings.orchestration]);
   const groups = useMemo(() => {
-    const template = (settings.grants ?? []).flatMap((g) => (g.mode === null ? [] : [{ action: g.action, target: g.target, mode: g.mode }]));
+    const template = (settings.grants ?? []).flatMap((g) => (g.mode === null ? [] : [{ ...g, mode: g.mode }]));
     return groupGrantRows(grantRows(defaults, { changes: [], template }));
   }, [defaults, settings.grants]);
   const pureDefault = (row: GrantRow): GrantChangeMode => defaults.find((g) => grantKey(g) === grantKey(row))?.mode ?? 'off';
@@ -54,10 +54,10 @@ export function TemplateGrantsSection({ settings, onChange }: {
                 error={undefined}
                 onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
               />
-              {isExplicitDefaultGrantChoice(row) && settings.grants?.some((g) => grantKey(g) === grantKey(row) && g.mode === 'ask') && (
+              {row.action === 'connection.read' && row.target.kind === 'self' && settings.grants?.some((g) => grantKey(g) === grantKey(row)) && (
                 <Button kind="quiet" className="mb-1" onClick={() => {
-                  const rest = settings.grants?.filter((g) => grantKey(g) !== grantKey(row));
-                  onChange(rest?.length ? rest : undefined);
+                  const rest = migrateConnectionReadRows(settings.grants).filter((g) => grantKey(g) !== grantKey(row));
+                  onChange(rest.length ? rest : undefined);
                 }}>Use default</Button>
               )}
             </div>

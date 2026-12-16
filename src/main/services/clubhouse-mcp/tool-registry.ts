@@ -124,7 +124,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery';
+export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -184,6 +184,11 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
   groupProjects: {
     isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
     refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
+  },
+  connectionReads: {
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
+      && callerGrants(agentId).some((grant) => grant.action === 'connection.read'),
+    refusal: 'Viewing connections needs a connection.read grant.',
   },
   connections: {
     isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
@@ -611,6 +616,7 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
   const groups = tool.group && groupList(tool.group);
   if (groups && !groups.some(g => ['dispatcher', 'orchestration', 'crossProject', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
     || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
+    || g === 'connectionReads' && grants.some(grant => grant.action === 'connection.read')
     || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
     || g === 'fixedToolList' && keepsFirstToolList(agentId))) return false;
   const schema = tool.definition.inputSchema;
@@ -772,7 +778,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):
@@ -793,7 +799,7 @@ export function dispatcherToolActions(): Set<GrantAction> {
 
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
 function conditionsKey(agentId: string): string {
-  const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage');
+  const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read');
   return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}`;
 }
 

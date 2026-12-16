@@ -22,6 +22,7 @@ export const DISPATCHER_REACH: ReadonlyArray<{ action: GrantAction; verb: string
   { action: 'agent.display', verb: 'change its name and look', label: 'Change name and look' },
   { action: 'agent.configure', verb: 'change its model', label: 'Change CLI and model' },
   { action: 'agent.grant', verb: 'change its setup and permissions', label: 'Change setup and permissions' },
+  { action: 'connection.read', verb: 'view its connections', label: 'View connections' },
   { action: 'connection.manage', verb: 'connect it to other agents', label: 'Make connections' },
 ];
 

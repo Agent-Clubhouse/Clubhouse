@@ -392,6 +392,14 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
       expect(deps.setAgentGrant).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', { action: 'connection.manage', target: { kind: 'self' }, mode });
     }
 
+    for (const action of ['connection.manage', 'connection.read'] as const) {
+      const choice = { action, target: { kind: 'self' }, mode: 'off', connectionReadVersion: 1 };
+      expect((await host.setAgentGrant('proj_a', 'orch_1', choice, () => true)).status).toBe(200);
+      expect(deps.setAgentGrant).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', choice);
+    }
+    expect(await host.setAgentGrant('proj_a', 'orch_1', { action: 'connection.read', target: { kind: 'self' }, mode: 'ask', connectionReadVersion: 2 }, () => true))
+      .toEqual({ status: 400, body: { error: 'invalid_body' } });
+
     // Reject forged metadata keys (by/at/template).
     expect(await host.setAgentGrant(
       'proj_a',

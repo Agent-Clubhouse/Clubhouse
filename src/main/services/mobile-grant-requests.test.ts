@@ -109,6 +109,23 @@ describe('grantRequests in the snapshot (#3205)', () => {
       fingerprint: PHONE_ID, peer, networkEnabled, sessionOnly, hostLabel: 'Mac Mini',
     });
 
+  it('uses the existing phone answers and supplied label for connection.read', async () => {
+    const args = { agent: 'a1' };
+    const recorded = recordGrantRequest(callKey('a1', 'list_connections', args), {
+      kind: 'call', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['connection.read'], where: 'yourself',
+      toolName: 'list_connections', argumentsText: JSON.stringify(args),
+    }, NOW);
+    expect(recorded.ok).toBe(true);
+    if (!recorded.ok) throw new Error('not recorded');
+    const row = buildMobileGrantRequests(places)[0];
+    expect(row).toMatchObject({ actions: ['connection.read'], actionLabels: ['View connections'], answers: ['allow_once', 'decline'] });
+    expect(connectionApprovalView(row)).toBeNull();
+    expect(reviewApprovalView(row)).toBeNull();
+    await phone(recorded.request.requestId, 'allow_once');
+    expect(consumeCallApproval(callKey('a1', 'list_connections', args))).toBe(true);
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
+  });
+
   it('offers self-device management approvals to a paired desktop', () => {
     callRequest();
     expect(projection()).toEqual({ grantRequests: buildMobileGrantRequests(places) });

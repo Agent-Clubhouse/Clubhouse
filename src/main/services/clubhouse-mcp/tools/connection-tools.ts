@@ -809,7 +809,7 @@ export function registerConnectionTools(): void {
   }, handleSetConnectionTools, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
 
   registerGlobalTool('list_connections', {
-    description: 'Read saved connections, sources, switches and whether you may change each direction. Reading your own (omit agent or pass your exact id) does not ask by default if agent.read on yourself is allowed; saved Ask first or Off still applies. Your own name is checked like any other name. Another agent or network address needs connection.manage.',
-    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: 'Leave out or pass your own id to read your connections without asking by default; a saved Ask first or Off still applies. Another agent id or unique name, or an agentId@machine network address, needs connection.manage on it.' } } },
-  }, handleListConnections, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, ownReadWithoutAsk: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
+    description: 'View saved connections, sources, switches and whether you may change each direction. Needs connection.read. Leave agent out or pass your exact id to view your own without asking by default. Names and addresses keep their existing checks; saved choices still apply. Changes need connection.manage.',
+    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: 'Leave out or pass your own id to read your connections without asking by default; a saved Ask first or Off still applies. Another agent id or unique name, or an agentId@machine network address, needs connection.read on it.' } } },
+  }, handleListConnections, { ...connectionOptions, group: 'connectionReads', grant: { actions: ['connection.read'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
 }

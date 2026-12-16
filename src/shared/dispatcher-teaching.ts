@@ -73,6 +73,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },
   'agent.create': { group: 'new', verb: 'create agents in', noun: 'project' },
+  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent' },
   'connection.manage': { group: 'new', verb: 'make and remove connections for', noun: 'agent' },
   'connection.bootstrap': { group: 'new', verb: 'connect', noun: 'agent', line: () => 'connect agents I create in the same call to me' },
   'library.read': { group: 'new', verb: 'see', noun: 'library' },

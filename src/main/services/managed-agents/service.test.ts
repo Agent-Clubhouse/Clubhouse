@@ -1050,18 +1050,25 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
 
   it('keeps an explicit own-connection Ask first in Save as template and its saved setup', async () => {
     const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    const expected = [{ ...own, connectionReadVersion: 1 }, { ...own, action: 'connection.read', legacyConnectionRead: true }];
     const id = 'explicit-own-connection-ask';
     agent(id, {});
     await updateAgentGrantChanges(id, () => ({ changes: [{ ...own, by: 'user' }] }));
     try {
       const saved = await user(() => service.templateFromAgent('/p', id, 'Ask for own reads'));
-      expect(saved.settings.grants).toEqual([own]);
-      expect((await service.getTemplate(saved.id)).settings.grants).toEqual([own]);
-      expect((await service.setupFromTemplate(saved.id)).settings.grants).toEqual([own]);
+      expect(saved.settings.grants).toEqual(expected);
+      // An older backup or paired computer can still supply the pre-split row.
+      await createManagedStateStore(path.join(root, 'managed')).update(state => { state.templates[saved.id].settings.grants = [own]; });
+      expect((await service.getTemplate(saved.id)).settings.grants).toEqual(expected);
+      expect((await service.setupFromTemplate(saved.id)).settings.grants).toEqual(expected);
       const removed = await user(() => service.previewTemplatePush(saved.id, { setup: saved.setup, settings: {} }));
       expect(removed.changes).toContainEqual({
         kind: 'setting', key: 'grants.connection.manage@self', from: 'Ask first', to: 'default',
         label: 'Clubhouse permission: Make and remove connections (Itself)',
+      });
+      expect(removed.changes).toContainEqual({
+        kind: 'setting', key: 'grants.connection.read@self', from: 'Ask first', to: 'default',
+        label: 'Clubhouse permission: View connections (Itself)',
       });
     } finally { await updateAgentGrantChanges(id, () => undefined); }
   });

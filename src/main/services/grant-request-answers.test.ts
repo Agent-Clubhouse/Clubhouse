@@ -38,6 +38,15 @@ beforeEach(() => {
 });
 
 describe('request_grant (#2970)', () => {
+  it('accepts connection.read as a separate lasting permission', async () => {
+    const schema = vi.mocked(registerGlobalTool).mock.calls[0][1].inputSchema;
+    expect((schema.properties as Record<string, { enum?: string[] }>).action.enum).toContain('connection.read');
+    const result = await requestGrant('a1', { action: 'connection.read', target: 'any', reason: 'To view saved connections.' });
+    expect(result.isError).toBeFalsy();
+    expect(listGrantRequests()).toEqual([expect.objectContaining({ actions: ['connection.read'], target: { kind: 'any' } })]);
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
+  });
+
   it('records a request with the agent\'s reason, and changes nothing', async () => {
     const r = await requestGrant('a1', { action: 'settings.app.write', target: 'app', reason: 'To set the cheap model for easy tasks.' });
     expect(r.isError).toBeFalsy();

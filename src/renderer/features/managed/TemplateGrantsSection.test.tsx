@@ -28,44 +28,37 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 
-  it('shows the own-read hint only for the built-in default and keeps an explicitly chosen Ask first', () => {
-    const own = { action: 'connection.manage', target: { kind: 'self' } } as const;
-    const row = { ...own, mode: 'ask', defaultMode: 'ask', source: 'every_agent', fixed: false } as const;
+  it('sets view permission separately and Use default removes its explicit choice', () => {
+    const own = { action: 'connection.read', target: { kind: 'self' } } as const;
+    const row = { ...own, mode: 'allow', defaultMode: 'allow', source: 'every_agent', fixed: false } as const;
     const onChange = vi.fn();
     const { rerender } = render(<TemplateGrantsSection settings={{}} onChange={onChange} />);
-    const hint = 'By default, it can read its own connections without asking. Other saved permissions can still make it ask.';
-    expect(screen.getByText(hint)).toBeInTheDocument();
+    const group = () => within(screen.getByRole('radiogroup', { name: 'View connections (Itself)' }));
+    expect(group().getByRole('radio', { name: 'Allow' })).toBeChecked();
+    expect(within(screen.getByRole('radiogroup', { name: 'Make and remove connections (Itself)' })).getByRole('radio', { name: 'Ask first' })).toBeChecked();
     expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
-    const group = () => within(screen.getByRole('radiogroup', { name: 'Make and remove connections (Itself)' }));
-    expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
     fireEvent.click(group().getByRole('radio', { name: 'Off' }));
-    const off = withTemplateRow(undefined, row, 'off', 'ask');
+    const off = withTemplateRow(undefined, row, 'off', 'allow');
     expect(onChange).toHaveBeenLastCalledWith(off);
     rerender(<TemplateGrantsSection settings={{ grants: off }} onChange={onChange} />);
-    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
-    expect(screen.queryByText(hint)).not.toBeInTheDocument();
     fireEvent.click(group().getByRole('radio', { name: 'Ask first' }));
-    const ask = withTemplateRow(off, row, 'ask', 'ask');
+    const ask = withTemplateRow(off, row, 'ask', 'allow');
     expect(ask).toEqual([{ ...own, mode: 'ask' }]);
     expect(onChange).toHaveBeenLastCalledWith(ask);
     rerender(<TemplateGrantsSection settings={{ grants: ask }} onChange={onChange} />);
     expect(group().getByRole('radio', { name: 'Ask first' })).toBeChecked();
-    expect(group().getByRole('radio', { name: 'Off' })).toBeEnabled();
-    expect(screen.queryByText(hint)).not.toBeInTheDocument();
     const useDefault = screen.getByRole('button', { name: 'Use default' });
     expect(useDefault).toHaveAttribute('data-kind', 'quiet');
     fireEvent.click(useDefault);
     expect(onChange).toHaveBeenLastCalledWith(undefined);
     rerender(<TemplateGrantsSection settings={{}} onChange={onChange} />);
-    expect(screen.getByText(hint)).toBeInTheDocument();
+    expect(group().getByRole('radio', { name: 'Allow' })).toBeChecked();
     expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
-    rerender(<TemplateGrantsSection settings={{ orchestration: { orchestrate: true } }} onChange={onChange} />);
-    expect(screen.queryByText(hint)).not.toBeInTheDocument();
   });
 
-  it('Use default removes only the explicit own Ask first and leaves other template rows', () => {
-    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-    const other = { ...msg, mode: 'ask' } as const;
+  it('Use default removes only an explicit own-view row and preserves independent changes', () => {
+    const own = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
+    const other = { action: 'connection.manage', target: { kind: 'self' }, mode: 'off', connectionReadVersion: 1 } as const;
     const onChange = vi.fn();
     const { rerender } = render(<TemplateGrantsSection settings={{ grants: [own, other] }} onChange={onChange} />);
     expect(screen.getAllByRole('button', { name: 'Use default' })).toHaveLength(1);
@@ -73,8 +66,9 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     expect(onChange).toHaveBeenLastCalledWith([other]);
     rerender(<TemplateGrantsSection settings={{ grants: [other] }} onChange={onChange} />);
     expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('radiogroup', { name: 'View connections (Itself)' })).getByRole('radio', { name: 'Allow' })).toBeChecked();
     rerender(<TemplateGrantsSection settings={{ grants: [{ ...own, mode: 'allow' }, other] }} onChange={onChange} />);
-    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use default' })).toBeInTheDocument();
   });
 
   it('the push dialog names the permission', () => {

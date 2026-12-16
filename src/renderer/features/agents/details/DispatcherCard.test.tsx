@@ -33,7 +33,7 @@ const ANY: GrantTarget = { kind: 'any' };
 function grantsView(overrides: GrantRow[] = []): AgentGrantsView {
   const rows = [
     row('agent.read', CONNECTED), row('agent.message', CONNECTED), row('agent.wake', CONNECTED), row('agent.sleep', CONNECTED),
-    row('agent.reset', CONNECTED), row('agent.display', CONNECTED), row('agent.configure', CONNECTED), row('connection.manage', CONNECTED),
+    row('agent.reset', CONNECTED), row('agent.display', CONNECTED), row('agent.configure', CONNECTED), row('connection.read', CONNECTED), row('connection.manage', CONNECTED),
     row('agent.read', ANY), row('agent.display', ANY), row('agent.grant', ANY), row('agent.restart', ANY),
     row('agent.wake', { kind: 'connected', onlyDispatcher: true }),
   ];
@@ -132,7 +132,7 @@ describe('the Dispatcher card (#3049)', () => {
     // The Dispatcher's name, not the agent's card text (#3249).
     expect(screen.getByTestId('details-card-dispatcher-summary')).toHaveTextContent('Rosie, your dispatcher');
     expect(screen.getByTestId('details-card-dispatcher-summary')).not.toHaveTextContent('Runs the web app epic');
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('Rosie canMessage it, wake it, put it to sleep and 7 more.'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('Rosie canMessage it, wake it, put it to sleep and 8 more.'));
     expect(window.clubhouse.agent.getGrants).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp');
     expect(window.clubhouse.dispatcher.getAgentCard).toHaveBeenCalledWith('lead');
     expect(screen.getByTestId('dispatcher-card-edit')).toBeInTheDocument();
@@ -224,7 +224,7 @@ describe('the Dispatcher card (#3049)', () => {
 
   it('Permissions: a popover of what reaches this agent, changed on the connected row, with a link to all of them', async () => {
     render(<Harness />);
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('7 more'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('8 more'));
     fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
     const popover = await screen.findByTestId('dispatcher-card-permissions-popover');
     expect(popover).toHaveTextContent('What Rosie can do to epic-lead');
@@ -260,7 +260,7 @@ describe('the Dispatcher card (#3049)', () => {
   it('a failed permission change says so and leaves the row as it was', async () => {
     window.clubhouse.agent.setGrant = vi.fn(async () => { throw new Error('nope'); });
     render(<Harness />);
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('7 more'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('8 more'));
     fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
     const wake = within(await screen.findByTestId('dispatcher-card-permission-agent.wake'));
     fireEvent.click(wake.getByRole('radio', { name: 'Off' }));
@@ -312,10 +312,10 @@ describe('the card\'s words', () => {
   });
 
   it('summarizes what reaches the agent from the real rows', () => {
-    expect(reachSummary(reachRows(grantsView()))).toBe('Message it, wake it, put it to sleep and 7 more.');
+    expect(reachSummary(reachRows(grantsView()))).toBe('Message it, wake it, put it to sleep and 8 more.');
     const narrow = grantsView([
       row('agent.sleep', CONNECTED, 'ask'), row('agent.reset', CONNECTED, 'off'), row('agent.display', CONNECTED, 'off'),
-      row('agent.configure', CONNECTED, 'off'), row('connection.manage', CONNECTED, 'off'), row('agent.grant', ANY, 'off'),
+      row('agent.configure', CONNECTED, 'off'), row('connection.read', CONNECTED, 'off'), row('connection.manage', CONNECTED, 'off'), row('agent.grant', ANY, 'off'),
       row('agent.restart', ANY, 'ask'), row('agent.read', ANY, 'off'), row('agent.display', ANY, 'off'),
     ]);
     expect(reachSummary(reachRows(narrow))).toBe('Message it, wake it and see its status and output. Asks you first to put it to sleep and restart it.');

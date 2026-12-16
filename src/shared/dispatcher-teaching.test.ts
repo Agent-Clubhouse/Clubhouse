@@ -52,6 +52,7 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     const text = capabilitiesText(dispatcherCapabilities(DISPATCHER));
     expect(text).toMatch(/Edit the setup of any agent, after asking you/);
     expect(text).toMatch(/Make and remove connections for any agent, after asking you/);
+    expect(text).toMatch(/View connections for any agent, after asking you/);
     expect(text).not.toContain('change the model');
     expect(text).not.toContain('permissions of');
   });

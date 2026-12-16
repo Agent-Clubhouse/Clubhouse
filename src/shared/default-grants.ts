@@ -201,5 +201,10 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
       structural('app.update', APP, 'ask'),
     );
   }
+  const management = out.filter((grant) => grant.action === 'connection.manage');
+  out.push(...management.filter((grant) => grant.target.kind !== 'self').map((grant) => ({ ...grant, action: 'connection.read' as const })));
+  out.push(facts.orchestrates && !facts.dispatcher
+    ? structural('connection.read', SELF)
+    : { ...every('connection.read', SELF), ownConnectionReadDefault: facts.dispatcher ? 'off' : 'ask' });
   return out;
 }

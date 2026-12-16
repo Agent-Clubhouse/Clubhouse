@@ -24,7 +24,7 @@ import { formatContextChoice } from '../../../shared/context-window';
 import { isEffortValue } from '../../../shared/agent-helpers';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { validateOrchestrationPatch } from '../../../shared/orchestration-policy';
-import { GRANT_ACTION_LABELS, grantKey, grantTargetLabel, isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type GrantChange, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS, unavailableConnectionReadGrants, grantWithoutAuthor, grantKey, grantTargetLabel, isFixedGrant, isHelperControlRow, migrateConnectionReadRows, normalizeTemplateGrants, type GrantChange, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import type { GrantAction } from '../../../shared/agent-grants';
 import { carriedAgentGrants, templateLayerGrants } from '../agent-grants-service';
 import {
@@ -463,7 +463,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     // Retired built-in templates are gone: what used one has its own copy (D99).
     // A template saved before #2761 keeps its level: Free Agent Mode on reads with the app's old mode.
     return [...BUILTIN_TEMPLATES.values()].filter(isListed).concat(Object.values(s.templates).map(withClubhousePartIn))
-      .map((t) => ({ ...t, settings: withAccess(t.settings, getPermissionMode()) }));
+      .map((t) => ({ ...t, settings: { ...withAccess(t.settings, getPermissionMode()),
+        ...(t.settings.grants && { grants: migrateConnectionReadRows(t.settings.grants) }) } }));
   }
 
   async function summarize(entry: CatalogEntry, consumers?: ManagedPartConsumer[], templates?: ManagedTemplate[]): Promise<ManagedPartSummary> {
@@ -1608,15 +1609,15 @@ function grantsOf(agentId: string): GrantChange[] {
   try {
     return carriedAgentGrants(agentId);
   } catch {
-    // telemetry-exempt: a template saved without them gets the defaults, which the person sees on the template.
-    return [];
+    // telemetry-exempt: unavailable permissions cannot introduce a viewing default.
+    return unavailableConnectionReadGrants();
   }
 }
 
 /** An agent's settings as a template carries them. `projectPath` turns a pre-#2761 Free Agent Mode into its level. */
 export function settingsOf(agent: DurableAgentConfig, projectPath?: string, grants: readonly GrantChange[] = grantsOf(agent.id)): ManagedTemplateSettings {
   return {
-    ...(grants.length > 0 && { grants: grants.map((g) => ({ action: g.action, target: g.target, mode: g.mode })) }),
+    ...(grants.length > 0 && { grants: grants.map(grantWithoutAuthor) }),
     ...(agent.orchestrator && { orchestrator: agent.orchestrator }),
     ...(agent.model && { model: agent.model }),
     ...(agent.effort && { effort: agent.effort }),
@@ -1713,7 +1714,7 @@ function mergeSetting(out: ManagedTemplateSettings, from: ManagedTemplateSetting
     const set = grantByKey(from, key);
     const gone = set ? undefined : grantByKey(before, key);
     const entry = set ?? (gone && { ...gone, mode: null });
-    if (entry) out.grants = [...(out.grants ?? []), { action: entry.action, target: entry.target, mode: entry.mode }];
+    if (entry) out.grants = [...(out.grants ?? []), grantWithoutAuthor(entry)];
     return;
   }
   if (key.startsWith('orchestration.')) {
@@ -1884,7 +1885,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
   if (s.grants !== undefined) {
     // Fixed rows and Helper control's rows are dropped quietly when kept; anything malformed refuses the call.
     const wellFormed = Array.isArray(s.grants)
-      && (s.grants as unknown[]).every((g) => normalizeTemplateGrants([g])?.length === 1 || isDroppedQuietly(g));
+      && (s.grants as unknown[]).every((g) => (normalizeTemplateGrants([g])?.length ?? 0) > 0 || isDroppedQuietly(g));
     if (!wellFormed) bad('Clubhouse permissions aren\'t a list of an action, a target, and off, ask or allow');
   }
   if (s.orchestration !== undefined) {

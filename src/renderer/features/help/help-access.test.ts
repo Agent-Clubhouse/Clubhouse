@@ -33,8 +33,9 @@ describe('access help in the new layout', () => {
       for (const part of [
         "An agent can't give another agent more access than it runs at", '**Approval policy**', '**Sandbox**', '**Existing level default**',
         '**Off**, **Ask first** or **Allow**', '**Reset to defaults**', '**From its template**', '**Needs you**', 'Requests expire after 24 hours',
-        '**Allow** runs that one call when the agent tries again', 'read its own connections without asking by default',
-        'set **Make and remove connections** under **Itself** to **Off**, then **Ask first**',
+        '**Allow** runs that one call when the agent tries again', 'view its own connections without asking by default',
+        '**View connections** and **Make and remove connections** are separate',
+        'choose **Ask first** under **View connections → Itself**',
         'if a wider **Allow** locks the row, change that permission first', '](#help:plugins-permissions)', 'not a sandbox',
       ]) expect(content, part).toContain(part);
     });

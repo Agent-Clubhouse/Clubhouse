@@ -47,7 +47,7 @@ An agent can't give another agent more access than it runs at. Creating an agent
 
 Clubhouse permissions are on the **Clubhouse permissions** page in the agent's settings, grouped by what they reach, such as **Itself**, **Its helpers**, **Connected agents**, **Its project** and **The app**. Each one is **Off**, **Ask first** or **Allow**. Each row says where its value came from, such as **Default for all agents**, **From its template** or **Set by you**. **Reset to defaults** clears the changes you made.
 
-An agent can read its own connections without asking by default. To make it ask for that too, set **Make and remove connections** under **Itself** to **Off**, then **Ask first**; if a wider **Allow** locks the row, change that permission first.
+**View connections** and **Make and remove connections** are separate. Leaving `agent` out or passing its exact id lets an agent view its own connections without asking by default. Names and network addresses keep their existing checks. Older saved management choices and restrictions on reading itself still apply to viewing. New changes to one connection permission do not change the other. To ask before viewing, choose **Ask first** under **View connections → Itself**; if a wider **Allow** locks the row, change that permission first.
 
 Expand **MCP tools** under a permission to see the Clubhouse tools it covers.
 

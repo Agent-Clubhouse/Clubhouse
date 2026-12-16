@@ -9,7 +9,7 @@
  * and changes the Dispatcher's own grants, the ones every action runs under.
  */
 
-import { applyGrantChanges, carriedGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, carriedGrants, unavailableConnectionReadGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -91,7 +91,7 @@ export function viewOf(agentId: string, config: DurableAgentConfig): AgentGrants
   const saved = getAgentGrantChanges(agentId);
   return {
     rows: grantRows(defaultGrants(facts), saved, facts),
-    carried: carriedGrants(saved),
+    carried: carriedAgentGrants(agentId),
     helper: facts.helper,
     dispatcher: facts.dispatcher,
     orchestrates: facts.orchestrates,
@@ -135,11 +135,11 @@ export function effectiveAgentGrantsForInspection(agentId: string, config: Durab
 
 /**
  * Set one action on one target to Off, Ask first or Allow. A change back to
- * the default is dropped, except an explicit own-connection Ask first. Refused
+ * the default is dropped, except an explicit own-view Allow. Refused
  * for a fixed row, and for a row a wider row allows, whose own setting would
  * change nothing.
  */
-export async function setAgentGrant(projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>): Promise<AgentGrantsView> {
+export async function setAgentGrant(projectPath: string, agentId: string, change: Omit<GrantChange, 'by' | 'at'>, options?: { legacyConnections?: boolean }): Promise<AgentGrantsView> {
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
   const checked = normalizeGrantChanges({ changes: [{ action: change?.action, target: change?.target, mode: change?.mode }] })?.changes[0];
   if (!checked) throw new Error('Not a Clubhouse permission: an action, a target, and off, ask or allow');
@@ -162,7 +162,7 @@ export async function setAgentGrant(projectPath: string, agentId: string, change
   await updateAgentGrantChanges(agentId, (current) => {
     const row = grantRows(defaults, current, facts).find((r) => grantKey(r) === grantKey(checked));
     if (row?.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
-    return withGrantChange(current, { ...checked, by: 'user', at: new Date().toISOString() }, defaults);
+    return withGrantChange(current, { ...checked, by: 'user', at: new Date().toISOString() }, defaults, options?.legacyConnections);
   });
   if (modeBefore !== checked.mode) recordGrantChange({ agentId, layer: 'own', mode: checked.mode, action: checked.action, target: checked.target });
   return viewOf(agentId, config);
@@ -204,7 +204,8 @@ export function templateLayerGrants(agentId: string): GrantChange[] {
 
 /** What an agent carries over its defaults, for Save as template. */
 export function carriedAgentGrants(agentId: string): GrantChange[] {
-  return carriedGrants(getAgentGrantChanges(agentId));
+  const saved = readAgentGrantChangesForDisplay(agentId);
+  return saved.state !== 'ok' || saved.value?.connectionReadInvalid ? unavailableConnectionReadGrants() : carriedGrants(saved.value);
 }
 
 /** Display evidence only; never used to grant/start/deliver or open a tool gate. */
