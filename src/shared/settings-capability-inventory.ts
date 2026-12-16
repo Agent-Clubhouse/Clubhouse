@@ -216,7 +216,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/TemplatePushDialog.tsx","sha256":"95c4b970a6c0899139e60d8b074d3c39dc0641d4c329f37633ce749d9826b132"},
     {"file":"src/renderer/features/managed/TemplatesSettingsView.tsx","sha256":"493f38dd14a803b8cdd14cbc1481df29e13b51038bd21f6dc38d1658d5c4f037"},
     {"file":"src/renderer/features/managed/attribution.ts","sha256":"94cef06093247b5b7fe9cc4d71dda8b2db401b9e00eaafadef7d634ee8701aea"},
-    {"file":"src/renderer/features/managed/create-managed-agent.ts","sha256":"0d60426ece854d14b0d33e633f843dd3503165d2186ac19d804bbb9798a88f13"},
+    {"file":"src/renderer/features/managed/create-managed-agent.ts","sha256":"553d04f783c999267e7bf0cb4e7c6aff8d12f6b9accba04f5696b70d02ba29ba"},
     {"file":"src/renderer/features/managed/legacy.ts","sha256":"445cc8de4ca216963944691bf80b92919a9e91c15c48014fd12e44c6a93e3489"},
     {"file":"src/renderer/features/managed/managedApi.ts","sha256":"dfd4b87ef5787e422ba16360aa5ee117a0ecc4167bb036b85f1bca5e5a9637fa"},
     {"file":"src/renderer/features/managed/managedStatusBatch.ts","sha256":"9b37a081d616c24d0da08c835847459160eaa05e8dac37deab6b8f41a9f56323"},
