@@ -117,7 +117,7 @@ Read token-free, with no prompt. Checked on one login on Claude Code 2.1.312 and
 - **Codex:** `account/rateLimits/read` on `app-server`, plus `account/rateLimits/updated` from running chat sessions. `primary` can be the weekly window, so windows are classified by duration. `accountId` and `planType` are dropped and never stored.
 - **Claude:** the `get_usage` control request with `skip_behaviors`, plus `rate_limit_event` from running chat sessions. The SDK labels it experimental, so shape drift reads as `unknown` and never throws, and a fixture schema check guards the fields we read. Fields are picked by name, because the reply holds many unrelated keys.
 - **No plan:** a login with no plan limits is `not_applicable`. Claude says so with `rate_limits_available: false`. Codex says so only as an error, `authentication required to read rate limits`, seen on 0.163.0 with no login and with an API key, so it is matched by its words and a new wording reads as `read_failed`.
-- **Reads** run only when Auto routes or Settings is open, with no background polling. Shared in flight, cached 5 minutes, 1 minute backoff after a failure, 3 second budget at route time, keyed by provider. Check again skips the cache and the backoff and waits up to 12 seconds, still sharing a read already in flight.
+- **Reads** run when Auto routes, Settings is open, or a live Codex limit report prompts a full reading, with no background polling. A non-null live `rateLimitReachedType` prompts a read rather than marking a plan window; null and missing fields say nothing. Report-triggered reads share in-flight work, respect failure backoff, run at most once per minute per provider, and skip an already exhausted provider. A recent routine read does not suppress one. Shared in flight, cached 5 minutes, 1 minute backoff after a failure, 3 second budget at route time, keyed by provider. Check again skips the cache and the backoff and waits up to 12 seconds, still sharing a read already in flight.
 - **Model-scoped caps** apply only on an exact name match, and only to a choice of that model. A provider's own state leaves them out, since they apply to one model. So a model-scoped cap can be missed, and the UI says so.
 - **Claude's other keys** aren't read: `locked_reason` isn't in the SDK's types, so a reported limit on Claude comes from `rate_limit_event` in a running chat session. A terminal session or an idle provider shows `near_limit` at most, never `exhausted`.
 
@@ -126,7 +126,7 @@ Read token-free, with no prompt. Checked on one login on Claude Code 2.1.312 and
 | `known` | Under 80% used | Eligible |
 | `low` | 80% up to 95% used | Used after headroom and temporarily unmeasured providers, before the last resort |
 | `near_limit` | 95% or more used, and the provider hasn't said the limit is reached. Quota remains. | Skipped, our own reserve: `quota_near_limit` |
-| `exhausted` | The provider reported the limit reached: a `rejected` status, `rateLimitReachedType`, or a `rate_limited` error | Skipped: `quota_exhausted` |
+| `exhausted` | The provider reported the limit reached: a `rejected` status or `rateLimitReachedType` | Skipped: `quota_exhausted` |
 | `unknown` | No current reading. `unknownReason`: `not_read`, `stale` (over 15 minutes old), `not_applicable` (for example an API key), `read_failed`, `not_supported` | Never scored. Temporarily unmeasured providers precede `low`; `not_supported` comes strictly last |
 
 The UI and telemetry never say exhausted while quota remains. Used percent alone never produces `exhausted`, even at 100%.
@@ -215,7 +215,7 @@ Classified from existing signals: `auth_required`, `account_issue`, `rate_limite
 | Class | Signal | Cooldown (Auto only, per provider) | Retry |
 |---|---|---|---|
 | `auth` | Login required, account issue | 10 minutes | Allowed before delivery |
-| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The provider said so, so the state becomes `exhausted`. | Allowed before delivery |
+| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The error alone does not mark the plan exhausted. A fresh reading with room can end the cooldown early. | Allowed before delivery |
 | `availability` | Spawn failed, missing binary, model rejected | 5 minutes | Allowed before delivery |
 | `task` | Anything else after delivery: tool failure, context overflow, exit | None | Never |
 

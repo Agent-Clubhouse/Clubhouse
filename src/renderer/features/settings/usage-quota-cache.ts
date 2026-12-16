@@ -7,7 +7,8 @@ import type { QuotaView } from '../../../shared/helper-routing';
 import { quotaBars, type QuotaBar, type QuotaProjection } from '../../../shared/quota-pace';
 import type { UsageSummaryProvider } from '../../../shared/usage-summary';
 
-export const USAGE_QUOTA_CACHE_KEY = 'clubhouse-usage-quota-v1';
+// v1 could contain runtime cooldowns saved as exhausted plan windows (#5870).
+export const USAGE_QUOTA_CACHE_KEY = 'clubhouse-usage-quota-v2';
 
 export type ShownBar = QuotaBar & {
   /** When this window was read. */

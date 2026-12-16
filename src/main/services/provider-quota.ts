@@ -3,7 +3,8 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
 /**
  * What each CLI says about its plan limits (#2671, docs/helper-auto-routing.md).
  * Read-only: a token-free handshake and one question, never a prompt, and only
- * on demand, when Settings > Smart selection or a phone's page asks. There is no polling.
+ * on demand, when Settings > Smart selection, routing, a phone page, or a live
+ * limit report asks. There is no polling.
  *
  * Per provider, for the one login each CLI has in the local environment: one shared
  * read at a time, kept for {@link QUOTA_CACHE_MS}, with {@link QUOTA_FAILURE_BACKOFF_MS}
@@ -88,6 +89,8 @@ interface QuotaEntry {
   failedAt?: number;
   /** When Auto last started a cooldown-recheck quota read for this provider. */
   cooldownRecheckAt?: number;
+  /** Last full read started specifically for a live limit report. */
+  reportReadAt?: number;
   inFlight?: Promise<SettledRead>;
   /**
    * Auto leaves this provider alone until the last of these ends.
@@ -137,8 +140,8 @@ function windowWireName(window: QuotaWindow): QuotaWindowName {
 }
 
 /**
- * True when `resetsAtMs` matches a per-window fallback cooldown synthesized by
- * `noteProviderFailure` rather than a provider-reported reset.
+ * Compatibility masking for per-window fallback cooldowns from older versions,
+ * rather than provider-reported resets. There is no local producer now.
  */
 export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number, windowName?: QuotaWindowName | null): boolean {
   const windows = entries.get(providerId)?.windows;
@@ -511,9 +514,9 @@ export function classifyStartFailure(err: unknown): StartFailureClass {
 }
 
 /**
- * Auto leaves this provider alone for a fixed while. A quota failure is the
- * provider saying its limit is reached, so the state says so too, until a read
- * says otherwise. Never throws.
+ * Auto leaves this provider alone for a fixed while. Runtime rate limits
+ * are cooldown evidence, not evidence that any plan window is exhausted.
+ * Only quota readings update plan windows. Never throws.
  */
 export async function noteProviderFailure(providerId: string, kind: StartFailureClass, resetsAt?: number): Promise<void> {
   try {
@@ -526,7 +529,6 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         .map((w) => w.resetsAt!)
         .sort((a, b) => b - a)[0]
       : undefined;
-    const isSynthetic = !(knownReset && knownReset > now);
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     if (kind === 'quota') {
       const activeWindows = entry.windows.filter((w) =>
@@ -568,22 +570,6 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         at: now,
         ...(anchor ?? {}),
       };
-      if (target) {
-        const { syntheticReset: _prevSynthetic, ...rest } = target;
-        entry.windows = [
-          ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
-          // The chosen bucket anchors reset/cooldown evidence, not the scope
-          // of a runtime failure that supplied no group or model identity.
-          { ...rest, limitReached: true, unscopedLimitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
-        ];
-      } else {
-        entry.windows = [
-          ...entry.windows.filter((w) => w.name !== 'window'),
-          { name: 'window', limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
-        ];
-      }
-      entry.source = 'session_event';
-      entry.notApplicable = false;
     } else {
       entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     }
@@ -763,8 +749,8 @@ export function watchSessionQuota(): () => void {
       return;
     }
     if (event.type !== 'usage') return;
-    const limits = (event.data as { limits?: UsageLimit[] }).limits;
-    if (!limits?.length) return;
+    const { limits = [], planLimitReached } = event.data as { limits?: UsageLimit[]; planLimitReached?: true };
+    if (!limits.length && planLimitReached === undefined) return;
     const registration = agentRegistry.get(event.agentId);
     if (!registration?.orchestrator) return;
     // Antigravity's authoritative quota is bucket-structured (`agy_bucket` from `agy usage --json`);
@@ -772,9 +758,21 @@ export function watchSessionQuota(): () => void {
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
       const now = Date.now();
-      if (!mergeSessionLimits(entryFor(registration.orchestrator), limits, now)) return;
-      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
-      emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
+      const providerId = registration.orchestrator;
+      const entry = entryFor(providerId);
+      if (mergeSessionLimits(entry, limits, now)) {
+        recordQuotaHistory(providerId, entry.windows, now);
+        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'session_event', now });
+      }
+      if (planLimitReached && getProvider(providerId as OrchestratorId)?.readPlanQuota
+        && viewOf(entry, now).state !== 'exhausted'
+        && !(entry.failedAt !== undefined && now - entry.failedAt < QUOTA_FAILURE_BACKOFF_MS)
+        && !(entry.reportReadAt !== undefined && now - entry.reportReadAt < QUOTA_FAILURE_BACKOFF_MS)) {
+        // Joining a read that predates this report must not throttle the next report.
+        if (!entry.inFlight) entry.reportReadAt = now;
+        // startRead records provider failures; contain any unexpected failure in its handlers too.
+        void startRead(providerId, entry).catch(() => {});
+      }
     } catch (err) {
       // telemetry-exempt: logged; the next read has it anyway.
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
