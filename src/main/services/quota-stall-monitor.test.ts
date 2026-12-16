@@ -624,7 +624,7 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     const stop = watchSessionQuota();
     startQuotaStallMonitor({ coalesceMs: 100 });
     try {
-      H.chatListener!({ v: 2, type: 'error', agentId: 'a', sessionId: 's', seq: 2, ts: Date.now(), data: { code: 'rate_limited', willRetry } });
+      H.chatListener!({ v: 2, type: 'error', agentId: 'a', sessionId: 's', seq: 2, ts: Date.now(), data: { code: 'rate_limited', message: 'Rate limited', fatal: false, willRetry } });
       expect(isProviderCoolingDownNow(provider)).toBe(true);
       expect(peekProviderQuota(provider).state).not.toBe('exhausted');
       await vi.advanceTimersByTimeAsync(200);
@@ -633,7 +633,7 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
       expect(alerts).toHaveLength(willRetry ? 0 : 1);
       if (!willRetry) expect(alerts[0]).toMatchObject({ agent: { id: 'a' }, state: 'exhausted', trigger: 'runtime_rate_limit' });
       if (known && provider !== 'antigravity-cli') {
-        H.chatListener!({ v: 2, type: 'usage', agentId: 'a', sessionId: 's', seq: 3, ts: Date.now(), data: { limits: [{ window: 'week', utilization: 0.42, resetsAt: IN_7D_MS }] } });
+        H.chatListener!({ v: 2, type: 'usage', agentId: 'a', sessionId: 's', seq: 3, ts: Date.now(), data: { scope: 'session', limits: [{ window: 'week', utilization: 0.42, resetsAt: IN_7D_MS }] } });
         expect(peekProviderQuota(provider).state).not.toBe('exhausted');
         expect(isProviderCoolingDownNow(provider)).toBe(true);
       }
