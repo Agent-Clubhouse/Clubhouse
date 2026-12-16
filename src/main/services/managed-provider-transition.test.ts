@@ -236,18 +236,20 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('managed native 
     await fs.mkdir(ghDir, { recursive: true });
     await fs.writeFile(path.join(ghDir, 'copilot-instructions.md'), 'existing repo instructions');
     const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const realGhDir = await actualFs.realpath(ghDir);
     let swapped = false;
     vi.mocked(fs.open).mockImplementation(async (file, flags, mode) => {
       const handle = await actualFs.open(file, flags, mode);
-      if (!swapped && file === path.join(ghDir, 'copilot-instructions.md')) {
+      if (!swapped && file === path.join(realGhDir, 'copilot-instructions.md')) {
         swapped = true;
-        await actualFs.rename(ghDir, `${ghDir}.old`);
-        await actualFs.symlink(root, ghDir);
+        await actualFs.rename(realGhDir, `${realGhDir}.old`);
+        await actualFs.symlink(root, realGhDir);
       }
       return handle;
     });
     try {
       await expect(previewManagedProviderTransition(project, agent, provider('claude-code'), provider('copilot-cli'))).rejects.toMatchObject({ code: 'stale_state' });
+      expect(swapped).toBe(true);
     } finally {
       vi.mocked(fs.open).mockImplementation(actualFs.open);
     }
