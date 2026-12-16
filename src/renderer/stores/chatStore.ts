@@ -1640,6 +1640,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     applyEvent: (event) => {
+      const previous = get().agents[event.agentId];
+      if (event.type === 'session_started' && previous?.sessionId !== event.sessionId
+        && event.ts >= (previous?.sessionStartedAt ?? 0) && event.seq > (previous?.lastSeq[event.sessionId] ?? -1)) {
+        set((s) => ({ agents: { ...s.agents, [event.agentId]: { ...(s.agents[event.agentId] ?? createChatViewState(event.agentId)), pendingPermissions: [], pendingQuestions: [] } } }));
+      }
       liveEventCounts.set(event.agentId, chatEventCount(event.agentId) + 1);
       get().setRuntimeLive(event.agentId, event.type !== 'session_ended');
       const buffer = pendingLive.get(event.agentId);

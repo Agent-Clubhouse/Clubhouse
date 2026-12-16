@@ -331,8 +331,9 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
 export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const dispatcher = useDispatcherStore((s) => s.state);
   const controller = dispatcher?.agentId === agentId;
+  const debug = useDispatcherDebugStore((s) => s.on);
   const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
-  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL, !controller || debug);
   const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
   const loading = useChatLoading(agentId);
@@ -346,11 +347,11 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
 
   const controllerAsks = useControllerAsks();
   const pending = useMemo(() => controller ? state.pendingPermissions.filter((p) => controllerAsks.some((ask) => ask.permission?.chatRequestId === p.requestId || ask.permission?.requestId === p.requestId)) : state.pendingPermissions, [controller, state.pendingPermissions, controllerAsks]);
+  const [controllerSelected, setControllerSelected] = useState(false);
   const [selectedQuestion, selectQuestion] = useState<string | null>(null);
   const [selectedRequest, selectRequest] = useState<string | null>(null);
   const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
-  const debug = useDispatcherDebugStore((s) => s.on);
   useEffect(() => {
     if (controller && !debug && controllerAsks.length === 0 && !loading) openDispatcher();
   }, [controller, debug, controllerAsks.length, loading]);
@@ -382,12 +383,25 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
+    selectQuestion(null);
+    setControllerSelected(false);
     if (!firstHydration) setSelectedQueueRequest(null);
   }, [agentId, state.sessionId]);
 
   useEffect(() => {
-    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId
-      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId) {
+      if (!controller) return;
+      setControllerSelected(false);
+      selectQuestion(null);
+      selectRequest(null);
+      setSelectedQueueRequest(null);
+      return;
+    }
+    if (appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
+    setControllerSelected(true);
+    selectQuestion(null);
+    selectRequest(null);
+    setSelectedQueueRequest(null);
     if (selectedPermissionTarget.kind === 'question') {
       appliedTargetNonce.current = selectedPermissionTarget.nonce;
       selectQuestion(selectedPermissionTarget.requestId ?? selectedPermissionTarget.chatRequestId ?? null);
@@ -408,7 +422,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       appliedTargetNonce.current = selectedPermissionTarget.nonce;
       setSelectedQueueRequest(selectedPermissionTarget.requestId);
     }
-  }, [selectedPermissionTarget, agentId, pending, unlinkedQueue]);
+  }, [selectedPermissionTarget, agentId, pending, unlinkedQueue, controller]);
 
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.requestId));
@@ -417,10 +431,19 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       ? new Set([...previous].filter((id) => ids.has(id))) : previous));
   }, [pending]);
 
+  useEffect(() => {
+    if (controller && controllerSelected && !controllerAsks.some((ask) => ask.question?.requestId === selectedQuestion || ask.permission?.requestId === selectedQueueRequest || ask.permission?.chatRequestId === selectedRequest || ask.permission?.requestId === selectedRequest)) {
+      setControllerSelected(false);
+      selectQuestion(null);
+      selectRequest(null);
+      setSelectedQueueRequest(null);
+    }
+  }, [controller, controllerSelected, controllerAsks, selectedQuestion, selectedRequest, selectedQueueRequest]);
+
   const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
-  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
+  const activeQueuePermission = controller ? (controllerSelected ? unlinkedQueue.find((p) => p.requestId === selectedQueueRequest) : undefined) : unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequest));
-  const permission = pending[selectedIndex];
+  const permission = controller ? (controllerSelected ? pending.find((p) => p.requestId === selectedRequest) : undefined) : pending[selectedIndex];
   const permissionBusy = useAnswering(agentId, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
 
   const respondPermission: ChatActions['respondPermission'] = async (id, ...response) => {
@@ -485,7 +508,12 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
         </InlineApprovalContext.Provider>
         </ApprovalAgentContext.Provider>
       </div>
-      {controller && controllerAsks.flatMap((ask) => ask.question ? [ask.question] : []).filter((question, index) => selectedQuestion ? question.requestId === selectedQuestion : index === 0).map((question) => <ControllerQuestion key={`${agentId}:${state.sessionId}:${question.requestId}`} agentId={agentId} sessionId={state.sessionId} question={question} />)}
+      {controller && <div className="px-7 py-2 flex flex-col gap-1.5" data-testid="controller-ask-list">
+        {controllerAsks.map((ask) => <button type="button" key={ask.notificationIds[0]} className="text-left text-sm text-ctp-text hover:underline" onClick={() => usePendingPermissionStore.getState().selectTarget({ agentId, kind: ask.question ? 'question' : 'permission', source: ask.permission?.source ?? 'chat', requestId: ask.question?.requestId ?? ask.permission?.requestId, chatRequestId: ask.permission?.chatRequestId })}>
+          {ask.question?.questions[0]?.prompt ?? ask.permission?.message ?? 'Review request'}
+        </button>)}
+      </div>}
+      {controller && controllerAsks.flatMap((ask) => ask.question ? [ask.question] : []).filter((question) => controllerSelected && question.requestId === selectedQuestion).map((question) => <ControllerQuestion key={`${agentId}:${state.sessionId}:${question.requestId}`} agentId={agentId} sessionId={state.sessionId} question={question} />)}
       {(permission || activeQueuePermission) && (
         <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0 flex flex-col gap-1.5" data-testid="dispatcher-helper-permission">
           {activeQueuePermission && (

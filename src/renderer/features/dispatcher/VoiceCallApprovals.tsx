@@ -29,7 +29,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { useAnswering } from '../../stores/chatStore';
+import { useAnswering, useLiveChatPendingQuestions } from '../../stores/chatStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
@@ -48,8 +48,17 @@ import { RemoteApproval, approvalLine } from './RemoteApprovals';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
+function useVoiceWaitingQueue() {
+  const { queue: ordinaryQueue, projectNames } = useWaitingQueue();
+  const questions = useLiveChatPendingQuestions();
+  const queue = useMemo<WaitingEntry[]>(() => ordinaryQueue.flatMap((entry) => entry.item?.reason === 'question' && !entry.item.requestId && questions[entry.item.agent.id]?.length
+    ? questions[entry.item.agent.id].map((question) => ({ at: entry.at, key: `${entry.key}:${question.requestId}`, item: { ...entry.item!, requestId: question.requestId } }))
+    : [entry]), [ordinaryQueue, questions]);
+  return { queue, projectNames };
+}
+
 export function VoiceCallApprovals() {
-  const { queue, projectNames } = useWaitingQueue();
+  const { queue, projectNames } = useVoiceWaitingQueue();
   return <ApprovalQueue queue={queue} projectNames={projectNames} />;
 }
 
@@ -67,7 +76,7 @@ type CallEntry = WaitingEntry | { key: string; at: number; item?: undefined; app
  * everywhere else; nothing here or in the voice folders can answer.
  */
 export function ComputerCallApprovals({ machine }: { machine: string }) {
-  const { queue: everything, projectNames } = useWaitingQueue();
+  const { queue: everything, projectNames } = useVoiceWaitingQueue();
   const satellites = useAnnexClientStore((s) => s.satellites);
   const everyApproval = useFollowerApprovals();
   const lower = machine.toLowerCase();

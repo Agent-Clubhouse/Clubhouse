@@ -58,6 +58,7 @@ export function sendNotification(
   silent: boolean,
   agentId?: string,
   projectId?: string,
+  requestKey?: string,
 ): void {
   if (!Notification.isSupported()) return;
 
@@ -78,7 +79,8 @@ export function sendNotification(
     }
     // Broadcast navigation event to ALL windows so pop-outs stay in sync
     if (agentId && projectId) {
-      broadcastToAllWindows(IPC.APP.NOTIFICATION_CLICKED, agentId, projectId);
+      if (requestKey === undefined) broadcastToAllWindows(IPC.APP.NOTIFICATION_CLICKED, agentId, projectId);
+      else broadcastToAllWindows(IPC.APP.NOTIFICATION_CLICKED, agentId, projectId, requestKey);
     }
     // Clean up tracking on click
     if (agentId && projectId) {

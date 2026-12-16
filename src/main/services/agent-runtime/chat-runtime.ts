@@ -47,6 +47,7 @@ import {
   type QueueStopFreezeHandle,
   type RuntimeExitInfo,
   type RuntimePendingSnapshot,
+  type ChatPendingAsksSnapshot,
   type ContentBlock,
   type MessageDelivery,
   type MessageSource,
@@ -234,6 +235,7 @@ export interface PendingPermissionRequest {
   requestId: string;
   title: string;
   description?: string;
+  content?: ChatEventDataMap['permission_request']['content'];
   toolName?: string;
   rawInput?: unknown;
   options: readonly PermissionOption[];
@@ -402,6 +404,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private resumingQueue = false;
   /** Questions awaiting an answer, so a late or duplicate answer is ignored. */
   private readonly questions = new Set<string>();
+  private readonly questionRequests = new Map<string, ChatPendingAsksSnapshot['questions'][number]>();
   /** Turn ownership of open questions so turn_ended retires only turn-owned waits (#5261). */
   private readonly questionTurns = new Map<string, string | undefined>();
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
@@ -1271,6 +1274,7 @@ export class ChatAgentRuntime implements AgentRuntime {
             const qTurn = this.questionTurns.get(id);
             if (qTurn !== undefined && qTurn === draft.turnId) {
               this.questions.delete(id);
+              this.questionRequests.delete(id);
               this.routedQuestions.delete(id);
               this.questionTurns.delete(id);
             }
@@ -1311,6 +1315,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         // have closed it again while the event was written.
         if (!this.opts.routeQuestion) {
           this.questions.add(draft.data.requestId);
+          this.questionRequests.set(draft.data.requestId, structuredClone({ ...draft.data, ts: this.now(), turnId: draft.turnId }));
           if (!this.questionTurns.has(draft.data.requestId)) {
             this.questionTurns.set(draft.data.requestId, draft.turnId);
           }
@@ -1323,6 +1328,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'question_resolved': {
         const session = this.session;
         this.questions.delete(draft.data.requestId);
+        this.questionRequests.delete(draft.data.requestId);
         this.routedQuestions.delete(draft.data.requestId);
         this.questionTurns.delete(draft.data.requestId);
         if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
@@ -1351,6 +1357,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async offerQuestion(question: ChatEventDataMap['question']): Promise<void> {
     if (!this.opts.routeQuestion) return;
     this.questions.add(question.requestId);
+    this.questionRequests.set(question.requestId, structuredClone({ ...question, ts: this.now(), turnId: this.questionTurns.get(question.requestId) }));
     let route: QuestionRoute | null = null;
     try {
       route = await this.opts.routeQuestion(question);
@@ -2770,6 +2777,17 @@ export class ChatAgentRuntime implements AgentRuntime {
     } catch { return undefined; } // telemetry-exempt: unavailable launch.
   }
 
+  /** Copies of live pending cards only, bound to the live runtime session. */
+  getPendingAsks(): ChatPendingAsksSnapshot | undefined {
+    if (this.ended || !this.session) return undefined;
+    return structuredClone({
+      sessionId: this.sessionId,
+      sessionStartedSeq: this.controlEvents.find((event) => event.sessionId === this.sessionId && event.type === 'session_started')?.seq,
+      permissions: this.listPendingPermissions().map((p) => ({ ...p, options: [...p.options], ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
+      questions: [...this.questionRequests.values()].filter((q) => this.questions.has(q.requestId) && !this.routedQuestions.has(q.requestId)),
+    });
+  }
+
   /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
     // Only a request with a live, unsettled permission entry is pending.
@@ -2817,6 +2835,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       requestId: data.requestId,
       title: data.title,
       ...(data.description !== undefined && { description: data.description }),
+      ...(data.content !== undefined && { content: data.content }),
       ...(data.toolName !== undefined && { toolName: data.toolName }),
       ...(data.rawInput !== undefined && { rawInput: data.rawInput }),
       options: data.options.map((o) => ({ ...o })),
@@ -2889,12 +2908,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
+    const question = this.questionRequests.get(requestId);
+    this.questionRequests.delete(requestId);
     const undo = this.answerHere('q', requestId, session);
     try {
       await session.answerQuestion(requestId, answers);
     } catch (err) {
       if (this.isSameLiveSession(session)) {
         this.questions.add(requestId);
+        if (question) this.questionRequests.set(requestId, question);
         undo();
       }
       throw err;
@@ -3338,6 +3360,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const id of [...this.permissions.keys()]) this.settlePermission(id);
     this.permissionRequests.clear();
     this.questions.clear();
+    this.questionRequests.clear();
     this.questionTurns.clear();
     this.routedQuestions.clear();
   }

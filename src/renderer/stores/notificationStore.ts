@@ -49,6 +49,7 @@ interface NotificationState {
     agentId?: string,
     projectId?: string,
     attention?: { message: string; title?: string },
+    requestKey?: string,
   ) => void;
   clearNotification: (agentId: string, projectId: string) => void;
 }
@@ -72,7 +73,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     await window.clubhouse.app.saveNotificationSettings(merged);
   },
 
-  checkAndNotify: (agentName, eventKind, detail, agentId, projectId, attention) => {
+  checkAndNotify: (agentName, eventKind, detail, agentId, projectId, attention, requestKey) => {
     const s = get().settings;
     if (!s || !s.enabled) return;
 
@@ -108,7 +109,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
     // The operating system's sound, unless the person switched it off for this event.
     const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind === 'question' ? 'permission_request' : eventKind);
-    window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
+    if (requestKey === undefined) window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
+    else window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId, requestKey);
   },
 
   clearNotification: (agentId, projectId) => {

@@ -454,6 +454,14 @@ export function registerChatHandlers(): void {
   // Chat / CLI switch only when the provider has a chat driver. With the
   // project path and `starting`, a waking agent's answer is the runtime it is
   // starting into, so the pane doesn't flash the terminal first (#2206).
+  ipcMain.handle(IPC.CHAT.GET_PENDING_ASKS, withHostValidatedArgs(
+    [stringArg()], (_event, agentId) => {
+      localPathOnly(agentId);
+      const runtime = getAgentRuntime(agentId);
+      return runtime?.kind === 'chat' ? runtime.getPendingAsks?.() : undefined;
+    }, IPC.CHAT.GET_PENDING_ASKS,
+  ));
+
   ipcMain.handle(IPC.CHAT.GET_AGENT_RUNTIME, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), objectArg<AgentRuntimeQuery>({ optional: true, validate: validateRuntimeQuery })],
     async (_event, agentId, provider, query): Promise<ChatAgentRuntimeInfo> => getAgentRuntimeInfo(agentId, provider, query), IPC.CHAT.GET_AGENT_RUNTIME,

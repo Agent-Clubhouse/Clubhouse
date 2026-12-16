@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import type { PendingPermission, PendingQuestion } from '../../stores/chatStore';
-import { useChatStore } from '../../stores/chatStore';
+import { createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { mergeQueueAndChatPermissions, type PendingPermissionAttention } from '../../chrome/sidebar/treeModel';
 import { useDispatcherStore } from './dispatcherStore';
@@ -25,12 +26,7 @@ export function controllerAsks(
   const merged = [...new Map(mergeQueueAndChatPermissions(queue.filter((p) => p.agentId === agentId), { [agentId]: permissions })
     .map((p) => [p.chatRequestId ?? p.requestId, p])).values()];
   const questionTools = merged.filter((p) => isQuestionStatus({ state: 'needs_permission', toolName: p.toolName, message: p.message ?? '' }));
-  const unlinked = questionTools.filter((p) => !p.chatRequestId);
-  const legacyMatch = questions.length === 1 && questionTools.length === 1 && unlinked.length === 1
-    && !merged.some((p) => p.chatRequestId === questions[0].requestId);
-  const matches = (question: PendingQuestion) => merged.filter((p) => p.chatRequestId
-    ? p.chatRequestId === question.requestId
-    : questionTools.includes(p) && legacyMatch);
+  const matches = (question: PendingQuestion) => merged.filter((p) => p.chatRequestId === question.requestId);
   const covered = new Set(questions.flatMap(matches));
   return [
     ...merged.filter((p) => !covered.has(p)).map((permission) => ({
@@ -41,31 +37,59 @@ export function controllerAsks(
 }
 
 export function useControllerAsks(): ControllerAsk[] {
-  const state = useDispatcherStore((s) => s.state);
+  const [agentId, running] = useDispatcherStore(useShallow((s) => [s.state?.agentId, !!s.state?.workRunning] as const));
   const queue = usePendingPermissionStore((s) => s.byRequestId);
-  const chat = useChatStore((s) => state?.agentId && s.live[state.agentId] === true ? s.agents[state.agentId] : undefined);
-  return useMemo(() => controllerAsks(state?.agentId, !!state?.workRunning, Object.values(queue), chat?.pendingPermissions ?? [], chat?.pendingQuestions ?? []), [state?.agentId, state?.workRunning, queue, chat?.pendingPermissions, chat?.pendingQuestions]);
+  const [permissions, questions] = useChatStore(useShallow((s) => [agentId && s.live[agentId] === true ? s.agents[agentId]?.pendingPermissions : undefined, agentId && s.live[agentId] === true ? s.agents[agentId]?.pendingQuestions : undefined] as const));
+  return useMemo(() => controllerAsks(agentId, running, Object.values(queue), permissions ?? [], questions ?? []), [agentId, running, queue, permissions, questions]);
 }
 
-/** Read pending snapshots at attach/start even when nobody opens the debug transcript. */
+/** Seed only live cards, once per attachment/session; never read history. */
 export function initControllerAskSync(): () => void {
   let binding = '';
-  let session = '';
+  let generation = 0;
+  let applying = false;
+  let disposed = false;
+  let pending: { agentId: string; events: import('../../../shared/chat').ChatEvent[] } | null = null;
   const sync = () => {
     const state = useDispatcherStore.getState().state;
     const id = state?.workRunning ? state.agentId : null;
-    if (!id) { binding = ''; session = ''; return; }
-    const current = useChatStore.getState();
-    const nextSession = current.agents[id]?.sessionId ?? '';
-    if (binding === id && (session === nextSession || current.loading[id])) return;
-    binding = id;
-    session = nextSession;
-    void current.loadTranscript(id, undefined, 'scoped-remount');
+    const store = useChatStore.getState();
+    if (!id) { binding = ''; generation++; pending = null; return; }
+    if (!window.clubhouse.chat.getPendingAsks) return;
+    const cached = store.agents[id];
+    const nextBinding = `${id}:${cached?.sessionId ?? ''}`;
+    if (applying || binding === nextBinding) return;
+    binding = nextBinding;
+    const ticket = ++generation;
+    const buffer = { agentId: id, events: [] as import('../../../shared/chat').ChatEvent[] };
+    pending = buffer;
+    // Cached asks from before attach/restart are not evidence of a current wait.
+    const cleared = { ...(cached ?? createChatViewState(id)), pendingPermissions: [], pendingQuestions: [] };
+    useChatStore.setState((s) => ({ agents: { ...s.agents, [id]: cleared } }));
+    const read = window.clubhouse.chat.getPendingAsks?.(id);
+    if (!read) { pending = null; return; }
+    void read.then((snapshot) => {
+      if (disposed || ticket !== generation) return;
+      const current = useChatStore.getState().agents[id];
+      pending = null;
+      const replayed = snapshot ? foldChatEvents({ ...createChatViewState(id), sessionId: snapshot.sessionId, pendingPermissions: snapshot.permissions, pendingQuestions: snapshot.questions }, id, buffer.events.filter((event) => event.sessionId === snapshot.sessionId)) : undefined;
+      applying = true;
+      binding = `${id}:${snapshot?.sessionId ?? current?.sessionId ?? ''}`;
+      useChatStore.setState((s) => ({
+        agents: { ...s.agents, [id]: { ...(current && current.sessionId === snapshot?.sessionId ? current : createChatViewState(id)), sessionId: snapshot?.sessionId ?? current?.sessionId ?? null, lastSeq: snapshot ? { ...current?.lastSeq, [snapshot.sessionId]: Math.max(current?.lastSeq[snapshot.sessionId] ?? 0, snapshot.sessionStartedSeq ?? 0) } : current?.lastSeq ?? {}, pendingPermissions: replayed?.pendingPermissions ?? [], pendingQuestions: replayed?.pendingQuestions ?? [] } },
+        live: { ...s.live, [id]: !!snapshot && !buffer.events.some((event) => event.sessionId === snapshot.sessionId && event.type === 'session_ended') },
+      }));
+      applying = false;
+    }).catch(() => { if (ticket === generation) pending = null; });
   };
-  const off = [useDispatcherStore.subscribe(sync), useChatStore.subscribe((next, previous) => {
+  const off = [window.clubhouse.chat.onEvent((event) => {
+    if (pending?.agentId === event.agentId && ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended', 'session_ended'].includes(event.type)) pending.events.push(event);
+  }), useDispatcherStore.subscribe((next, previous) => {
+    if (next.state?.agentId !== previous.state?.agentId || next.state?.workRunning !== previous.state?.workRunning) sync();
+  }), useChatStore.subscribe((next, previous) => {
     const id = useDispatcherStore.getState().state?.agentId;
     if (id && next.agents[id]?.sessionId !== previous.agents[id]?.sessionId) sync();
   })];
   sync();
-  return () => off.forEach((unsubscribe) => unsubscribe());
+  return () => { disposed = true; generation++; off.forEach((unsubscribe) => unsubscribe()); };
 }

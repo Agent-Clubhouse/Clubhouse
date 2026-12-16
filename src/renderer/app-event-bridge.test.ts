@@ -350,7 +350,7 @@ describe('initAppEventBridge', () => {
     cleanup();
   });
 
-  it('opens the newest pending controller ask on notification click and leaves settled controls closed', () => {
+  it('opens an unselected list for ambiguous or settled notification targets and selects only an exact sole ask', () => {
     const load = vi.spyOn(useChatStore.getState(), 'loadTranscript').mockResolvedValue(undefined);
     const previousUi = useUIStore.getState();
     const ui = { ...previousUi, explorerTab: 'agents', setDispatcherOpen: vi.fn() };
@@ -362,8 +362,14 @@ describe('initAppEventBridge', () => {
     useChatStore.setState({ agents: { controller: chat }, live: { controller: true } });
     const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
     try {
-      clicked('controller', DISPATCHER_PROJECT_ID);
-      expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'B' });
+      const tokenB = JSON.stringify(['original-session', 'question', 'B']);
+      clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      useChatStore.setState({ agents: { controller: { ...chat, pendingQuestions: [chat.pendingQuestions[0]] } } });
+      clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['original-session', 'question', 'A']));
+      expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'A' });
       expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
       useChatStore.setState({ agents: { controller: { ...chat, pendingQuestions: [] } } });
       clicked('controller', DISPATCHER_PROJECT_ID);

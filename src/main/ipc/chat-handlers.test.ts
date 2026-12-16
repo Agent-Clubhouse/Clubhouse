@@ -13,6 +13,7 @@ const runtime = vi.hoisted(() => ({
   setLevel: vi.fn(async () => {}),
   getSessionId: () => 'original-session',
   answerQuestion: vi.fn(async () => {}),
+  getPendingAsks: vi.fn(() => ({ sessionId: 'original-session', permissions: [], questions: [] })),
   setEffort: vi.fn(async () => {}),
   clearContext: vi.fn(async () => {}),
   compact: vi.fn(async () => {}),
@@ -528,4 +529,10 @@ describe('question session witness', () => {
     expect(await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q2', { choice: 'yes' }, 'retired-session')).toMatchObject({ status: 'rejected', reason: 'session_changed' });
     expect(runtime.answerQuestion).toHaveBeenCalledTimes(2);
   });
+});
+
+
+it('reads pending cards locally through the live runtime without reading history', async () => {
+  expect(await call(IPC.CHAT.GET_PENDING_ASKS, 'agent')).toEqual({ sessionId: 'original-session', permissions: [], questions: [] });
+  await expect(call(IPC.CHAT.GET_PENDING_ASKS, 'remote||host||agent')).rejects.toThrow();
 });

@@ -118,3 +118,9 @@ it('keeps legacy question IPC arguments and forwards an optional session witness
   await chat.chat.answerQuestion('controller', 'q1', { choice: 'yes' }, 'rendered-session');
   expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'q1', { choice: 'yes' }, 'rendered-session');
 });
+
+
+it('reads the local pending snapshot without transcript arguments', async () => {
+  await chat.chat.getPendingAsks('controller');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.GET_PENDING_ASKS, 'controller');
+});

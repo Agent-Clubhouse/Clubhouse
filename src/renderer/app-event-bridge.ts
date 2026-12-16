@@ -110,19 +110,20 @@ function initWindowListeners(): (() => void)[] {
 
   // Navigate to agent when notification is clicked
   removers.push(
-    window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string) => {
+    window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string, requestKey?: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
       if (agentId === useDispatcherStore.getState().state?.agentId) {
         const dispatcher = useDispatcherStore.getState().state;
         const chatStore = useChatStore.getState();
         const chat = chatStore.live[agentId] ? chatStore.agents[agentId] : undefined;
-        const latest = controllerAsks(agentId, !!dispatcher?.workRunning, Object.values(usePendingPermissionStore.getState().byRequestId), chat?.pendingPermissions ?? [], chat?.pendingQuestions ?? [])
-          .sort((a, b) => (b.question?.ts ?? b.permission?.createdAt ?? 0) - (a.question?.ts ?? a.permission?.createdAt ?? 0))[0];
-        if (latest) {
-          const p = latest.permission;
-          usePendingPermissionStore.getState().selectTarget({ agentId, kind: latest.question ? 'question' : 'permission', requestId: latest.question?.requestId ?? p?.requestId, chatRequestId: p?.chatRequestId, source: p?.source ?? 'chat' });
-          openDispatcher({ helper: agentId });
-        } else openDispatcher();
+        const asks = controllerAsks(agentId, !!dispatcher?.workRunning, Object.values(usePendingPermissionStore.getState().byRequestId), chat?.pendingPermissions ?? [], chat?.pendingQuestions ?? []);
+        const only = asks.length === 1 ? asks[0] : undefined;
+        const matches = only && requestKey === JSON.stringify([chat?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
+        usePendingPermissionStore.getState().selectTarget(matches ? {
+          agentId, kind: only.question ? 'question' : 'permission', requestId: only.question?.requestId ?? only.permission?.requestId, chatRequestId: only.permission?.chatRequestId, source: only.permission?.source ?? 'chat',
+        } : null);
+        if (asks.length) openDispatcher({ helper: agentId });
+        else openDispatcher();
         return;
       }
       if (isDispatcherProjectId(projectId) || isDispatcherAgent({ id: agentId, projectId })) { openDispatcher(); return; }
@@ -1010,7 +1011,7 @@ export function initControllerAskNotifications(): () => void {
       const keys = ask.notificationIds.map(key);
       const notified = keys.some((identity) => seen.has(identity));
       keys.forEach((identity) => seen.add(identity));
-      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID);
+      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID, undefined, JSON.stringify([active?.sessionId ?? null, ask.question ? 'question' : 'permission', ask.notificationIds[0]]));
     }
   };
   const off = [useChatStore.subscribe((next, previous) => {

@@ -7351,3 +7351,44 @@ describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)',
     await runtime.stop();
   });
 });
+
+
+describe('live pending ask snapshot', () => {
+  it('restores pending card data if sending a question answer fails', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'question', data: { requestId: 'retry-q', questions: [{ id: 'choice', prompt: 'Retry synthetic question?', allowFreeText: true }] } });
+      await flush();
+      vi.spyOn(driver.last, 'answerQuestion').mockRejectedValueOnce(new Error('synthetic send failure'));
+      await expect(runtime.answerQuestion('retry-q', { choice: 'yes' })).rejects.toThrow('synthetic send failure');
+      expect(runtime.getPendingAsks()!.questions[0].requestId).toBe('retry-q');
+    } finally { await runtime.stop(); }
+  });
+
+  it.each(['answer', 'withdrawal', 'turn_end', 'session_end', 'process_exit', 'context_clear'] as const)('removes question card data on %s', async (path) => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 'snapshot-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'question', turnId: 'snapshot-turn', data: { requestId: 'snapshot-q', questions: [{ id: 'choice', prompt: 'Synthetic question?', allowFreeText: true }] } });
+      await flush();
+      const snapshot = runtime.getPendingAsks()!;
+      expect(snapshot.sessionId).toBe(runtime.getSessionId());
+      expect(snapshot.questions).toHaveLength(1);
+      snapshot.questions[0].questions[0].prompt = 'Mutated copy';
+      expect(runtime.getPendingAsks()!.questions[0].questions[0].prompt).toBe('Synthetic question?');
+      if (path === 'answer') await runtime.answerQuestion('snapshot-q', { choice: 'yes' });
+      else if (path === 'withdrawal') driver.last.emit({ type: 'question_resolved', data: { requestId: 'snapshot-q', answers: {}, cancelled: true } });
+      else if (path === 'turn_end') driver.last.emit({ type: 'turn_ended', turnId: 'snapshot-turn', data: { stopReason: 'end_turn' } });
+      else if (path === 'session_end') await runtime.stop();
+      else if (path === 'process_exit') driver.last.exit();
+      else await runtime.clearContext();
+      await flush();
+      expect(runtime.getPendingAsks()?.questions ?? []).toEqual([]);
+      if (path === 'session_end' || path === 'process_exit') expect(runtime.getPendingAsks()).toBeUndefined();
+    } finally { await runtime.stop(); }
+  });
+});

@@ -18,7 +18,7 @@ import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
-import { useLiveChatPendingPermissions, useLiveChatPendingQuestions, type PendingQuestion } from '../../stores/chatStore';
+import { useLiveChatPendingPermissions } from '../../stores/chatStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useRemoteProjectStore, isRemoteAgentId, namespacedAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
@@ -75,7 +75,6 @@ export function useLocalNeedsAttention(
   }, [pendingGrants, dispatcherState, followerApprovals]);
   const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
   const liveChatPending = useLiveChatPendingPermissions();
-  const liveQuestions = useLiveChatPendingQuestions();
   const localPendingPermissions = useMemo<PendingPermissionAttention[]>(() => {
     const localQueue = Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId));
     const localChat: typeof liveChatPending = {};
@@ -92,7 +91,7 @@ export function useLocalNeedsAttention(
     [localProjectIds, dispatcherAgentId],
   );
   return useMemo(() => {
-    const items = withQuestionRequests(selectNeedsAttention(
+    const items = selectNeedsAttention(
       agents,
       detailed,
       needsProjectIds,
@@ -100,7 +99,7 @@ export function useLocalNeedsAttention(
       startRequests,
       grantRequests,
       localPendingPermissions,
-    ), liveQuestions);
+    );
     if (!dispatcherAgentId) return items;
     const controllerId = dispatcherState?.agentId;
     const controllerAgent = { id: controllerId, projectId: DISPATCHER_PROJECT_ID, name: dispatcherState?.config?.name || 'Dispatcher', kind: 'durable', status: 'running', color: 'indigo' } as Agent;
@@ -158,7 +157,7 @@ export function useLocalNeedsAttention(
       }
     }
     return [...items, ...helperItems].sort((a, b) => a.at - b.at);
-  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerAsks, liveQuestions]);
+  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState, controllerAsks]);
 }
 
 /** `localNeeds` and the agents waiting on every connected computer, oldest first. */
@@ -169,7 +168,6 @@ export function useEveryHostNeedsAttention(localNeeds: NeedsAttentionItem[]): Ne
   const remoteDetailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
   const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
   const liveChatPending = useLiveChatPendingPermissions();
-  const liveQuestions = useLiveChatPendingQuestions();
   const remotePendingPermissions = useMemo(() => {
     const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
     const remoteChat: typeof liveChatPending = {};
@@ -183,8 +181,8 @@ export function useEveryHostNeedsAttention(localNeeds: NeedsAttentionItem[]): Ne
   }, [pendingPermissionsById, liveChatPending]);
   return useMemo(() => mergeNeedsAttention(
     localNeeds,
-    withQuestionRequests(selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions), liveQuestions),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions, liveQuestions]);
+    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),
+  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions]);
 }
 
 /** Requests that are Clubhouse's own rather than any agent's: Needs you lists each one. */
@@ -250,10 +248,4 @@ export function useWaitingQueue(): { queue: WaitingEntry[]; projectNames: Record
 /** Concrete live controller asks, including safety checks in Full access. */
 export function useControllerWaiting(): boolean {
   return useControllerAsks().length > 0;
-}
-
-function withQuestionRequests(items: NeedsAttentionItem[], questions: Record<string, PendingQuestion[]>): NeedsAttentionItem[] {
-  return items.flatMap((item) => item.reason === 'question' && !item.requestId && questions[item.agent.id]?.length
-    ? questions[item.agent.id].map((question) => ({ ...item, requestId: question.requestId, at: question.ts }))
-    : [item]);
 }

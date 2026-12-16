@@ -135,6 +135,8 @@ export const chat = {
     saveRuntimeSettings: (settings: ChatRuntimeSettings): Promise<void> =>
       ipcRenderer.invoke(IPC.CHAT.SAVE_RUNTIME_SETTINGS, settings),
     /** `query` (project path, starting) lets a waking agent answer with the runtime it is starting into. */
+    getPendingAsks: (agentId: string): Promise<import('../shared/chat').ChatPendingAsksSnapshot | undefined> =>
+      ipcRenderer.invoke(IPC.CHAT.GET_PENDING_ASKS, agentId),
     getAgentRuntime: (agentId: string, provider?: string, query?: { projectPath?: string; starting?: boolean }): Promise<ChatAgentRuntimeInfo> =>
       ipcRenderer.invoke(IPC.CHAT.GET_AGENT_RUNTIME, agentId, provider, query),
     listCheckpoints: (agentId: string): Promise<CheckpointTurn[]> =>
