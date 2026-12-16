@@ -39,7 +39,7 @@ it('projects only selected fixed reach/eligibility summaries and ignores unrelat
   save({ agents: { selected: { changes: [offer(), { action: 'agent.restart', target: { kind: 'any' }, mode: 'allow', by: 'user', at: '2026-11-19' }], PRIVATE_RAW_GRANT: 'not projected' }, PRIVATE_OTHER_AGENT: { privateCredential: 'PRIVATE_CREDENTIAL', changes: 'PRIVATE_INVALID_OTHER' } }, revisions: { selected: 'PRIVATE_REVISION', PRIVATE_OTHER_AGENT: 'PRIVATE_OTHER_REVISION' } });
   const held = readAgentHoldsActionForDisplay('selected', agent(), 'handoff.offer'), reach = readAgentReachForDisplay('selected', agent());
   expect(held).toMatchObject({ state: 'ok', value: true }); expect(reach).toMatchObject({ state: 'ok' });
-  if (reach.state === 'ok') { expect(reach.value).toHaveLength(10); expect(reach.value.find((row) => row.action === 'agent.restart')).toMatchObject({ mode: 'allow', everyAgent: true }); }
+  if (reach.state === 'ok') { expect(reach.value).toHaveLength(11); expect(reach.value.find((row) => row.action === 'agent.restart')).toMatchObject({ mode: 'allow', everyAgent: true }); }
   expect(JSON.stringify([held, reach])).not.toMatch(/PRIVATE_|changes|template|target|revisions|privateCredential/);
   expect(getDurableConfig).not.toHaveBeenCalled();
 });

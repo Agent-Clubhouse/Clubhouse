@@ -534,6 +534,7 @@ function LocalNewAgentPage({ request }: { request: NewAgentRequest }) {
           <TemplateStep
             name={name.trim()}
             projectName={projectName}
+            projectPath={project.path}
             busy={busy}
             error={error}
             onCreate={createFromTemplate}

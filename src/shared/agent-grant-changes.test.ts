@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GRANT_ACTION_LABELS, applyGrantChanges, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
+  GRANT_ACTION_LABELS, applyGrantChanges, connectionReadScope, connectionReadDecision, connectionReadTarget, hasConnectionRead, connectionReadSummary, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
   isExplicitDefaultGrantChoice, withGrantChange, withoutOwnChanges, withTemplateGrants,
 } from './agent-grant-changes';
 import { GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
@@ -287,5 +287,230 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
     expect(effective.some((g) => g.action === 'agent.observe' && g.target.kind === 'app')).toBe(false);
     // Saved legacy values are never mutated or deleted in place.
     expect(JSON.stringify(saved)).toBe(original);
+  });
+});
+
+describe('explicit view choices (#5861)', () => {
+  it.each(['off', 'ask', 'allow'] as const)('keeps %s even when it equals the template, through reload, copy and Reset', mode => {
+    const view = { action: 'connection.read', target: { kind: 'self' }, mode } as const;
+    const template = withTemplateGrants(undefined, [view]);
+    const saved = withGrantChange(template, view, helperDefaults);
+    expect(saved).toEqual({ changes: [view], template: [view] });
+    const reloaded = normalizeGrantChanges(JSON.parse(JSON.stringify(saved)));
+    expect(reloaded).toEqual(saved);
+    expect(carriedGrants(reloaded)).toEqual([view]);
+    const removed = withTemplateGrants(reloaded, [{ ...view, mode: null }]);
+    expect(removed).toEqual({ changes: [view] });
+    expect(withoutOwnChanges(removed)).toBeUndefined();
+  });
+
+  it('describes following and explicit views using the same decision', () => {
+    const own = { kind: 'self' } as const;
+    const row = (saved?: Parameters<typeof grantRows>[1]) => grantRows(helperDefaults, saved).find(r => r.action === 'connection.read' && r.target.kind === 'self');
+    expect(row()).toMatchObject({ mode: 'allow', followsConnections: true });
+    expect(row({ changes: [{ action: 'connection.manage', target: own, mode: 'off' }] })).toMatchObject({ mode: 'off', followsConnections: true });
+    expect(row({ changes: [{ action: 'connection.read', target: own, mode: 'allow' }, { action: 'connection.manage', target: own, mode: 'off' }] })).toMatchObject({ mode: 'allow', followsConnections: false, source: 'user' });
+    expect(row({ changes: [], template: [{ action: 'connection.read', target: own, mode: 'off' }] })).toMatchObject({ mode: 'off', followsConnections: false, source: 'template' });
+  });
+});
+
+describe('view availability and whole-scope ceilings', () => {
+  const caller = { kind: 'agent', agentId: 'owner' } as const;
+  const mode = (target: import('./agent-grants').GrantTarget, grants: Grant[], saved?: import('./agent-grant-changes').AgentGrantChanges) => connectionReadScope({ caller, grants, saved, verified: true }, target);
+  it('never proves any project from two literal projects, including trailing slashes', () => {
+    const saved = { changes: ['/p', '/other/'].map(path => ({ action: 'connection.read' as const, target: { kind: 'project' as const, project: { path } }, mode: 'allow' as const })) };
+    expect(mode({ kind: 'project', project: 'any' }, [], saved)).toBe('off');
+    expect(hasConnectionRead({ caller, grants: [], saved, verified: true })).toBe(true);
+  });
+  it.each([
+    { scope: '/other', off: '/other/', expected: 'off' },
+    { scope: '/p', off: '/other/', expected: 'allow' },
+  ] as const)('uses the evaluator path comparison for overlap: $scope / $off', ({ scope, off, expected }) => {
+    const grants: Grant[] = [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }];
+    const saved = { changes: [{ action: 'connection.read' as const, target: { kind: 'project' as const, project: { path: off } }, mode: 'off' as const }] };
+    expect(mode({ kind: 'project', project: { path: scope } }, grants, saved)).toBe(expected);
+  });
+  it.each(['parent', 'my_helpers', 'created_by_me', 'connected', 'group_members', 'remote_dispatcher'] as const)('treats self and %s as possibly overlapping for ceilings', kind => {
+    const saved = { changes: [{ action: 'connection.read' as const, target: { kind: 'self' as const }, mode: 'off' as const }] };
+    expect(mode({ kind }, [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }], saved)).toBe('off');
+    expect(mode({ kind: 'self' }, [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }], { changes: [{ action: 'connection.read', target: { kind }, mode: 'off' }] })).toBe('off');
+  });
+  it.each([
+    { rows: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'off' }], expected: false },
+    { rows: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'off' }, { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], expected: true },
+    { rows: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'off' }], expected: true },
+  ] as const)('availability is an admission filter, with exact calls still checked: $expected', ({ rows, expected }) => {
+    const saved = { changes: rows.map(r => ({ ...r })) };
+    expect(hasConnectionRead({ caller, grants: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }], saved, verified: true })).toBe(expected);
+  });
+  it('caps the Dispatcher self scope conservatively when a connected view is Off', () => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const evidence = { caller, saved: mutable, grants: applyGrantChanges(defaults, mutable), verified: true, dispatcher: true };
+    expect(connectionReadScope(evidence, { kind: 'self' })).toBe('off');
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: caller.agentId, relations: ['self', 'connected'] }, {}).decision).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: caller.agentId, relations: ['self'] }, {}).decision.outcome).toBe('allow');
+  });
+
+  it('does not give a refused connected view an inherited wider Ask annotation', () => {
+    const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
+    const rows = grantRows(defaults, { changes: [...saved.changes] });
+    expect(rows.find(r => r.action === 'connection.read' && r.target.kind === 'connected')).toMatchObject({ mode: 'off' });
+    const connected = rows.find(r => r.action === 'connection.read' && r.target.kind === 'connected')!;
+    expect(connected.coveredBy).toBeUndefined(); expect(connected.askedBy).toBeUndefined();
+    const summary = connectionReadSummary(applyGrantChanges(defaults, { changes: [...saved.changes] }), { changes: [...saved.changes] });
+    expect(summary.filter(g => g.action === 'connection.read')).toEqual([
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'ask', varies: true },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' },
+    ]);
+  });
+});
+
+describe('typical connection-view summaries', () => {
+  const caller = { kind: 'agent', agentId: 'owner', projectPath: '/p' } as const;
+
+  it.each([
+    { manage: undefined, view: 'ask', exceptDispatcher: 'allow', ordinary: 'allow', dispatcher: 'ask', shown: 'allow' },
+    { manage: 'allow', view: undefined, exceptDispatcher: 'ask', ordinary: 'ask', dispatcher: 'allow', shown: 'ask' },
+    // Omitting the Dispatcher's remaining access is an accepted display limit.
+    { manage: 'allow', view: undefined, exceptDispatcher: 'off', ordinary: 'refuse', dispatcher: 'allow', shown: undefined },
+  ] as const)('describes connected views for ordinary=$ordinary and Dispatcher=$dispatcher', ({ manage, view, exceptDispatcher, ordinary, dispatcher, shown }) => {
+    const saved = { changes: [], template: [
+      ...(manage ? [{ action: 'connection.manage', target: { kind: 'connected' }, mode: manage } as const] : []),
+      ...(view ? [{ action: 'connection.read', target: { kind: 'connected' }, mode: view } as const] : []),
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: exceptDispatcher },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: false, helper: false, orchestrates: false, crossProject: false }), mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true };
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', relations: ['connected'], isDispatcher: false }).decision.outcome).toBe(ordinary);
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'dispatcher', relations: ['connected'], isDispatcher: true }).decision.outcome).toBe(dispatcher);
+    const row = connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@connected');
+    if (shown) expect(row).toMatchObject({ mode: shown, varies: true });
+    else expect(row).toBeUndefined();
+  });
+
+  it('omits helper viewing when Every project is explicitly Off', () => {
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target: { kind: 'my_helpers' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: false, helper: false, orchestrates: true, crossProject: false }), mutable);
+    expect(connectionReadDecision({ caller, grants, saved: mutable, verified: true }, { kind: 'agent', agentId: 'helper', relations: ['my_helper'], projectPath: '/p' }).decision.outcome).toBe('refuse');
+    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@my_helpers')).toBeUndefined();
+  });
+
+  it('omits connected viewing when both Dispatcher and other connected views are Off', () => {
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected', onlyDispatcher: true }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges([], mutable);
+    for (const isDispatcher of [false, true]) {
+      expect(connectionReadDecision({ caller, grants, saved: mutable, verified: true }, { kind: 'agent', agentId: isDispatcher ? 'dispatcher' : 'peer', relations: ['connected'], isDispatcher }).decision.outcome).toBe('refuse');
+    }
+    expect(connectionReadSummary(grants, mutable, '/p').filter(g => g.action === 'connection.read' && g.target.kind === 'connected')).toEqual([]);
+  });
+
+  it('keeps default Dispatcher views unchanged and unmarked without explicit view rows', () => {
+    const grants = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const evidence = { caller, grants, verified: true, dispatcher: true };
+    for (const isDispatcher of [false, true]) {
+      expect(connectionReadDecision(evidence, { kind: 'agent', agentId: isDispatcher ? 'dispatcher' : 'peer', relations: ['connected'], isDispatcher }).decision.outcome).toBe('allow');
+    }
+    expect(connectionReadSummary(grants, undefined, '/p').filter(g => g.action === 'connection.read')).toEqual([
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'ask' },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' },
+    ]);
+  });
+
+  it('does not cancel a conservative overlap note with a row that covers only the line', () => {
+    const saved = { changes: [
+      { action: 'connection.read', target: { kind: 'group_members' }, mode: 'ask' },
+      { action: 'connection.read', target: { kind: 'remote_dispatcher' }, mode: 'off' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const grants = applyGrantChanges([], mutable);
+    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@group_members')).toMatchObject({ mode: 'ask', varies: true });
+  });
+
+  it.each(['ask', 'off'] as const)('keeps the project-any typical view allowed with a literal /other %s exception', mode => {
+    const target = { kind: 'project', project: 'any' } as const;
+    const saved = { changes: [], template: [
+      { action: 'connection.manage', target, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: { path: '/other' } }, mode },
+    ] } as const;
+    const mutable = { changes: [...saved.changes], template: [...saved.template] };
+    const grants = applyGrantChanges([], mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true };
+    expect(connectionReadTarget(target, caller)).toEqual({ kind: 'agent' });
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', projectPath: '/other' }).decision.outcome).toBe(mode === 'ask' ? 'ask' : 'refuse');
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'peer', projectPath: '/p' }).decision.outcome).toBe('allow');
+    expect(connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@project:any')).toMatchObject({ mode: 'allow', varies: true });
+    expect(grantRows([], mutable, undefined, true, '/p').find(g => grantKey(g) === 'connection.read@project:any')).toMatchObject({ mode: 'allow', followsConnections: true });
+  });
+
+  it.each([
+    { connected: 'ask', wake: 'allow', wider: undefined, ordinary: 'ask', waking: 'allow', varies: true },
+    { connected: 'ask', wake: 'off', wider: undefined, ordinary: 'ask', waking: 'ask', varies: false },
+    { connected: 'allow', wake: 'off', wider: undefined, ordinary: 'allow', waking: 'allow', varies: false },
+    { connected: 'ask', wake: 'allow', wider: 'allow', ordinary: 'allow', waking: 'allow', varies: false },
+  ] as const)('combines relation choices: connected=$connected, Wake=$wake, wider=$wider', ({ connected, wake, wider, ordinary, waking, varies }) => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: connected },
+      { action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: wake },
+      ...(wider ? [{ action: 'connection.read', target: { kind: 'any' }, mode: wider } as const] : []),
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true, dispatcher: true };
+    const peer = { kind: 'agent', agentId: 'peer', relations: ['connected'] } as const;
+    expect(connectionReadDecision(evidence, { ...peer, relations: [...peer.relations], wakeOn: false }).decision.outcome).toBe(ordinary);
+    expect(connectionReadDecision(evidence, { ...peer, relations: [...peer.relations], wakeOn: true }).decision.outcome).toBe(waking);
+    const summary = connectionReadSummary(grants, mutable, '/p').find(g => grantKey(g) === 'connection.read@connected');
+    expect(summary).toMatchObject({ mode: ordinary });
+    expect(!!summary?.varies).toBe(varies);
+  });
+
+  it.each([
+    { manage: 'allow', rows: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], relation: 'self', related: 'ask', typical: 'allow', varies: true },
+    { manage: 'ask', rows: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }], relation: 'connected', related: 'refuse', typical: 'ask', varies: true },
+    { manage: 'allow', rows: [], relation: 'self', related: 'allow', typical: 'allow', varies: false },
+    { manage: 'allow', rows: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }, { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], relation: 'self', related: 'allow', typical: 'allow', varies: false },
+  ] as const)('describes manage=$manage, related=$related, typical=$typical, varies=$varies', ({ manage, rows, relation, related, typical, varies }) => {
+    const saved = { changes: [...rows] };
+    const grants = applyGrantChanges([{ action: 'connection.manage', target: { kind: 'any' }, mode: manage, source: 'user' }], saved);
+    const evidence = { caller, grants, saved, verified: true };
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: relation === 'self' ? caller.agentId : 'peer', relations: [relation], projectPath: '/p' }, {}).decision.outcome).toBe(related);
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'unrelated', relations: [], projectPath: '/p' }, {}).decision.outcome).toBe(typical);
+    const summary = connectionReadSummary(grants, saved, '/p').find(g => g.action === 'connection.read' && g.target.kind === 'any');
+    expect(summary).toMatchObject({ mode: typical });
+    expect(!!summary?.varies).toBe(varies);
+  });
+
+  it.each([
+    { exception: { kind: 'self' }, mode: 'ask', varies: true, related: 'ask' },
+    { exception: { kind: 'project', project: { path: '/q' } }, mode: 'off', varies: false, related: 'allow' },
+  ] as const)('marks a literal project only when its $exception exception can differ', ({ exception, mode, varies, related }) => {
+    const target = { kind: 'project', project: { path: '/p' } } as const;
+    const saved = { changes: [{ action: 'connection.read', target: exception, mode }] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const grants = applyGrantChanges([{ action: 'connection.manage', target, mode: 'allow' }], mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true };
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: '/p' }, {}).decision.outcome).toBe(related);
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'unrelated', projectPath: '/p' }, {}).decision.outcome).toBe('allow');
+    const summary = connectionReadSummary(grants, mutable, '/p').find(g => g.action === 'connection.read' && grantKey(g) === 'connection.read@project:path:/p');
+    expect(summary).toMatchObject({ mode: 'allow' });
+    expect(!!summary?.varies).toBe(varies);
   });
 });

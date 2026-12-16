@@ -480,6 +480,11 @@ describe('telemetry attribute registry', () => {
     expect(ATTR.orchestrator('my-secret-cli' as 'other').value).toBe(OTHER);
   });
 
+  it('uses the existing grant action attribute for connection viewing', () => {
+    expect(ATTR.grantAction('connection.read').key).toBe('clubhouse.grant.action');
+    expect(ATTR.grantAction('connection.read').value).toBe('connection.read');
+  });
+
   it('truncates ints and coerces bools', () => {
     expect(ATTR.exitCode(1.9).value).toBe(1);
     expect(ATTR.exceptionHandled('yes' as unknown as boolean).value).toBe(false);

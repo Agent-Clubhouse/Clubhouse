@@ -1,4 +1,4 @@
-import { isGrantAction, SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
+import { evaluateGrant, targetCovers, isGrantAction, SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
 
 /**
  * Changes to an agent's Clubhouse permissions (#2971, part of #2921), saved
@@ -204,7 +204,148 @@ function isGrantTarget(t: unknown): t is GrantTarget {
   }
 }
 
-/** An explicit own-connection Ask first also asks for reads, unlike the built-in default. */
+/** The saved rows and main-owned facts used by every connection-view query. */
+export interface ConnectionReadEvidence {
+  caller: GrantCaller;
+  grants: readonly Grant[];
+  saved?: AgentGrantChanges;
+  verified: boolean;
+  dispatcher?: boolean;
+  scribe?: boolean;
+}
+
+/** Explicit view choices after the template and own layers, including Off. */
+function explicitConnectionReads(evidence: ConnectionReadEvidence): GrantChange[] {
+  const rows = new Map<string, GrantChange>();
+  for (const g of [...evidence.grants, ...(evidence.saved?.template ?? []), ...(evidence.saved?.changes ?? [])]) {
+    if (g.action === 'connection.read') rows.set(grantKey(g), g);
+  }
+  return [...rows.values()];
+}
+
+/** Availability only: every call still checks its resolved target. */
+export function hasConnectionRead(evidence: ConnectionReadEvidence): boolean {
+  if (evidence.scribe) return false;
+  const rows = explicitConnectionReads(evidence);
+  if (rows.some(g => g.mode !== 'off')) return true;
+  if (rows.some(g => g.target.kind === 'any')) return false;
+  return evidence.grants.some(g => g.action === 'connection.manage');
+}
+
+const CONNECTION_MODE_RANK = { off: 0, ask: 1, allow: 2 } as const;
+
+/** A conservative ceiling for a whole scope, without enumerating possible calls. */
+export function connectionReadScope(evidence: ConnectionReadEvidence, target: GrantTarget): GrantChangeMode {
+  if (evidence.scribe) return 'off';
+  const rows = explicitConnectionReads(evidence);
+  const covering = rows.filter(g => widerOrSame(g.target, target));
+  const highest = (grants: readonly { mode: GrantChangeMode }[]) => grants.reduce<GrantChangeMode>((best, g) => CONNECTION_MODE_RANK[g.mode] > CONNECTION_MODE_RANK[best] ? g.mode : best, 'off');
+  if (covering.length) return highest(covering);
+  let mode = highest(evidence.grants.filter(g => g.action === 'connection.manage' && widerOrSame(g.target, target)));
+  for (const g of rows) {
+    if (connectionTargetsOverlap(g.target, target) && CONNECTION_MODE_RANK[g.mode] < CONNECTION_MODE_RANK[mode]) mode = g.mode;
+  }
+  return mode;
+}
+
+/** Conservative overlap for the holder's viewing ceiling. */
+function connectionTargetsOverlap(a: GrantTarget, b: GrantTarget): boolean {
+  if (a.kind === 'project' && b.kind === 'project' && typeof a.project !== 'string' && typeof b.project !== 'string') {
+    return targetCovers(a, { kind: 'agent' }, { kind: 'agent', projectPath: b.project.path }, 'connection.read');
+  }
+  return true;
+}
+
+/** Viewing follows changing until an explicit view row covers the target. */
+export function connectionReadDecision(
+  evidence: ConnectionReadEvidence,
+  target: GrantCallTarget,
+  originalArgs?: Readonly<Record<string, unknown>>,
+): { decision: GrantDecision; follows: boolean } {
+  const { caller, grants, saved } = evidence;
+  const refused = { decision: { outcome: 'refuse', reason: 'no_grant' } as GrantDecision, follows: false };
+  if (evidence.scribe) return refused;
+  const explicit = explicitConnectionReads(evidence);
+  const covering = explicit.filter(g => targetCovers(g.target, caller, target, 'connection.read'));
+  if (covering.length) {
+    const readable: Grant[] = covering.flatMap(g => g.mode === 'off' ? [] : [{ action: g.action, target: g.target, mode: g.mode }]);
+    return { decision: evaluateGrant({ caller, action: 'connection.read', target }, readable), follows: false };
+  }
+  const decision = evaluateGrant({ caller, action: 'connection.manage', target }, grants);
+  if (decision.outcome !== 'ask' || !originalArgs || !caller.agentId
+    || (originalArgs.agent !== undefined && originalArgs.agent !== caller.agentId)
+    || target.agentId !== caller.agentId || !target.relations?.includes('self') || !evidence.verified) return { decision, follows: true };
+  const management = grants.filter(g => g.action === 'connection.manage' && targetCovers(g.target, caller, target, g.action));
+  if (!management.length || management.some(g => g.source !== 'every_agent'
+    && !(evidence.dispatcher && g.source === 'structural' && g.target.kind === 'any' && g.mode === 'ask'))) return { decision, follows: true };
+  if ([...(saved?.template ?? []), ...(saved?.changes ?? [])].some(g => (g.action === 'connection.manage' || evidence.dispatcher && g.action === 'agent.read')
+    && (g.mode === 'ask' || g.mode === 'off') && targetCovers(g.target, caller, target, g.action))) return { decision, follows: true };
+  if (evaluateGrant({ caller, action: 'agent.read', target }, grants).outcome !== 'allow') return { decision, follows: true };
+  return { decision: { outcome: 'allow' }, follows: true };
+}
+
+/** Representative call coordinates for a permission row. */
+export function connectionReadTarget(scope: GrantTarget, caller: GrantCaller): GrantCallTarget {
+  switch (scope.kind) {
+    case 'self': return { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: caller.projectPath };
+    case 'parent': return { kind: 'agent', relations: ['parent'] };
+    case 'my_helpers': return { kind: 'agent', relations: ['my_helper'] };
+    case 'created_by_me': return { kind: 'agent', relations: ['created_by_me'] };
+    case 'connected': return { kind: 'agent', relations: ['connected'], isDispatcher: scope.onlyDispatcher === true, wakeOn: scope.wakeOn === true };
+    case 'group_members': return { kind: 'agent', relations: ['group_member'] };
+    case 'remote_dispatcher': return { kind: 'agent', remoteDispatcher: true, isDispatcher: true };
+    case 'project': return scope.project === 'any' ? { kind: 'agent' }
+      : { kind: 'agent', projectPath: scope.project === 'own' ? caller.projectPath : scope.project.path };
+    case 'group_project': return { kind: 'group_project', ...('id' in scope ? { groupProjectId: scope.id } : { groupRole: scope.role }) };
+    case 'app': return { kind: 'app' };
+    case 'action': return { kind: 'action', actionId: scope.id };
+    case 'any': return { kind: 'agent', relations: [] };
+  }
+}
+
+/** A passive description, never input to an authorization check. */
+export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath = '/own'): Array<Grant & { varies?: true }> {
+  const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
+  const targets = new Map<string, GrantTarget>();
+  for (const g of [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
+    if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
+  }
+  if (targets.size) targets.set('self', { kind: 'self' });
+  const dispatcher = grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+  const out: Array<Grant & { varies?: true }> = grants.filter(g => g.action !== 'connection.read');
+  const evidence = { caller, grants, saved, verified: true, dispatcher };
+  const explicit = explicitConnectionReads(evidence);
+  for (const target of targets.values()) {
+    // Lines describe typical agents; overlapping choices can change a specific call.
+    // A simple Itself choice does not annotate every relation line.
+    const call = connectionReadTarget(target, caller);
+    const decision = connectionReadDecision(evidence, call, {}).decision;
+    if (decision.outcome === 'refuse') continue;
+    const mode = decision.outcome;
+    const overlapping = target.kind === 'self' ? [] : explicit.filter(row => connectionTargetsOverlap(row.target, target)
+      && !(row.target.kind === 'self' && target.kind !== 'any' && target.kind !== 'project'));
+    let whole: GrantChangeMode = mode;
+    if (target.kind !== 'self') {
+      const covering = explicit.filter(row => widerOrSame(row.target, target));
+      const following = evaluateGrant({ caller, action: 'connection.manage', target: call }, grants);
+      whole = covering.length
+        ? covering.reduce<GrantChangeMode>((best, row) => CONNECTION_MODE_RANK[row.mode] > CONNECTION_MODE_RANK[best] ? row.mode : best, 'off')
+        : following.outcome === 'refuse' ? 'off' : following.outcome;
+    }
+    const scopeVaries = overlapping.length > 0 && whole !== mode;
+    const varies = scopeVaries || overlapping.some(row => {
+      if (targetKey(row.target) === targetKey(target)) return false;
+      // Only choices covering both scopes can override this exception throughout the overlap.
+      const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) && widerOrSame(other.target, target))
+        .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, row.mode);
+      return overlapMode !== mode;
+    });
+    out.push({ action: 'connection.read', target, mode, ...(varies && { varies: true as const }) });
+  }
+  return out;
+}
+
+/** An explicit own-connection Ask first also asks for following reads, unlike the built-in default. */
 export function isExplicitDefaultGrantChoice(change: Pick<GrantChange, 'action' | 'target' | 'mode'>): boolean {
   return change.action === 'connection.manage' && change.target.kind === 'self' && change.mode === 'ask';
 }
@@ -212,12 +353,12 @@ export function isExplicitDefaultGrantChoice(change: Pick<GrantChange, 'action' 
 /**
  * Set one change, replacing any for the same action and target. Setting a key
  * back to what the defaults and the template give removes the change, except
- * an explicit own-connection Ask first. The template's layer is kept.
+ * explicit view choices and an explicit own-connection Ask first. The template's layer is kept.
  */
 export function withGrantChange(saved: AgentGrantChanges | undefined, change: GrantChange, defaults: readonly Grant[]): AgentGrantChanges | undefined {
   const key = grantKey(change);
   const rest = (saved?.changes ?? []).filter((c) => grantKey(c) !== key);
-  const isDefault = baseModeOf(defaults, saved, key) === change.mode && !isExplicitDefaultGrantChoice(change);
+  const isDefault = change.action !== 'connection.read' && baseModeOf(defaults, saved, key) === change.mode && !isExplicitDefaultGrantChoice(change);
   return shaped(isDefault ? rest : [...rest, change], saved?.template);
 }
 
@@ -242,6 +383,8 @@ export interface GrantRow {
   defaultMode: GrantChangeMode;
   source: 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'none';
   fixed: boolean;
+  /** No explicit viewing row covers this target. */
+  followsConnections?: boolean;
   /**
    * Another row allows this action on a wider target, so this row's own
    * setting changes nothing: the key of that row. Shown as "Allowed by …",
@@ -258,7 +401,7 @@ export interface GrantRow {
 }
 
 /** Every row to show: each default, plus each saved change that isn't one. */
-export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): GrantRow[] {
+export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean; dispatcher?: boolean }, verified = true, projectPath = '/own'): GrantRow[] {
   const changes = new Map((saved?.changes ?? []).map((c) => [grantKey(c), c]));
   const template = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
   const rows: GrantRow[] = [];
@@ -303,8 +446,32 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
       fixed,
     });
   }
+  if (!facts?.scribe) {
+    const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
+    const dispatcher = facts?.dispatcher ?? defaults.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+    const grants = applyGrantChanges(defaults, saved, facts);
+    const baseSaved = { changes: (saved?.changes ?? []).filter(g => g.action !== 'connection.read'), template: saved?.template };
+    const baseGrants = applyGrantChanges(defaults, baseSaved, facts);
+    const targets = new Map<string, GrantTarget>([['self', { kind: 'self' }]]);
+    for (const g of [...defaults, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
+      if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
+    }
+    const modeOf = (result: ReturnType<typeof connectionReadDecision>): GrantChangeMode => result.decision.outcome === 'refuse' ? 'off' : result.decision.outcome;
+    for (const target of targets.values()) {
+      const key = grantKey({ action: 'connection.read', target });
+      const call = connectionReadTarget(target, caller);
+      const result = connectionReadDecision({ caller, grants, saved, verified, dispatcher }, call, {});
+      const before = connectionReadDecision({ caller, grants: baseGrants, saved: baseSaved, verified, dispatcher }, call, {});
+      const own = changes.get(key), inherited = template.get(key);
+      const existing = rows.find(r => grantKey(r) === key);
+      const row: GrantRow = { action: 'connection.read', target, mode: own?.mode ?? inherited?.mode ?? modeOf(result), defaultMode: modeOf(before),
+        source: own ? own.by === 'dispatcher' ? 'dispatcher' : 'user' : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
+      if (existing) Object.assign(existing, row); else rows.push(row);
+    }
+  }
   for (const row of rows) {
     const widerWith = (mode: GrantMode) => rows.find((other) => other !== row && other.action === row.action && other.mode === mode
+      && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'template')
       && grantKey(other) !== grantKey(row) && widerOrSame(other.target, row.target) && !widerOrSame(row.target, other.target));
     const allows = widerWith('allow');
     if (allows) {
@@ -344,6 +511,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'agent.create': 'Create agents',
   'agent.dispose': 'Delete agents and remove helpers',
   'agent.grant': 'Change setup, Access and permissions',
+  'connection.read': 'View connections',
   'connection.manage': 'Make and remove connections',
   'connection.bootstrap': 'Connect a newly created agent to the Dispatcher',
   'group_project.read': 'Read the board',

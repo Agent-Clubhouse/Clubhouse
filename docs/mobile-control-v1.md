@@ -287,6 +287,8 @@ These are not CLI permission requests (`permission_request` chat events, answere
 
 ### Snapshot
 
+`connection.read` is View connections; `connection.manage` is Make and remove connections. Phones use the host-provided `actionLabels` and listed answers for either. A view call uses the existing generic approval, with no digest or new capability.
+
 `grantRequests` lists every waiting request that desktop Needs you shows, oldest first. Replace the whole list from each snapshot.
 
 - Requests from agents in registered projects.

@@ -1048,8 +1048,8 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
       .rejects.toThrow(/Clubhouse permissions/);
   });
 
-  it('keeps an explicit own-connection Ask first in Save as template and its saved setup', async () => {
-    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+  it.each(['connection.manage', 'connection.read'] as const)('keeps explicit %s Ask first in Save as template and its saved setup', async action => {
+    const own = { action, target: { kind: 'self' }, mode: 'ask' } as const;
     const id = 'explicit-own-connection-ask';
     agent(id, {});
     await updateAgentGrantChanges(id, () => ({ changes: [{ ...own, by: 'user' }] }));
@@ -1060,8 +1060,8 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
       expect((await service.setupFromTemplate(saved.id)).settings.grants).toEqual([own]);
       const removed = await user(() => service.previewTemplatePush(saved.id, { setup: saved.setup, settings: {} }));
       expect(removed.changes).toContainEqual({
-        kind: 'setting', key: 'grants.connection.manage@self', from: 'Ask first', to: 'default',
-        label: 'Clubhouse permission: Make and remove connections (Itself)',
+        kind: 'setting', key: `grants.${action}@self`, from: 'Ask first', to: 'default',
+        label: `Clubhouse permission: ${action === 'connection.read' ? 'View connections' : 'Make and remove connections'} (Itself)`,
       });
     } finally { await updateAgentGrantChanges(id, () => undefined); }
   });

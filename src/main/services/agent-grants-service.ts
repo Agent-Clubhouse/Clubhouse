@@ -9,7 +9,7 @@
  * and changes the Dispatcher's own grants, the ones every action runs under.
  */
 
-import { applyGrantChanges, carriedGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, hasConnectionRead, carriedGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -86,11 +86,11 @@ async function configOf(projectPath: string, agentId: string): Promise<DurableAg
   return config;
 }
 
-export function viewOf(agentId: string, config: DurableAgentConfig): AgentGrantsView {
+export function viewOf(agentId: string, config: DurableAgentConfig, projectPath: string): AgentGrantsView {
   const facts = factsOf(agentId, config);
   const saved = getAgentGrantChanges(agentId);
   return {
-    rows: grantRows(defaultGrants(facts), saved, facts),
+    rows: grantRows(defaultGrants(facts), saved, facts, readAgentGrantChangesForDisplay(agentId).state === 'ok', projectPath),
     carried: carriedGrants(saved),
     helper: facts.helper,
     dispatcher: facts.dispatcher,
@@ -100,7 +100,7 @@ export function viewOf(agentId: string, config: DurableAgentConfig): AgentGrants
 
 export async function readAgentGrants(projectPath: string, agentId: string): Promise<AgentGrantsView> {
   ({ projectPath, agentId } = resolveDispatcherIdentity(projectPath, agentId));
-  return viewOf(agentId, await configOf(projectPath, agentId));
+  return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
 }
 
 /**
@@ -114,7 +114,11 @@ export function grantsFromFacts(agentId: string, facts: GrantCallerFacts): Grant
 /** Whether an agent holds an action at all (Allow or Ask first), from its saved config, synchronously (#3344). */
 export function agentHoldsAction(agentId: string, config: DurableAgentConfig, action: GrantAction): boolean {
   const facts = factsOf(agentId, config);
-  return applyGrantChanges(defaultGrants(facts), getAgentGrantChanges(agentId), facts).some((g) => g.action === action);
+  const saved = getAgentGrantChanges(agentId);
+  const grants = applyGrantChanges(defaultGrants(facts), saved, facts);
+  return action === 'connection.read'
+    ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved, verified: readAgentGrantChangesForDisplay(agentId).state === 'ok', ...facts })
+    : grants.some(g => g.action === action);
 }
 
 /** The grants an agent holds now, defaults and changes together. */
@@ -135,7 +139,8 @@ export function effectiveAgentGrantsForInspection(agentId: string, config: Durab
 
 /**
  * Set one action on one target to Off, Ask first or Allow. A change back to
- * the default is dropped, except an explicit own-connection Ask first. Refused
+ * the default is dropped, except explicit view choices and an explicit
+ * own-connection Ask first. Refused
  * for a fixed row, and for a row a wider row allows, whose own setting would
  * change nothing.
  */
@@ -155,17 +160,17 @@ export async function setAgentGrant(projectPath: string, agentId: string, change
   if (row) {
     await setControlRow(projectPath, agentId, row, checked.mode, facts.control);
     recordGrantChange({ agentId, layer: 'control', mode: checked.mode, action: checked.action, target: checked.target });
-    return viewOf(agentId, await configOf(projectPath, agentId));
+    return viewOf(agentId, await configOf(projectPath, agentId), projectPath);
   }
   const defaults = defaultGrants(facts);
-  const modeBefore = grantRows(defaults, getAgentGrantChanges(agentId), facts).find((r) => grantKey(r) === grantKey(checked))?.mode ?? 'off';
+  const modeBefore = grantRows(defaults, getAgentGrantChanges(agentId), facts, true, projectPath).find((r) => grantKey(r) === grantKey(checked))?.mode ?? 'off';
   await updateAgentGrantChanges(agentId, (current) => {
-    const row = grantRows(defaults, current, facts).find((r) => grantKey(r) === grantKey(checked));
+    const row = grantRows(defaults, current, facts, true, projectPath).find((r) => grantKey(r) === grantKey(checked));
     if (row?.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
     return withGrantChange(current, { ...checked, by: 'user', at: new Date().toISOString() }, defaults);
   });
   if (modeBefore !== checked.mode) recordGrantChange({ agentId, layer: 'own', mode: checked.mode, action: checked.action, target: checked.target });
-  return viewOf(agentId, config);
+  return viewOf(agentId, config, projectPath);
 }
 
 /** Reset to defaults: clears the person's changes, keeping what its template sets (#2971). */
@@ -176,7 +181,7 @@ export async function resetAgentGrants(projectPath: string, agentId: string): Pr
   const hadOwn = (getAgentGrantChanges(agentId)?.changes.length ?? 0) > 0;
   await updateAgentGrantChanges(agentId, withoutOwnChanges);
   if (hadOwn) recordGrantChange({ agentId, layer: 'own', mode: 'reset' });
-  return viewOf(agentId, config);
+  return viewOf(agentId, config, projectPath);
 }
 
 /**
@@ -213,7 +218,10 @@ export function readAgentHoldsActionForDisplay(agentId: string, config: DurableA
   const saved = readAgentGrantChangesForDisplay(agentId);
   if (saved.state !== 'ok') return saved;
   const facts = factsOf(agentId, config);
-  const value = applyGrantChanges(defaultGrants(facts), saved.value, facts).some((grant) => grant.action === action);
+  const grants = applyGrantChanges(defaultGrants(facts), saved.value, facts);
+  const value = action === 'connection.read'
+    ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved: saved.value, verified: true, ...facts })
+    : grants.some(grant => grant.action === action);
   options.receipts?.push({ current: () => { try { const now = readAgentHoldsActionForDisplay(agentId, config, action); return now.state === 'ok' && now.value === value; } catch { return false; } } });
   return { state: 'ok', value, inputs: saved.inputs };
 }

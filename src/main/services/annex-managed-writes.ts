@@ -1038,6 +1038,8 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     }
     const settings = parseManagedSettingsShape(body.settings, true);
     if (!settings) return refuse(400, 'invalid_body');
+    // View removals require the full template operation's original read and explicit null row.
+    if (settings.grants?.some(g => g.action === 'connection.read' && g.mode === null)) return refuse(400, 'invalid_body', 'Update Clubhouse on the other computer to change who can view connections.');
     const found = await findAgent(projectIdRaw, agentIdRaw);
     if (!authorized()) return revoked();
     if (found.error || !found.project || !found.agent) return found.error!;

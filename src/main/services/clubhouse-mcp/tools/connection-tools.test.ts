@@ -238,6 +238,7 @@ function restart(): void {
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-orch-conn-'));
   userData.dir = root;
+  resetAllSettingsStoresForTests();
   for (const id of ['durable_lead', 'durable_h1', 'durable_h2', 'quick-own']) await removeConnectionDirections(id);
   projectPath = path.join(root, 'wardfall');
   fs.mkdirSync(projectPath, { recursive: true });
@@ -279,6 +280,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetAllSettingsStoresForTests();
   vi.useRealTimers();
   for (const id of ['durable_lead', 'durable_other']) agentRegistry.untrack(id);
   removeTestTempDirSync(root);
@@ -301,11 +303,11 @@ describe('gating', () => {
   });
 });
 
-describe('ordinary agents with connection.manage (#3336)', () => {
-  const grantConnections = () => updateAgentGrantChanges('durable_lead', () => ({
-    changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }],
-  }));
+const grantConnections = () => updateAgentGrantChanges('durable_lead', () => ({
+  changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }],
+}));
 
+describe('ordinary agents with connection.manage (#3336)', () => {
   beforeEach(() => setOrchestrationEnabled('durable_lead', false));
 
   it('describes the available connection management tools', () => {
@@ -371,7 +373,7 @@ describe('ordinary agents with connection.manage (#3336)', () => {
       const asked = await call('list_connections', {}, id);
       expect(asked.isError).toBe(true);
       expect(refusalReasonOf(asked.raw)).toBe('ask_first');
-      expect(listGrantRequests().some((request) => request.agentId === id && request.actions.includes('connection.manage'))).toBe(true);
+      expect(listGrantRequests().some((request) => request.agentId === id && request.actions.includes('connection.read'))).toBe(true);
       await updateAgentGrantChanges(id, () => ({ changes: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'off' }] }));
       expect(getScopedToolList(id).map((tool) => tool.name)).not.toContain('connect_agents');
       await updateAgentGrantChanges(id, () => ({ changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] }));
@@ -627,7 +629,7 @@ describe('ordinary agents with connection.manage (#3336)', () => {
     const asked = await call('list_connections', { agent: 'lead' });
     expect(asked.isError).toBe(true);
     expect(refusalReasonOf(asked.raw)).toBe('ask_first');
-    expect(listGrantRequests().some((r) => r.agentId === 'durable_lead' && r.actions.includes('connection.manage'))).toBe(true);
+    expect(listGrantRequests().some((r) => r.agentId === 'durable_lead' && r.actions.includes('connection.read'))).toBe(true);
   });
 
   it('cannot enable reset tools it does not hold, or change directions owned by another source', async () => {
@@ -702,6 +704,41 @@ describe('ordinary agents with connection.manage (#3336)', () => {
 describe('own connection lookup without the default ask (#5859)', () => {
   beforeEach(() => setOrchestrationEnabled('durable_lead', false));
 
+  it.each(['ordinary', 'helper', 'orchestrator', 'dispatcher'] as const)('reads own connections without asking and without saved choices for a %s, with omitted or exact id', async kind => {
+    const id = kind === 'helper' ? 'durable_h1' : kind === 'dispatcher' ? 'dispatcher-own-default' : 'durable_lead';
+    const callerPath = kind === 'dispatcher' ? path.join(root, 'dispatcher-default') : projectPath;
+    if (kind === 'dispatcher') {
+      fs.mkdirSync(callerPath);
+      const config = agent(id, { name: 'Dispatcher' });
+      configs.set(callerPath, [config]);
+      dispatcherGate.setDispatcherAgent(id, true);
+      const settings = await import('../../dispatcher/dispatcher-settings');
+      vi.spyOn(settings, 'isDispatcherEnabled').mockReturnValue(true);
+      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ enabled: true, config, path: callerPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
+      vi.spyOn(dispatcherGate, 'isDispatcherCoordinatorId').mockImplementation(candidate => candidate === id);
+    }
+    agentRegistry.register(id, { projectPath: callerPath, orchestrator: 'claude-code', runtime: 'pty' });
+    setMcpCaller(id, callerPath, kind === 'helper' ? { parentAgentId: 'durable_lead' } : {});
+    setOrchestrationEnabled(id, kind === 'orchestrator');
+    try {
+      await updateAgentGrantChanges(id, () => undefined);
+      expect(getAgentGrantChanges(id)).toBeUndefined();
+      dropGrantRequestsFor(id);
+      for (const args of [{}, { agent: id }]) {
+        const result = await call('list_connections', args, id);
+        expect(result.isError).toBe(false);
+        expect(refusalReasonOf(result.raw)).toBeUndefined();
+        expect(JSON.parse(result.text)).toHaveProperty('connections');
+      }
+      expect(listGrantRequests().filter(r => r.agentId === id)).toEqual([]);
+      expect(getAgentGrantChanges(id)).toBeUndefined();
+    } finally {
+      if (kind === 'dispatcher') dispatcherGate.setDispatcherAgent(id, false);
+      vi.restoreAllMocks(); dropGrantRequestsFor(id); forgetMcpCaller(id);
+      if (id !== 'durable_lead') agentRegistry.untrack(id);
+    }
+  });
+
   it.each(['durable', 'helper', 'quick'] as const)('reads the same saved reply for a %s with omitted or exact own id, keeping may_change false', async (kind) => {
     const id = kind === 'durable' ? 'durable_lead' : kind === 'helper' ? 'durable_h1' : 'quick-own';
     agentRegistry.register(id, { projectPath, orchestrator: 'claude-code', runtime: 'pty' });
@@ -747,7 +784,8 @@ describe('own connection lookup without the default ask (#5859)', () => {
   });
 
   describe('approval and refusal boundaries', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+      expect((await call('list_connections', {})).isError).toBe(false);
       bindingManager.bind('durable_lead', { targetId: 'durable_other', targetKind: 'agent', label: 'Saved peer' });
       dropGrantRequestsFor('durable_lead');
     });
@@ -760,12 +798,114 @@ describe('own connection lookup without the default ask (#5859)', () => {
       const requests = listGrantRequests().filter((r) => r.agentId === caller);
       if (reason === 'ask_first') {
         expect(result.text).toContain('Needs you');
-        expect(requests).toEqual(expect.arrayContaining([expect.objectContaining({ actions: expect.arrayContaining(['connection.manage']) })]));
+        expect(requests).toEqual(expect.arrayContaining([expect.objectContaining({ actions: expect.arrayContaining(['connection.read']) })]));
       } else {
         expect(result.text).not.toContain('Needs you');
         expect(requests).toEqual([]);
       }
     }
+
+    it('lists only viewing when management is Off, refreshes the cached list, and keeps may_change false', async () => {
+      const own = { kind: 'self' } as const;
+      // Start with a new direction so connect_agents saves its caller-owned switches.
+      bindingManager.unbind('durable_lead', 'durable_other');
+      expect(getConnectionDirection({ agentId: 'durable_lead' }, { agentId: 'durable_other' })).toBeUndefined();
+      await grantConnections();
+      expect((await call('connect_agents', { from: 'durable_lead', to: 'durable_other' })).isError).toBe(false);
+      expect(getConnectionDirection({ agentId: 'durable_lead' }, { agentId: 'durable_other' })?.setByAgent).toBe('durable_lead');
+      await updateAgentGrantChanges('durable_lead', () => undefined);
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.manage', target: own, mode: 'off' });
+      expect(getScopedToolList('durable_lead').map(t => t.name)).not.toContain('list_connections');
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.read', target: own, mode: 'allow' });
+      const names = getScopedToolList('durable_lead').map(t => t.name);
+      expect(names).toContain('list_connections');
+      for (const name of ['connect_agents', 'disconnect_agents', 'set_connection_tools', 'join_group_project', 'leave_group_project']) expect(names).not.toContain(name);
+      const read = await call('list_connections', {});
+      expect(read.isError).toBe(false);
+      const reply = JSON.parse(read.text);
+      expect(reply.connections.length).toBeGreaterThan(0);
+      expect(reply.connections.every((c: { may_change: boolean }) => !c.may_change)).toBe(true);
+      const restricted = getAgentGrantChanges('durable_lead');
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' });
+      const changeable = JSON.parse((await call('list_connections', {})).text);
+      expect(changeable.connections).toContainEqual(expect.objectContaining({ from: { agentId: 'durable_lead' }, to: { agentId: 'durable_other' }, may_change: true }));
+      await updateAgentGrantChanges('durable_lead', () => restricted);
+      expect(listGrantRequests()).toEqual([]);
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.read', target: own, mode: 'ask' });
+      await blocked({}, 'ask_first');
+      dropGrantRequestsFor('durable_lead');
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.read', target: own, mode: 'off' });
+      expect(getScopedToolList('durable_lead').map(t => t.name)).not.toContain('list_connections');
+      await blocked({}, 'group_off');
+    });
+
+    it('lets the enabled Dispatcher view itself by omitted or exact id and still asks by name', async () => {
+      const id = 'dispatcher-own-view';
+      const config = agent(id, { name: 'Dispatcher' });
+      const dispatcherPath = path.join(root, 'dispatcher-own-view');
+      fs.mkdirSync(dispatcherPath);
+      configs.set(dispatcherPath, [config]);
+      agentRegistry.register(id, { projectPath: dispatcherPath, orchestrator: 'claude-code', runtime: 'chat' });
+      setMcpCaller(id, dispatcherPath, {});
+      dispatcherGate.setDispatcherAgent(id, true);
+      const settings = await import('../../dispatcher/dispatcher-settings');
+      vi.spyOn(settings, 'isDispatcherEnabled').mockReturnValue(true);
+      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ enabled: true, config, path: dispatcherPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
+      vi.spyOn(dispatcherGate, 'isDispatcherCoordinatorId').mockImplementation(candidate => candidate === id);
+      try {
+        for (const args of [{}, { agent: id }]) {
+          const result = await call('list_connections', args, id);
+          expect(result.isError).toBe(false);
+          expect(refusalReasonOf(result.raw)).toBeUndefined();
+          expect(JSON.parse(result.text)).toHaveProperty('connections');
+        }
+        expect(listGrantRequests().filter(r => r.agentId === id)).toEqual([]);
+        await blocked({ agent: config.name }, 'ask_first', id);
+      } finally {
+        vi.restoreAllMocks(); dispatcherGate.setDispatcherAgent(id, false);
+        dropGrantRequestsFor(id); forgetMcpCaller(id); agentRegistry.untrack(id); configs.delete(dispatcherPath);
+      }
+    });
+
+    it.each(['changes', 'template'] as const)('keeps explicit view Off when an older writer allows changes in $layer', async (layer) => {
+      const view = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+      const manage = { action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' } as const;
+      if (layer === 'changes') {
+        await setAgentGrant(projectPath, 'durable_lead', view);
+        await setAgentGrant(projectPath, 'durable_lead', manage);
+      } else {
+        await applyTemplateGrants('durable_lead', [view]);
+        await applyTemplateGrants('durable_lead', [manage]);
+      }
+      await blocked({}, 'no_grant');
+      expect(getAgentGrantChanges('durable_lead')?.[layer]).toContainEqual(expect.objectContaining(view));
+      resetAllSettingsStoresForTests();
+      await blocked({}, 'no_grant');
+      if (layer === 'changes') await resetAgentGrants(projectPath, 'durable_lead');
+      else await applyTemplateGrants('durable_lead', [{ ...view, mode: null }]);
+      dropGrantRequestsFor('durable_lead');
+      expect((await call('list_connections', {})).isError).toBe(false);
+    });
+
+    it('keeps a view choice equal to the template through its removal, reload, copy and Reset', async () => {
+      await updateAgentGrantChanges('durable_lead', () => undefined);
+      const view = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
+      await applyTemplateGrants('durable_lead', [view]);
+      await setAgentGrant(projectPath, 'durable_lead', view);
+      await applyTemplateGrants('durable_lead', [{ ...view, mode: null }]);
+      expect(getAgentGrantChanges('durable_lead')).toEqual({ changes: [expect.objectContaining(view)] });
+      resetAllSettingsStoresForTests();
+      await blocked({}, 'ask_first');
+      const copied = carriedAgentGrants('durable_lead');
+      expect(copied).toEqual([view]);
+      setOrchestrationEnabled('durable_other', false);
+      expect((await call('list_connections', {}, 'durable_other')).isError).toBe(false);
+      await applyTemplateGrants('durable_other', copied);
+      await blocked({}, 'ask_first', 'durable_other');
+      await resetAgentGrants(projectPath, 'durable_lead');
+      dropGrantRequestsFor('durable_lead');
+      expect((await call('list_connections', {})).isError).toBe(false);
+    });
 
     it('keeps an explicit own Ask first through the real writer, reload and copy; Reset restores the default read', async () => {
       const own = { action: 'connection.manage', target: { kind: 'self' } } as const;
@@ -811,8 +951,8 @@ describe('own connection lookup without the default ask (#5859)', () => {
       await blocked({}, 'ask_first');
     });
 
-    it("pushes Use default as a template-row removal and restores a template-only caller's own read", async () => {
-      const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    it.each(['connection.manage', 'connection.read'] as const)("pushes Use default for %s as a template-row removal and restores a template-only caller's own read", async (action) => {
+      const own = { action, target: { kind: 'self' }, mode: 'ask' } as const;
       const catalog = createAssetCatalogStore({ dir: path.join(root, 'template-catalog') });
       await installBuiltinAsset(catalog, {
         assetId: CLUBHOUSE_MCP_PART_ID, kind: 'mcp', name: 'Clubhouse', builtinId: CLUBHOUSE_MCP_PART_ID, expectedRevision: 0,
@@ -837,12 +977,12 @@ describe('own connection lookup without the default ask (#5859)', () => {
       await applyTemplateGrants('durable_lead', template.settings.grants!);
       expect(getAgentGrantChanges('durable_lead')).toEqual({ changes: [], template: [own] });
       await blocked({}, 'ask_first');
-      // The component's Use default callback omits this row from settings.grants.
-      const edited = { setup: template.setup, settings: { ...template.settings, grants: undefined } };
+      // View removal is explicit on the wire; the canonical push removes the row.
+      const edited = { setup: template.setup, settings: { ...template.settings, grants: action === 'connection.read' ? [{ ...own, mode: null }] : undefined } };
       const preview = await withSettingsSurface('ui', undefined, () => service.previewTemplatePush(template.id, edited));
       expect(preview.changes).toContainEqual({
-        kind: 'setting', key: 'grants.connection.manage@self', from: 'Ask first', to: 'default',
-        label: 'Clubhouse permission: Make and remove connections (Itself)',
+        kind: 'setting', key: `grants.${action}@self`, from: 'Ask first', to: 'default',
+        label: `Clubhouse permission: ${action === 'connection.read' ? 'View connections' : 'Make and remove connections'} (Itself)`,
       });
       const [pushed] = await withSettingsSurface('ui', undefined, () => service.pushTemplate(template.id, edited, [{ projectPath, agentId: 'durable_lead' }]));
       expect(pushed.failed).toBeUndefined();
@@ -875,6 +1015,10 @@ describe('own connection lookup without the default ask (#5859)', () => {
       resetAllSettingsStoresForTests();
       try { await blocked({}, 'ask_first'); }
       finally { resetAllSettingsStoresForTests(); }
+      fs.rmSync(file);
+      resetAllSettingsStoresForTests();
+      dropGrantRequestsFor('durable_lead');
+      expect((await call('list_connections', {})).isError).toBe(false);
     });
 
     it.each(['lead', ' durable_lead ', 'LEAD'])('still asks for a non-exact own reference %j', async (ref) => {

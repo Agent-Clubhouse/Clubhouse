@@ -14,6 +14,7 @@ vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.con
 vi.mock('./orchestration-policy', () => ({ setOrchestrationPolicy: mocks.setOrchestrationPolicy }));
 vi.mock('./agent-grants-store', () => ({
   getAgentGrantChanges: () => mocks.changes,
+  readAgentGrantChangesForDisplay: () => ({ state: 'ok', value: mocks.changes, inputs: [] }),
   updateAgentGrantChanges: vi.fn(async (_id: string, fn: (c: unknown) => unknown) => { mocks.changes = fn(mocks.changes); }),
 }));
 const changes = vi.hoisted(() => [] as unknown[]);
@@ -150,4 +151,30 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe', target: { kind: 'app' }, mode: 'off' });
     expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');
   });
+});
+
+it.each(['connection.manage', 'connection.read'] as const)('locks a narrower view only under an explicit wider view Allow: %s', async action => {
+  mocks.changes = { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] };
+  const view = await readAgentGrants('/p', 'o1');
+  const own = row(view, 'connection.read', 'self');
+  expect(own?.coveredBy).toBe(action === 'connection.read' ? 'connection.read@any' : undefined);
+  const save = setAgentGrant('/p', 'o1', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+  if (action === 'connection.read') {
+    await expect(save).rejects.toThrow('A wider permission');
+    expect(mocks.changes).toEqual({ changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+  } else {
+    const own = row(await save, 'connection.read', 'self');
+    expect(own).toMatchObject({ mode: 'off', source: 'user' });
+    expect(own?.coveredBy).toBeUndefined();
+  }
+});
+
+it.each(['ask', 'off'] as const)('uses the agent project for its own view row when that project is explicitly %s', async mode => {
+  mocks.changes = { changes: [{ action: 'connection.read', target: { kind: 'project', project: { path: '/p' } }, mode }] };
+  const here = await readAgentGrants('/p', 'o1');
+  expect(row(here, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
+  const elsewhere = await readAgentGrants('/q', 'o1');
+  expect(row(elsewhere, 'connection.read', 'self')).toMatchObject({ mode: 'allow', followsConnections: true });
+  const saved = await setAgentGrant('/p', 'o1', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'ask' });
+  expect(row(saved, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
 });

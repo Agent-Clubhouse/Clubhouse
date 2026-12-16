@@ -123,37 +123,52 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument();
   });
 
-  it.each(['every_agent', 'user', 'dispatcher', 'template', 'structural'] as const)('shows the own-read hint only at the built-in default, with Reset for own changes: %s', async (source) => {
-    window.clubhouse.agent.getGrants = vi.fn(async () => ({
-      ...defaultsView(), rows: [row({ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source })],
-    }));
+  it.each(['none', 'user', 'dispatcher', 'template'] as const)('shows following only before an explicit choice and Reset for an own choice: %s', async source => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, mode: 'allow', defaultMode: 'allow', source, followsConnections: source === 'none' })] }));
     render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
-    const group = await screen.findByRole('radiogroup', { name: 'Make and remove connections (Itself)' });
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
     expect(within(group).getByRole('radio', { name: 'Off' })).toBeEnabled();
-    const hint = screen.queryByText('By default, it can read its own connections without asking. Other saved permissions can still make it ask.');
-    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
-    if (source === 'every_agent') expect(hint).toBeInTheDocument();
-    else expect(hint).not.toBeInTheDocument();
+    const hint = screen.queryByText('Follows Make and remove connections until you set it.');
+    if (source === 'none') expect(hint).toBeInTheDocument(); else expect(hint).not.toBeInTheDocument();
     const reset = screen.queryByRole('button', { name: 'Reset to defaults' });
-    if (source === 'user' || source === 'dispatcher') {
-      expect(reset).toBeInTheDocument();
-      fireEvent.click(reset!);
-      expect(window.clubhouse.agent.resetGrants).toHaveBeenCalledWith(PROJECT, 'lead');
-    } else expect(reset).not.toBeInTheDocument();
+    if (source === 'user' || source === 'dispatcher') { expect(reset).toBeInTheDocument(); fireEvent.click(reset!); expect(window.clubhouse.agent.resetGrants).toHaveBeenCalledWith(PROJECT, 'lead'); }
+    else expect(reset).not.toBeInTheDocument();
   });
 
-  it('qualifies the default hint when reading itself is Off', async () => {
-    window.clubhouse.agent.getGrants = vi.fn(async () => ({
-      ...defaultsView(), rows: [
-        row({ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask' }),
-        row({ action: 'agent.read', target: { kind: 'self' }, mode: 'off', source: 'user' }),
-      ],
-    }));
+  it.each(['connection.manage', 'connection.read'] as const)('locks a view only under an explicit wider view Allow: %s', async action => {
+    const rows = grantRows(defaultGrants({ dispatcher: false, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
     render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
-    await screen.findByRole('radiogroup', { name: 'Make and remove connections (Itself)' });
-    expect(radios('See status, output and settings (Itself)').getByRole('radio', { name: 'Off' })).toBeChecked();
-    expect(screen.getByText('By default, it can read its own connections without asking. Other saved permissions can still make it ask.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    const off = within(group).getByRole('radio', { name: 'Off' });
+    const own = screen.getByTestId('agent-grant-row-connection.read@self');
+    if (action === 'connection.read') {
+      expect(off).toBeDisabled();
+      expect(own).toHaveTextContent('Allowed by Every agent, project and library. Change it there.');
+    } else {
+      expect(off).toBeEnabled();
+      expect(own).not.toHaveTextContent('Allowed by');
+      fireEvent.click(off);
+      expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+    }
+  });
+
+  it('does not say a refused connected view still asks through a following wider Ask', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Connected agents)' });
+    expect(within(group).getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(within(group).getByRole('radio', { name: 'Ask first' })).toBeEnabled();
+    expect(screen.getByTestId('agent-grant-row-connection.read@connected')).not.toHaveTextContent('Still asks first');
+  });
+
+  it('can explicitly choose the mode already shown while following', async () => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, source: 'none', followsConnections: true })] }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    fireEvent.click(within(group).getByRole('radio', { name: 'Allow' }));
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' });
   });
 
   it.each(['user', 'dispatcher'] as const)('does not offer Reset for another own %s row at its default value', async (source) => {
@@ -166,16 +181,16 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
   });
 
-  it('hides the own-read hint while a default row is being changed', async () => {
+  it('hides following while an explicit view choice is being saved', async () => {
     window.clubhouse.agent.getGrants = vi.fn(async () => ({
-      ...defaultsView(), rows: [row({ action: 'connection.manage', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask' })],
+      ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source: 'none', followsConnections: true })],
     }));
     window.clubhouse.agent.setGrant = vi.fn(() => new Promise<AgentGrantsView>(() => {}));
     render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
-    const group = await screen.findByRole('radiogroup', { name: 'Make and remove connections (Itself)' });
-    expect(screen.getByText('By default, it can read its own connections without asking. Other saved permissions can still make it ask.')).toBeInTheDocument();
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    expect(screen.getByText('Follows Make and remove connections until you set it.')).toBeInTheDocument();
     fireEvent.click(within(group).getByRole('radio', { name: 'Off' }));
-    expect(screen.queryByText('By default, it can read its own connections without asking. Other saved permissions can still make it ask.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Follows Make and remove connections until you set it.')).not.toBeInTheDocument();
   });
 
   it('sorts groups the same way without rendering', () => {

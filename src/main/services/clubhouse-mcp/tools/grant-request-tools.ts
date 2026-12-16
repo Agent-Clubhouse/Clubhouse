@@ -7,7 +7,7 @@
  */
 
 import { GRANT_ACTIONS, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
-import { GRANT_ACTION_LABELS, grantKey, grantTargetLabel, isFixedGrant, normalizeGrantChanges } from '../../../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel, isFixedGrant, normalizeGrantChanges } from '../../../../shared/agent-grant-changes';
 import { GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../../shared/grant-requests';
 import { getDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
@@ -19,7 +19,7 @@ import { currentRemoteCaller } from '../../annex-agent-calls';
 import { cachedComputers } from './remote-snapshots';
 import { appLog } from '../../log-service';
 import { agentNameOf } from '../ask-first';
-import { callerGrants } from '../grant-check';
+import { callerGrants, connectionReadEvidence } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 
@@ -102,7 +102,10 @@ export function registerGrantRequestTools(): void {
       const projectPath = agentRegistry.get(agentId)?.projectPath;
       const config = projectPath ? await getDurableConfig(projectPath, agentId).catch((): null => null) : null;
       if (!projectPath || !config) return text('Only agents with saved settings have Clubhouse permissions to change. Ask the user directly.', true);
-      if (callerGrants(agentId).some((g) => g.mode === 'allow' && grantKey(g) === grantKey(checked))) {
+      const held = checked.action === 'connection.read'
+        ? connectionReadScope(connectionReadEvidence(agentId), checked.target) === 'allow'
+        : callerGrants(agentId).some((g) => g.mode === 'allow' && grantKey(g) === grantKey(checked));
+      if (held) {
         const remoteHint = checked.action === 'agent.message' && checked.target.kind === 'connected'
           ? ' message_remote_dispatcher and send_file_to_remote_dispatcher need action="agent.message", target="remote_dispatcher"; connected does not cover that target.' : '';
         return text(`You already have ${checked.action} on ${grantTargetLabel(checked.target)} (target="${args.target}").${remoteHint} If a call was still refused, request the exact action and target named in its refusal.`);

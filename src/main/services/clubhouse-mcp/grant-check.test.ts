@@ -1,3 +1,5 @@
+import { connectionReadDecision, applyGrantChanges, withTemplateGrants, type AgentGrantChanges } from '../../../shared/agent-grant-changes';
+import { defaultGrants, type GrantCallerFacts } from '../../../shared/default-grants';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -25,6 +27,7 @@ import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import { capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
+import { resetAllSettingsStoresForTests } from '../settings-store';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
 import { setDispatcherIdLookup, setDispatcherAgent, isDispatcherAgent, isTrackedDispatcher, _resetDispatcherGateForTesting } from './dispatcher-gate';
@@ -48,8 +51,10 @@ import type { ToolGroups } from './tool-registry';
 
 beforeEach(() => {
   userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grant-check-'));
+  resetAllSettingsStoresForTests();
 });
 afterEach(() => {
+  resetAllSettingsStoresForTests();
   removeTestTempDirSync(userData.dir);
   userData.dir = '';
 });
@@ -477,7 +482,7 @@ describe('waking the Dispatcher by messaging it (#3037)', () => {
 
 describe('own connection read evidence (#5859)', () => {
   beforeEach(setupCallers);
-  const declaration: ToolGrantDeclaration = { actions: ['connection.manage'], target: 'agent_arg', ownReadWithoutAsk: true };
+  const declaration: ToolGrantDeclaration = { actions: ['connection.read'], target: 'agent_arg' };
   const caller: GrantCaller = { kind: 'agent', agentId: 'plain', projectPath: PROJECT };
   const self: GrantCallTarget = { kind: 'agent', agentId: 'plain', relations: ['self'] };
   const defaults: Grant[] = [
@@ -493,13 +498,13 @@ describe('own connection read evidence (#5859)', () => {
     expect(checkToolGrantWithEvidence('plain', declaration, {}, { caller, grants: defaults }, undefined, targets)).toMatchObject({ reason: 'ask_first' });
   });
 
-  it('requires the flag and permits only an omitted or exact own id', () => {
+  it('permits only an omitted or exact own id', () => {
     expect(check()).toEqual({ ok: true });
     expect(check(self, defaults, { agent: 'plain' })).toEqual({ ok: true });
     for (const agent of ['Plain', ' plain ', 'Name', 'plain@machine', null, 0]) {
       expect(check(self, defaults, { agent })).toMatchObject({ reason: 'ask_first' });
     }
-    expect(check(self, defaults, {}, { ...declaration, ownReadWithoutAsk: undefined })).toMatchObject({ reason: 'ask_first' });
+    expect(check(self, defaults, {}, { ...declaration, actions: ['connection.manage'] })).toMatchObject({ reason: 'ask_first' });
   });
 
   it.each([
@@ -541,6 +546,152 @@ describe('own connection read evidence (#5859)', () => {
       await updateAgentGrantChanges('plain', () => ({ changes: [], template: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'off' }] }));
       expect(check()).toMatchObject({ reason: 'ask_first' });
     } finally { await updateAgentGrantChanges('plain', () => undefined); }
+  });
+});
+
+describe('connection viewing preserves the literal pre-split decisions (#5861)', () => {
+  type Outcome = 'allow' | 'ask' | 'refuse';
+  type Query = 'own' | 'named' | 'connected' | 'helper' | 'far';
+  type Matrix = Record<Query, readonly (readonly Outcome[])[]>;
+  // At 9c73ec67. Rows: SELF, ANY, CONNECTED, MY_HELPERS. Columns: Allow, Ask first, Off.
+  const ordinary: Matrix = {
+    own: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'ask'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    named: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'ask'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    connected: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse']],
+    helper: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse']],
+    far: [['refuse', 'refuse', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']],
+  };
+  const orchestrator: Matrix = {
+    own: [['allow', 'ask', 'refuse'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    named: [['allow', 'ask', 'refuse'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow']],
+    connected: ordinary.connected,
+    helper: [['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'ask', 'refuse']],
+    far: ordinary.far,
+  };
+  const dispatcher: Matrix = {
+    own: [['allow', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    named: [['allow', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+    connected: [['allow', 'allow', 'allow'], ['allow', 'allow', 'allow'], ['allow', 'ask', 'ask'], ['allow', 'allow', 'allow']],
+    helper: [['ask', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['allow', 'ask', 'ask']],
+    far: [['ask', 'ask', 'ask'], ['allow', 'ask', 'refuse'], ['ask', 'ask', 'ask'], ['ask', 'ask', 'ask']],
+  };
+  const noGrant = [['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']] as const;
+  const chat: Matrix = { own: [['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse'], ['refuse', 'refuse', 'refuse'], ['refuse', 'refuse', 'refuse']], named: [], connected: ordinary.connected, helper: ordinary.helper, far: ordinary.far };
+  chat.named = chat.own;
+  const callers: Array<{ kind: string; facts: GrantCallerFacts; old: Matrix; defaults: Record<Query, Outcome> }> = [
+    { kind: 'ordinary', facts: { dispatcher: false, helper: false, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'helper', facts: { dispatcher: false, helper: true, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'quick', facts: { dispatcher: false, helper: false, orchestrates: false, crossProject: false }, old: ordinary, defaults: { own: 'allow', named: 'ask', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'orchestrator', facts: { dispatcher: false, helper: false, orchestrates: true, crossProject: false }, old: orchestrator, defaults: { own: 'allow', named: 'allow', connected: 'refuse', helper: 'allow', far: 'refuse' } },
+    { kind: 'dispatcher', facts: { dispatcher: true, helper: false, orchestrates: true, crossProject: true }, old: dispatcher, defaults: { own: 'ask', named: 'ask', connected: 'allow', helper: 'ask', far: 'ask' } },
+    { kind: 'chat', facts: { dispatcher: false, dispatcherChat: true, helper: false, orchestrates: false, crossProject: false }, old: chat, defaults: { own: 'refuse', named: 'refuse', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+    { kind: 'scribe', facts: { dispatcher: false, scribe: true, helper: true, orchestrates: false, crossProject: false }, old: { own: noGrant, named: noGrant, connected: noGrant, helper: noGrant, far: noGrant }, defaults: { own: 'refuse', named: 'refuse', connected: 'refuse', helper: 'refuse', far: 'refuse' } },
+  ];
+  const caller = { kind: 'agent' as const, agentId: 'viewer', projectPath: PROJECT };
+  const self: GrantCallTarget = { kind: 'agent', agentId: caller.agentId, relations: ['self'] };
+  const queries: Array<{ label: string; key: Query; args: Record<string, unknown>; target: GrantCallTarget }> = [
+    { label: 'omitted', key: 'own', args: {}, target: self },
+    { label: 'exact id', key: 'own', args: { agent: 'viewer' }, target: self },
+    { label: 'own name', key: 'named', args: { agent: 'Viewer name' }, target: self },
+    { label: 'own address', key: 'named', args: { agent: 'viewer@this-machine' }, target: self },
+    { label: 'connected other', key: 'connected', args: { agent: 'peer' }, target: { kind: 'agent', agentId: 'peer', relations: ['connected'] } },
+    { label: 'helper other', key: 'helper', args: { agent: 'child' }, target: { kind: 'agent', agentId: 'child', relations: ['my_helper'] } },
+    { label: 'other machine', key: 'far', args: { agent: 'viewer@another-machine' }, target: { kind: 'agent', agentId: 'viewer@another-machine', relations: [] } },
+  ];
+  const targets = [{ kind: 'self' }, { kind: 'any' }, { kind: 'connected' }, { kind: 'my_helpers' }] as const;
+  const modes = ['allow', 'ask', 'off'] as const;
+  const cases = callers.flatMap((person) => queries.flatMap((query) => (['changes', 'template'] as const).flatMap((layer) =>
+    targets.flatMap((target, ti) => modes.map((mode, mi) => ({ person, query, layer, target, ti, mode, old: person.old[query.key][ti][mi] }))))));
+  const oldReadRestrictions: Record<string, readonly Outcome[]> = {
+    ordinary: ['ask', 'allow', 'allow', 'allow'], helper: ['ask', 'allow', 'allow', 'allow'], quick: ['ask', 'allow', 'allow', 'allow'],
+    orchestrator: ['allow', 'allow', 'allow', 'allow'], dispatcher: ['ask', 'ask', 'ask', 'ask'],
+    chat: ['refuse', 'refuse', 'refuse', 'refuse'], scribe: ['refuse', 'refuse', 'refuse', 'refuse'],
+  };
+  const outcome = (result: ReturnType<typeof connectionReadDecision>): Outcome => result.decision.outcome;
+
+  it.each(cases)('$person.kind / $query.label / $layer / $target.kind / $mode (old=$old)', ({ person, query, layer, target, ti, mode, old }) => {
+    const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'connection.manage', target, mode }] };
+    {
+      const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
+      const result = connectionReadDecision({ caller, grants, saved, verified: true, ...person.facts }, query.target, query.args);
+      const expected = person.kind === 'dispatcher' && query.key === 'own' && ti >= 2 ? 'allow' : old;
+      expect(outcome(result)).toBe(expected);
+    }
+  });
+
+  it.each(callers.flatMap((person) => queries.map((query) => ({ person, query }))))('$person.kind default / $query.label', ({ person, query }) => {
+    {
+      const grants = defaultGrants(person.facts);
+      const result = connectionReadDecision({ caller, grants, saved: undefined, verified: true, ...person.facts }, query.target, query.args);
+      expect(outcome(result)).toBe(person.kind === 'dispatcher' && query.key === 'own' ? 'allow' : person.defaults[query.key]);
+    }
+  });
+
+  it.each(callers.flatMap((person) => (['changes', 'template'] as const).flatMap((layer) => targets.flatMap((target, ti) => (['ask', 'off'] as const).map((mode) => ({ person, layer, target, ti, mode }))))))('keeps old agent.read restrictions: $person.kind / $layer / $target.kind / $mode', ({ person, layer, target, ti, mode }) => {
+    const saved: AgentGrantChanges = { changes: [], [layer]: [{ action: 'agent.read', target, mode }] };
+    {
+      const grants = applyGrantChanges(defaultGrants(person.facts), saved, person.facts);
+      const result = connectionReadDecision({ caller, grants, saved, verified: true, ...person.facts }, self, {});
+      const old = oldReadRestrictions[person.kind][ti];
+      const expected = person.kind === 'dispatcher' && ti >= 2 ? 'allow' : old;
+      expect(outcome(result)).toBe(expected);
+    }
+  });
+
+  it.each([
+    { own: 'allow', ownTarget: 'self', template: 'off', templateTarget: 'any', old: 'allow' },
+    { own: 'off', ownTarget: 'self', template: 'ask', templateTarget: 'any', old: 'ask' },
+    { own: 'allow', ownTarget: 'any', template: 'ask', templateTarget: 'self', old: 'allow' },
+    { own: 'off', ownTarget: 'any', template: 'allow', templateTarget: 'self', old: 'allow' },
+    { own: 'ask', ownTarget: 'self', template: 'allow', templateTarget: 'any', old: 'allow' },
+  ] as const)('keeps both old layers: $ownTarget=$own / template $templateTarget=$template (old=$old)', ({ own, ownTarget, template, templateTarget, old }) => {
+    const saved: AgentGrantChanges = { changes: [{ action: 'connection.manage', target: { kind: ownTarget }, mode: own }], template: [{ action: 'connection.manage', target: { kind: templateTarget }, mode: template }] };
+    {
+      const grants = applyGrantChanges(defaultGrants(callers[0].facts), saved);
+      expect(outcome(connectionReadDecision({ caller, grants, saved, verified: true, ...callers[0].facts }, self, {}))).toBe(old);
+    }
+  });
+
+});
+
+describe('explicit view rows decide independently (#5861)', () => {
+  const caller = { kind: 'agent', agentId: 'viewer', projectPath: PROJECT } as const;
+  const override = [['allow', 'allow', 'allow'], ['ask', 'ask', 'ask'], ['refuse', 'refuse', 'refuse']] as const;
+  const ownFallback = [['allow', 'ask', 'ask'], ['allow', 'ask', 'ask'], ['allow', 'ask', 'ask']] as const;
+  const otherFallback = [['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse'], ['allow', 'ask', 'refuse']] as const;
+  const queries = [
+    { label: 'own id', target: { kind: 'agent', agentId: 'viewer', relations: ['self'] }, args: { agent: 'viewer' }, key: 0 },
+    { label: 'own name', target: { kind: 'agent', agentId: 'viewer', relations: ['self'] }, args: { agent: 'Viewer' }, key: 0 },
+    { label: 'own address', target: { kind: 'agent', agentId: 'viewer', relations: ['self'] }, args: { agent: 'viewer@this-machine' }, key: 0 },
+    { label: 'connected', target: { kind: 'agent', agentId: 'peer', relations: ['connected'] }, args: { agent: 'peer' }, key: 1 },
+    { label: 'helper', target: { kind: 'agent', agentId: 'child', relations: ['my_helper'] }, args: { agent: 'child' }, key: 2 },
+    { label: 'other', target: { kind: 'agent', agentId: 'other', relations: [] }, args: { agent: 'other' }, key: 3 },
+  ] as const;
+  const rows = [
+    { kind: 'self', expected: [override, otherFallback, otherFallback, otherFallback] },
+    { kind: 'any', expected: [override, override, override, override] },
+    { kind: 'connected', expected: [ownFallback, override, otherFallback, otherFallback] },
+    { kind: 'my_helpers', expected: [ownFallback, otherFallback, override, otherFallback] },
+  ] as const;
+  const modes = ['allow', 'ask', 'off'] as const;
+  const cases = (['changes', 'template'] as const).flatMap(layer => rows.flatMap(row => queries.flatMap(query => modes.flatMap((view, vi) => modes.map((manage, mi) => ({ layer, row, query, view, manage, expected: row.expected[query.key][vi][mi] }))))));
+  it.each(cases)('$layer $row.kind=$view / manage=$manage / $query.label => $expected', ({ layer, row, query, view, manage, expected }) => {
+    const management: GrantChange = { action: 'connection.manage', target: { kind: 'any' }, mode: manage };
+    const choice: GrantChange = { action: 'connection.read', target: { kind: row.kind }, mode: view };
+    const saved: AgentGrantChanges = { changes: layer === 'changes' ? [management, choice] : [management], ...(layer === 'template' && { template: [choice] }) };
+    const facts = { dispatcher: false, helper: false, orchestrates: false, crossProject: false };
+    const grants = applyGrantChanges(defaultGrants(facts), saved);
+    expect(connectionReadDecision({ caller, grants, saved, verified: true }, query.target, query.args).decision.outcome).toBe(expected);
+  });
+
+  it('merges by key before deciding, and only explicit view Allows beat view Asks and Offs', () => {
+    const self = { kind: 'self' } as const;
+    const any = { kind: 'any' } as const;
+    const target: GrantCallTarget = { kind: 'agent', agentId: caller.agentId, relations: ['self'] };
+    for (const [ownTarget, templateTarget, expected] of [[self, self, 'refuse'], [self, any, 'allow']] as const) {
+      const saved: AgentGrantChanges = { changes: [{ action: 'connection.read', target: ownTarget, mode: 'off' }], template: [{ action: 'connection.read', target: templateTarget, mode: 'allow' }] };
+      expect(connectionReadDecision({ caller, grants: [], saved, verified: true }, target, {}).decision.outcome).toBe(expected);
+    }
   });
 });
 
@@ -650,6 +801,152 @@ describe('Ask first (#2970)', () => {
 
 describe('a helper template\'s permissions are capped by its orchestrator (#2971)', () => {
   beforeEach(setupCallers);
+
+  const childView = (template: ReturnType<typeof capToHolder>, target: GrantCallTarget) => {
+    const saved = withTemplateGrants(undefined, template);
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false }), saved);
+    return connectionReadDecision({ caller: { kind: 'agent', agentId: 'new-helper', projectPath: PROJECT }, grants, saved, verified: true }, target, { agent: target.agentId }).decision;
+  };
+  const connected: GrantCallTarget = { kind: 'agent', agentId: 'peer', relations: ['connected'], projectPath: PROJECT };
+  const other: GrantCallTarget = { kind: 'agent', agentId: 'other-peer', relations: [], projectPath: PROJECT };
+
+  it.each([
+    { manage: 'connected', view: 'any', cappedMode: 'allow' },
+    { manage: 'any', view: 'connected', cappedMode: 'ask' },
+  ] as const)('keeps the template view $view Off with manage $manage Allow and a giver who asks', async ({ manage, view, cappedMode }) => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'ask' },
+    ] }));
+    const template = [
+      { action: 'connection.manage', target: { kind: manage }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: view }, mode: 'off' },
+    ] as const;
+    const capped = capToHolder('orchestrator', template);
+    expect(capped).toEqual([{ ...template[0], mode: cappedMode }, template[1]]);
+    expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    // Without a lower holder ceiling, the template keeps exactly its own choices.
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' },
+    ] }));
+    const unchanged = capToHolder('orchestrator', template);
+    expect(unchanged).toEqual(template);
+    expect(childView(unchanged, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    if (manage === 'any') expect(childView(unchanged, other).outcome).toBe('allow');
+  });
+
+  it('preserves a capped template view restriction while lowering management', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'ask' },
+    ] }));
+    const manage = { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' } as const;
+    const view = { action: 'connection.read', target: { kind: 'project', project: { path: PROJECT } }, mode: 'allow' } as const;
+    const capped = capToHolder('orchestrator', [manage, view]);
+    expect(capped).toEqual([
+      { ...manage, mode: 'ask' }, { ...view, mode: 'off' },
+    ]);
+    expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+  });
+
+  it('caps two management rows independently of their order', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+    ] }));
+    const management = [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+    ] as const;
+    const key = (rows: ReturnType<typeof capToHolder>) => rows.map(g => `${g.action}@${g.target.kind}:${g.mode}`).sort();
+    const forward = capToHolder('orchestrator', management);
+    const reverse = capToHolder('orchestrator', [...management].reverse());
+    expect(key(forward)).toEqual([
+      'connection.manage@any:off', 'connection.manage@connected:off',
+    ]);
+    expect(key(reverse)).toEqual(key(forward));
+    for (const capped of [forward, reverse]) {
+      expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+      expect(childView(capped, other)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    }
+  });
+
+  it.each([
+    { view: 'allow', expected: 'allow' },
+    { view: 'ask', expected: 'ask' },
+    { view: 'off', expected: 'refuse' },
+  ] as const)('keeps the existing inherited $view ceiling when the template has no view choices', async ({ view, expected }) => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: view },
+    ] }));
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    const capped = capToHolder('orchestrator', [manage]);
+    expect(capped).toEqual([{ ...manage, mode: view }]);
+    expect(childView(capped, connected).outcome).toBe(expected);
+    expect(childView(capped, other).outcome).toBe(expected);
+  });
+
+  it.each([
+    { management: 'allow', view: 'off', target: 'self', expected: 'off' },
+    { management: 'allow', view: 'ask', target: 'connected', expected: 'ask' },
+    { management: 'off', view: 'allow', target: 'any', expected: 'allow' },
+    { management: 'ask', view: 'allow', target: 'self', expected: 'ask' },
+  ] as const)('caps a wide view choice across narrower explicit rows: $management / $view on $target', async ({ management, view, target, expected }) => {
+    await updateAgentGrantChanges('plain', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: management },
+      { action: 'connection.read', target: { kind: target }, mode: view },
+    ] }));
+    const requested = [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }] as const;
+    expect(capToHolder('plain', requested)[0].mode).toBe(expected);
+    await updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] }));
+    expect(capToHolder('plain', requested)[0].mode).toBe('allow');
+  });
+
+  it.each([
+    { target: 'any', view: 'off', expected: 'off' },
+    { target: 'any', view: 'ask', expected: 'ask' },
+    { target: 'connected', view: 'off', expected: 'off' },
+    { target: undefined, view: undefined, expected: undefined },
+  ] as const)('caps viewing inherited from management: $view on $target', async ({ target, view, expected }) => {
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [manage, ...(target && view ? [{ action: 'connection.read' as const, target: { kind: target }, mode: view }] : [])] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: expected ?? 'allow' }]);
+    // An existing exact view row keeps its normal cap, without a second copy.
+    const capped = capToHolder('orchestrator', [manage, { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }]);
+    expect(capped).toEqual([manage, { action: 'connection.read', target: { kind: 'any' }, mode: expected ?? 'allow' }]);
+  });
+
+  it('caps management by viewing even when a template resets its view row', async () => {
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'off' }] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'off' }]);
+    const reset = { action: 'connection.read', target: { kind: 'any' }, mode: null } as const;
+    expect(capToHolder('orchestrator', [manage, reset])).toEqual([{ ...manage, mode: 'off' }, reset]);
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'off' }] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'off' }]);
+  });
+
+  it('does not turn two literal-project view grants into an any-project grant', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: ['/p', '/other/'].map(path => ({ action: 'connection.read', target: { kind: 'project', project: { path } }, mode: 'allow' })) }));
+    const requested = { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'allow' } as const;
+    expect(capToHolder('orchestrator', [requested])).toEqual([{ ...requested, mode: 'off' }]);
+  });
+
+  it('checks viewing over any project when own-project management is delegated elsewhere', async () => {
+    const manage = { action: 'connection.manage', target: { kind: 'project', project: 'own' }, mode: 'allow' } as const;
+    agentRegistry.register('orchestrator', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+    try {
+      await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+        { ...manage, target: { kind: 'any' } },
+        { action: 'connection.read', target: manage.target, mode: 'allow' },
+        { action: 'connection.read', target: { kind: 'project', project: { path: '/other-project' } }, mode: 'off' },
+      ] }));
+      expect(capToHolder('orchestrator', [manage])).toEqual([manage]);
+      expect(capToHolder('orchestrator', [manage], { elsewhere: true })).toEqual([{ ...manage, mode: 'off' }]);
+    } finally { agentRegistry.untrack('orchestrator'); }
+  });
 
   it('caps each entry to what the orchestrator holds, never dropping one (which would leave a wider default)', async () => {
     const app = { kind: 'app' as const };

@@ -51,9 +51,43 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
   it('describes unconnected setup edits and connections as asking, without claiming model changes', () => {
     const text = capabilitiesText(dispatcherCapabilities(DISPATCHER));
     expect(text).toMatch(/Edit the setup of any agent, after asking you/);
+    expect(text).toMatch(/View connections for any agent, after asking you/);
     expect(text).toMatch(/Make and remove connections for any agent, after asking you/);
     expect(text).not.toContain('change the model');
     expect(text).not.toContain('permissions of');
+  });
+
+  it('marks the typical view line when an explicit exception refuses connected agents', () => {
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = capabilitiesText(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain('View my own connections');
+    expect(text).toContain("View connections for any agent, except where you've set it differently, after asking you");
+    expect(text).not.toContain('View connections for agents connected to me');
+  });
+
+  it('keeps a typical any Allow when the own view explicitly asks', () => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain("View connections for any agent, except where you've set it differently");
+    expect(text).not.toContain("View connections for any agent, except where you've set it differently, after asking you");
+    expect(text).toContain('View my own connections, after asking you');
+  });
+
+  it('marks the connected Ask line when Wake-on viewing is explicitly allowed', () => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'ask' },
+      { action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: 'allow' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain("View connections for agents connected to me, except where you've set it differently, after asking you");
+    expect(text).not.toContain('View connections for agents connected to me, after asking you');
   });
 
   it('answers the Dispatcher\'s defaults in the five groups, in order', () => {
@@ -68,7 +102,7 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     const sayable = DISPATCHER.filter((g) => !UNSAID.has(g.action)
       && g.target.kind !== 'self' && !(g.target.kind === 'connected' && g.target.onlyDispatcher)
       && g.target.kind !== 'group_members');
-    expect([...shown].sort()).toEqual([...new Set(sayable.map((g) => g.action))].sort());
+    expect([...shown].sort()).toEqual([...new Set([...sayable.map((g) => g.action), 'connection.read'])].sort());
   });
 
   it('every grant action is either said or deliberately left out', () => {

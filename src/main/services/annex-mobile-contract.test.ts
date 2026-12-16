@@ -907,6 +907,7 @@ import { _resetAppUpdateForTesting } from './app-update-request';
 import { answerGrantRequest } from './grant-request-answers';
 import { withSettingsSurface } from './settings-audit';
 import { AppUpdateError } from '../../shared/app-update';
+import { toMobileGrantRequest } from './mobile-grant-requests';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 import { getAgentRuntime, registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { getDispatcherState } from './dispatcher/dispatcher-service';
@@ -5160,12 +5161,23 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   }
 ] as import('../../shared/mobile-control').MobileGrantRequest[];
     requests.push({"requestId":"review_save_patch","kind":"call","actions":["agent.dispose"],"toolName":"agent.deleteWithPatch","answers":["allow_once","decline"],"deleteReview":{"items":[{"index":0,"requestedProject":"Demo","requestedAgent":"worker","status":"ready","mode":"save-patch","worktree":"delete","helpers":"keep","force":false,"helperTargets":[]}]}});
+    const connectionRead = toMobileGrantRequest({
+      requestId: 'review_connection_read', kind: 'call', agentId: 'viewer', agentName: 'Viewer', projectPath: '/projects/demo',
+      actions: ['connection.read'], where: 'yourself', toolName: 'list_connections', argumentsText: '{}',
+      createdAt: '2027-01-15T08:00:00.000Z', expiresAt: '2027-01-16T08:00:00.000Z',
+    }, { projects: [{ id: 'demo', path: '/projects/demo' }], dispatcher: null })!;
+    expect(connectionRead).toMatchObject({ actions: ['connection.read'], actionLabels: ['View connections'], answers: ['allow_once', 'decline'] });
+    requests.push(connectionRead);
     const examples = requests.map((request) => {
+      if (request.actions.includes('connection.read')) {
+        expect(reviewApprovalView(request)).toBeNull();
+        return { request, canonical: null, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once' } };
+      }
       const canonical = reviewApprovalView(request)!.canonical!;
       expect(canonical).toBeTruthy();
       return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
     });
-    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability.', examples });
+    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. A generic connection.read request has no canonical review or digest; show its host-provided label and listed answers.', examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {

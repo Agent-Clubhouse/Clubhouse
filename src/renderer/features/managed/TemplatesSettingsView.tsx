@@ -363,7 +363,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       </SettingsSection>
 
       <SettingsSection title="Clubhouse permissions">
-        <TemplateGrantsSection settings={settings} onChange={(grants) => setSetting({ grants })} />
+        <TemplateGrantsSection settings={settings} storedGrants={initial.id ? initial.settings.grants : []} onChange={(grants) => setSetting({ grants })} />
       </SettingsSection>
 
       {push && (

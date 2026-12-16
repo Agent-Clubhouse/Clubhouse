@@ -4506,6 +4506,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   } catch (error) {
     const raw = error instanceof HostOperationError ? error.code : '';
     const code = raw.startsWith(`${feature.prefix}_`) ? raw : raw ? `${feature.prefix}_${raw}` : `${feature.prefix}_unavailable`;
+    if (code === 'managed_templates_connection_read_update_required') { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: code, message: 'Update Clubhouse on the other computer to change who can view connections.' }); return; }
     if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }

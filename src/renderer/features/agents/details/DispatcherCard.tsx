@@ -389,6 +389,7 @@ function PermissionsPopover({ anchor, name, agentName, rows, failed, onSet, onSh
                           value={m.mode}
                           checked={mode === m.mode}
                           disabled={locked || row.action in pending}
+                          onClick={() => { if (row.action === 'connection.read' && mode === m.mode) void set(row, m.mode); }}
                           onChange={() => void set(row, m.mode)}
                           className="w-3 h-3 accent-ctp-accent shrink-0 disabled:cursor-not-allowed"
                         />
@@ -398,6 +399,7 @@ function PermissionsPopover({ anchor, name, agentName, rows, failed, onSet, onSh
                   </span>
                 </span>
                 {locked && <span className="text-ctp-overlay1">Set for every agent. Change it in all permissions.</span>}
+                {!locked && row.followsConnections && !(row.action in pending) && <span className="text-ctp-overlay1">Follows Make and remove connections until you set it.</span>}
               </li>
             );
           })}

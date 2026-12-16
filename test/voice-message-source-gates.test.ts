@@ -76,6 +76,8 @@ const REVIEWED: Record<string, number> = {
   // Not message sources: saved-permission and agent-default provenance, and library asset sources.
   'src/renderer/features/agents/AgentGrantsSettings.tsx === user': 1,
   'src/renderer/features/settings/ProjectAgentDefaultsSection.tsx === user': 1,
+  'src/shared/agent-grant-changes.ts === user': 1,
+  'src/shared/dispatcher-card-model.ts === user': 1,
   'src/shared/remote-managed-library.ts includes user': 1,
 };
 

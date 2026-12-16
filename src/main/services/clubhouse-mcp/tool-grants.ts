@@ -102,8 +102,6 @@ export interface ToolGrantDeclaration {
    * (a handed-off helper's work is already taken), and still doesn't.
    */
   askHandledByTool?: true;
-  /** Own connection reads may skip only the built-in Ask first default. */
-  ownReadWithoutAsk?: true;
   /**
    * For `agent_arg` and `project_arg` (#2974): the arguments that name the
    * target, each an id, a name or a path, or a list of them. `project`: the
@@ -155,6 +153,6 @@ export function describeToolGrant(grant: ToolGrant | undefined): string {
   if (grant === undefined) return '(none)';
   if (isToolGrantPassThrough(grant)) return `(${grant})`;
   return toolGrantDeclarations(grant)
-    .map((d) => `${d.actions.join(', ')} on ${d.target}${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}${d.ifAnyAgentSource ? ' if any-agent source' : ''}${d.ownReadWithoutAsk ? ' (own read without default ask)' : ''}`)
+    .map((d) => `${d.actions.join(', ')} on ${d.target}${d.ifArgs ? ` if ${d.ifArgs.join(' or ')}` : ''}${d.ifTrue ? ` if ${d.ifTrue.join(' or ')} is true` : ''}${d.ifAnyAgentSource ? ' if any-agent source' : ''}`)
     .join('; ');
 }

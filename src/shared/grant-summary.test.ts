@@ -38,7 +38,96 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     // Nothing is left out: every default grant shows up somewhere.
     const facts = templateGrantFacts({ orchestrate: true });
     const count = grantSummaryGroups(defaultGrants(facts)).reduce((n, g) => n + g.actions.length, 0);
-    expect(count).toBe(new Set(defaultGrants(facts).map((g) => `${JSON.stringify(g.target)}:${g.action}`)).size);
+    expect(count).toBe(new Set(defaultGrants(facts).map((g) => `${JSON.stringify(g.target)}:${g.action}`)).size + 2);
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections');
+    expect(helpers?.actions).toContain('View connections');
     expect(templateGrantSummary(undefined).groups.find((g) => g.label === 'Its helpers')).toBeUndefined();
+  });
+
+  it.each(['ask', 'off'] as const)('keeps helper viewing allowed when the template sets its own view to %s', mode => {
+    const { groups } = templateGrantSummary({ orchestrate: true }, [{ action: 'connection.read', target: { kind: 'self' }, mode }]);
+    const helpers = groups.find(g => g.label === 'Its helpers')?.actions;
+    expect(helpers).toContain('View connections');
+    expect(helpers).not.toContain('View connections (asks first)');
+    const own = groups.find(g => g.label === 'Itself')?.actions;
+    if (mode === 'ask') expect(own).toContain('View connections (asks first)');
+    else expect(own?.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('omits the refused Dispatcher connected view and marks its typical any view as varying', () => {
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
+    const groups = grantSummaryGroups(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [...saved.changes] });
+    const connected = groups.find(g => g.label === 'Connected agents');
+    const any = groups.find(g => g.label === 'Every agent, project and library');
+    expect(connected).toBeDefined();
+    expect(any).toBeDefined();
+    expect(connected?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+    expect(any?.actions).toContain('View connections (asks first, except where set differently)');
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections');
+  });
+
+  it('describes typical unrestricted agents separately from a saved own Ask', () => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' },
+    ]);
+    expect(groups.find(g => g.label === 'Every agent, project and library')?.actions).toContain('View connections (except where set differently)');
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections (asks first)');
+  });
+
+  it.each(['ask', 'off'] as const)('shows an allowed Every project view with a literal project %s exception', mode => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'project', project: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: { path: '/other' } }, mode },
+    ], '/p');
+    expect(groups.find(g => g.label === 'Every project')?.actions).toContain('View connections (except where set differently)');
+    const literal = groups.find(g => g.label === 'Project /other')?.actions ?? [];
+    if (mode === 'ask') expect(literal).toContain('View connections (asks first)');
+    else expect(literal.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it.each([
+    { manage: undefined, view: 'ask', exceptDispatcher: 'allow', caption: 'View connections (except where set differently)' },
+    { manage: 'allow', view: undefined, exceptDispatcher: 'ask', caption: 'View connections (asks first, except where set differently)' },
+    // This omitted line leaves out the Dispatcher's remaining access: an accepted display limit.
+    { manage: 'allow', view: undefined, exceptDispatcher: 'off', caption: undefined },
+  ] as const)('describes connected template viewing with its Dispatcher exception: $exceptDispatcher', ({ manage, view, exceptDispatcher, caption }) => {
+    const { groups } = templateGrantSummary(undefined, [
+      ...(manage ? [{ action: 'connection.manage', target: { kind: 'connected' }, mode: manage } as const] : []),
+      ...(view ? [{ action: 'connection.read', target: { kind: 'connected' }, mode: view } as const] : []),
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: exceptDispatcher },
+    ], '/p');
+    const connected = groups.find(g => g.label === 'Connected agents');
+    expect(connected).toBeDefined();
+    const actions = connected?.actions ?? [];
+    if (caption) expect(actions).toContain(caption);
+    else expect(actions.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('lists no helper viewing when Every project is Off on an orchestrating template', () => {
+    const { groups } = templateGrantSummary({ orchestrate: true }, [
+      { action: 'connection.manage', target: { kind: 'my_helpers' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'off' },
+    ], '/p');
+    const helpers = groups.find(g => g.label === 'Its helpers');
+    expect(helpers).toBeDefined();
+    expect(helpers?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('lists no connected viewing when both sides of the Dispatcher exclusion are Off', () => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected', onlyDispatcher: true }, mode: 'off' },
+    ], '/p');
+    const connected = groups.find(g => g.label === 'Connected agents');
+    expect(connected).toBeDefined();
+    expect(connected?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('renders the default Dispatcher connected view without exception notes', () => {
+    const groups = grantSummaryGroups(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }));
+    expect(groups.find(g => g.label === 'Connected agents')?.actions).toContain('View connections');
+    expect(groups.flatMap(g => g.actions).some(action => action.includes('except where set differently'))).toBe(false);
   });
 });

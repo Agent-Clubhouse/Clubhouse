@@ -24,7 +24,7 @@ exports[`ordinary agents with connection.manage (#3336) > describes the availabl
   ],
   [
     "list_connections",
-    "Read saved connections, sources, switches and whether you may change each direction. Reading your own (omit agent or pass your exact id) does not ask by default if agent.read on yourself is allowed; saved Ask first or Off still applies. Your own name is checked like any other name. Another agent or network address needs connection.manage.",
+    "View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default. Saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Names and addresses keep their existing checks. Changes need connection.manage.",
   ],
 ]
 `;

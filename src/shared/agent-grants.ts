@@ -37,6 +37,7 @@ export const GRANT_ACTIONS = [
   'agent.grant', // what an agent can do or reach: Access, helper policy, MCP servers, skills, instructions, its grants
   'memory.write', // the Dispatcher's controller writes its own memory through write_memory
   // Connections and group projects
+  'connection.read',
   'connection.manage',
   'connection.bootstrap',
   'group_project.read',
