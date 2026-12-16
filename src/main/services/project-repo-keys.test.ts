@@ -14,7 +14,7 @@ describe('project git remotes as keys (#3066)', () => {
       calls.push(cwd);
       live++;
       peak = Math.max(peak, live);
-      await new Promise((r) => setTimeout(r, 5));
+      await Promise.resolve();
       live--;
       return urls[cwd] ?? null;
     });
@@ -42,9 +42,43 @@ describe('project git remotes as keys (#3066)', () => {
 
   it('reads a few folders at a time', async () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, path: `/p${i}` }));
-    await repoKeysFor(many, 1000);
-    expect(calls).toHaveLength(12);
-    expect(peak).toBeLessThanOrEqual(4);
+    const reads = many.map(() => {
+      let release!: () => void;
+      let markStarted!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      return { gate, started, release, markStarted };
+    });
+    _resetRepoKeysForTesting(async (cwd) => {
+      const read = reads[calls.length];
+      calls.push(cwd);
+      live++;
+      peak = Math.max(peak, live);
+      read.markStarted();
+      await read.gate;
+      live--;
+      return null;
+    });
+
+    const pending = repoKeysFor(many, 1000);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(calls).toHaveLength(4);
+      expect(live).toBe(4);
+
+      for (const [index, read] of reads.entries()) {
+        await Promise.race([read.started, pending]);
+        expect(calls.length).toBeGreaterThan(index);
+        read.release();
+      }
+      await pending;
+      expect(calls).toHaveLength(12);
+      expect(live).toBe(0);
+      expect(peak).toBe(4);
+    } finally {
+      for (const read of reads) read.release();
+    }
   });
 
   it('notifies once for a changed batch and reuses in-flight reads', async () => {
