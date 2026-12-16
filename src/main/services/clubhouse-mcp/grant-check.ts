@@ -29,7 +29,7 @@ import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTr
 import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { localConnectionWakeOn } from '../connection-grants-store';
-import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, grantKey, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, connectionTargetsOverlap, hasConnectionRead as canViewConnections, grantKey, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
@@ -373,17 +373,18 @@ export function capToHolder(
       .reduce<'off' | 'ask' | 'allow'>((m, h) => (rank[h.mode] > rank[m] ? h.mode : m), 'off');
     return rank[best] >= rank[g.mode] ? g : { ...g, mode: best };
   });
-  // A management row also grants viewing through fallback unless an explicit view row caps it.
-  const viewKeys = new Set(capped.filter(g => g.action === 'connection.read' && g.mode !== null).map(grantKey));
-  for (const g of [...capped]) {
-    if (g.action !== 'connection.manage' || g.mode === 'off' || g.mode === null) continue;
-    const key = grantKey({ action: 'connection.read', target: g.target });
-    if (viewKeys.has(key)) continue;
-    const mode = viewOn(targetOf(g));
-    if (rank[mode] < rank[g.mode]) {
-      capped.push({ action: 'connection.read', target: g.target, mode });
-      viewKeys.add(key);
-    }
+  // Compare only with the template's capped view choices, never with rows added below.
+  const views = capped.filter((g): g is TemplateGrant & { mode: 'off' | 'ask' | 'allow' } => g.action === 'connection.read' && g.mode !== null);
+  const added = new Map<string, TemplateGrant>();
+  for (const g of capped) {
+    if (g.action !== 'connection.manage' || g.mode === 'off' || g.mode === null
+      || views.some(v => widerOrSame(v.target, g.target))) continue;
+    const heldView = viewOn(targetOf(g));
+    if (rank[heldView] >= rank[g.mode]) continue;
+    const mode = views.filter(v => connectionTargetsOverlap(v.target, g.target))
+      .reduce((lowest, v) => rank[v.mode] < rank[lowest] ? v.mode : lowest, heldView);
+    const row: TemplateGrant = { action: 'connection.read', target: g.target, mode };
+    added.set(grantKey(row), row);
   }
-  return capped;
+  return [...capped, ...added.values()];
 }

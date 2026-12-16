@@ -1,4 +1,4 @@
-import { connectionReadDecision, applyGrantChanges, type AgentGrantChanges } from '../../../shared/agent-grant-changes';
+import { connectionReadDecision, applyGrantChanges, withTemplateGrants, type AgentGrantChanges } from '../../../shared/agent-grant-changes';
 import { defaultGrants, type GrantCallerFacts } from '../../../shared/default-grants';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
@@ -801,6 +801,93 @@ describe('Ask first (#2970)', () => {
 
 describe('a helper template\'s permissions are capped by its orchestrator (#2971)', () => {
   beforeEach(setupCallers);
+
+  const childView = (template: ReturnType<typeof capToHolder>, target: GrantCallTarget) => {
+    const saved = withTemplateGrants(undefined, template);
+    const grants = applyGrantChanges(defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false }), saved);
+    return connectionReadDecision({ caller: { kind: 'agent', agentId: 'new-helper', projectPath: PROJECT }, grants, saved, verified: true }, target, { agent: target.agentId }).decision;
+  };
+  const connected: GrantCallTarget = { kind: 'agent', agentId: 'peer', relations: ['connected'], projectPath: PROJECT };
+  const other: GrantCallTarget = { kind: 'agent', agentId: 'other-peer', relations: [], projectPath: PROJECT };
+
+  it.each([
+    { manage: 'connected', view: 'any', added: undefined },
+    { manage: 'any', view: 'connected', added: { action: 'connection.read', target: { kind: 'any' }, mode: 'off' } },
+  ] as const)('keeps the template view $view Off with manage $manage Allow and a giver who asks', async ({ manage, view, added }) => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'ask' },
+    ] }));
+    const template = [
+      { action: 'connection.manage', target: { kind: manage }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: view }, mode: 'off' },
+    ] as const;
+    const capped = capToHolder('orchestrator', template);
+    expect(capped).toEqual([...template, ...(added ? [added] : [])]);
+    expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    // Without a lower holder ceiling, the template keeps exactly its own choices.
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' },
+    ] }));
+    const unchanged = capToHolder('orchestrator', template);
+    expect(unchanged).toEqual(template);
+    expect(childView(unchanged, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    if (manage === 'any') expect(childView(unchanged, other).outcome).toBe('allow');
+  });
+
+  it('preserves a template view restriction produced by capping before adding inherited viewing', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'ask' },
+    ] }));
+    const manage = { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' } as const;
+    const view = { action: 'connection.read', target: { kind: 'project', project: { path: PROJECT } }, mode: 'allow' } as const;
+    const capped = capToHolder('orchestrator', [manage, view]);
+    expect(capped).toEqual([
+      manage, { ...view, mode: 'off' }, { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+    ]);
+    expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+  });
+
+  it('computes two inherited view ceilings from the template snapshot in either management order', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+    ] }));
+    const management = [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+    ] as const;
+    const key = (rows: ReturnType<typeof capToHolder>) => rows.map(g => `${g.action}@${g.target.kind}:${g.mode}`).sort();
+    const forward = capToHolder('orchestrator', management);
+    const reverse = capToHolder('orchestrator', [...management].reverse());
+    expect(key(forward)).toEqual([
+      'connection.manage@any:allow', 'connection.manage@connected:allow',
+      'connection.read@any:off', 'connection.read@connected:off',
+    ]);
+    expect(key(reverse)).toEqual(key(forward));
+    for (const capped of [forward, reverse]) {
+      expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+      expect(childView(capped, other)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
+    }
+  });
+
+  it.each([
+    { view: 'allow', expected: 'allow' },
+    { view: 'ask', expected: 'ask' },
+    { view: 'off', expected: 'refuse' },
+  ] as const)('keeps the existing inherited $view ceiling when the template has no view choices', async ({ view, expected }) => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'any' }, mode: view },
+    ] }));
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    const capped = capToHolder('orchestrator', [manage]);
+    expect(capped).toEqual([manage, ...(view === 'allow' ? [] : [{ action: 'connection.read', target: { kind: 'any' }, mode: view }])]);
+    expect(childView(capped, connected).outcome).toBe(expected);
+    expect(childView(capped, other).outcome).toBe(expected);
+  });
 
   it.each([
     { management: 'allow', view: 'off', target: 'self', expected: 'off' },
