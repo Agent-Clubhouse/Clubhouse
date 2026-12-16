@@ -334,7 +334,7 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     purgeServerConfig.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     setup(ON);
     render(<AnnexNetworkSettingsView />);
-    const removeElsewhere = /Remove this computer on your other devices too, then pair each one again\./;
+    const removeElsewhere = /Remove this computer on your other devices too, then pair again\./;
     expect(screen.getByText(removeElsewhere)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
     expect(screen.getByText(removeElsewhere)).toBeInTheDocument();

@@ -149,7 +149,7 @@ function defaultHelpForKey(key: RemoteAppSettingKey, row: RemoteAppSetting, grou
       : 'When it is off, this computer neither answers nor connects to other devices.';
   }
   if (key === 'annex.reset') {
-    return `Stop Annex on ${hostName} and delete its identity, certificate and every pairing. Remove ${hostName} on your other devices too, including this one, then pair each one again.`;
+    return `Stop Annex on ${hostName} and delete its identity, certificate and every pairing. Remove ${hostName} on your other devices too, including this one, then pair again.`;
   }
   if (key === 'app.restart') {
     return 'Stops working agents, saves their sessions, and restarts this computer’s Clubhouse using its normal shutdown.';

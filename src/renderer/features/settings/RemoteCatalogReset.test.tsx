@@ -9,7 +9,7 @@ describe('Reset Annex Network for a paired computer', () => {
     const write = vi.fn();
     const controller = { settings: { catalog: [row] }, busy: false, confirmation: null, write } as unknown as RemoteAppSettingsController;
     render(<RemoteCatalogField settingKey="annex.reset" hostName="Studio" controller={controller} connected />);
-    const help = 'Remove Studio on your other devices too, including this one, then pair each one again.';
+    const help = 'Remove Studio on your other devices too, including this one, then pair again.';
     expect(screen.getByText(help, { exact: false })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reset Annex' }));
     expect(screen.getByText(help, { exact: false })).toBeInTheDocument();
