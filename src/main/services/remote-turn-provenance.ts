@@ -124,8 +124,8 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
       const key = Symbol();
       const entry = { at, expiresAt };
       pending.set(key, entry);
-      if (system && delivery === 'steer') { systemActive.set(key, { expiresAt }); pending.delete(key); }
-      else if (!system && open && delivery === 'steer') { active.set(key, { expiresAt }); pending.delete(key); }
+      if (system && (delivery === 'steer' || delivery === 'prompt')) { systemActive.set(key, { expiresAt }); pending.delete(key); }
+      else if (!system && open && (delivery === 'steer' || delivery === 'prompt')) { active.set(key, { expiresAt }); pending.delete(key); }
       capPending();
       return {
         accepted(delivered?: MessageDelivery | 'woke') {
@@ -134,7 +134,7 @@ function createDirectRemoteTurnContext(now = () => Date.now()): DirectRemoteTurn
             active.delete(key);
             systemActive.delete(key);
             pending.set(key, { at: now(), expiresAt });
-          } else if (delivered === 'steer') {
+          } else if (delivered === 'steer' || ((delivered === 'prompt' || delivered === undefined) && started === atStart && (open || system))) {
             const matches = observedStarts === atGeneration || (!preparedDuringTurn && observedStarts === atGeneration + 1);
             pending.delete(key);
             if (matches && system) systemActive.set(key, { expiresAt });

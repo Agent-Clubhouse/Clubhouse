@@ -16,7 +16,7 @@
 import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
 import {
   GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel,
-  isExplicitDefaultGrantChoice, isFixedGrant, isHelperControlRow, normalizeGrantChanges,
+  isExplicitDefaultGrantChoice, isFixedGrant, normalizeGrantChanges,
   type GrantChangeMode,
 } from '../../../../shared/agent-grant-changes';
 import {
@@ -109,9 +109,9 @@ function isTriggeredByRemote(agentId: string): boolean {
   if (hasDirectRemoteWireInput(agentId)) return true;
   try {
     const getLocalCallInputs = optionalExport(localCausalWork, 'localCallInputs');
-    if (typeof getLocalCallInputs === 'function' && getLocalCallInputs().length > 0) return true;
+    if (typeof getLocalCallInputs !== 'function' || getLocalCallInputs().length > 0) return true;
     const checkActiveLocalWork = optionalExport(localCausalWork, 'hasActiveLocalCausalInput');
-    if (typeof checkActiveLocalWork === 'function' && checkActiveLocalWork(agentId)) return true;
+    if (typeof checkActiveLocalWork !== 'function' || checkActiveLocalWork(agentId)) return true;
   } catch {
     // telemetry-exempt: unknown causal ancestry or unreadable local causal work fails closed to human approval
     return true;
@@ -251,9 +251,9 @@ export function registerGrantRequestTools(): void {
 
       const evidence = connectionReadEvidence(agentId);
       const isDispatcher = isDispatcherAgentId(canonicalAgentId) || evidence.dispatcher === true;
-      if (!isDispatcher && isHelperControlRow(checked)) {
-        // These follow the orchestrator's approval setting, which only the user changes, on its Helpers page.
-        return text('Starting and removing helpers follow your approval setting, which only the user changes. Ask them in your reply.', true);
+      if (!isDispatcher && (action === 'agent.create' || action === 'agent.dispose')) {
+        // Starting and removing agents/helpers follow the orchestrator's approval setting, which only the user changes.
+        return text('Starting and removing agents follow your approval setting, which only the user changes. Ask them in your reply.', true);
       }
 
       const key = grantKey(checked);

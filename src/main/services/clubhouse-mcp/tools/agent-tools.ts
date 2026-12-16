@@ -687,8 +687,15 @@ export function registerAgentTools(): void {
         if (isDispatcherTarget(targetId)) {
           const tagged = buildTaggedMessage(agentId, targetId, `File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`, taskId);
           const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
-          const delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
-            taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
+          let delivery: Awaited<ReturnType<typeof deliverToDispatcher>>;
+          try {
+            delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
+              taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
+          } catch (err) {
+            if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+            else remoteTurn?.notSubmitted();
+            throw err;
+          }
           if (delivery.delivered === false) {
             remoteTurn?.notSubmitted();
             return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },

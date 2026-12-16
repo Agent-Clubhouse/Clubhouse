@@ -397,8 +397,8 @@ export async function applySelfGrantChange(
   if ((checked.action === 'grant.self.write' || checked.action === 'grant.request') && checked.target.kind !== 'self') {
     throw new Error('grant.self.write and grant.request can only target self.');
   }
-  if (!facts.dispatcher && isHelperControlRow(checked)) {
-    throw new Error('Starting and removing helpers follow your approval setting, which only the user changes.');
+  if (!facts.dispatcher && (checked.action === 'agent.create' || checked.action === 'agent.dispose')) {
+    throw new Error('Starting and removing agents follow your approval setting, which only the user changes.');
   }
   const defaults = defaultGrants(facts);
   const reason = typeof options?.reason === 'string' && options.reason.trim()
@@ -484,6 +484,7 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
     (current, _currentRevision, currentHistory) => {
       const entry = currentHistory.find((e) => e.id === historyEntryId);
       if (!entry) throw new GrantUndoError('grant_change_not_found');
+      if (entry.by === 'undo') throw new GrantUndoError('grant_change_not_found', 'Undo records cannot be undone directly.');
       if (entry.undoneAt) throw new GrantUndoError('grant_change_already_undone');
       undoneEntry = entry;
       beforeUndoMode = inspectRowState(agentId, defaults, current, facts, projectPath, entry).mode;

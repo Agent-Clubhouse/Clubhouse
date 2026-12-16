@@ -342,7 +342,6 @@ export function localOutputInputs(reader: string, worker: string): FederatedRequ
 }
 /** Whether an agent currently holds active (unexpired) delegated local causal work from a federated turn (fails closed if unreadable). */
 export function hasActiveLocalCausalInput(target: string): boolean {
-  if (!retained) return false;
   if (!store().readable()) return true;
   const now = Date.now();
   const file = store().get();

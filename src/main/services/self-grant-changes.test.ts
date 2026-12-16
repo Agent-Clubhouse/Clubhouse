@@ -82,8 +82,9 @@ import {
   grantChangesAllByPerson, readAgentGrantChangesForDisplay, updateAgentGrantChanges,
 } from './agent-grants-store';
 import {
-  readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange,
+  applySelfGrantChange, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange,
 } from './agent-grants-service';
+import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import {
   _resetGrantRequestsForTesting, callKey, hasCallApproval, listGrantRequests, recordGrantRequest, takeGrantRequest,
 } from './grant-requests';
@@ -298,8 +299,15 @@ describe('2. 3x3 mode matrix (grant.request x grant.self.write) & extended modes
       direction: 'raise',
     });
 
-    // One human click applies the exact requested mode ('ask').
-    const answered = await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending[0].requestId, true));
+    // Approvals of grantChangeReview require matching reviewedDigest (fail closed on missing or mismatched).
+    const missingDigest = await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending[0].requestId, true));
+    expect(missingDigest).toMatchObject({ ok: false, error: expect.stringContaining('reviewed') });
+    const badDigest = await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending[0].requestId, true, undefined, undefined, '0'.repeat(64)));
+    expect(badDigest).toMatchObject({ ok: false, error: expect.stringContaining('reviewed') });
+    expect(listGrantRequests()).toHaveLength(1);
+
+    // One human click with matching reviewedDigest applies the exact requested mode ('ask').
+    const answered = await withSettingsSurface('ui', undefined, () => answerGrantRequest(pending[0].requestId, true, undefined, undefined, digestOf(pending[0])));
     expect(answered).toEqual({ ok: true });
     const view = await readAgentGrants(PROJECT, 'a1');
     expect(view.rows.find((r) => grantKey(r) === 'settings.app.write@app')?.mode).toBe('ask');
@@ -472,11 +480,24 @@ describe('3. Mandatory Security Invariants (#5889)', () => {
       await setAgentGrant(DISPATCHER_PATH, 'dispatcher', { action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' });
     });
 
-    // Non-Dispatcher helper control row remains refused.
-    const orchDispose = await callTool('orch', 'request_grant', {
-      action: 'agent.dispose', target: 'my_helpers', mode: 'allow', reason: 'Dispose helpers',
+    // Non-Dispatcher agent.create / agent.dispose rows are refused across ALL targets (including target="any").
+    await withSettingsSurface('ui', undefined, async () => {
+      await setAgentGrant(PROJECT, 'a1', { action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' });
     });
-    expect(orchDispose.isError).toBe(true);
+    for (const [caller, action, target] of [
+      ['orch', 'agent.dispose', 'my_helpers'],
+      ['orch', 'agent.dispose', 'any'],
+      ['orch', 'agent.create', 'any'],
+      ['a1', 'agent.dispose', 'any'],
+      ['a1', 'agent.create', 'any'],
+    ] as const) {
+      const blocked = await callTool(caller, 'request_grant', {
+        action, target, mode: 'allow', reason: 'Try bypassing helper-control guard',
+      });
+      expect(blocked.isError, `${caller} ${action}@${target}`).toBe(true);
+    }
+    await expect(applySelfGrantChange(PROJECT, 'a1', { action: 'agent.create', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/approval setting/);
+    await expect(applySelfGrantChange(PROJECT, 'a1', { action: 'agent.dispose', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/approval setting/);
 
     // Dispatcher raising agent.dispose@any from ask -> allow MUST NOT auto-apply; forces Needs You ask!
     const dispRaise = await withSettingsSurface('mcp', 'dispatcher', () => callTool('dispatcher', 'request_grant', {
@@ -572,7 +593,51 @@ describe('3. Mandatory Security Invariants (#5889)', () => {
     }
     expect(hasActiveLocalCausalInput('a1')).toBe(false);
 
-    // 5. Direct cross-machine agent wire turn provenance
+    // 4b. Cold-process fresh store loads persisted local causal work from disk and fails closed on corrupt JSON.
+    const localWorkPath = path.join(userDataDir, 'dispatcher-federation-local-work.json');
+    fs.writeFileSync(localWorkPath, JSON.stringify({
+      version: 1,
+      records: [],
+      current: {},
+      currentInputs: { a1: [makeFederatedRequest('cold-disk-1')] },
+    }));
+    _setLocalWorkStoreForTesting(undefined);
+    expect(hasActiveLocalCausalInput('a1')).toBe(true);
+    await assertDowngraded('coldDiskLocalWork', () =>
+      callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Cold disk local work' }));
+
+    fs.writeFileSync(localWorkPath, '{corrupt json');
+    _setLocalWorkStoreForTesting(undefined);
+    expect(hasActiveLocalCausalInput('a1')).toBe(true);
+    await assertDowngraded('corruptLocalWork', () =>
+      callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Corrupt local work' }));
+    fs.rmSync(localWorkPath, { force: true });
+    _setLocalWorkStoreForTesting(undefined);
+    expect(hasActiveLocalCausalInput('a1')).toBe(false);
+
+    // 5. Direct cross-machine agent wire turn provenance (idle turn + already-open turn)
+    // 5a. Prompt delivered into an already-open local turn still taints the active turn.
+    prepareDirectRemoteWireInput('a1', 'prompt').notSubmitted();
+    publishChatEvent({
+      v: 2, agentId: 'a1', sessionId: 'sess-open', turnId: 'turn-open', seq: 1, ts: Date.now(),
+      type: 'turn_started', data: { trigger: 'prompt' },
+    });
+    expect(hasDirectRemoteWireInput('a1')).toBe(false);
+    const queuedInOpen = prepareDirectRemoteWireInput('a1', 'prompt');
+    queuedInOpen.accepted('queued');
+    expect(hasDirectRemoteWireInput('a1')).toBe(false);
+    const promptInOpen = prepareDirectRemoteWireInput('a1', 'prompt');
+    promptInOpen.accepted('prompt');
+    expect(hasDirectRemoteWireInput('a1')).toBe(true);
+    await assertDowngraded('directRemoteWireOpenTurn', () =>
+      callTool('a1', 'request_grant', { action: 'settings.app.write', target: 'app', mode: 'allow', reason: 'Direct wire prompt in open turn' }));
+    publishChatEvent({
+      v: 2, agentId: 'a1', sessionId: 'sess-open', turnId: 'turn-open', seq: 2, ts: Date.now(),
+      type: 'turn_ended', data: { stopReason: 'end_turn' },
+    });
+    _resetRemoteTurnProvenanceForTesting();
+
+    // 5b. Idle prompt delivery also taints before turn_started.
     const direct = prepareDirectRemoteWireInput('a1', 'prompt');
     direct.accepted('prompt');
     expect(hasDirectRemoteWireInput('a1')).toBe(true);
@@ -633,7 +698,7 @@ describe('3. Mandatory Security Invariants (#5889)', () => {
     const staleReq = listGrantRequests()[0];
     // Mutate store directly without withdrawing to test atomic TOCTOU inside updateAgentGrantChanges.
     await updateAgentGrantChanges('a1', (c) => c);
-    const ans = await withSettingsSurface('ui', undefined, () => answerGrantRequest(staleReq.requestId, true));
+    const ans = await withSettingsSurface('ui', undefined, () => answerGrantRequest(staleReq.requestId, true, undefined, undefined, digestOf(staleReq)));
     expect(ans.ok).toBe(false);
     expect(listGrantRequests()).toHaveLength(0);
   });
@@ -671,6 +736,13 @@ describe('4. Durable history & lossless one-click undo (#5889)', () => {
 
     // Second undo of the same entry is refused.
     await expect(withSettingsSurface('ui', undefined, () => undoAgentGrantChange(PROJECT, 'a1', entryId))).rejects.toThrow(/already undone/);
+
+    // Direct undo of a by:"undo" history entry is also refused and never mutates own changes.
+    const undoRecord = getAgentGrantHistory('a1').find((h) => h.by === 'undo');
+    expect(undoRecord).toBeDefined();
+    await withSettingsSurface('ui', undefined, () => setAgentGrant(PROJECT, 'a1', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' }));
+    await expect(withSettingsSurface('ui', undefined, () => undoAgentGrantChange(PROJECT, 'a1', undoRecord!.id))).rejects.toThrow(/Undo records cannot be undone/);
+    expect(getAgentGrantChanges('a1')?.changes.some((c) => c.action === 'connection.read' && c.mode === 'off')).toBe(true);
   });
 
   it('caps per-agent history at GRANT_HISTORY_LIMIT (50) in app-data agent-grants.json only', async () => {

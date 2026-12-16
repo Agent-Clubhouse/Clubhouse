@@ -144,10 +144,10 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
       return { ok: false, error: 'Only a human approval UI can answer this request.' };
     }
   }
-  if (pending?.grantChangeReview && reviewedDigest !== undefined) {
+  if (pending?.grantChangeReview && (allow || reviewedDigest !== undefined)) {
     const view = reviewApprovalView(pending);
     const expected = view?.canonical ? createHash('sha256').update(view.canonical).digest('hex') : null;
-    if (!expected || expected !== reviewedDigest) {
+    if (!expected || !reviewedDigest || expected !== reviewedDigest) {
       return { ok: false, error: 'The request changed or was not fully reviewed.' };
     }
   }
