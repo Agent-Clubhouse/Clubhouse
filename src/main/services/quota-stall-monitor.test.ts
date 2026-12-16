@@ -22,6 +22,7 @@ import {
   type LocalDurableAgentInfo,
 } from './quota-stall-monitor';
 import {
+  QUOTA_FAILURE_BACKOFF_MS,
   _resetProviderQuotaForTesting,
   forceProviderQuota,
   isProviderCoolingDownNow,
@@ -636,7 +637,7 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
         expect(peekProviderQuota(provider).state).not.toBe('exhausted');
         expect(isProviderCoolingDownNow(provider)).toBe(true);
       }
-      // No intervening authoritative read can end this cooldown early.
+      // No authoritative read happens during this interval.
       vi.setSystemTime(BASE_NOW + 30 * 60_000 - 1);
       expect(isProviderCoolingDownNow(provider)).toBe(true);
       vi.setSystemTime(BASE_NOW + 30 * 60_000);
@@ -657,13 +658,18 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     await readProviderQuota('codex-cli');
     await vi.advanceTimersByTimeAsync(200);
     await flushQuotaStallAlerts();
-    expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts).map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+    const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+    expect(alerts.map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(alerts.every((a) => a.state === (reported ? 'exhausted' : 'near_limit'))).toBe(true);
   });
 
   it.each(['usageLimitExceeded', 'sessionBudgetExceeded', 'rateLimitExceeded', { httpConnectionFailed: { httpStatusCode: 429 } }])('keeps Codex error %j session-scoped through the adapter (#5870)', async (codexErrorInfo) => {
     const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
     h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
     H.registrations.set('a', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
+    H.providers.set('codex-cli', { readPlanQuota: async () => parseCodexRateLimits({ primary: { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 }, secondary: null, rateLimitReachedType: null }, Date.now()) });
+    await readProviderQuota('codex-cli');
+    expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 42 } });
     const stop = watchSessionQuota();
     startQuotaStallMonitor({ coalesceMs: 100 });
     try {
@@ -679,52 +685,155 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     } finally { stop(); }
   });
 
-  it.each([false, true])('preserves sparse Codex reports and clears via full reads with windows=%s (#5870)', async (withWindows) => {
+  const fullCodexQuota = (reached = false): PlanQuotaReading => parseCodexRateLimits({
+    primary: { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 },
+    secondary: null, rateLimitReachedType: reached ? 'rate_limit_reached' : null,
+  }, Date.now());
+  function liveReportHarness(read: () => Promise<PlanQuotaReading>) {
     const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
     h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
+    H.providers.set('codex-cli', { readPlanQuota: read });
     H.registrations.set('a', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
     const mapper = new CodexChatEventMapper();
-    const send = (reached: string | null | undefined) => {
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    return { h, stop, send(reached: string | null | undefined, withWindows = true, reset = IN_7D_MS) {
       const rateLimits = {
-        primary: withWindows ? { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 } : null,
+        primary: withWindows ? { usedPercent: 42, windowDurationMins: 10_080, resetsAt: reset / 1000 } : null,
         secondary: null,
         ...(reached !== undefined && { rateLimitReachedType: reached }),
       };
       for (const draft of mapper.mapNotification({ method: 'account/rateLimits/updated', params: { rateLimits } } as ServerNotification)) {
         H.chatListener!({ ...draft, v: 2, agentId: 'a', sessionId: 's', seq: 1, ts: Date.now() } as ChatEvent);
       }
-    };
-    const stop = watchSessionQuota();
-    startQuotaStallMonitor({ coalesceMs: 100 });
+    } };
+  }
+
+  it.each([false, true])('null and missing reports start no read: windows=%s (#5870)', async (withWindows) => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { h, stop, send } = liveReportHarness(read);
     try {
-      send(null);
+      send(null, withWindows);
+      send(undefined, withWindows);
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(read).not.toHaveBeenCalled();
       expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
-      await vi.advanceTimersByTimeAsync(200);
-      await flushQuotaStallAlerts();
       expect(h.delivered).toHaveLength(0);
-      send('rate_limit_reached');
-      expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
+    } finally { stop(); }
+  });
+
+  it.each([false, true].flatMap((withWindows) => ['reached', 'room', 'failed'].map((outcome) => ({ withWindows, outcome }))))('report reads once: windows=$withWindows outcome=$outcome (#5870)', async ({ withWindows, outcome }) => {
+    const read = vi.fn(async () => {
+      if (outcome === 'failed') throw new Error('unavailable');
+      return fullCodexQuota(outcome === 'reached');
+    });
+    const { h, stop, send } = liveReportHarness(read);
+    try {
+      send('rate_limit_reached', withWindows);
+      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      send('rate_limit_reached', withWindows);
       await vi.advanceTimersByTimeAsync(200);
       await flushQuotaStallAlerts();
+      expect(read).toHaveBeenCalledTimes(1);
       const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
-      expect(alerts.map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
-      expect(alerts.every((a) => a.state === 'exhausted' && a.trigger === 'session_usage')).toBe(true);
-      send(undefined);
-      expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
-      send(null);
-      expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
-      const fullRead = (reached: string | null) => parseCodexRateLimits({
-        primary: withWindows ? { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 } : null,
-        secondary: null,
-        rateLimitReachedType: reached,
-      }, Date.now());
-      H.providers.set('codex-cli', { readPlanQuota: async () => fullRead('rate_limit_reached') });
-      expect((await forceProviderQuota('codex-cli')).quota.state).toBe('exhausted');
-      H.providers.set('codex-cli', { readPlanQuota: async () => fullRead(null) });
-      expect((await forceProviderQuota('codex-cli')).quota.state).not.toBe('exhausted');
+      expect(alerts).toHaveLength(outcome === 'reached' ? 3 : 0);
+      if (outcome === 'reached') {
+        expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
+        expect(alerts.map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+        expect(alerts.every((a) => a.state === 'exhausted' && a.trigger === 'provider_quota')).toBe(true);
+      } else expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      send('rate_limit_reached', withWindows);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(read).toHaveBeenCalledTimes(1);
+      if (outcome === 'failed') {
+        vi.setSystemTime(BASE_NOW + QUOTA_FAILURE_BACKOFF_MS);
+        send('rate_limit_reached', withWindows);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(2);
+      }
+    } finally { stop(); }
+  });
+
+  it('a routine read moments earlier does not suppress a report read (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      vi.setSystemTime(BASE_NOW + 1);
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it('joining an earlier routine read does not throttle the next report (#5870)', async () => {
+    let finish!: (reading: PlanQuotaReading) => void;
+    const read = vi.fn(() => new Promise<PlanQuotaReading>((resolve) => { finish = resolve; }));
+    const { stop, send } = liveReportHarness(read);
+    try {
+      const routine = readProviderQuota('codex-cli');
+      await vi.advanceTimersByTimeAsync(0);
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      finish(fullCodexQuota());
+      await routine;
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      finish(fullCodexQuota());
+      await vi.advanceTimersByTimeAsync(0);
+    } finally { stop(); }
+  });
+
+  it('respects a routine failure backoff and clears report throttling on test reset (#5870)', async () => {
+    const read = vi.fn(async () => { throw new Error('unavailable'); });
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(BASE_NOW + QUOTA_FAILURE_BACKOFF_MS);
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      _resetProviderQuotaForTesting();
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { stop(); }
+  });
+
+  it('does not read for an already exhausted provider or one without a reader (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota(true));
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      H.providers.set('codex-cli', {});
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it('a stale report cannot mark the current 42% window (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { h, stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', true, BASE_NOW - 60_000);
+      expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 42, resetsAt: IN_7D_ISO } });
+      expect(peekProviderQuota('codex-cli').weekly?.limitReached).toBeUndefined();
       await vi.advanceTimersByTimeAsync(200);
       await flushQuotaStallAlerts();
-      expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts)).toHaveLength(3);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(peekProviderQuota('codex-cli').state).toBe('known');
+      expect(h.delivered).toHaveLength(0);
     } finally { stop(); }
   });
 
@@ -1478,7 +1587,6 @@ describe('provider near-limit user alerts (independent of Auto routing and durab
       getNotificationSettings: () => ({ enabled: true, playSound: true }),
       sendNotification: (title, body, silent) => { notifications.push({ title, body, silent }); },
       recordQuotaAlertTelemetry: (providerId, quota) => { telemetrySamples.push({ providerId, quota }); },
-    ...overrides,
     });
 
     H.providers.set('claude-code', {

@@ -3,7 +3,8 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
 /**
  * What each CLI says about its plan limits (#2671, docs/helper-auto-routing.md).
  * Read-only: a token-free handshake and one question, never a prompt, and only
- * on demand, when Settings > Smart selection or a phone's page asks. There is no polling.
+ * on demand, when Settings > Smart selection, routing, a phone page, or a live
+ * limit report asks. There is no polling.
  *
  * Per provider, for the one login each CLI has in the local environment: one shared
  * read at a time, kept for {@link QUOTA_CACHE_MS}, with {@link QUOTA_FAILURE_BACKOFF_MS}
@@ -88,6 +89,8 @@ interface QuotaEntry {
   failedAt?: number;
   /** When Auto last started a cooldown-recheck quota read for this provider. */
   cooldownRecheckAt?: number;
+  /** Last full read started specifically for a live limit report. */
+  reportReadAt?: number;
   inFlight?: Promise<SettledRead>;
   /**
    * Auto leaves this provider alone until the last of these ends.
@@ -442,13 +445,8 @@ const SESSION_WINDOWS_LEFT_OUT = new Set(['overage', 'week_oauth_apps', 'week_ov
  * window into the next, and a limit said to be reached doesn't survive a newer
  * percent that shows room (#5294).
  */
-function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number, planLimitReached?: true): boolean {
-  // A non-null account report replaces the previous report even below 95%.
-  // Sparse live updates with null or omission leave earlier evidence intact.
-  if (planLimitReached !== undefined) {
-    entry.windows = entry.windows.filter((w) => w.name !== 'window' || w.usedPercent !== undefined).map(({ limitReached: _old, ...w }) => w);
-  }
-  let merged = planLimitReached !== undefined;
+function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number): boolean {
+  let merged = false;
   for (const limit of limits) {
     if (SESSION_WINDOWS_LEFT_OUT.has(limit.window)) continue;
     const known = entry.windows.find((w) => w.name === limit.window);
@@ -476,12 +474,6 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
     };
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];
     merged = true;
-  }
-  if (planLimitReached === true) {
-    const names = new Set(limits.map((limit) => limit.window));
-    const fullest = entry.windows.filter((w) => names.has(w.name)).sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0];
-    if (fullest) fullest.limitReached = true;
-    else entry.windows.push({ name: 'window', limitReached: true, asOf: now });
   }
   if (merged) {
     entry.notApplicable = false;
@@ -766,9 +758,21 @@ export function watchSessionQuota(): () => void {
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
       const now = Date.now();
-      if (!mergeSessionLimits(entryFor(registration.orchestrator), limits, now, planLimitReached)) return;
-      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
-      emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
+      const providerId = registration.orchestrator;
+      const entry = entryFor(providerId);
+      if (mergeSessionLimits(entry, limits, now)) {
+        recordQuotaHistory(providerId, entry.windows, now);
+        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'session_event', now });
+      }
+      if (planLimitReached && getProvider(providerId as OrchestratorId)?.readPlanQuota
+        && viewOf(entry, now).state !== 'exhausted'
+        && !(entry.failedAt !== undefined && now - entry.failedAt < QUOTA_FAILURE_BACKOFF_MS)
+        && !(entry.reportReadAt !== undefined && now - entry.reportReadAt < QUOTA_FAILURE_BACKOFF_MS)) {
+        // Joining a read that predates this report must not throttle the next report.
+        if (!entry.inFlight) entry.reportReadAt = now;
+        // startRead records provider failures; contain any unexpected failure in its handlers too.
+        void startRead(providerId, entry).catch(() => {});
+      }
     } catch (err) {
       // telemetry-exempt: logged; the next read has it anyway.
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
