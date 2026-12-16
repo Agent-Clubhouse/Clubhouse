@@ -87,7 +87,9 @@ describe('readDispatcherAbilities follows the Dispatcher\'s live grants', () => 
     expect(line(groups, 'projects', 'Change app settings')).toBe('Change app settings, after asking you');
     expect(capabilitiesText(groups)).not.toContain('permissions of');
     expect(line(groups, 'agents', 'Edit the setup')).toBe('Edit the setup of any agent, after asking you');
-    expect(line(groups, 'new', 'connections for any')).toBe('Make and remove connections for any agent, after asking you');
+    const connections = groups.find(g => g.id === 'new')?.lines;
+    expect(connections?.find(l => l.text.startsWith('View connections for any agent'))?.text).toBe('View connections for any agent, after asking you');
+    expect(connections?.find(l => l.text.startsWith('Make and remove connections for any agent'))?.text).toBe('Make and remove connections for any agent, after asking you');
   });
 
   it('changes when a grant is changed on its permissions page', async () => {

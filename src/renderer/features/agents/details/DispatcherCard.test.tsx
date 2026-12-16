@@ -299,8 +299,8 @@ describe('the Dispatcher card (#3049)', () => {
     fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
     const group = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
     expect(group.getByRole('radio', { name: 'Off' })).toBeChecked();
-    expect(group.getByRole('radio', { name: 'Ask first' })).toBeEnabled();
-    fireEvent.click(group.getByRole('radio', { name: 'Ask first' }));
+    expect(group.getByRole('radio', { name: 'Ask' })).toBeEnabled();
+    fireEvent.click(group.getByRole('radio', { name: 'Ask' }));
     expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp', { action: 'connection.read', target: CONNECTED, mode: 'ask' });
   });
 

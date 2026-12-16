@@ -790,6 +790,7 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
   });
 
   it.each(['ask', 'off'] as const)('keeps viewing following capped management through a later template push: %s', async mode => {
+    fs.mkdirSync((await import('electron')).app.getPath('userData'), { recursive: true });
     const holderBefore = recipientGrantStore.getAgentGrantChanges('orch');
     const name = `view-ceiling-${mode}`;
     const helperId = `helper_${name}`;

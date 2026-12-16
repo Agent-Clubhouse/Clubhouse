@@ -807,8 +807,12 @@ describe('own connection lookup without the default ask (#5859)', () => {
 
     it('lists only viewing when management is Off, refreshes the cached list, and keeps may_change false', async () => {
       const own = { kind: 'self' } as const;
+      // Start with a new direction so connect_agents saves its caller-owned switches.
+      bindingManager.unbind('durable_lead', 'durable_other');
+      expect(getConnectionDirection({ agentId: 'durable_lead' }, { agentId: 'durable_other' })).toBeUndefined();
       await grantConnections();
       expect((await call('connect_agents', { from: 'durable_lead', to: 'durable_other' })).isError).toBe(false);
+      expect(getConnectionDirection({ agentId: 'durable_lead' }, { agentId: 'durable_other' })?.setByAgent).toBe('durable_lead');
       await updateAgentGrantChanges('durable_lead', () => undefined);
       await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.manage', target: own, mode: 'off' });
       expect(getScopedToolList('durable_lead').map(t => t.name)).not.toContain('list_connections');
@@ -838,21 +842,28 @@ describe('own connection lookup without the default ask (#5859)', () => {
     it('lets the enabled Dispatcher view itself by omitted or exact id and still asks by name', async () => {
       const id = 'dispatcher-own-view';
       const config = agent(id, { name: 'Dispatcher' });
-      agentRegistry.register(id, { projectPath, orchestrator: 'claude-code', runtime: 'chat' });
-      setMcpCaller(id, projectPath, {});
+      const dispatcherPath = path.join(root, 'dispatcher-own-view');
+      fs.mkdirSync(dispatcherPath);
+      configs.set(dispatcherPath, [config]);
+      agentRegistry.register(id, { projectPath: dispatcherPath, orchestrator: 'claude-code', runtime: 'chat' });
+      setMcpCaller(id, dispatcherPath, {});
       dispatcherGate.setDispatcherAgent(id, true);
       const settings = await import('../../dispatcher/dispatcher-settings');
       vi.spyOn(settings, 'isDispatcherEnabled').mockReturnValue(true);
-      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ enabled: true, config, path: projectPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
+      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ enabled: true, config, path: dispatcherPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
       vi.spyOn(dispatcherGate, 'isDispatcherCoordinatorId').mockImplementation(candidate => candidate === id);
       try {
-        expect((await call('list_connections', {}, id)).isError).toBe(false);
-        expect((await call('list_connections', { agent: id }, id)).isError).toBe(false);
+        for (const args of [{}, { agent: id }]) {
+          const result = await call('list_connections', args, id);
+          expect(result.isError).toBe(false);
+          expect(refusalReasonOf(result.raw)).toBeUndefined();
+          expect(JSON.parse(result.text)).toHaveProperty('connections');
+        }
         expect(listGrantRequests().filter(r => r.agentId === id)).toEqual([]);
         await blocked({ agent: config.name }, 'ask_first', id);
       } finally {
         vi.restoreAllMocks(); dispatcherGate.setDispatcherAgent(id, false);
-        dropGrantRequestsFor(id); forgetMcpCaller(id); agentRegistry.untrack(id);
+        dropGrantRequestsFor(id); forgetMcpCaller(id); agentRegistry.untrack(id); configs.delete(dispatcherPath);
       }
     });
 

@@ -4,15 +4,17 @@ const gate = vi.hoisted(() => ({ access: 'open' as 'open' | 'closed' }));
 vi.mock('./mcp-call-gate', async (original) => ({ ...await original<typeof import('./mcp-call-gate')>(), mcpCallAccess: () => gate.access }));
 
 // Grants in memory (#3360); a change still tells the tool list to refresh, as the real store does.
-const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>() }));
+const grantFx = vi.hoisted(() => ({ changes: new Map<string, unknown>(), revisions: new Map<string, number>() }));
 vi.mock('../agent-grants-store', async () => {
   const { notifyToolGateChange } = await import('./orchestration-gate');
   return {
     getAgentGrantChanges: (id: string) => grantFx.changes.get(id),
+    getAgentGrantRevision: (id: string) => String(grantFx.revisions.get(id) ?? 0),
     listAgentsWithGrantChanges: () => [...grantFx.changes.keys()],
     updateAgentGrantChanges: async (id: string, fn: (c: unknown) => unknown) => {
       const next = fn(grantFx.changes.get(id));
       if (next) grantFx.changes.set(id, next); else grantFx.changes.delete(id);
+      grantFx.revisions.set(id, (grantFx.revisions.get(id) ?? 0) + 1);
       notifyToolGateChange(id);
       return next;
     },
@@ -68,7 +70,7 @@ async function processRegistry(incarnation: number, targets: string[]) {
 }
 
 describe('binding callable process incarnation (#3738)', () => {
-  beforeEach(() => { forwarded.calls.length = 0; grantFx.changes.clear(); gate.access = 'open'; processFx.failEntropy = false; });
+  beforeEach(() => { forwarded.calls.length = 0; grantFx.changes.clear(); grantFx.revisions.clear(); gate.access = 'open'; processFx.failEntropy = false; });
 
   it.each(['same', 'reversed'])('refuses old names after a %s-order process rebuild without forwarding', async (order) => {
     const targets = [
