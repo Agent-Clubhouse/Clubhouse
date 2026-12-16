@@ -85,4 +85,23 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     if (mode === 'ask') expect(literal).toContain('View connections (asks first)');
     else expect(literal.some(action => action.startsWith('View connections'))).toBe(false);
   });
+
+  it.each([
+    { manage: undefined, view: 'ask', exceptDispatcher: 'allow', caption: 'View connections (except where set differently)' },
+    { manage: 'allow', view: undefined, exceptDispatcher: 'ask', caption: 'View connections (asks first, except where set differently)' },
+    { manage: 'allow', view: undefined, exceptDispatcher: 'off', caption: 'View connections (except where set differently)' },
+  ] as const)('renders the connected template line with its Dispatcher exception: $exceptDispatcher', ({ manage, view, exceptDispatcher, caption }) => {
+    const { groups } = templateGrantSummary(undefined, [
+      ...(manage ? [{ action: 'connection.manage', target: { kind: 'connected' }, mode: manage } as const] : []),
+      ...(view ? [{ action: 'connection.read', target: { kind: 'connected' }, mode: view } as const] : []),
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: exceptDispatcher },
+    ], '/p');
+    expect(groups.find(g => g.label === 'Connected agents')?.actions).toContain(caption);
+  });
+
+  it('renders the default Dispatcher connected view without exception notes', () => {
+    const groups = grantSummaryGroups(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }));
+    expect(groups.find(g => g.label === 'Connected agents')?.actions).toContain('View connections');
+    expect(groups.flatMap(g => g.actions).some(action => action.includes('except where set differently'))).toBe(false);
+  });
 });

@@ -318,12 +318,24 @@ export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGra
   for (const target of targets.values()) {
     // Lines describe typical agents; overlapping choices can change a specific call.
     // A simple Itself choice does not annotate every relation line.
-    const decision = connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision;
-    if (decision.outcome === 'refuse') continue;
-    const mode = decision.outcome;
-    const varies = target.kind !== 'self' && explicit.some(row => {
-      if (targetKey(row.target) === targetKey(target) || !connectionTargetsOverlap(row.target, target)) return false;
-      if (row.target.kind === 'self' && target.kind !== 'any' && target.kind !== 'project') return false;
+    const call = connectionReadTarget(target, caller);
+    const decision = connectionReadDecision(evidence, call, {}).decision;
+    const example = decision.outcome === 'refuse' ? 'off' : decision.outcome;
+    const overlapping = target.kind === 'self' ? [] : explicit.filter(row => connectionTargetsOverlap(row.target, target)
+      && !(row.target.kind === 'self' && target.kind !== 'any' && target.kind !== 'project'));
+    let whole: GrantChangeMode = example;
+    if (target.kind !== 'self') {
+      const covering = explicit.filter(row => widerOrSame(row.target, target));
+      const following = evaluateGrant({ caller, action: 'connection.manage', target: call }, grants);
+      whole = covering.length
+        ? covering.reduce<GrantChangeMode>((best, row) => CONNECTION_MODE_RANK[row.mode] > CONNECTION_MODE_RANK[best] ? row.mode : best, 'off')
+        : following.outcome === 'refuse' ? 'off' : following.outcome;
+    }
+    const scopeVaries = overlapping.length > 0 && whole !== example;
+    const mode = example === 'off' && scopeVaries ? whole : example;
+    if (mode === 'off') continue;
+    const varies = scopeVaries || overlapping.some(row => {
+      if (targetKey(row.target) === targetKey(target)) return false;
       // Only choices covering both scopes can override this exception throughout the overlap.
       const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) && widerOrSame(other.target, target))
         .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, row.mode);
