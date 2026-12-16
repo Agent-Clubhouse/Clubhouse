@@ -8,6 +8,7 @@ vi.mock('../dispatcher/dispatcher-service', () => ({ getDispatcherState: () => (
 vi.mock('../agent-grants-service', () => ({ grantsFromFacts: () => applyGrantChanges(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: h.mode }, ...(h.saved?.changes ?? [])], template: h.saved?.template }) }));
 vi.mock('../free-agent-settings', () => ({ agentAccess: () => 'full_access' }));
 vi.mock('../agent-grants-store', () => ({ getAgentGrantChanges: () => h.saved, readAgentGrantChangesForDisplay: () => ({ state: 'ok', value: h.saved, inputs: [] }), getAgentGrantRevision: () => 'fixture' }));
+import { registerConnectionTools } from './tools/connection-tools';
 import { registerGlobalTool, preflightDispatcherTool, _resetForTesting } from './tool-registry';
 
 beforeEach(() => {
@@ -39,8 +40,7 @@ it.each([
   { view: 'off', management: 'allow', expected: false },
 ] as const)('preflights view fallback and explicit $view with changes=$management', async ({ view, management, expected }) => {
   h.saved = { changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: management }, { action: 'connection.manage', target: { kind: 'connected' }, mode: 'off' }, ...(view ? [{ action: 'connection.read' as const, target: { kind: 'any' as const }, mode: view }] : [])] };
-  registerGlobalTool('view_fixture', { description: 'View fixture', inputSchema: { type: 'object', properties: {} } }, h.handler,
-    { group: 'connectionReads', grant: { actions: ['connection.read'], target: 'self' } });
-  expect(await preflightDispatcherTool('dispatcher', 'view_fixture', {})).toBe(expected);
+  registerConnectionTools();
+  expect(await preflightDispatcherTool('dispatcher', 'list_connections', {})).toBe(expected);
   expect(h.handler).not.toHaveBeenCalled();
 });

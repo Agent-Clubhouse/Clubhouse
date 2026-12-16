@@ -1,4 +1,3 @@
-import { getAgentGrantChanges } from '../agent-grants-store';
 /**
  * What the Dispatcher's first conversation is built from (#3048): its
  * connected agents, for the intro and the suggestions, and what it can do,
@@ -6,6 +5,7 @@ import { getAgentGrantChanges } from '../agent-grants-store';
  * shared/dispatcher-teaching.ts; this file only reads the app.
  */
 
+import { getAgentGrantChanges } from '../agent-grants-store';
 import * as projectStore from '../project-store';
 import { listDurable } from '../agent-config';
 import { resolveOrchestrationPolicies } from '../orchestration-policy';

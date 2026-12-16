@@ -39,7 +39,7 @@ import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-add
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
-import { getAgentGrantChanges, getAgentGrantRevision } from '../agent-grants-store';
+import { getAgentGrantRevision } from '../agent-grants-store';
 import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
 import { heldMessageApprovalFactory } from '../held-message-approval';
 import { effectiveAgentGrants } from '../agent-grants-service';
@@ -800,7 +800,7 @@ export function dispatcherToolActions(): Set<GrantAction> {
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
 function conditionsKey(agentId: string): string {
   const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read');
-  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}r${getAgentGrantRevision(agentId)}v${JSON.stringify(getAgentGrantChanges(agentId))}`;
+  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}r${getAgentGrantRevision(agentId)}`;
 }
 
 /** True if `name` is a registered global tool. */

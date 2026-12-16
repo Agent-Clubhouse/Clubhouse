@@ -818,6 +818,52 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
     expect(capToHolder('plain', requested)[0].mode).toBe('allow');
   });
 
+  it.each([
+    { target: 'any', view: 'off', expected: 'off' },
+    { target: 'any', view: 'ask', expected: 'ask' },
+    { target: 'connected', view: 'off', expected: 'off' },
+    { target: undefined, view: undefined, expected: undefined },
+  ] as const)('caps viewing inherited from management: $view on $target', async ({ target, view, expected }) => {
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [manage, ...(target && view ? [{ action: 'connection.read' as const, target: { kind: target }, mode: view }] : [])] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([
+      manage, ...(expected ? [{ action: 'connection.read', target: { kind: 'any' }, mode: expected }] : []),
+    ]);
+    // An existing exact view row keeps its normal cap, without a second copy.
+    const capped = capToHolder('orchestrator', [manage, { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }]);
+    expect(capped).toEqual([manage, { action: 'connection.read', target: { kind: 'any' }, mode: expected ?? 'allow' }]);
+  });
+
+  it('adds the view ceiling at the capped management mode, including Ask first and null removals', async () => {
+    const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'off' }] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'off' }]);
+    // A removal supplies no ceiling once applied: the added explicit row wins over it.
+    expect(capToHolder('orchestrator', [manage, { action: 'connection.read', target: { kind: 'any' }, mode: null }]).at(-1)).toEqual({ action: 'connection.read', target: { kind: 'any' }, mode: 'off' });
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'off' }] }));
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'off' }]);
+  });
+
+  it('does not turn two literal-project view grants into an any-project grant', async () => {
+    await updateAgentGrantChanges('orchestrator', () => ({ changes: ['/p', '/other/'].map(path => ({ action: 'connection.read', target: { kind: 'project', project: { path } }, mode: 'allow' })) }));
+    const requested = { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'allow' } as const;
+    expect(capToHolder('orchestrator', [requested])).toEqual([{ ...requested, mode: 'off' }]);
+  });
+
+  it('checks viewing over any project when own-project management is delegated elsewhere', async () => {
+    const manage = { action: 'connection.manage', target: { kind: 'project', project: 'own' }, mode: 'allow' } as const;
+    agentRegistry.register('orchestrator', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+    try {
+      await updateAgentGrantChanges('orchestrator', () => ({ changes: [
+        { ...manage, target: { kind: 'any' } },
+        { action: 'connection.read', target: manage.target, mode: 'allow' },
+        { action: 'connection.read', target: { kind: 'project', project: { path: '/other-project' } }, mode: 'off' },
+      ] }));
+      expect(capToHolder('orchestrator', [manage])).toEqual([manage]);
+      expect(capToHolder('orchestrator', [manage], { elsewhere: true })).toEqual([manage, { action: 'connection.read', target: manage.target, mode: 'off' }]);
+    } finally { agentRegistry.untrack('orchestrator'); }
+  });
+
   it('caps each entry to what the orchestrator holds, never dropping one (which would leave a wider default)', async () => {
     const app = { kind: 'app' as const };
     const connected = { kind: 'connected' as const };

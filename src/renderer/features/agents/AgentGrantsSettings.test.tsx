@@ -135,6 +135,34 @@ describe('Clubhouse permissions page (#2971)', () => {
     else expect(reset).not.toBeInTheDocument();
   });
 
+  it.each(['connection.manage', 'connection.read'] as const)('locks a view only under an explicit wider view Allow: %s', async action => {
+    const rows = grantRows(defaultGrants({ dispatcher: false, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    const off = within(group).getByRole('radio', { name: 'Off' });
+    const own = screen.getByTestId('agent-grant-row-connection.read@self');
+    if (action === 'connection.read') {
+      expect(off).toBeDisabled();
+      expect(own).toHaveTextContent('Allowed by Every agent, project and library. Change it there.');
+    } else {
+      expect(off).toBeEnabled();
+      expect(own).not.toHaveTextContent('Allowed by');
+      fireEvent.click(off);
+      expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+    }
+  });
+
+  it('does not say a refused connected view still asks through a following wider Ask', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Connected agents)' });
+    expect(within(group).getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(within(group).getByRole('radio', { name: 'Ask first' })).toBeEnabled();
+    expect(screen.getByTestId('agent-grant-row-connection.read@connected')).not.toHaveTextContent('Still asks first');
+  });
+
   it('can explicitly choose the mode already shown while following', async () => {
     window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, source: 'none', followsConnections: true })] }));
     render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);

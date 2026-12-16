@@ -57,6 +57,15 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     expect(text).not.toContain('permissions of');
   });
 
+  it('narrows view lines when an explicit exception refuses connected agents', () => {
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = capabilitiesText(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain('View my own connections');
+    expect(text).not.toContain('View connections for any agent');
+    expect(text).not.toContain('View connections for agents connected to me');
+  });
+
   it('answers the Dispatcher\'s defaults in the five groups, in order', () => {
     const groups = dispatcherCapabilities(DISPATCHER);
     expect(groups.map((g) => g.id)).toEqual(CAPABILITY_GROUPS.map((g) => g.id));

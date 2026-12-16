@@ -17,7 +17,7 @@ import * as remoteProjectReads from '../../annex-agent-calls';
 import * as remoteSnapshots from './remote-snapshots';
 import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
-import { dropCallApprovalsFor } from '../../grant-requests';
+import { dropCallApprovalsFor, dropGrantRequestsFor } from '../../grant-requests';
 import { normalizeTemplateGrants } from '../../../../shared/agent-grant-changes';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
@@ -300,7 +300,7 @@ import {
   _settleHelperStartsForTesting,
 } from './helper-tools';
 import { listStartRequests, START_REQUEST_TTL_MS, _resetStartRequestsForTesting } from '../../helper-start-requests';
-import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
+import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { hasActiveHelpers } from '../../helper-activity';
 import { setHelperStartFields as agentConfigSetStartFields } from '../../agent-config';
@@ -308,7 +308,7 @@ import { _resetProviderQuotaForTesting, noteProviderFailure } from '../../provid
 import { _resetHelperRoutingForTesting } from '../../helper-routing';
 import { commitAutoDecision, reservationSummary, reserveAutoDecision, settleAutoDecision } from '../../helper-auto-state';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
-import { setMcpCaller } from '../mcp-call-gate';
+import { forgetMcpCaller, setMcpCaller } from '../mcp-call-gate';
 import { managedAgents } from '../../managed-agents';
 import { HELPER_KEEPS_CLUBHOUSE_PART, HELPER_TEMPLATE_CHOICE_OFF } from '../../managed-agents/helpers';
 import { withSettingsSurface } from '../../settings-audit';
@@ -786,6 +786,51 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     const [, , options] = mockStartDurableCreation.mock.calls[0];
     await options.inject(agents.get('helper_plain'));
     expect(agents.get('helper_plain')!.managed).toMatchObject({ templateId: 'builtin-template-helper' });
+  });
+
+  it('caps the view inherited from a management template before the helper can list connections', async () => {
+    const holderBefore = recipientGrantStore.getAgentGrantChanges('orch');
+    const helperId = 'helper_view-ceiling';
+    const helperBefore = recipientGrantStore.getAgentGrantChanges(helperId);
+    const creation = controllableCreation();
+    let finished = false;
+    try {
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [
+        { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+        { action: 'connection.read', target: { kind: 'any' }, mode: 'off' },
+      ] }));
+      const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
+        name: 'Management with a view ceiling', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+        settings: { grants: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] },
+      }));
+      const result = await callTool('orch', 'start_helper', { name: 'view-ceiling', task: 'Check the saved connections.', template: template.id });
+      expect(result.isError).toBeFalsy();
+      expect(parse(result)).toMatchObject({ helperId, state: 'starting' });
+      const [, , options] = mockStartDurableCreation.mock.calls[0];
+      await options.inject(agents.get(helperId));
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([
+        { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+        { action: 'connection.read', target: { kind: 'any' }, mode: 'off' },
+      ]);
+      creation.ready(helperId); finished = true;
+      await _settleHelperStartsForTesting();
+      runAgent(helperId);
+      const { registerConnectionTools } = await import('./connection-tools');
+      registerConnectionTools();
+      const read = await callTool(helperId, 'list_connections', {});
+      expect(refusalReasonOf(read)).toBe('group_off');
+      expect(JSON.stringify(read)).not.toContain('"connections"');
+    } finally {
+      if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
+      try { await _settleHelperStartsForTesting(); }
+      finally {
+        try { await recipientGrantStore.updateAgentGrantChanges('orch', () => holderBefore); }
+        finally {
+          try { await recipientGrantStore.updateAgentGrantChanges(helperId, () => helperBefore); }
+          finally { dropGrantRequestsFor(helperId); forgetMcpCaller(helperId); running.delete(helperId); agentRegistry.untrack(helperId); }
+        }
+      }
+    }
   });
 
   it('persists an explicit Codex policy from the helper template and refuses unsupported or higher choices (#3686)', async () => {

@@ -280,7 +280,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
 }) {
   const name = useId();
   const actionLabel = GRANT_ACTION_LABELS[row.action];
-  const off = disabled || row.fixed || (!!coveredBy && row.action !== 'connection.read') || !!note;
+  const off = disabled || row.fixed || !!coveredBy || !!note;
   return (
     <div data-testid={`agent-grant-row-${grantKey(row)}`}>
       <Field label={actionLabel} help={SOURCE_LABEL[row.source]}>

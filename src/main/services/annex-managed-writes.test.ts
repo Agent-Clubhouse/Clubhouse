@@ -50,7 +50,7 @@ vi.mock('./managed-agents/state-store', async (importOriginal) => ({
 }));
 
 import * as agentConfig from './agent-config';
-import { templateLayerGrants } from './agent-grants-service';
+import { carriedAgentGrants, templateLayerGrants } from './agent-grants-service';
 import { createAssetCatalogStore } from './asset-catalog/store';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation } from './managed-agents/agents';
 import { withSwitchLock } from './managed-agents/auto-migrate';
@@ -1009,6 +1009,15 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         id: dupBlock2.id, expectedRevision: dupBlock2.revision, expectedRemoved,
       });
       expect(clientRemoval.removed).toBe(expectedRemoved);
+      // The old desktop's ordinary payloads keep an explicit row on this updated host.
+      const viewChoice = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+      const source = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-real', { name: 'ViewChoiceSource', color: 'cyan', settings: { grants: [viewChoice] } });
+      expect(carriedAgentGrants(source.id)).toEqual([viewChoice]);
+      const asTemplate = await asRemoteHuman(() => pr2Host.templateFromAgent('proj-real', source.id, { name: 'Saved view choice' }, () => true));
+      expect(asTemplate.status).toBe(200);
+      expect((asTemplate.body as { template: { settings: { grants: unknown[] } } }).template.settings.grants).toEqual([viewChoice]);
+      const copied = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-real', { name: 'ViewChoiceCopy', color: 'cyan', settings: { grants: carriedAgentGrants(source.id) } });
+      expect(templateLayerGrants(copied.id)).toEqual([viewChoice]);
     } finally {
       await agentConfig.flushAllAgentConfigs().catch(() => {});
       await fsp.rm(realRoot, { recursive: true, force: true });

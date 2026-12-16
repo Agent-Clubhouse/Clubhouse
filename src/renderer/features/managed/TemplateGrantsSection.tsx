@@ -8,7 +8,7 @@
 
 import { useMemo } from 'react';
 import { Button } from '../../components/Button';
-import { grantKey, grantRows, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { grantKey, grantRows, grantTargetLabel, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../shared/default-grants';
 import { templateGrantFacts } from '../../../shared/grant-summary';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -33,6 +33,10 @@ export function TemplateGrantsSection({ settings, storedGrants = settings.grants
     const template = (settings.grants ?? []).flatMap((g) => (g.mode === null ? [] : [{ action: g.action, target: g.target, mode: g.mode }]));
     return groupGrantRows(grantRows(defaults, { changes: [], template }));
   }, [defaults, settings.grants]);
+  const widerLabel = (key?: string) => {
+    const wider = groups.flatMap(g => g.rows).find(r => grantKey(r) === key);
+    return wider ? grantTargetLabel(wider.target) : undefined;
+  };
   const pureDefault = (row: GrantRow): GrantChangeMode => defaults.find((g) => grantKey(g) === grantKey(row))?.mode ?? 'off';
 
   return (
@@ -49,6 +53,8 @@ export function TemplateGrantsSection({ settings, storedGrants = settings.grants
               <GrantRowField
                 row={row}
                 targetLabel={group.label}
+                coveredBy={widerLabel(row.coveredBy)}
+                askedBy={widerLabel(row.askedBy)}
                 note={isHelperControlRow(row) ? 'Follows Approvals.' : undefined}
                 mode={row.mode}
                 disabled={false}

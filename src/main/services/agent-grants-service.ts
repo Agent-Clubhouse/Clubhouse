@@ -9,7 +9,7 @@
  * and changes the Dispatcher's own grants, the ones every action runs under.
  */
 
-import { applyGrantChanges, connectionReadDecision, carriedGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
+import { applyGrantChanges, hasConnectionRead, carriedGrants, isHelperControlRow, shaped, grantKey, grantRows, isFixedGrant, normalizeGrantChanges, withGrantChange, withoutOwnChanges, withTemplateGrants, type AgentGrantsView, type GrantChange, type TemplateGrant } from '../../shared/agent-grant-changes';
 import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from '../../shared/default-grants';
 import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
 import { SCRIBE_ALLOWED_ACTIONS, type Grant, type GrantAction } from '../../shared/agent-grants';
@@ -117,7 +117,7 @@ export function agentHoldsAction(agentId: string, config: DurableAgentConfig, ac
   const saved = getAgentGrantChanges(agentId);
   const grants = applyGrantChanges(defaultGrants(facts), saved, facts);
   return action === 'connection.read'
-    ? connectionReadDecision({ caller: { kind: 'agent', agentId }, grants, saved, verified: readAgentGrantChangesForDisplay(agentId).state === 'ok', ...facts }, { any: { kind: 'any' } }).decision.outcome !== 'refuse'
+    ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved, verified: readAgentGrantChangesForDisplay(agentId).state === 'ok', ...facts })
     : grants.some(g => g.action === action);
 }
 
@@ -166,7 +166,7 @@ export async function setAgentGrant(projectPath: string, agentId: string, change
   const modeBefore = grantRows(defaults, getAgentGrantChanges(agentId), facts).find((r) => grantKey(r) === grantKey(checked))?.mode ?? 'off';
   await updateAgentGrantChanges(agentId, (current) => {
     const row = grantRows(defaults, current, facts).find((r) => grantKey(r) === grantKey(checked));
-    if (row?.coveredBy && checked.action !== 'connection.read') throw new Error('A wider permission for this allows it. Change that one instead.');
+    if (row?.coveredBy) throw new Error('A wider permission for this allows it. Change that one instead.');
     return withGrantChange(current, { ...checked, by: 'user', at: new Date().toISOString() }, defaults);
   });
   if (modeBefore !== checked.mode) recordGrantChange({ agentId, layer: 'own', mode: checked.mode, action: checked.action, target: checked.target });
@@ -220,7 +220,7 @@ export function readAgentHoldsActionForDisplay(agentId: string, config: DurableA
   const facts = factsOf(agentId, config);
   const grants = applyGrantChanges(defaultGrants(facts), saved.value, facts);
   const value = action === 'connection.read'
-    ? connectionReadDecision({ caller: { kind: 'agent', agentId }, grants, saved: saved.value, verified: true, ...facts }, { any: { kind: 'any' } }).decision.outcome !== 'refuse'
+    ? hasConnectionRead({ caller: { kind: 'agent', agentId }, grants, saved: saved.value, verified: true, ...facts })
     : grants.some(grant => grant.action === action);
   options.receipts?.push({ current: () => { try { const now = readAgentHoldsActionForDisplay(agentId, config, action); return now.state === 'ok' && now.value === value; } catch { return false; } } });
   return { state: 'ok', value, inputs: saved.inputs };

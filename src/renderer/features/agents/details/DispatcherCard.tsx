@@ -389,6 +389,7 @@ function PermissionsPopover({ anchor, name, agentName, rows, failed, onSet, onSh
                           value={m.mode}
                           checked={mode === m.mode}
                           disabled={locked || row.action in pending}
+                          onClick={() => { if (row.action === 'connection.read' && mode === m.mode) void set(row, m.mode); }}
                           onChange={() => void set(row, m.mode)}
                           className="w-3 h-3 accent-ctp-accent shrink-0 disabled:cursor-not-allowed"
                         />

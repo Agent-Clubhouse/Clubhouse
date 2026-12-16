@@ -80,6 +80,14 @@ describe('request_grant (#2970)', () => {
     expect(mocks.setAgentGrant).not.toHaveBeenCalled();
   });
 
+  it('does not say two literal-project view Allows grant viewing on any project', async () => {
+    mocks.grants = [];
+    mocks.saved = { changes: ['/p', '/other/'].map(path => ({ action: 'connection.read', target: { kind: 'project', project: { path } }, mode: 'allow' })) };
+    const result = await requestGrant('a1', { action: 'connection.read', target: 'any_project', reason: 'View connections in another project.' });
+    expect(text(result)).not.toContain('already have');
+    expect(listGrantRequests()).toEqual([expect.objectContaining({ actions: ['connection.read'], target: { kind: 'project', project: 'any' } })]);
+  });
+
   it('refuses starting and removing helpers, which follow the approval setting', async () => {
     for (const [action, target] of [['agent.create', 'own_project'], ['agent.dispose', 'my_helpers']]) {
       const r = await requestGrant('a1', { action, target, reason: 'x' });

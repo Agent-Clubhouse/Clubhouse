@@ -772,6 +772,9 @@ describe('own connection lookup without the default ask (#5859)', () => {
 
     it('lists only viewing when management is Off, refreshes the cached list, and keeps may_change false', async () => {
       const own = { kind: 'self' } as const;
+      await grantConnections();
+      expect((await call('connect_agents', { from: 'durable_lead', to: 'durable_other' })).isError).toBe(false);
+      await updateAgentGrantChanges('durable_lead', () => undefined);
       await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.manage', target: own, mode: 'off' });
       expect(getScopedToolList('durable_lead').map(t => t.name)).not.toContain('list_connections');
       await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.read', target: own, mode: 'allow' });
@@ -783,6 +786,11 @@ describe('own connection lookup without the default ask (#5859)', () => {
       const reply = JSON.parse(read.text);
       expect(reply.connections.length).toBeGreaterThan(0);
       expect(reply.connections.every((c: { may_change: boolean }) => !c.may_change)).toBe(true);
+      const restricted = getAgentGrantChanges('durable_lead');
+      await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' });
+      const changeable = JSON.parse((await call('list_connections', {})).text);
+      expect(changeable.connections).toContainEqual(expect.objectContaining({ from: { agentId: 'durable_lead' }, to: { agentId: 'durable_other' }, may_change: true }));
+      await updateAgentGrantChanges('durable_lead', () => restricted);
       expect(listGrantRequests()).toEqual([]);
       await setAgentGrant(projectPath, 'durable_lead', { action: 'connection.read', target: own, mode: 'ask' });
       await blocked({}, 'ask_first');
@@ -823,10 +831,10 @@ describe('own connection lookup without the default ask (#5859)', () => {
         await applyTemplateGrants('durable_lead', [view]);
         await applyTemplateGrants('durable_lead', [manage]);
       }
-      await blocked({}, 'group_off');
+      await blocked({}, 'no_grant');
       expect(getAgentGrantChanges('durable_lead')?.[layer]).toContainEqual(expect.objectContaining(view));
       resetAllSettingsStoresForTests();
-      await blocked({}, 'group_off');
+      await blocked({}, 'no_grant');
       if (layer === 'changes') await resetAgentGrants(projectPath, 'durable_lead');
       else await applyTemplateGrants('durable_lead', [{ ...view, mode: null }]);
       dropGrantRequestsFor('durable_lead');

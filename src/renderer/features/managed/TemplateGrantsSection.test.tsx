@@ -97,6 +97,18 @@ describe('a template\'s Clubhouse permissions (#2971)', () => {
     expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
 
+  it.each(['connection.manage', 'connection.read'] as const)('locks a template view only under an explicit wider view Allow: %s', action => {
+    const onChange = vi.fn();
+    render(<TemplateGrantsSection settings={{ grants: [{ action, target: { kind: 'any' }, mode: 'allow' }] }} onChange={onChange} />);
+    const group = within(screen.getByRole('radiogroup', { name: 'View connections (Itself)' }));
+    if (action === 'connection.read') expect(group.getByRole('radio', { name: 'Off' })).toBeDisabled();
+    else {
+      expect(group.getByRole('radio', { name: 'Off' })).toBeEnabled();
+      fireEvent.click(group.getByRole('radio', { name: 'Off' }));
+      expect(onChange).toHaveBeenLastCalledWith([{ action, target: { kind: 'any' }, mode: 'allow' }, { action: 'connection.read', target: { kind: 'self' }, mode: 'off' }]);
+    }
+  });
+
   it('the push dialog names the permission', () => {
     expect(changeText({ kind: 'setting', key: 'grants.agent.message@connected', from: 'Off', to: 'default', label: 'Clubhouse permission: Send messages and files (Connected agents)' }))
       .toBe('~ Clubhouse permission: Send messages and files (Connected agents) Off → default');

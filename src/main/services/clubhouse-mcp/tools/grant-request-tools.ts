@@ -7,7 +7,7 @@
  */
 
 import { GRANT_ACTIONS, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
-import { GRANT_ACTION_LABELS, connectionReadDecision, grantKey, grantTargetLabel, isFixedGrant, normalizeGrantChanges } from '../../../../shared/agent-grant-changes';
+import { GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel, isFixedGrant, normalizeGrantChanges } from '../../../../shared/agent-grant-changes';
 import { GRANT_REQUEST_REASON_MAX, type GrantRequest } from '../../../../shared/grant-requests';
 import { getDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
@@ -103,7 +103,7 @@ export function registerGrantRequestTools(): void {
       const config = projectPath ? await getDurableConfig(projectPath, agentId).catch((): null => null) : null;
       if (!projectPath || !config) return text('Only agents with saved settings have Clubhouse permissions to change. Ask the user directly.', true);
       const held = checked.action === 'connection.read'
-        ? connectionReadDecision(connectionReadEvidence(agentId), { all: checked.target }).decision.outcome === 'allow'
+        ? connectionReadScope(connectionReadEvidence(agentId), checked.target) === 'allow'
         : callerGrants(agentId).some((g) => g.mode === 'allow' && grantKey(g) === grantKey(checked));
       if (held) {
         const remoteHint = checked.action === 'agent.message' && checked.target.kind === 'connected'

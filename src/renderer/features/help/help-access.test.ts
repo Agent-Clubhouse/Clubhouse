@@ -36,6 +36,8 @@ describe('access help in the new layout', () => {
         '**Allow** runs that one call when the agent tries again', 'read its own connections without asking by default',
         '**View connections** follows **Make and remove connections** until you set it.',
         'set **View connections** under **Itself** to **Ask first**',
+        'if a wider explicit view permission allows it, change that first',
+        'Without an explicit view choice, reading itself must be allowed.',
         '](#help:plugins-permissions)', 'not a sandbox',
       ]) expect(content, part).toContain(part);
     });

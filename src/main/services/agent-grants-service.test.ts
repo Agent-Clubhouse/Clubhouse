@@ -152,3 +152,19 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');
   });
 });
+
+it.each(['connection.manage', 'connection.read'] as const)('locks a narrower view only under an explicit wider view Allow: %s', async action => {
+  mocks.changes = { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] };
+  const view = await readAgentGrants('/p', 'o1');
+  const own = row(view, 'connection.read', 'self');
+  expect(own?.coveredBy).toBe(action === 'connection.read' ? 'connection.read@any' : undefined);
+  const save = setAgentGrant('/p', 'o1', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+  if (action === 'connection.read') {
+    await expect(save).rejects.toThrow('A wider permission');
+    expect(mocks.changes).toEqual({ changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+  } else {
+    const own = row(await save, 'connection.read', 'self');
+    expect(own).toMatchObject({ mode: 'off', source: 'user' });
+    expect(own?.coveredBy).toBeUndefined();
+  }
+});
