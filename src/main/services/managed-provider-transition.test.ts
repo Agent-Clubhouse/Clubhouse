@@ -229,6 +229,61 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('managed native 
     await fs.rm(path.join(agent.worktreePath!, '.github'), { recursive: true, force: true });
     await fs.symlink(root, path.join(agent.worktreePath!, '.github'));
     await expect(previewManagedProviderTransition(project, agent, provider('claude-code'), provider('copilot-cli'))).rejects.toMatchObject({ code: 'managed_instructions_unreadable' });
+
+    // Parent-directory symlink TOCTOU swap between pre-walk and post-read fails closed with stale_state.
+    await fs.unlink(path.join(agent.worktreePath!, '.github'));
+    const ghDir = path.join(agent.worktreePath!, '.github');
+    await fs.mkdir(ghDir, { recursive: true });
+    await fs.writeFile(path.join(ghDir, 'copilot-instructions.md'), 'existing repo instructions');
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let swapped = false;
+    vi.mocked(fs.open).mockImplementation(async (file, flags, mode) => {
+      const handle = await actualFs.open(file, flags, mode);
+      if (!swapped && file === path.join(ghDir, 'copilot-instructions.md')) {
+        swapped = true;
+        await actualFs.rename(ghDir, `${ghDir}.old`);
+        await actualFs.symlink(root, ghDir);
+      }
+      return handle;
+    });
+    try {
+      await expect(previewManagedProviderTransition(project, agent, provider('claude-code'), provider('copilot-cli'))).rejects.toMatchObject({ code: 'stale_state' });
+    } finally {
+      vi.mocked(fs.open).mockImplementation(actualFs.open);
+    }
+
+    // NUL byte in relative instruction path fails closed.
+    const badProvider = { ...provider('copilot-cli'), conventions: { ...provider('copilot-cli').conventions, legacyInstructionsFile: 'bad\0.md' } } as unknown as OrchestratorProvider;
+    await expect(previewManagedProviderTransition(project, agent, provider('claude-code'), badProvider)).rejects.toMatchObject({ code: 'managed_transition_unsupported' });
+  });
+
+  it('uses read_only_managed for copilot-cli -> codex-cli terminal moves without skills and handles nested source safely (#5886)', async () => {
+    await fs.mkdir(path.join(agent.worktreePath!, '.github'), { recursive: true });
+    await fs.writeFile(path.join(agent.worktreePath!, '.github', 'copilot-instructions.md'), state.text);
+    agent.orchestrator = 'copilot-cli';
+    await fs.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    await fs.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([agent]));
+
+    const plan = await previewManagedProviderTransition(project, agent, provider('copilot-cli'), provider('codex-cli'));
+    expect(plan).toMatchObject({ delivery: 'read_only_managed', blocked: null, sourceRel: '.github/copilot-instructions.md', targetRel: 'AGENTS.md' });
+    await prepareManagedProviderTransition(plan, async () => {});
+    expect(await fs.readFile(path.join(agent.worktreePath!, 'AGENTS.md'), 'utf8')).toBe(state.text);
+    const prepared = await previewManagedProviderTransition(project, agent, provider('copilot-cli'), provider('codex-cli'));
+    expect(() => managedProviderCommitFence(project, prepared)(agent)).not.toThrow();
+    expect(managedProviderMarker(agent.id, prepared)).toMatchObject({ version: 2, provider: 'codex-cli', delivery: 'read_only_managed' });
+  });
+
+  it('marks an obsolete read_only_managed providerTransition marker stale on a same-provider managed_at_wake agent (#5886)', async () => {
+    await prepareManagedProviderTransition(await preview(), async () => {});
+    agent.providerTransition = managedProviderMarker(agent.id, await preview());
+    agent.orchestrator = 'codex-cli';
+    state.runtime = 'chat';
+
+    const blockedPlan = await previewManagedProviderTransition(project, agent, provider('codex-cli'), provider('codex-cli'));
+    expect(blockedPlan).toMatchObject({ delivery: 'managed_at_wake', markerStale: true, blocked: 'managed_transition_stale' });
+
+    const reviewedPlan = await previewManagedProviderTransition(project, agent, provider('codex-cli'), provider('codex-cli'), { reestablishMarker: true });
+    expect(reviewedPlan).toMatchObject({ delivery: 'managed_at_wake', markerStale: true, blocked: null });
   });
 
   it('still fails closed in managed_at_wake for missing parts, droppedEnvValues, launchWrapper, commandPrefix, agentFile/agentSource, and shared workspace (#5886)', async () => {

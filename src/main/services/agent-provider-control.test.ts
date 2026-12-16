@@ -636,6 +636,75 @@ describe('guided provider control', () => {
       await fsp.rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!managedProviderPlatformCapability().supported)('moves a managed terminal agent without skills from copilot-cli to codex-cli with nextWake ready (#5886)', async () => {
+    const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'copilot-to-codex-'));
+    const project = path.join(cwd, '.project');
+    await fsp.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    try {
+      await fsp.mkdir(path.join(cwd, '.github'), { recursive: true });
+      await fsp.writeFile(path.join(cwd, '.github', 'copilot-instructions.md'), 'same');
+      w.runtime = 'terminal';
+      w.config.orchestrator = 'copilot-cli';
+      w.config.runtimeMode = 'terminal';
+      w.config.worktreePath = cwd;
+      w.config.managed = { version: 1, blocks: ['text'], skills: [], mcps: [] };
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+
+      const prev = await previewAgentProvider(project, 'a', 'codex-cli', actor, undefined, { contractVersion: 2 });
+      expect(prev).toMatchObject({ canSave: true, blocked: null, managedPreparation: 'create' });
+      const changed = await changeAgentProvider(project, 'a', 'codex-cli', prev.expectedState, actor, { contractVersion: 2 });
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+      expect(changed).toMatchObject({ status: 'changed', savedProvider: 'codex-cli', nextWake: { state: 'ready', expectedState: expect.any(String) } });
+      expect(w.config.providerTransition).toMatchObject({ version: 2, provider: 'codex-cli', delivery: 'read_only_managed' });
+
+      const wakePreview = await previewAgentProvider(project, 'a', 'codex-cli', actor, undefined, { contractVersion: 2 });
+      const admission = await verifyProviderStartPreview(project, 'a', 'codex-cli', wakePreview.expectedState, wakePreview.contract!.saved, actor);
+      expect(() => admission.assertBeforeCreate()).not.toThrow();
+    } finally {
+      await fsp.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!managedProviderPlatformCapability().supported)('refuses v2 start for an obsolete read_only_managed marker on a managed_at_wake agent until reviewed Apply clears it (#5886)', async () => {
+    const cwd = await fsp.mkdtemp(path.join(os.tmpdir(), 'obsolete-marker-clear-'));
+    const project = path.join(cwd, '.project');
+    await fsp.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    try {
+      await fsp.writeFile(path.join(cwd, 'CLAUDE.md'), 'same');
+      w.runtime = 'terminal';
+      w.config.orchestrator = 'claude-code';
+      w.config.runtimeMode = 'terminal';
+      w.config.worktreePath = cwd;
+      w.config.managed = { version: 1, blocks: ['text'], skills: [], mcps: [] };
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+
+      const initial = await previewAgentProvider(project, 'a', 'codex-cli', actor, undefined, { contractVersion: 2 });
+      await changeAgentProvider(project, 'a', 'codex-cli', initial.expectedState, actor, { contractVersion: 2 });
+      expect(w.config.providerTransition).toMatchObject({ version: 2, provider: 'codex-cli', delivery: 'read_only_managed' });
+
+      // Agent switches to chat while retaining the obsolete read_only_managed marker.
+      w.runtime = 'chat';
+      w.config.runtimeMode = 'chat';
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+
+      const proposal = await previewAgentProvider(project, 'a', 'codex-cli', actor, undefined, { contractVersion: 2 });
+      expect(proposal).toMatchObject({ canSave: true, blocked: null, managedPreparation: 'deliver_on_wake' });
+      await expect(verifyProviderStartPreview(project, 'a', 'codex-cli', proposal.expectedState, proposal.contract!.saved, actor)).rejects.toMatchObject({ code: 'managed_transition_stale' });
+
+      // Explicit reviewed Apply clears the obsolete marker and makes nextWake ready.
+      const cleared = await changeAgentProvider(project, 'a', 'codex-cli', proposal.expectedState, actor, { contractVersion: 2 });
+      await fsp.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([w.config]));
+      expect(cleared).toMatchObject({ status: 'changed', savedProvider: 'codex-cli', nextWake: { state: 'ready', expectedState: expect.any(String) } });
+      expect(w.config.providerTransition).toBeUndefined();
+
+      const freshWake = await previewAgentProvider(project, 'a', 'codex-cli', actor, undefined, { contractVersion: 2 });
+      const admission = await verifyProviderStartPreview(project, 'a', 'codex-cli', freshWake.expectedState, freshWake.contract!.saved, actor);
+      expect(() => admission.assertBeforeCreate()).not.toThrow();
+    } finally {
+      await fsp.rm(cwd, { recursive: true, force: true });
+    }
+  });
 });
 describe('transition reservation', () => {
   it('refuses a competing start/write until the reservation finishes', async () => {

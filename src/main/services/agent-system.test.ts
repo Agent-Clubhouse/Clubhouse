@@ -4185,7 +4185,7 @@ describe('agent-system', () => {
       expect(mockDeliverForSpawn).not.toHaveBeenCalled(); expect(mockPtySpawn).not.toHaveBeenCalled();
     });
     it.skipIf(!managedProviderPlatformCapability().supported)('delivers managed setup at wake for strict v2 managed chat and fails closed if delivery fails (#5886)', async () => {
-      mockDeliverForSpawn.mockClear(); mockTryStartChatAgent.mockClear();
+      mockDeliverForSpawn.mockClear(); mockTryStartChatAgent.mockClear(); mockPtySpawn.mockClear();
       const features = await import('./experimental-settings');
       const enabled = vi.spyOn(features, 'isGraduatedFeatureOn').mockReturnValue(true);
       try {
@@ -4195,7 +4195,7 @@ describe('agent-system', () => {
         const beforeCreate = vi.fn();
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true, beforeCreate });
         expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }), expect.objectContaining({ id: 'codex-cli' }));
-        expect(mockTryStartChatAgent).toHaveBeenCalledWith(expect.objectContaining({ beforeCreate }), expect.objectContaining({ id: 'codex-cli' }), undefined, expect.objectContaining({ id: 'agent-1' }), expect.any(Function), expect.any(Object));
+        expect(mockTryStartChatAgent).toHaveBeenCalledWith(expect.objectContaining({ beforeCreate, strictManagedMcp: true }), expect.objectContaining({ id: 'codex-cli' }), undefined, expect.objectContaining({ id: 'agent-1' }), expect.any(Function), expect.any(Object));
 
         // Delivery failure under strictManagedDelivery must refuse rather than fall through.
         agentRegistry.untrack('agent-1');
@@ -4203,13 +4203,31 @@ describe('agent-system', () => {
         mockTryStartChatAgent.mockClear();
         await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('disk full');
         expect(mockTryStartChatAgent).not.toHaveBeenCalled();
+
+        // Chat-configured strict v2 start must refuse terminal fallback and propagate chat failures.
+        agentRegistry.untrack('agent-1');
+        mockTryStartChatAgent.mockResolvedValueOnce('terminal');
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+
+        agentRegistry.untrack('agent-1');
+        mockTryStartChatAgent.mockResolvedValueOnce('failed');
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('chat_start_failed');
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+
+        // Launch wrapper must be refused before deliverForSpawn mutates the worktree.
+        agentRegistry.untrack('agent-1');
+        mockDeliverForSpawn.mockClear();
+        mockReadLaunchWrapper.mockReturnValueOnce({ binary: 'wrap', separator: '--', orchestratorMap: {} } as never);
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+        expect(mockDeliverForSpawn).not.toHaveBeenCalled();
       } finally { enabled.mockRestore(); }
     });
     it.skipIf(!managedProviderPlatformCapability().supported)('delivers managed setup at wake for strict v2 managed agents with skills (#5886)', async () => {
       mockDeliverForSpawn.mockClear(); mockPtySpawn.mockClear();
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli', runtimeMode: 'terminal',
         managed: { version: 1, blocks: ['b1'], skills: ['s1'], mcps: [] } });
-      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      mockMcpWaitReady.mockResolvedValueOnce(23456 as never);
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true });
       expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }), expect.objectContaining({ id: 'codex-cli' }));
       expect(mockPtySpawn).toHaveBeenCalled();
@@ -4225,7 +4243,7 @@ describe('agent-system', () => {
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli',
         managed: { version: 1, blocks: [], skills: [], mcps: [] }, providerTransition: { version: 2, provider: 'codex-cli' } });
       const fence = vi.fn(); const created = vi.fn(); mockManagedProviderStartGuard.mockResolvedValueOnce(fence);
-      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      mockMcpWaitReady.mockResolvedValueOnce(23456 as never);
       mockPtySpawn.mockImplementationOnce(async (...args) => { args[7]?.beforeCreate(); args[7]?.onCreated('exact-created-pty'); });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', onRuntimeCreated: created });
       expect(fence).toHaveBeenCalledTimes(2); expect(created).toHaveBeenCalledWith('exact-created-pty');

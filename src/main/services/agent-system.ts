@@ -908,6 +908,9 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       installation.route(provider.id, resolveRuntimeMode(provider.id, firstConfig?.runtimeMode),
         !!(wrapper || commandPrefix || durableAutoSwitched || helperAutoSwitched));
     }
+    if (strictManagedAtWake && await readLaunchWrapper(params.projectPath, { strict: true })) {
+      throw new MobileControlError('managed_delivery_unsupported');
+    }
     // Clean up stale JSON in TOML config files (e.g. Codex .codex/config.toml)
     // This handles files created before TOML-aware guards were added.
     if (provider.conventions.settingsFormat === 'toml' && !assertReadOnlyManaged) {
@@ -1208,6 +1211,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           ...(p.approvalPolicy && { approvalPolicy: p.approvalPolicy }),
           resume: p.resume,
           strictResume: p.strictResume,
+          ...(strictManagedAtWake && { strictManagedMcp: true }),
           sessionId: p.sessionId,
           interactive: p.interactive,
           ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
@@ -1260,6 +1264,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       broadcastAgentExit(params.agentId, 1);
       announceChatStartFailure(params.agentId, chatFacts, params);
       reportOutcome('not_started', { notStarted: 'start_failed', failure: chatFacts.failure ?? "Chat didn't start." });
+      if (strictManagedAtWake) throw new MobileControlError('chat_start_failed');
       return;
     }
     if (chatStart === 'chat') {
@@ -1281,6 +1286,9 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       // A driver that opened a new session although a resume was asked for didn't resume.
       reportOutcome('chat', { resumed: !!params.resume && chatFacts.resumeHonored !== false });
       return;
+    }
+    if (strictManagedAtWake && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat') {
+      throw new MobileControlError('managed_delivery_unsupported');
     }
     // Its runtime is chat, but chat didn't take it: say why with the terminal start (#4619).
     const terminalFallback = params.kind === 'durable' && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat'

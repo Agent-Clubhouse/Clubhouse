@@ -59,6 +59,7 @@ import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
 import { cleanSpawnEnv, getShellEnvironment, summarizeSpawnEnv } from '../../util/shell';
 import { missingEnvNotice, missingMcpEnv } from '../../../shared/mcp-start-problems';
+import { MobileControlError } from '../mobile-control';
 
 export interface ChatSpawnParams extends ExecutionPolicy {
   installation?: InstallationLaunch;
@@ -81,6 +82,8 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   access?: PermissionLevel;
   resume?: boolean;
   strictResume?: boolean;
+  /** Strict v2 managed delivery: require a live Clubhouse MCP bridge rather than skipping on failure. */
+  strictManagedMcp?: boolean;
   sessionId?: string;
   extraArgs?: string[];
   /** Clubhouse MCP tools the CLI runs without its own check: the Dispatcher chat's own (#3578), else none. */
@@ -685,14 +688,26 @@ async function runChatStart(
       mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
+      if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError) throw err;
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof MobileControlError) {
+        if (err instanceof MobileControlError && injectFile) configPipeline.restoreForAgent(params.agentId);
+        throw err;
+      }
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
       if (err instanceof AntigravityMcpConfigError) throw err;
+      if (params.strictManagedMcp) {
+        if (injectFile) configPipeline.restoreForAgent(params.agentId);
+        throw new MobileControlError('managed_mcp_unavailable');
+      }
       appLog('core:mcp', 'warn', 'MCP bridge injection skipped for chat agent', {
         meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
       });
+    }
+    if (params.strictManagedMcp && mcpPort <= 0) {
+      if (injectFile) configPipeline.restoreForAgent(params.agentId);
+      throw new MobileControlError('managed_mcp_unavailable');
     }
     const mcpServers = {
       ...configuredServers,

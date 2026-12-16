@@ -330,7 +330,9 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           onRejectedPreparation = await prepareManagedProviderTransition(plan, check);
           const prepared = await previewManagedProviderTransition(projectPath, config, current, target, { reestablishMarker: true });
           const preparedDelivery: ManagedProviderDelivery = prepared.delivery ?? 'read_only_managed';
-          if (prepared.blocked || preparedDelivery !== planDelivery || hash([prepared.root, prepared.source, prepared.composition, prepared.launchFingerprint]) !== hash([plan.root, plan.source, plan.composition, plan.launchFingerprint])) return fail('stale_state');
+          if (prepared.blocked || preparedDelivery !== planDelivery
+            || hash([prepared.root, prepared.source, prepared.composition, prepared.launchFingerprint]) !== hash([plan.root, plan.source, plan.composition, plan.launchFingerprint])
+            || (preparedDelivery === 'managed_at_wake' && hash(prepared.target) !== hash(plan.target))) return fail('stale_state');
           if (preparedDelivery === 'read_only_managed') {
             updates.providerTransition = managedProviderMarker(agentId, prepared);
             if (reviewed) reviewed.providerTransition = structuredClone(updates.providerTransition);
@@ -452,6 +454,7 @@ export async function verifyProviderStartPreview(projectPath: string, agentId: s
   // Start-v2 admits the proven read-only managed terminal lane and managed-at-wake lanes
   // (managed chat, managed skills, and non-Codex targets delivered by deliverManagedSetup).
   if (!config?.managed) return fail('provider_start_unsupported');
+  if (witness.delivery === 'managed_at_wake' && config.providerTransition) return fail('managed_transition_stale');
   if (witness.delivery !== 'managed_at_wake' && (!config.providerTransition || provider !== 'codex-cli' || preview.targetRuntime !== 'terminal')) return fail('provider_start_unsupported');
   if (!isDeepStrictEqual(providerNextWake(config, provider), expectedNextWake)) return fail('stale_state');
   if (!witness.assertCurrent) return fail('provider_start_unsupported');

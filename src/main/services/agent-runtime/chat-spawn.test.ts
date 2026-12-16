@@ -835,6 +835,18 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(opts.mcpHttpEndpoints).toEqual({});
   });
 
+  it('refuses with managed_mcp_unavailable under strictManagedMcp when the bridge fails or returns port 0 (#5886)', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    vi.mocked(waitMcpBridgeReady).mockRejectedValueOnce(new Error('MCP bridge server not started'));
+    await expect(tryStartChatAgent({ ...params, strictManagedMcp: true }, provider, undefined, null)).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+    expect(driver.sessions).toHaveLength(0);
+
+    vi.mocked(waitMcpBridgeReady).mockResolvedValueOnce(0);
+    await expect(tryStartChatAgent({ ...params, strictManagedMcp: true }, provider, undefined, null)).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+    expect(driver.sessions).toHaveLength(0);
+  });
+
   it('with a bridge, the agent gets the bridge\'s port over one from its base env (#2620)', async () => {
     const driver = new FakeChatDriver();
     registerChatDriver(driver);
