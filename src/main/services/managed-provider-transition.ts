@@ -1,8 +1,11 @@
 import { assertManagedProviderPlatform } from './managed-provider-platform';
-/** Managed native-instruction preparation for guided provider changes (#3731).
- * This is not a running-delivery receipt. The supported lane has no skills;
- * MCPs arrive through the existing Codex launch-argument path at start.
- * No existing file is overwritten, moved or adopted by this transaction. */
+/** Managed native-instruction preparation for guided provider changes (#3731, #5886).
+ * This is not a running-delivery receipt. The read-only Codex terminal lane has
+ * no skills and pre-writes only an absent AGENTS.md (MCPs arrive through launch
+ * flags). Managed chat agents, agents with managed skills, and non-Codex targets
+ * use managed-at-wake delivery via deliverManagedSetup without touching worktree
+ * files during preview or apply. No existing file is overwritten, moved or
+ * adopted by this transaction. */
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -25,12 +28,16 @@ const refuse = (code: string): never => { throw new MobileControlError(code); };
 const MAX_BYTES = 2 * 1024 * 1024;
 interface FileState extends ExactFileIdentity { size: number; mtime: number; ctime: number; mode: number; text: string }
 interface RootState extends ExactFileIdentity { real: string }
+export type ManagedProviderDelivery = 'read_only_managed' | 'managed_at_wake';
 export interface ManagedProviderPlan {
+  delivery: ManagedProviderDelivery;
   fingerprint: string;
   blocked: string | null;
   /** Private witness: only an explicit reviewed Apply may replace a stale marker. */
   markerStale: boolean;
   root: RootState;
+  sourceRel: string;
+  targetRel: string;
   sourcePath: string;
   targetPath: string;
   source: FileState | null;
@@ -40,6 +47,7 @@ export interface ManagedProviderPlan {
   launchFingerprint: string;
   catalogFiles: string[];
   catalogEvidence: string[];
+  grantedSkillIds: string[];
 }
 function assertPlanIdentity(plan: ManagedProviderPlan): void {
   if (!sameExactFileIdentity(plan.root, plan.root)
@@ -104,9 +112,69 @@ function nativeSettingsEvidence(root: string): string {
   catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   return digest([fileStateSync(path.join(dir, 'config.toml')), fileStateSync(path.join(dir, 'hooks.json'))]);
 }
+function splitSafeRelPath(rel: string): string[] {
+  const normalized = rel.replace(/\\/g, '/');
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return refuse('managed_transition_unsupported');
+  const parts = normalized.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return refuse('managed_transition_unsupported');
+  return parts;
+}
+function fileStateRelSync(rootReal: string, rel: string): FileState | null {
+  const parts = splitSafeRelPath(rel);
+  let dir = rootReal;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = path.join(dir, parts[i]);
+    try {
+      const st = sync.lstatSync(dir, { bigint: true });
+      if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_instructions_unreadable');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+  return fileStateSync(path.join(dir, parts[parts.length - 1]));
+}
+async function readRelFile(rootReal: string, rel: string): Promise<FileState | null> {
+  const parts = splitSafeRelPath(rel);
+  let dir = rootReal;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = path.join(dir, parts[i]);
+    try {
+      const st = await fs.lstat(dir, { bigint: true });
+      if (!st.isDirectory() || st.isSymbolicLink() || !sameExactFileIdentity(st, st)) return refuse('managed_instructions_unreadable');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+  return readFile(path.join(dir, parts[parts.length - 1]));
+}
+function assertManagedDeliveryBase(projectPath: string, agent: DurableAgentConfig, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>): string {
+  if (resolved.mcps.some((m) => m.droppedEnvValues.length) || agent.agentFile || agent.agentSource) {
+    return refuse('managed_delivery_unsupported');
+  }
+  return launchSettingsEvidence(projectPath);
+}
+function isReadOnlyManagedLane(
+  agent: DurableAgentConfig,
+  provider: OrchestratorProvider,
+  resolved: Awaited<ReturnType<typeof resolveManagedSetup>>,
+  sourceParts: readonly string[],
+  targetParts: readonly string[],
+): boolean {
+  return provider.id === 'codex-cli'
+    && provider.conventions.settingsFormat === 'toml'
+    && !!provider.buildMcpArgs
+    && resolved.skills.length === 0
+    && resolveRuntimeMode(provider.id, agent.runtimeMode).mode === 'terminal'
+    && !agent.contextWindow
+    && sourceParts.length === 1
+    && targetParts.length === 1;
+}
 function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>, root: RootState): void {
+  if (resolved.missing.length) return refuse('managed_parts_missing');
   if (provider.id !== 'codex-cli' || provider.conventions.settingsFormat !== 'toml' || !provider.buildMcpArgs
-    || resolved.skills.length || resolved.missing.length || resolved.mcps.some((m) => m.droppedEnvValues.length)
+    || resolved.skills.length || resolved.mcps.some((m) => m.droppedEnvValues.length)
     || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
     || agent.contextWindow || agent.agentFile || agent.agentSource) return refuse('managed_delivery_unsupported');
   assertNoAmbientSkills(root.real);
@@ -147,44 +215,62 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   if (!agent.managed || !agent.worktreePath || path.resolve(agent.worktreePath) === path.resolve(projectPath)) return refuse('managed_workspace_unsupported');
   const sourceRel = instructionsFileRel(current);
   const targetRel = instructionsFileRel(provider);
-  // Nested native instruction paths need a separate directory transaction.
-  if (path.basename(sourceRel) !== sourceRel || path.basename(targetRel) !== targetRel) return refuse('managed_transition_unsupported');
+  const sourceParts = splitSafeRelPath(sourceRel);
+  const targetParts = splitSafeRelPath(targetRel);
   const root = await rootState(agent.worktreePath);
   const { peekDurableConfigsChecked } = await import('./agent-config');
   const inventory = await peekDurableConfigsChecked(projectPath, { strict: true });
   if (!inventory.readable) return refuse('managed_workspace_unverified');
   assertIsolated(inventory.agents, root, agent.id);
-  const sourcePath = path.join(root.real, sourceRel);
-  const targetPath = path.join(root.real, targetRel);
+  const sourcePath = path.join(root.real, ...sourceParts);
+  const targetPath = path.join(root.real, ...targetParts);
   const { managedAgents } = await import('./managed-agents');
+  const grantedSkillIds = [...managedGrantedSkillIds(agent)].sort();
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
-  assertReadOnlyLane(projectPath, current.id === provider.id ? agent : { ...agent, contextWindow: undefined }, provider, resolved, root);
+  const effectiveAgent = current.id === provider.id ? agent : { ...agent, contextWindow: undefined };
+  const launchEvidence = assertManagedDeliveryBase(projectPath, effectiveAgent, resolved);
+  const delivery: ManagedProviderDelivery = isReadOnlyManagedLane(effectiveAgent, provider, resolved, sourceParts, targetParts)
+    ? 'read_only_managed'
+    : 'managed_at_wake';
+  if (delivery === 'read_only_managed') assertNoAmbientSkills(root.real);
   const instructions = await renderManagedInstructions(projectPath, agent, resolved);
   const composition = digest(resolved);
   const catalogFiles = [path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
-  const [source, target] = await Promise.all([readFile(sourcePath), readFile(targetPath)]);
-  const markerStale = !!agent.providerTransition && current.id === provider.id
+  const [source, target] = await Promise.all([readRelFile(root.real, sourceRel), readRelFile(root.real, targetRel)]);
+  const markerStale = delivery === 'read_only_managed'
+    && !!agent.providerTransition && current.id === provider.id
     && (agent.providerTransition.composition !== composition || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target));
   const blocked = markerStale && !options.reestablishMarker ? 'managed_transition_stale'
     : resolved.missing.length ? 'managed_parts_missing'
-    : source?.text !== instructions ? 'managed_source_conflict'
-      : target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
-  const launchFingerprint = digest([launchSettingsEvidence(projectPath), nativeSettingsEvidence(root.real)]);
-  const fingerprint = digest({ root, sourceRel, targetRel, source, target, composition, instructions, blocked, launchFingerprint, catalogEvidence });
-  return { fingerprint, blocked, markerStale, root, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence };
+    : delivery === 'read_only_managed' && source?.text !== instructions ? 'managed_source_conflict'
+      : delivery === 'read_only_managed' && target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
+  const launchFingerprint = delivery === 'read_only_managed'
+    ? digest([launchEvidence, nativeSettingsEvidence(root.real)])
+    : digest([launchEvidence]);
+  const fingerprint = digest({ delivery, root, sourceRel, targetRel, source, target, composition, instructions, blocked, launchFingerprint, catalogEvidence, grantedSkillIds });
+  return { delivery, fingerprint, blocked, markerStale, root, sourceRel, targetRel, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence, grantedSkillIds };
 }
 
 export function providerSettingsCommitFence(projectPath: string): () => void {
   const witness = launchSettingsEvidence(projectPath);
   return () => { if (launchSettingsEvidence(projectPath) !== witness) return refuse('stale_state'); };
 }
-export function managedProviderCommitFence(projectPath: string, plan: ManagedProviderPlan): (agent: DurableAgentConfig) => void {
+export function managedProviderCommitFence(
+  projectPath: string,
+  plan: ManagedProviderPlan,
+  options: { allowDeliveredInstructions?: boolean } = {},
+): (agent: DurableAgentConfig) => void {
   assertManagedProviderPlatform();
   return (agent) => {
     assertManagedProviderPlatform();
     assertPlanIdentity(plan);
-    if (managedGrantedSkillIds(agent).length || agent.managed?.skills.length) return refuse('stale_state');
+    const delivery: ManagedProviderDelivery = plan.delivery ?? 'read_only_managed';
+    if (delivery === 'read_only_managed') {
+      if (managedGrantedSkillIds(agent).length || agent.managed?.skills.length) return refuse('stale_state');
+    } else if (digest([...managedGrantedSkillIds(agent)].sort()) !== digest(plan.grantedSkillIds)) {
+      return refuse('stale_state');
+    }
     const primary = fileStateSync(path.join(projectPath, '.clubhouse', 'agents.json'));
     const rows: unknown = primary ? JSON.parse(primary.text) : null;
     if (!Array.isArray(rows)) return refuse('managed_workspace_unverified');
@@ -192,17 +278,28 @@ export function managedProviderCommitFence(projectPath: string, plan: ManagedPro
     const matches = rows.filter((row) => row && typeof row === 'object' && row.id === agent.id);
     const withoutSleep = (row: DurableAgentConfig) => { const copy = { ...row }; delete copy.lastSleep; return copy; };
     if (matches.length !== 1 || digest(withoutSleep(matches[0])) !== digest(withoutSleep(agent))) return refuse('stale_state');
-    assertNoAmbientSkills(plan.root.real);
-    if (digest(rootStateSync(plan.root.real)) !== digest(plan.root) || digest(fileStateSync(plan.sourcePath)) !== digest(plan.source)
-      || digest(fileStateSync(plan.targetPath)) !== digest(plan.target)
-      || digest([launchSettingsEvidence(projectPath), nativeSettingsEvidence(plan.root.real)]) !== plan.launchFingerprint
+    if (delivery === 'read_only_managed') {
+      assertNoAmbientSkills(plan.root.real);
+      if (digest(rootStateSync(plan.root.real)) !== digest(plan.root) || digest(fileStateSync(plan.sourcePath)) !== digest(plan.source)
+        || digest(fileStateSync(plan.targetPath)) !== digest(plan.target)
+        || digest([launchSettingsEvidence(projectPath), nativeSettingsEvidence(plan.root.real)]) !== plan.launchFingerprint
+        || plan.catalogFiles.some((file, i) => digest(fileStateSync(file)) !== plan.catalogEvidence[i])) return refuse('stale_state');
+      return;
+    }
+    const currentSource = fileStateRelSync(plan.root.real, plan.sourceRel);
+    const currentTarget = fileStateRelSync(plan.root.real, plan.targetRel);
+    const instructionsDrifted = !options.allowDeliveredInstructions
+      && (digest(currentSource) !== digest(plan.source) || digest(currentTarget) !== digest(plan.target));
+    if (digest(rootStateSync(plan.root.real)) !== digest(plan.root)
+      || instructionsDrifted
+      || digest([launchSettingsEvidence(projectPath)]) !== plan.launchFingerprint
       || plan.catalogFiles.some((file, i) => digest(fileStateSync(file)) !== plan.catalogEvidence[i])) return refuse('stale_state');
   };
 }
 
 export function managedProviderMarker(agentId: string, plan: ManagedProviderPlan): ManagedProviderTransition {
   assertManagedProviderPlatform();
-  if (!plan.target || plan.target.text !== plan.instructions || plan.blocked) return refuse('managed_instructions_unprepared');
+  if ((plan.delivery ?? 'read_only_managed') !== 'read_only_managed' || !plan.target || plan.target.text !== plan.instructions || plan.blocked) return refuse('managed_instructions_unprepared');
   assertPlanIdentity(plan);
   return { version: 2, agentId, provider: 'codex-cli', delivery: 'read_only_managed', composition: plan.composition, nativeFingerprint: nativeFingerprint(plan.root, plan.target) };
 }
@@ -276,6 +373,10 @@ export async function prepareManagedProviderTransition(plan: ManagedProviderPlan
   await assertCurrent();
   if (plan.blocked) return refuse(plan.blocked);
   assertPlanIdentity(plan);
+  if (plan.delivery === 'managed_at_wake') {
+    if (digest(await rootState(plan.root.real)) !== digest(plan.root)) return refuse('stale_state');
+    return async () => {};
+  }
   if (plan.target) return async () => {};
   let created: FileState | null = null;
   let createdByOperation = false;
