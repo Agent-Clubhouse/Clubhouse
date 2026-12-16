@@ -306,6 +306,7 @@ export default tseslint.config(
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
       'src/renderer/features/scribe/**/*.{ts,tsx}',
       'src/renderer/features/help/**/*.{ts,tsx}',
+      'src/renderer/features/managed/**/*.{ts,tsx}',
       'src/renderer/features/skills/**/*.{ts,tsx}',
       'src/renderer/features/feedback/**/*.{ts,tsx}',
       'src/renderer/features/app/**/*.{ts,tsx}',
