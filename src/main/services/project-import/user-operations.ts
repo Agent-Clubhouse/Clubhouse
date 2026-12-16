@@ -5,6 +5,7 @@ import { appLog } from '../log-service';
 export async function importUserResult<T>(operation: () => Promise<T>): Promise<ImportUserResult<T>> {
   try { return { ok: true, value: await operation() }; }
   catch (error) {
+    // telemetry-exempt: refusals and faults arrive mixed and may carry paths; the caller gets a failure, the log only its reason.
     const reason = error instanceof ImportError ? error.reason : 'operation_failed';
     appLog('core:project', 'warn', 'Import user operation failed', { meta: { reason } });
     return { ok: false, reason, message: error instanceof ImportError ? error.message : 'Import status is unavailable. Existing files and projects were preserved; inspect the recorded destination before retrying.' };
