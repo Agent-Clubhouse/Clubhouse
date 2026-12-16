@@ -49,7 +49,7 @@ export interface OpenedPdf {
 export async function openPdf(data: Uint8Array): Promise<OpenedPdf> {
   let activeWorker: Worker;
   try { activeWorker = ensureWorker(); }
-  catch { throw new PdfPreviewFailure('worker'); } // telemetry-exempt: bounded class is shown in the preview attribute.
+  catch { throw new PdfPreviewFailure('worker'); } // Bounded class is shown in the preview attribute.
   let task: ReturnType<typeof getDocument>;
   let doc: PDFDocumentProxy;
   let timer: ReturnType<typeof setTimeout> | undefined;
