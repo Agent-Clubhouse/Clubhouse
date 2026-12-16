@@ -1640,13 +1640,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     applyEvent: (event) => {
-      const previous = get().agents[event.agentId];
-      if (previous && (event.seq <= (previous.lastSeq[event.sessionId] ?? -1)
-        || (event.type === 'session_ended' && previous.sessionId !== event.sessionId))) return;
-      if (previous && event.type === 'session_started' && previous.sessionId !== event.sessionId
-        && event.ts >= (previous?.sessionStartedAt ?? 0) && event.seq > (previous?.lastSeq[event.sessionId] ?? -1)) {
-        set((s) => ({ agents: { ...s.agents, [event.agentId]: { ...(s.agents[event.agentId] ?? createChatViewState(event.agentId)), pendingPermissions: [], pendingQuestions: [] } } }));
-      }
       liveEventCounts.set(event.agentId, chatEventCount(event.agentId) + 1);
       get().setRuntimeLive(event.agentId, event.type !== 'session_ended');
       const buffer = pendingLive.get(event.agentId);
@@ -1715,16 +1708,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         ? window.clubhouse.chat.removeQueued(agentId, messageIds)
         : window.clubhouse.chat.removeQueued(agentId)),
     respondPermission: (agentId, requestId, optionId, extras) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
-        : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
+      answerOnce(agentId, requestId, async () => {
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
+          : await window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     answerQuestion: (agentId, requestId, answers) =>
       answerOnce(agentId, requestId, async () => {
-        const expectedSessionId = get().agents[agentId]?.sessionId;
         const result = remoteChatTarget(agentId)
           ? await remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
-          : expectedSessionId ? await window.clubhouse.chat.answerQuestion(agentId, requestId, answers, expectedSessionId)
-            : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
+          : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
         if (result && result.status === 'rejected') throw new Error(result.message);
       }),
     setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)

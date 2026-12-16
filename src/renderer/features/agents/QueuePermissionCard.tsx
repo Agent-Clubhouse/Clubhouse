@@ -18,7 +18,6 @@ interface QueuePermissionCardProps {
   /** True when live chat also has pending permissions and this queue record has no linked chatRequestId (#5261). */
   unlinkedChatContext?: boolean;
   onDismiss?: () => void;
-  isCurrent?: () => boolean;
 }
 
 /**
@@ -35,7 +34,6 @@ export function QueuePermissionCard({
   requestId,
   unlinkedChatContext = false,
   onDismiss,
-  isCurrent,
 }: QueuePermissionCardProps) {
   const computerName = useRemoteComputerName(agentId);
   const entry = usePendingPermissionStore((s) => s.byRequestId[requestId]);
@@ -65,7 +63,6 @@ export function QueuePermissionCard({
   }, [renderedLogicalId, renderedContentVersion]);
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (isCurrent?.() === false) return;
     if (!activeEntry || !renderedLogicalId || !renderedContentVersion || busy) return;
     // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
     if (inFlightRef.current.has(renderedContentVersion)) return;
@@ -101,7 +98,7 @@ export function QueuePermissionCard({
       inFlightRef.current.delete(renderedContentVersion);
       setBusy(false);
     }
-  }, [activeEntry, renderedLogicalId, renderedContentVersion, agentId, busy, onDismiss, resolve, reviewed, isCurrent]);
+  }, [activeEntry, renderedLogicalId, renderedContentVersion, agentId, busy, onDismiss, resolve, reviewed]);
 
   const displayedError = error ?? reviewError;
 

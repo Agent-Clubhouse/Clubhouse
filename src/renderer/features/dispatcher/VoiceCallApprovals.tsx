@@ -1,3 +1,5 @@
+import { ControllerAskCard } from './ControllerAskView';
+import { useControllerSnapshot } from './controllerAsks';
 /**
  * What waits on the person, on the voice call screen, under the Dispatcher's
  * avatar: the whole Needs you queue (useWaitingQueue, from the same hooks the
@@ -173,6 +175,12 @@ function AppRequest({ request }: { request: GrantRequest }) {
 
 /** The existing answer for one kind of request, or where it is answered. */
 function Answer({ item }: { item: NeedsAttentionItem }) {
+  const controllerId = useDispatcherStore((s) => s.state?.agentId);
+  const controllerSnapshot = useControllerSnapshot(item.agent.id);
+  if (item.agent.id === controllerId && (item.reason === 'permission' || item.reason === 'question')) {
+    const requestId = item.chatRequestId ?? item.requestId;
+    return controllerSnapshot && requestId ? <ControllerAskCard key={`${controllerSnapshot.sessionId}:${requestId}`} agentId={item.agent.id} snapshot={controllerSnapshot} kind={item.reason} requestId={requestId} name={item.agent.name} /> : null;
+  }
   const { agent, reason, message } = item;
   const note = (text: string) => (
     <div className="flex flex-col gap-1 text-sm" data-testid="voice-call-approval-note">

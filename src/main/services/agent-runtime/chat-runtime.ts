@@ -1154,6 +1154,25 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'turn_ended': {
+        // Match the existing turn inference before retiring its asks for publication.
+        if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
+        // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+        if (draft.turnId !== undefined) {
+          for (const [id, pending] of [...this.permissions.entries()]) {
+            if (pending.turnId !== undefined && pending.turnId === draft.turnId) {
+              this.settlePermission(id, 'ask', 'turn ended');
+            }
+          }
+          for (const id of new Set([...this.questions, ...this.questionRequests.keys()])) {
+            const qTurn = this.questionTurns.get(id);
+            if (qTurn !== undefined && qTurn === draft.turnId) {
+              this.questions.delete(id);
+              this.questionRequests.delete(id);
+              this.routedQuestions.delete(id);
+              this.questionTurns.delete(id);
+            }
+          }
+        }
         // A native start ends only with its own turn: an end naming another turn ends none.
         const submissions = this.session?.sendWithReceipt ? this.nativeSubmissions.get(this.session) : undefined;
         const ending = draft.turnId ?? this.turnId;
@@ -1197,6 +1216,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
         this.questionTurns.set(draft.data.requestId, ownerTurn);
         await this.offerQuestion(draft.data);
+        if (!this.opts.routeQuestion) {
+          this.questions.add(draft.data.requestId);
+          this.questionRequests.set(draft.data.requestId, structuredClone({ ...draft.data, ts: this.now(), turnId: ownerTurn }));
+        }
         break;
       }
       case 'permission_request': {
@@ -1206,12 +1229,14 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'permission_resolved':
+        this.permissionRequests.delete(draft.data.requestId);
         if (!draft.turnId) {
           const ownerTurn = this.permissions.get(draft.data.requestId)?.turnId;
           if (ownerTurn) draft.turnId = ownerTurn;
         }
         break;
       case 'question_resolved':
+        this.questionRequests.delete(draft.data.requestId);
         if (!draft.turnId) {
           const ownerTurn = this.questionTurns.get(draft.data.requestId);
           if (ownerTurn) draft.turnId = ownerTurn;
@@ -1263,23 +1288,6 @@ export class ChatAgentRuntime implements AgentRuntime {
           submissions.current = undefined;
           if (!submissions.inFlight) { submissions.observed.clear(); submissions.overflowed = false; }
         }
-        // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
-        if (draft.turnId !== undefined) {
-          for (const [id, pending] of [...this.permissions.entries()]) {
-            if (!pending.settled && pending.turnId !== undefined && pending.turnId === draft.turnId) {
-              this.settlePermission(id, 'ask', 'turn ended');
-            }
-          }
-          for (const id of [...this.questions]) {
-            const qTurn = this.questionTurns.get(id);
-            if (qTurn !== undefined && qTurn === draft.turnId) {
-              this.questions.delete(id);
-              this.questionRequests.delete(id);
-              this.routedQuestions.delete(id);
-              this.questionTurns.delete(id);
-            }
-          }
-        }
         const endedTurn = draft.turnId ?? this.turnId;
         if (endedTurn !== undefined) {
           for (const [key, turn] of this.toolCallTurns) {
@@ -1311,15 +1319,6 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
         break;
       case 'question':
-        // With a router, offerQuestion already opened it, and an answer may
-        // have closed it again while the event was written.
-        if (!this.opts.routeQuestion) {
-          this.questions.add(draft.data.requestId);
-          this.questionRequests.set(draft.data.requestId, structuredClone({ ...draft.data, ts: this.now(), turnId: draft.turnId }));
-          if (!this.questionTurns.has(draft.data.requestId)) {
-            this.questionTurns.set(draft.data.requestId, draft.turnId);
-          }
-        }
         // A routed question waits on the parent, not the user: the turn stays running.
         if (this.questions.has(draft.data.requestId) && !this.routedQuestions.has(draft.data.requestId)) {
           await this.setState('waiting_input');
@@ -2783,7 +2782,6 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.ended || !this.session) return undefined;
     return structuredClone({
       sessionId: this.sessionId,
-      sessionStartedSeq: this.controlEvents.find((event) => event.sessionId === this.sessionId && event.type === 'session_started')?.seq,
       permissions: [...this.permissionRequests.values()].filter((p) => {
         const live = this.permissions.get(p.requestId);
         return live && this.permissionOrigins.get(live)?.kind === 'ordinary';
@@ -2912,11 +2910,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
+    const request = this.questionRequests.get(requestId);
     const undo = this.answerHere('q', requestId, session);
     try {
       await session.answerQuestion(requestId, answers);
     } catch (err) {
-      if (this.isSameLiveSession(session)) {
+      if (this.isSameLiveSession(session) && (request ? this.questionRequests.get(requestId) === request : this.questionTurns.has(requestId))) {
         this.questions.add(requestId);
         undo();
       }

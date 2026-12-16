@@ -114,8 +114,9 @@ export const chat = {
     /** Drop queued messages (all when `messageIds` is omitted); resolves with the ids main removed. */
     removeQueued: (agentId: string, messageIds?: string[]): Promise<string[]> =>
       ipcRenderer.invoke(IPC.CHAT.REMOVE_QUEUED, agentId, messageIds),
-    respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> =>
-      ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras),
+    respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras, expectedSessionId?: string): Promise<void | { status: 'rejected'; reason: 'session_changed'; message: string }> =>
+      expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras)
+        : ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras, expectedSessionId),
     answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers, expectedSessionId?: string): Promise<void | { status: 'rejected'; reason: 'session_changed'; message: string }> =>
       expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers)
         : ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers, expectedSessionId),

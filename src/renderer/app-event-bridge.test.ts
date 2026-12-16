@@ -1,3 +1,4 @@
+import { useControllerAskStore } from './features/dispatcher/controllerAsks';
 import { useFilePreviewStore } from './stores/filePreviewStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -359,19 +360,19 @@ describe('initAppEventBridge', () => {
     const chat = createChatViewState('controller');
     chat.sessionId = 'original-session';
     chat.pendingQuestions = [{ requestId: 'A', ts: 10, questions: [] }, { requestId: 'B', ts: 20, questions: [] }];
-    useChatStore.setState({ agents: { controller: chat }, live: { controller: true } });
+    useControllerAskStore.setState({ agentId: 'controller', snapshot: { sessionId: chat.sessionId, permissions: [], questions: chat.pendingQuestions } });
     const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
     try {
       const tokenB = JSON.stringify(['original-session', 'question', 'B']);
       clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
       expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
-      useChatStore.setState({ agents: { controller: { ...chat, pendingQuestions: [chat.pendingQuestions[0]] } } });
+      useControllerAskStore.setState({ snapshot: { sessionId: 'original-session', permissions: [], questions: [chat.pendingQuestions[0]] } });
       clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
       expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
       clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['original-session', 'question', 'A']));
       expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'A' });
       expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
-      useChatStore.setState({ agents: { controller: { ...chat, pendingQuestions: [] } } });
+      useControllerAskStore.setState({ snapshot: { sessionId: 'original-session', permissions: [], questions: [] } });
       clicked('controller', DISPATCHER_PROJECT_ID);
       expect(useDispatcherHelpersStore.getState().selected).toBeNull();
     } finally {
@@ -379,6 +380,7 @@ describe('initAppEventBridge', () => {
       vi.mocked(useUIStore.getState).mockReturnValue(previousUi);
       useDispatcherStore.getState().setState(DISPATCHER_OFF);
       useChatStore.setState({ agents: {}, live: {} });
+      useControllerAskStore.setState({ agentId: null, snapshot: undefined });
       usePendingPermissionStore.setState({ selectedTarget: null });
     }
   });

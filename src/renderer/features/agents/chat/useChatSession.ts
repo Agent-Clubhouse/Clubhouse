@@ -191,16 +191,15 @@ export function useChatLoading(agentId: string): boolean {
  * The view holds the agent's items while mounted (#4463): an agent no view
  * shows, outside the recently viewed few, keeps only its session.
  */
-export function useChatTranscript(agentId: string, tail?: number, enabled = true): void {
+export function useChatTranscript(agentId: string, tail?: number): void {
   const loadTranscript = useChatStore((s) => s.loadTranscript);
   useEffect(() => holdChatItems(agentId), [agentId]);
   useEffect(() => {
-    if (!enabled) return;
     const s = useChatStore.getState();
     if (s.loading[agentId]) return;
     if (s.loaded[agentId] && (tail !== undefined || !s.partial[agentId])) return;
     void loadTranscript(agentId, tail);
-  }, [agentId, tail, loadTranscript, enabled]);
+  }, [agentId, tail, loadTranscript]);
 }
 
 /** Hold an agent's transcript items while mounted, for a summary that reads them without loading them (#4463). */

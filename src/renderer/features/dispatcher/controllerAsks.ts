@@ -1,108 +1,114 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { create } from 'zustand';
+import type { ChatPendingAsksSnapshot, ChatQuestionAnswers, PermissionResponseExtras } from '../../../shared/chat';
+import { useToastStore } from '../../stores/toastStore';
 import { isQuestionStatus } from '../../../shared/chat-agent-status';
-import type { PendingPermission, PendingQuestion } from '../../stores/chatStore';
-import { createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
-import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
-import { mergeQueueAndChatPermissions, type PendingPermissionAttention } from '../../chrome/sidebar/treeModel';
+import type { PendingPermissionAttention } from '../../chrome/sidebar/treeModel';
 import { useDispatcherStore } from './dispatcherStore';
 
 export type ControllerAsk = {
   permission?: PendingPermissionAttention;
   questionTool?: boolean;
-  question?: PendingQuestion;
-  /** Alternate representations of the same question wait, never answer targets. */
+  question?: ChatPendingAsksSnapshot['questions'][number];
+  /** Canonical native request identity, never an answer target inferred from display text. */
   notificationIds: string[];
 };
 
-export function controllerAsks(
-  agentId: string | null | undefined,
-  running: boolean,
-  queue: readonly PendingPermissionAttention[],
-  permissions: readonly PendingPermission[],
-  questions: readonly PendingQuestion[],
-): ControllerAsk[] {
-  if (!agentId || !running) return [];
-  const merged = [...new Map(mergeQueueAndChatPermissions(queue.filter((p) => p.agentId === agentId), { [agentId]: permissions })
-    .map((p) => [p.chatRequestId ?? p.requestId, p])).values()];
-  const questionTools = merged.filter((p) => isQuestionStatus({ state: 'needs_permission', toolName: p.toolName, message: p.message ?? '' }));
-  const matches = (question: PendingQuestion) => merged.filter((p) => p.chatRequestId === question.requestId);
-  const covered = new Set(questions.flatMap(matches));
+function controllerAsks(agentId: string | null | undefined, snapshot: ChatPendingAsksSnapshot | undefined): ControllerAsk[] {
+  if (!agentId || !snapshot) return [];
+  const questions = new Set(snapshot.questions.map((q) => q.requestId));
   return [
-    ...merged.filter((p) => !covered.has(p)).map((permission) => ({
-      permission, questionTool: questionTools.includes(permission), notificationIds: [permission.chatRequestId ?? permission.requestId],
+    ...snapshot.permissions.filter((p) => !questions.has(p.requestId)).map((p) => ({
+      permission: { agentId, requestId: p.requestId, chatRequestId: p.requestId, source: 'chat' as const, toolName: p.toolName ?? p.title, message: p.title, createdAt: p.ts },
+      questionTool: isQuestionStatus({ state: 'needs_permission', toolName: p.toolName, message: p.title }),
+      notificationIds: [p.requestId],
     })),
-    ...questions.map((question) => ({ question, notificationIds: [question.requestId, ...matches(question).map((p) => p.chatRequestId ?? p.requestId)] })),
+    ...snapshot.questions.map((question) => ({ question, notificationIds: [question.requestId] })),
   ];
+}
+
+export const useControllerAskStore = create<{ agentId: string | null; snapshot: ChatPendingAsksSnapshot | undefined }>(() => ({ agentId: null, snapshot: undefined }));
+
+export function currentControllerSnapshot(agentId: string): ChatPendingAsksSnapshot | undefined {
+  const state = useDispatcherStore.getState().state;
+  const asks = useControllerAskStore.getState();
+  return state?.workRunning && state.agentId === agentId && asks.agentId === agentId ? asks.snapshot : undefined;
+}
+
+export function useControllerSnapshot(agentId: string): ChatPendingAsksSnapshot | undefined {
+  const running = useDispatcherStore((s) => s.state?.agentId === agentId && !!s.state.workRunning);
+  return useControllerAskStore((s) => running && s.agentId === agentId ? s.snapshot : undefined);
 }
 
 export function useControllerAsks(): ControllerAsk[] {
   const [agentId, running] = useDispatcherStore(useShallow((s) => [s.state?.agentId, !!s.state?.workRunning] as const));
-  const queue = usePendingPermissionStore((s) => s.byRequestId);
-  const [permissions, questions] = useChatStore(useShallow((s) => [agentId && s.live[agentId] === true ? s.agents[agentId]?.pendingPermissions : undefined, agentId && s.live[agentId] === true ? s.agents[agentId]?.pendingQuestions : undefined] as const));
-  return useMemo(() => controllerAsks(agentId, running, Object.values(queue), permissions ?? [], questions ?? []), [agentId, running, queue, permissions, questions]);
+  const snapshot = useControllerAskStore((s) => s.agentId === agentId ? s.snapshot : undefined);
+  return useMemo(() => controllerAsks(agentId, running ? snapshot : undefined), [agentId, running, snapshot]);
 }
 
-/** Seed only live cards, once per attachment/session; never read history. */
+export function readControllerAsks(): ControllerAsk[] {
+  const id = useDispatcherStore.getState().state?.agentId;
+  const snapshot = id ? currentControllerSnapshot(id) : undefined;
+  return controllerAsks(id, snapshot);
+}
+
+/** Snapshot-bound actions; neither controller asks nor their answers use chat history state. */
+export async function answerControllerAsk(agentId: string, sessionId: string, kind: 'permission' | 'question', requestId: string, answer: string | ChatQuestionAnswers, extras?: PermissionResponseExtras): Promise<boolean> {
+  const snapshot = currentControllerSnapshot(agentId);
+  if (!snapshot || snapshot.sessionId !== sessionId || !(kind === 'permission' ? snapshot.permissions : snapshot.questions).some((p) => p.requestId === requestId)) return false;
+  try {
+    const result = kind === 'permission'
+      ? await window.clubhouse.chat.respondPermission(agentId, requestId, answer as string, extras, sessionId)
+      : await window.clubhouse.chat.answerQuestion(agentId, requestId, answer as ChatQuestionAnswers, sessionId);
+    if (result && result.status === 'rejected') throw new Error(result.message);
+    return true;
+  } catch (error) {
+    useToastStore.getState().addToast(error instanceof Error ? error.message : "Couldn't answer the request", 'error');
+    return false;
+  }
+}
+
+/** At most one host read and one queued refresh. Only a read begun after the latest event may apply. */
 export function initControllerAskSync(): () => void {
-  let binding = '';
-  let generation = 0;
-  let runSession = '';
-  let runStartSeq = 0;
+  let agentId: string | null = null;
+  let revision = 0;
+  let inFlight = false;
+  let queued = false;
   let disposed = false;
-  let pending: { agentId: string; events: import('../../../shared/chat').ChatEvent[] } | null = null;
-  const sync = () => {
+  const pump = () => {
+    if (disposed || inFlight || !queued || !agentId) return;
+    queued = false;
+    inFlight = true;
+    const id = agentId;
+    const ticket = revision;
+    void (async () => {
+      try {
+        let snapshot: ChatPendingAsksSnapshot | undefined;
+        try { snapshot = await window.clubhouse.chat.getPendingAsks(id); }
+        catch {
+          if (disposed || ticket !== revision) return;
+          try { snapshot = await window.clubhouse.chat.getPendingAsks(id); }
+          catch { return; }
+        }
+        if (!disposed && ticket === revision && id === agentId) useControllerAskStore.setState({ agentId: id, snapshot });
+      } finally { inFlight = false; pump(); }
+    })();
+  };
+  const request = () => { revision++; queued = true; pump(); };
+  const attach = () => {
     const state = useDispatcherStore.getState().state;
-    const id = state?.workRunning ? state.agentId : null;
-    const store = useChatStore.getState();
-    if (!id) { binding = ''; generation++; pending = null; runSession = ''; runStartSeq = 0; return; }
-    if (!window.clubhouse.chat.getPendingAsks) return;
-    const cached = store.agents[id];
-    const nextBinding = `${id}:${cached?.sessionId ?? ''}:${runStartSeq}`;
-    if (binding === nextBinding) return;
-    binding = nextBinding;
-    const ticket = ++generation;
-    const buffer = { agentId: id, events: [] as import('../../../shared/chat').ChatEvent[] };
-    pending = buffer;
-    // Cached asks from before attach/restart are not evidence of a current wait.
-    if (cached) useChatStore.setState((s) => ({ agents: { ...s.agents, [id]: { ...cached, pendingPermissions: [], pendingQuestions: [] } } }));
-    const read = window.clubhouse.chat.getPendingAsks?.(id);
-    if (!read) { pending = null; return; }
-    void read.then((snapshot) => {
-      if (disposed || ticket !== generation) return;
-      const current = useChatStore.getState().agents[id];
-      pending = null;
-      if (snapshot && runSession && (snapshot.sessionId !== runSession || (snapshot.sessionStartedSeq !== undefined && snapshot.sessionStartedSeq < runStartSeq))) return;
-      if (!snapshot && !current) return;
-      const runEvents = snapshot ? buffer.events.filter((event) => event.sessionId === snapshot.sessionId && event.seq > (snapshot.sessionStartedSeq ?? runStartSeq)) : [];
-      const replayed = snapshot ? foldChatEvents({ ...createChatViewState(id), sessionId: snapshot.sessionId, pendingPermissions: snapshot.permissions, pendingQuestions: snapshot.questions }, id, runEvents) : undefined;
-      runSession = snapshot?.sessionId ?? runSession;
-      runStartSeq = snapshot?.sessionStartedSeq ?? runStartSeq;
-      binding = `${id}:${snapshot?.sessionId ?? current?.sessionId ?? ''}:${runStartSeq}`;
-      useChatStore.setState((s) => ({
-        agents: { ...s.agents, [id]: { ...(current && current.sessionId === snapshot?.sessionId ? current : createChatViewState(id)), sessionId: snapshot?.sessionId ?? current?.sessionId ?? null, lastSeq: snapshot ? { ...current?.lastSeq, [snapshot.sessionId]: Math.max(current?.lastSeq[snapshot.sessionId] ?? 0, snapshot.sessionStartedSeq ?? 0) } : current?.lastSeq ?? {}, pendingPermissions: replayed?.pendingPermissions ?? [], pendingQuestions: replayed?.pendingQuestions ?? [] } },
-        live: { ...s.live, [id]: !!snapshot && !runEvents.some((event) => event.type === 'session_ended') },
-      }));
-    }).catch(() => { if (ticket === generation) pending = null; });
+    agentId = state?.workRunning ? state.agentId : null;
+    revision++;
+    queued = !!agentId;
+    useControllerAskStore.setState({ agentId, snapshot: undefined });
+    pump();
   };
   const off = [window.clubhouse.chat.onEvent((event) => {
-    const id = useDispatcherStore.getState().state?.agentId;
-    if (id !== event.agentId) return;
-    if (event.type === 'session_started') {
-      const current = useChatStore.getState().agents[id];
-      if (current?.sessionId !== event.sessionId || (runSession === event.sessionId && event.seq <= runStartSeq)) return;
-      runSession = event.sessionId;
-      runStartSeq = event.seq;
-      binding = '';
-      pending = null;
-      sync();
-      return;
-    }
-    if (pending?.agentId === event.agentId && (event.sessionId !== runSession || event.seq > runStartSeq)
-      && ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended', 'session_ended'].includes(event.type)) pending.events.push(event);
+    if (agentId === event.agentId && ['session_started', 'session_ended', 'permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended'].includes(event.type)) request();
   }), useDispatcherStore.subscribe((next, previous) => {
-    if (next.state?.agentId !== previous.state?.agentId || next.state?.workRunning !== previous.state?.workRunning) sync();
+    if (next.state?.agentId !== previous.state?.agentId || next.state?.workRunning !== previous.state?.workRunning) attach();
   })];
-  sync();
-  return () => { disposed = true; generation++; off.forEach((unsubscribe) => unsubscribe()); };
+  attach();
+  return () => { disposed = true; revision++; off.forEach((unsubscribe) => unsubscribe()); };
 }

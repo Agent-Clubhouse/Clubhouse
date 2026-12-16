@@ -13,6 +13,7 @@ const runtime = vi.hoisted(() => ({
   setLevel: vi.fn(async () => {}),
   getSessionId: () => 'original-session',
   answerQuestion: vi.fn(async () => {}),
+  respondPermission: vi.fn(async () => {}),
   getPendingAsks: vi.fn(() => ({ sessionId: 'original-session', permissions: [], questions: [] })),
   setEffort: vi.fn(async () => {}),
   clearContext: vi.fn(async () => {}),
@@ -535,4 +536,13 @@ describe('question session witness', () => {
 it('reads pending cards locally through the live runtime without reading history', async () => {
   expect(await call(IPC.CHAT.GET_PENDING_ASKS, 'agent')).toEqual({ sessionId: 'original-session', permissions: [], questions: [] });
   await expect(call(IPC.CHAT.GET_PENDING_ASKS, 'remote||host||agent')).rejects.toThrow();
+});
+
+
+it('accepts legacy permission calls and refuses a stale snapshot session before answering', async () => {
+  await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow');
+  await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow', undefined, 'original-session');
+  expect(runtime.respondPermission).toHaveBeenCalledTimes(2);
+  expect(await call(IPC.CHAT.RESPOND_PERMISSION, 'agent', 'p', 'allow', undefined, 'old-session')).toMatchObject({ status: 'rejected', reason: 'session_changed' });
+  expect(runtime.respondPermission).toHaveBeenCalledTimes(2);
 });

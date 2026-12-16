@@ -7354,6 +7354,59 @@ describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)',
 
 
 describe('live pending ask snapshot', () => {
+  it.each(['permission', 'question'] as const)('retires a held %s answer before its owning turn ends and does not revive it after failure', async (kind) => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    let reject!: (error: Error) => void;
+    const held = new Promise<void>((_resolve, fail) => { reject = fail; });
+    const atPublication: Array<ReturnType<typeof runtime.getPendingAsks>> = [];
+    const off = runtime.onEvent((event) => { if (event.type === 'turn_ended') atPublication.push(runtime.getPendingAsks()); });
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 'held-turn', data: { trigger: 'prompt' } });
+      if (kind === 'question') driver.last.emit({ type: 'question', turnId: 'held-turn', data: { requestId: 'held-q', questions: [{ id: 'choice', prompt: 'Synthetic held question?', allowFreeText: true }] } });
+      else driver.last.emit({ type: 'permission_request', turnId: 'held-turn', data: { requestId: 'held-p', title: 'Synthetic held permission', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] } });
+      await flush();
+      if (kind === 'question') vi.spyOn(driver.last, 'answerQuestion').mockReturnValueOnce(held);
+      else vi.spyOn(driver.last, 'respondPermission').mockReturnValueOnce(held);
+      const answer = (kind === 'question' ? runtime.answerQuestion('held-q', { choice: 'yes' }) : runtime.respondPermission('held-p', 'allow')).catch((error: Error) => error);
+      driver.last.emit({ type: 'turn_ended', turnId: 'held-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(atPublication).toHaveLength(1);
+      expect(atPublication[0]?.permissions).toEqual([]);
+      expect(atPublication[0]?.questions).toEqual([]);
+      reject(new Error('synthetic held answer failure'));
+      expect(await answer).toBeInstanceOf(Error);
+      expect(runtime.getPendingAsks()?.permissions).toEqual([]);
+      expect(runtime.getPendingAsks()?.questions).toEqual([]);
+      expect(runtime.hasPendingQuestion('held-q')).toBe(false);
+      expect(runtime.getPendingPermissionOptions('held-p')).toBeUndefined();
+    } finally { off(); await runtime.stop(); }
+  });
+
+  it.each([false, true])('publishes authoritative pending data before request/withdrawal/end events (routing %s)', async (routed) => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver, routed ? { routeQuestion: async () => null } : {});
+    await runtime.start();
+    const observed: Array<{ type: string; snapshot: ReturnType<typeof runtime.getPendingAsks> }> = [];
+    const off = runtime.onEvent((event) => { observed.push({ type: event.type, snapshot: runtime.getPendingAsks() }); });
+    try {
+      driver.last.emit({ type: 'question', data: { requestId: 'publication-q', questions: [{ id: 'choice', prompt: 'Synthetic publication question?', allowFreeText: true }] } });
+      await flush();
+      expect(observed.find((e) => e.type === 'question')?.snapshot?.questions[0].requestId).toBe('publication-q');
+      driver.last.emit({ type: 'question_resolved', data: { requestId: 'publication-q', answers: {}, cancelled: true } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'publication-p', title: 'Synthetic publication permission', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] } });
+      await flush();
+      expect(observed.find((e) => e.type === 'question_resolved')?.snapshot?.questions).toEqual([]);
+      expect(observed.find((e) => e.type === 'permission_request')?.snapshot?.permissions[0].requestId).toBe('publication-p');
+      driver.last.emit({ type: 'permission_resolved', data: { requestId: 'publication-p', decision: 'cancelled', by: 'agent' } });
+      await flush();
+      expect(observed.find((e) => e.type === 'permission_resolved')?.snapshot?.permissions).toEqual([]);
+      await runtime.stop();
+      expect(observed.find((e) => e.type === 'session_ended')?.snapshot).toBeUndefined();
+    } finally { off(); await runtime.stop(); }
+  });
+
   it.each((['permission', 'question'] as const).flatMap((kind) => (['success', 'failure'] as const).map((outcome) => ({ kind, outcome }))))('keeps an attaching window informed during a held $kind answer ($outcome)', async ({ kind, outcome }) => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);

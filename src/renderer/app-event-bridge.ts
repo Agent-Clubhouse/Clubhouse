@@ -1,4 +1,4 @@
-import { initControllerAskSync, controllerAsks } from './features/dispatcher/controllerAsks';
+import { initControllerAskSync, readControllerAsks, currentControllerSnapshot, useControllerAskStore } from './features/dispatcher/controllerAsks';
 /**
  * App Event Bridge — non-rendering IPC & event listener registration.
  *
@@ -113,12 +113,10 @@ function initWindowListeners(): (() => void)[] {
     window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string, requestKey?: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
       if (agentId === useDispatcherStore.getState().state?.agentId) {
-        const dispatcher = useDispatcherStore.getState().state;
-        const chatStore = useChatStore.getState();
-        const chat = chatStore.live[agentId] ? chatStore.agents[agentId] : undefined;
-        const asks = controllerAsks(agentId, !!dispatcher?.workRunning, Object.values(usePendingPermissionStore.getState().byRequestId), chat?.pendingPermissions ?? [], chat?.pendingQuestions ?? []);
+        const snapshot = currentControllerSnapshot(agentId);
+        const asks = readControllerAsks();
         const only = asks.length === 1 ? asks[0] : undefined;
-        const matches = only && requestKey === JSON.stringify([chat?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
+        const matches = only && requestKey === JSON.stringify([snapshot?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
         usePendingPermissionStore.getState().selectTarget(matches ? {
           agentId, kind: only.question ? 'question' : 'permission', requestId: only.question?.requestId ?? only.permission?.requestId, chatRequestId: only.permission?.chatRequestId, source: only.permission?.source ?? 'chat',
         } : null);
@@ -979,7 +977,7 @@ export function initAppEventBridge(): () => void {
   return teardown;
 }
 
-/** Observe concrete asks, so queue mirrors and chat copies notify only once. */
+/** Observe host snapshot cards, once per native request. */
 export function initControllerAskNotifications(): () => void {
   const seen = new Set<string>();
   const check = () => {
@@ -989,22 +987,10 @@ export function initControllerAskNotifications(): () => void {
       return;
     }
     const id = state.agentId;
-    const chat = useChatStore.getState();
-    const active = chat.live[id] === true ? chat.agents[id] : undefined;
-    const asks = controllerAsks(id, true, Object.values(usePendingPermissionStore.getState().byRequestId), active?.pendingPermissions ?? [], active?.pendingQuestions ?? []);
+    const active = currentControllerSnapshot(id);
+    const asks = readControllerAsks();
     if (!useNotificationStore.getState().settings) return;
-    const key = (requestId: string) => `${id}:${active?.sessionId ?? 'queue'}:${requestId}`;
-    // The initial queue snapshot can precede chat hydration. Carry its identities
-    // into the first known session, while a changed known session starts fresh.
-    if (active?.sessionId) {
-      for (const prior of [...seen]) {
-        const prefix = `${id}:queue:`;
-        if (prior.startsWith(prefix)) {
-          seen.delete(prior);
-          seen.add(key(prior.slice(prefix.length)));
-        }
-      }
-    }
+    const key = (requestId: string) => `${id}:${active?.sessionId ?? ''}:${requestId}`;
     const pendingKeys = new Set(asks.flatMap((ask) => ask.notificationIds.map(key)));
     for (const prior of seen) if (!pendingKeys.has(prior)) seen.delete(prior);
     for (const ask of asks) {
@@ -1014,14 +1000,8 @@ export function initControllerAskNotifications(): () => void {
       if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID, undefined, JSON.stringify([active?.sessionId ?? null, ask.question ? 'question' : 'permission', ask.notificationIds[0]]));
     }
   };
-  const off = [useChatStore.subscribe((next, previous) => {
-    const id = useDispatcherStore.getState().state?.agentId;
-    if (!id) return;
-    const a = next.agents[id];
-    const b = previous.agents[id];
-    if (next.live[id] !== previous.live[id] || a?.sessionId !== b?.sessionId || a?.pendingPermissions !== b?.pendingPermissions || a?.pendingQuestions !== b?.pendingQuestions) check();
-  }), usePendingPermissionStore.subscribe((next, previous) => { if (next.byRequestId !== previous.byRequestId) check(); }), useDispatcherStore.subscribe(check),
-  useNotificationStore.subscribe((next, previous) => { if (next.settings !== previous.settings) check(); })];
+  const off = [useControllerAskStore.subscribe(check), useDispatcherStore.subscribe(check),
+    useNotificationStore.subscribe((next, previous) => { if (next.settings !== previous.settings) check(); })];
   check();
   return () => off.forEach((unsubscribe) => unsubscribe());
 }

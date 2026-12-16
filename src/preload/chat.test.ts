@@ -124,3 +124,11 @@ it('reads the local pending snapshot without transcript arguments', async () => 
   await chat.chat.getPendingAsks('controller');
   expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.GET_PENDING_ASKS, 'controller');
 });
+
+
+it('forwards the optional permission session witness while retaining legacy arguments', async () => {
+  await chat.chat.respondPermission('controller', 'p', 'allow');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'p', 'allow', undefined);
+  await chat.chat.respondPermission('controller', 'p', 'allow', undefined, 'snapshot-session');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.RESPOND_PERMISSION, 'controller', 'p', 'allow', undefined, 'snapshot-session');
+});

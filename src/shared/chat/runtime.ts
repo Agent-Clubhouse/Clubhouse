@@ -271,7 +271,6 @@ export interface PreservedQueuedMessage {
 /** Local, read-only pending cards for one live session; no transcript history. */
 export interface ChatPendingAsksSnapshot {
   sessionId: string;
-  sessionStartedSeq?: number;
   permissions: (ChatEventDataMap['permission_request'] & { ts: number; turnId?: string })[];
   questions: (ChatEventDataMap['question'] & { ts: number; turnId?: string })[];
 }

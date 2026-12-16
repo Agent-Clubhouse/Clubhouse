@@ -1,31 +1,30 @@
-import { openDispatcher } from './dispatcherNav';
-import { useControllerAsks } from './controllerAsks';
+import { ControllerAskView } from './ControllerAskView';
+import { useDispatcherStore } from './dispatcherStore';
+import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
-import { createChatViewState, useAnswering, type PendingQuestion } from '../../stores/chatStore';
+import { createChatViewState, useAnswering } from '../../stores/chatStore';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory, type ChatActions } from '../agents/chat/useChatSession';
-import { PermissionCard, QuestionCard } from '../agents/chat/ApprovalDock';
+import { PermissionCard } from '../agents/chat/ApprovalDock';
 import { ApprovalAgentContext, InlineApprovalContext } from '../agents/chat/InlineApproval';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
-import { useDispatcherStore } from './dispatcherStore';
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
-import { useDispatcherDebugHelpers, useDispatcherDebugScribes, useDispatcherDebugStore } from './dispatcherDebug';
+import { useDispatcherDebugHelpers, useDispatcherDebugScribes } from './dispatcherDebug';
 import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus } from './debug-format';
 import { requestErrorText } from './inspector/inspector-text';
-import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
 /**
  * The Dispatcher debug view's read-only chat of its controller (#3188): its
- * transcript and live events, with the existing approval view while it waits
- * for permission or an answer. It has no composer.
+ * transcript and live events. Pending asks open the existing approval cards.
+ * The debug transcript has no composer.
  *
  * It tells now from history (#3242): the header names the current native
  * conversation, when it started, whether it is active, and a fresh start;
@@ -45,7 +44,7 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
   const fresh = startedFreshNotice(stored);
   const startedAt = state.runs[0]?.startedAt ?? state.sessionStartedAt;
-  if (waiting) return <DispatcherHelperView agentId={agentId} />;
+  if (waiting) return <ControllerAskView agentId={agentId} />;
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-work-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
@@ -325,15 +324,17 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
 /**
  * One of the Dispatcher's controller helpers, opened from the sidebar's
  * Helpers row (helper ownership): its state, task and transcript, and its
- * permission prompts, using the existing chat answer actions.
- * No composer: the Dispatcher is in charge of it.
+ * permission prompt, which only a person answers here with a click. Nothing
+ * answers it automatically. No composer: the Dispatcher is in charge of it.
  */
 export function DispatcherHelperView({ agentId }: { agentId: string }) {
-  const dispatcher = useDispatcherStore((s) => s.state);
-  const controller = dispatcher?.agentId === agentId;
-  const debug = useDispatcherDebugStore((s) => s.on);
+  const controller = useDispatcherStore((s) => s.state?.agentId === agentId);
+  return controller ? <ControllerAskView agentId={agentId} /> : <DispatcherHelperAgentView agentId={agentId} />;
+}
+
+function DispatcherHelperAgentView({ agentId }: { agentId: string }) {
   const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
-  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL, !controller || debug);
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
   const loading = useChatLoading(agentId);
@@ -343,18 +344,12 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const activeSince = activeRunSince(stored);
   const runList = state.runs;
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
-  const name = controller ? dispatcher?.config?.name || 'Dispatcher' : helper?.name ?? 'Helper';
+  const name = helper?.name ?? agentId;
 
-  const controllerAsks = useControllerAsks();
-  const pending = useMemo(() => controller ? state.pendingPermissions.filter((p) => controllerAsks.some((ask) => ask.permission?.chatRequestId === p.requestId || ask.permission?.requestId === p.requestId)) : state.pendingPermissions, [controller, state.pendingPermissions, controllerAsks]);
-  const [controllerSelected, setControllerSelected] = useState(false);
-  const [selectedQuestion, selectQuestion] = useState<string | null>(null);
+  const pending = state.pendingPermissions;
   const [selectedRequest, selectRequest] = useState<string | null>(null);
   const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
-  useEffect(() => {
-    if (controller && !debug && controllerAsks.length === 0 && !loading) openDispatcher();
-  }, [controller, debug, controllerAsks.length, loading]);
   const appliedTargetNonce = useRef<number | null>(null);
   const supersedePendingTarget = () => {
     const target = usePendingPermissionStore.getState().selectedTarget;
@@ -364,8 +359,8 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const selectQueueManually = (requestId: string) => { supersedePendingTarget(); setSelectedQueueRequest(requestId); };
   const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
   const unlinkedQueue = useMemo(
-    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agentId).filter((p) => !p.chatRequestId && (!controller || controllerAsks.some((ask) => ask.permission?.requestId === p.requestId))),
-    [pendingQueueById, agentId, controller, controllerAsks],
+    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agentId).filter((p) => !p.chatRequestId),
+    [pendingQueueById, agentId],
   );
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const answerLocks = useRef(new Map<string, symbol>());
@@ -383,30 +378,12 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
-    selectQuestion(null);
-    setControllerSelected(false);
     if (!firstHydration) setSelectedQueueRequest(null);
   }, [agentId, state.sessionId]);
 
   useEffect(() => {
-    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId) {
-      if (!controller) return;
-      setControllerSelected(false);
-      selectQuestion(null);
-      selectRequest(null);
-      setSelectedQueueRequest(null);
-      return;
-    }
-    if (appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
-    setControllerSelected(true);
-    selectQuestion(null);
-    selectRequest(null);
-    setSelectedQueueRequest(null);
-    if (selectedPermissionTarget.kind === 'question') {
-      appliedTargetNonce.current = selectedPermissionTarget.nonce;
-      selectQuestion(selectedPermissionTarget.requestId ?? selectedPermissionTarget.chatRequestId ?? null);
-      return;
-    }
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId
+      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
     if (selectedPermissionTarget.chatRequestId) {
       if (pending.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
         appliedTargetNonce.current = selectedPermissionTarget.nonce;
@@ -422,7 +399,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       appliedTargetNonce.current = selectedPermissionTarget.nonce;
       setSelectedQueueRequest(selectedPermissionTarget.requestId);
     }
-  }, [selectedPermissionTarget, agentId, pending, unlinkedQueue, controller]);
+  }, [selectedPermissionTarget, agentId, pending, unlinkedQueue]);
 
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.requestId));
@@ -431,24 +408,15 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       ? new Set([...previous].filter((id) => ids.has(id))) : previous));
   }, [pending]);
 
-  useEffect(() => {
-    if (controller && controllerSelected && !controllerAsks.some((ask) => ask.question?.requestId === selectedQuestion || ask.permission?.requestId === selectedQueueRequest || ask.permission?.chatRequestId === selectedRequest || ask.permission?.requestId === selectedRequest)) {
-      setControllerSelected(false);
-      selectQuestion(null);
-      selectRequest(null);
-      setSelectedQueueRequest(null);
-    }
-  }, [controller, controllerSelected, controllerAsks, selectedQuestion, selectedRequest, selectedQueueRequest]);
-
   const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
-  const activeQueuePermission = controller ? (controllerSelected ? unlinkedQueue.find((p) => p.requestId === selectedQueueRequest) : undefined) : unlinkedQueue[selectedQueueIndex];
+  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequest));
-  const permission = controller ? (controllerSelected ? pending.find((p) => p.requestId === selectedRequest) : undefined) : pending[selectedIndex];
+  const permission = pending[selectedIndex];
   const permissionBusy = useAnswering(agentId, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
 
   const respondPermission: ChatActions['respondPermission'] = async (id, ...response) => {
     const current = currentSession.current;
-    if ((controller && (useDispatcherStore.getState().state?.agentId !== agentId || !useDispatcherStore.getState().state?.workRunning)) || current.agentId !== agentId || current.sessionId !== state.sessionId
+    if (current.agentId !== agentId || current.sessionId !== state.sessionId
       || actions.isSessionCurrent?.(state.sessionId) === false
       || actions.isRequestCurrent?.(state.sessionId, id, 'permission') === false
       || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
@@ -490,7 +458,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-helper-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
         <h2 className="font-medium text-ctp-subtext0">{name}</h2>
-        <p data-testid="dispatcher-helper-view-note">{controller ? 'You can answer the Dispatcher’s permission prompts and questions here.' : 'A helper the Dispatcher started. The Dispatcher is in charge of it; you can answer its permission prompts here.'}</p>
+        <p data-testid="dispatcher-helper-view-note">A helper the Dispatcher started. The Dispatcher is in charge of it; you can answer its permission prompts here.</p>
         {helper && <p data-testid="dispatcher-helper-view-status">{helperStatusLine(helper, Date.now())}</p>}
         {helper?.task && <p className="truncate" title={helper.task} data-testid="dispatcher-helper-view-task">{helper.task}</p>}
       </div>
@@ -508,12 +476,6 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
         </InlineApprovalContext.Provider>
         </ApprovalAgentContext.Provider>
       </div>
-      {controller && <div className="px-7 py-2 flex flex-col gap-1.5" data-testid="controller-ask-list">
-        {controllerAsks.map((ask) => <button type="button" key={ask.notificationIds[0]} className="text-left text-sm text-ctp-text hover:underline" onClick={() => usePendingPermissionStore.getState().selectTarget({ agentId, kind: ask.question ? 'question' : 'permission', source: ask.permission?.source ?? 'chat', requestId: ask.question?.requestId ?? ask.permission?.requestId, chatRequestId: ask.permission?.chatRequestId })}>
-          {ask.question?.questions[0]?.prompt ?? ask.permission?.message ?? 'Review request'}
-        </button>)}
-      </div>}
-      {controller && controllerAsks.flatMap((ask) => ask.question ? [ask.question] : []).filter((question) => controllerSelected && question.requestId === selectedQuestion).map((question) => <ControllerQuestion key={`${agentId}:${state.sessionId}:${question.requestId}`} agentId={agentId} sessionId={state.sessionId} question={question} />)}
       {(permission || activeQueuePermission) && (
         <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0 flex flex-col gap-1.5" data-testid="dispatcher-helper-permission">
           {activeQueuePermission && (
@@ -530,7 +492,6 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
                 agentId={agentId}
                 agentName={name}
                 requestId={activeQueuePermission.requestId}
-                isCurrent={() => !controller || (useDispatcherStore.getState().state?.agentId === agentId && !!useDispatcherStore.getState().state?.workRunning)}
                 unlinkedChatContext={pending.length > 0}
               />
             </>
@@ -563,21 +524,4 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       )}
     </div>
   );
-}
-
-function ControllerQuestion({ agentId, sessionId, question }: { agentId: string; sessionId: string | null; question: PendingQuestion }) {
-  const actions = useChatActions(agentId);
-  const busy = useAnswering(agentId, question.requestId);
-  const locked = useRef(false);
-  const answer: ChatActions['answerQuestion'] = async (id, answers) => {
-    const dispatcher = useDispatcherStore.getState().state;
-    if (locked.current || id !== question.requestId || dispatcher?.agentId !== agentId || !dispatcher.workRunning
-      || actions.isSessionCurrent?.(sessionId) === false
-      || actions.isRequestCurrent?.(sessionId, id, 'question') === false) return false;
-    locked.current = true;
-    let sent = false;
-    try { sent = await actions.answerQuestion(id, answers); return sent; }
-    finally { if (!sent) locked.current = false; }
-  };
-  return <QuestionCard request={question} autoFocus={false} busy={busy} onAnswer={answer} />;
 }
