@@ -811,9 +811,9 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
   const other: GrantCallTarget = { kind: 'agent', agentId: 'other-peer', relations: [], projectPath: PROJECT };
 
   it.each([
-    { manage: 'connected', view: 'any', added: undefined },
-    { manage: 'any', view: 'connected', added: { action: 'connection.read', target: { kind: 'any' }, mode: 'off' } },
-  ] as const)('keeps the template view $view Off with manage $manage Allow and a giver who asks', async ({ manage, view, added }) => {
+    { manage: 'connected', view: 'any', cappedMode: 'allow' },
+    { manage: 'any', view: 'connected', cappedMode: 'ask' },
+  ] as const)('keeps the template view $view Off with manage $manage Allow and a giver who asks', async ({ manage, view, cappedMode }) => {
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [
       { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
       { action: 'connection.read', target: { kind: 'any' }, mode: 'ask' },
@@ -823,7 +823,7 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
       { action: 'connection.read', target: { kind: view }, mode: 'off' },
     ] as const;
     const capped = capToHolder('orchestrator', template);
-    expect(capped).toEqual([...template, ...(added ? [added] : [])]);
+    expect(capped).toEqual([{ ...template[0], mode: cappedMode }, template[1]]);
     expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
     // Without a lower holder ceiling, the template keeps exactly its own choices.
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [
@@ -836,7 +836,7 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
     if (manage === 'any') expect(childView(unchanged, other).outcome).toBe('allow');
   });
 
-  it('preserves a template view restriction produced by capping before adding inherited viewing', async () => {
+  it('preserves a capped template view restriction while lowering management', async () => {
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [
       { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
       { action: 'connection.read', target: { kind: 'connected' }, mode: 'ask' },
@@ -845,12 +845,12 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
     const view = { action: 'connection.read', target: { kind: 'project', project: { path: PROJECT } }, mode: 'allow' } as const;
     const capped = capToHolder('orchestrator', [manage, view]);
     expect(capped).toEqual([
-      manage, { ...view, mode: 'off' }, { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+      { ...manage, mode: 'ask' }, { ...view, mode: 'off' },
     ]);
     expect(childView(capped, connected)).toMatchObject({ outcome: 'refuse', reason: 'no_grant' });
   });
 
-  it('computes two inherited view ceilings from the template snapshot in either management order', async () => {
+  it('caps two management rows independently of their order', async () => {
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [
       { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
       { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
@@ -863,8 +863,7 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
     const forward = capToHolder('orchestrator', management);
     const reverse = capToHolder('orchestrator', [...management].reverse());
     expect(key(forward)).toEqual([
-      'connection.manage@any:allow', 'connection.manage@connected:allow',
-      'connection.read@any:off', 'connection.read@connected:off',
+      'connection.manage@any:off', 'connection.manage@connected:off',
     ]);
     expect(key(reverse)).toEqual(key(forward));
     for (const capped of [forward, reverse]) {
@@ -884,7 +883,7 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
     ] }));
     const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
     const capped = capToHolder('orchestrator', [manage]);
-    expect(capped).toEqual([manage, ...(view === 'allow' ? [] : [{ action: 'connection.read', target: { kind: 'any' }, mode: view }])]);
+    expect(capped).toEqual([{ ...manage, mode: view }]);
     expect(childView(capped, connected).outcome).toBe(expected);
     expect(childView(capped, other).outcome).toBe(expected);
   });
@@ -913,20 +912,18 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
   ] as const)('caps viewing inherited from management: $view on $target', async ({ target, view, expected }) => {
     const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [manage, ...(target && view ? [{ action: 'connection.read' as const, target: { kind: target }, mode: view }] : [])] }));
-    expect(capToHolder('orchestrator', [manage])).toEqual([
-      manage, ...(expected ? [{ action: 'connection.read', target: { kind: 'any' }, mode: expected }] : []),
-    ]);
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: expected ?? 'allow' }]);
     // An existing exact view row keeps its normal cap, without a second copy.
     const capped = capToHolder('orchestrator', [manage, { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }]);
     expect(capped).toEqual([manage, { action: 'connection.read', target: { kind: 'any' }, mode: expected ?? 'allow' }]);
   });
 
-  it('adds the view ceiling at the capped management mode, including Ask first and null removals', async () => {
+  it('caps management by viewing even when a template resets its view row', async () => {
     const manage = { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' } as const;
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'off' }] }));
-    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'ask' }, { action: 'connection.read', target: { kind: 'any' }, mode: 'off' }]);
-    // A removal supplies no ceiling once applied: the added explicit row wins over it.
-    expect(capToHolder('orchestrator', [manage, { action: 'connection.read', target: { kind: 'any' }, mode: null }]).at(-1)).toEqual({ action: 'connection.read', target: { kind: 'any' }, mode: 'off' });
+    expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'off' }]);
+    const reset = { action: 'connection.read', target: { kind: 'any' }, mode: null } as const;
+    expect(capToHolder('orchestrator', [manage, reset])).toEqual([{ ...manage, mode: 'off' }, reset]);
     await updateAgentGrantChanges('orchestrator', () => ({ changes: [{ ...manage, mode: 'off' }] }));
     expect(capToHolder('orchestrator', [manage])).toEqual([{ ...manage, mode: 'off' }]);
   });
@@ -947,7 +944,7 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
         { action: 'connection.read', target: { kind: 'project', project: { path: '/other-project' } }, mode: 'off' },
       ] }));
       expect(capToHolder('orchestrator', [manage])).toEqual([manage]);
-      expect(capToHolder('orchestrator', [manage], { elsewhere: true })).toEqual([manage, { action: 'connection.read', target: manage.target, mode: 'off' }]);
+      expect(capToHolder('orchestrator', [manage], { elsewhere: true })).toEqual([{ ...manage, mode: 'off' }]);
     } finally { agentRegistry.untrack('orchestrator'); }
   });
 

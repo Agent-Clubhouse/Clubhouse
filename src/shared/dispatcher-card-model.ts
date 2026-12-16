@@ -36,6 +36,8 @@ export interface ReachRow {
   mode: GrantChangeMode;
   /** Set on every agent, so it can only change in all of its permissions. */
   everyAgent: boolean;
+  /** Viewing still follows connection management on this target. */
+  followsConnections?: boolean;
 }
 
 const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
@@ -58,7 +60,8 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
     const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'template';
     const widerApplies = explicitAny && anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
     const everyAgent = widerApplies && (action !== 'connection.read' || anyMode === 'allow');
-    return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent };
+    return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent,
+      ...(action === 'connection.read' && { followsConnections: connected?.followsConnections === true && !widerApplies }) };
   });
 }
 

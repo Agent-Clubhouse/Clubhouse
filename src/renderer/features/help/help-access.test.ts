@@ -37,7 +37,7 @@ describe('access help in the new layout', () => {
         '**View connections** follows **Make and remove connections** until you set it.',
         'set **View connections** under **Itself** to **Ask first**',
         'if a wider explicit view permission allows it, change that first',
-        'Without an explicit view choice, reading itself must be allowed.',
+        'The default no-ask view also needs reading itself to be allowed.',
         '](#help:plugins-permissions)', 'not a sandbox',
       ]) expect(content, part).toContain(part);
     });

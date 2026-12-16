@@ -178,12 +178,11 @@ it('saves a native-valid template description over 2000 characters without trunc
   expect(api.review).toHaveBeenCalledWith('host', expect.objectContaining({ draft: expect.objectContaining({ description }) }));
 });
 
-it.each(['save', 'push'] as const)('turns removal in Advanced JSON into a stored view-row null on %s', async action => {
+it.each(['save', 'push', 'copy'] as const)('turns removal in Advanced JSON into a stored view-row null on %s', async action => {
   const stored = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
   const manage = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-  const read = api.read;
-  vi.mocked(api.read).mockImplementation(async (...args) => {
-    const result = await read(...args);
+  vi.mocked(api.read).mockImplementation(async (_host, target) => {
+    const result = view(target);
     return !applied && result.template ? { ...result, template: { ...result.template, settings: { ...result.template.settings, grants: [stored, manage] } } } : result;
   });
   render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing();
@@ -191,7 +190,7 @@ it.each(['save', 'push'] as const)('turns removal in Advanced JSON into a stored
   if (action === 'push') {
     fireEvent.click(await ready('Preview template push')); await ready('Apply reviewed template push');
     expect(api.submit).not.toHaveBeenCalled();
-  } else fireEvent.click(await ready('Save host template'));
+  } else fireEvent.click(await ready(action === 'copy' ? 'Copy host template' : 'Save host template'));
   await waitFor(() => expect(api.review).toHaveBeenCalledTimes(1));
   expect(api.review).toHaveBeenCalledWith('host', expect.objectContaining({ action, draft: expect.objectContaining({ settings: { ...draft.settings, grants: [manage, { ...stored, mode: null }] } }) }));
   if (action === 'push') fireEvent.click(await ready('Apply reviewed template push'));
@@ -200,6 +199,11 @@ it.each(['save', 'push'] as const)('turns removal in Advanced JSON into a stored
 });
 
 it('keeps malformed Advanced grants for the host to refuse without interpreting them as removals', async () => {
+  const stored = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+  vi.mocked(api.read).mockImplementation(async (_host, target) => {
+    const result = view(target);
+    return result.template ? { ...result, template: { ...result.template, settings: { grants: [stored] } } } : result;
+  });
   vi.mocked(api.review).mockRejectedValueOnce(new Error('managed_templates_invalid'));
   render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing();
   fireEvent.change(screen.getByLabelText('Advanced host template settings'), { target: { value: '{"grants":{}}' } });
@@ -207,4 +211,5 @@ it('keeps malformed Advanced grants for the host to refuse without interpreting 
   await screen.findByRole('alert');
   expect(api.review).toHaveBeenCalledWith('host', expect.objectContaining({ draft: expect.objectContaining({ settings: { grants: {} } }) }));
   expect(api.submit).not.toHaveBeenCalled();
+  expect((await api.read('host', { templateId: 'template' })).template?.settings.grants).toEqual([stored]);
 });

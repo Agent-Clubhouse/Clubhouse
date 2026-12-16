@@ -248,8 +248,8 @@ export function connectionReadScope(evidence: ConnectionReadEvidence, target: Gr
   return mode;
 }
 
-/** Conservative overlap shared by holder and template viewing ceilings. */
-export function connectionTargetsOverlap(a: GrantTarget, b: GrantTarget): boolean {
+/** Conservative overlap for the holder's viewing ceiling. */
+function connectionTargetsOverlap(a: GrantTarget, b: GrantTarget): boolean {
   if (a.kind === 'project' && b.kind === 'project' && typeof a.project !== 'string' && typeof b.project !== 'string') {
     return targetCovers(a, { kind: 'agent' }, { kind: 'agent', projectPath: b.project.path }, 'connection.read');
   }

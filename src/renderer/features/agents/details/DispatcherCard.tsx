@@ -399,6 +399,7 @@ function PermissionsPopover({ anchor, name, agentName, rows, failed, onSet, onSh
                   </span>
                 </span>
                 {locked && <span className="text-ctp-overlay1">Set for every agent. Change it in all permissions.</span>}
+                {!locked && row.followsConnections && !(row.action in pending) && <span className="text-ctp-overlay1">Follows Make and remove connections until you set it.</span>}
               </li>
             );
           })}

@@ -788,37 +788,48 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     expect(agents.get('helper_plain')!.managed).toMatchObject({ templateId: 'builtin-template-helper' });
   });
 
-  it('caps the view inherited from a management template before the helper can list connections', async () => {
+  it.each(['ask', 'off'] as const)('keeps viewing following capped management through a later template push: %s', async mode => {
     const holderBefore = recipientGrantStore.getAgentGrantChanges('orch');
-    const helperId = 'helper_view-ceiling';
+    const name = `view-ceiling-${mode}`;
+    const helperId = `helper_${name}`;
     const helperBefore = recipientGrantStore.getAgentGrantChanges(helperId);
     const creation = controllableCreation();
     let finished = false;
     try {
       await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [
         { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
-        { action: 'connection.read', target: { kind: 'any' }, mode: 'off' },
+        { action: 'connection.read', target: { kind: 'any' }, mode },
       ] }));
       const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
-        name: 'Management with a view ceiling', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+        name: `Management with a view ceiling ${mode}`, description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
         settings: { grants: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] },
       }));
-      const result = await callTool('orch', 'start_helper', { name: 'view-ceiling', task: 'Check the saved connections.', template: template.id });
+      const result = await callTool('orch', 'start_helper', { name, task: 'Check the saved connections.', template: template.id });
       expect(result.isError).toBeFalsy();
       expect(parse(result)).toMatchObject({ helperId, state: 'starting' });
       const [, , options] = mockStartDurableCreation.mock.calls[0];
       await options.inject(agents.get(helperId));
       expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([
-        { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
-        { action: 'connection.read', target: { kind: 'any' }, mode: 'off' },
+        { action: 'connection.manage', target: { kind: 'any' }, mode },
       ]);
       creation.ready(helperId); finished = true;
       await _settleHelperStartsForTesting();
       runAgent(helperId);
       const { registerConnectionTools } = await import('./connection-tools');
       registerConnectionTools();
-      const read = await callTool(helperId, 'list_connections', {});
-      expect(refusalReasonOf(read)).toBe('group_off');
+      const read = await callTool(helperId, 'list_connections', { agent: 'orch' });
+      expect(refusalReasonOf(read)).toBe(mode === 'ask' ? 'ask_first' : 'no_grant');
+      dropGrantRequestsFor(helperId);
+      const { applyTemplateGrants } = await import('../../agent-grants-service');
+      const off = { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' } as const;
+      const [pushed] = await withSettingsSurface('ui', undefined, () => managedAgents().pushTemplate(template.id,
+        { setup: template.setup, settings: { ...template.settings, grants: [off] } }, [{ projectPath: PROJECT, agentId: helperId }]));
+      expect(pushed.failed).toBeUndefined();
+      expect(pushed.changed).toBe(mode === 'ask');
+      if (pushed.settings.grants) await applyTemplateGrants(helperId, pushed.settings.grants);
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([off]);
+      const afterPush = await callTool(helperId, 'list_connections', { agent: 'orch' });
+      expect(refusalReasonOf(afterPush)).toBe('no_grant');
       expect(JSON.stringify(read)).not.toContain('"connections"');
     } finally {
       if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');

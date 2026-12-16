@@ -258,6 +258,37 @@ describe('the Dispatcher card (#3049)', () => {
     expect(await within(modal).findByTestId('agent-grants-settings')).toBeInTheDocument();
   });
 
+  it('shows the following note until a view choice is saved, including an unchanged Allow', async () => {
+    const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const initial = { ...grantsView(), rows: grantRows(defaults, undefined) };
+    const explicit = { ...initial, rows: grantRows(defaults, { changes: [{ action: 'connection.read', target: CONNECTED, mode: 'allow' }] }) };
+    window.clubhouse.agent.getGrants = vi.fn(async () => initial);
+    window.clubhouse.agent.setGrant = vi.fn(async () => explicit);
+    render(<Harness />);
+    await waitFor(() => expect(window.clubhouse.agent.getGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
+    const row = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
+    const hint = 'Follows Make and remove connections until you set it.';
+    expect(row.getByText(hint)).toBeInTheDocument();
+    expect(row.queryByText('Set for every agent. Change it in all permissions.')).not.toBeInTheDocument();
+    fireEvent.click(row.getByRole('radio', { name: 'Allow' }));
+    await waitFor(() => expect(row.getByRole('radio', { name: 'Allow' })).toBeEnabled());
+    expect(row.queryByText(hint)).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp', { action: 'connection.read', target: CONNECTED, mode: 'allow' });
+    expect(reachRows(explicit).find(r => r.action === 'connection.read')?.followsConnections).toBe(false);
+  });
+
+  it('shows the wider explicit view note without a following note', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: ANY, mode: 'allow' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...grantsView(), rows }));
+    render(<Harness />);
+    await waitFor(() => expect(window.clubhouse.agent.getGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
+    const row = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
+    expect(row.getByText('Set for every agent. Change it in all permissions.')).toBeInTheDocument();
+    expect(row.queryByText('Follows Make and remove connections until you set it.')).not.toBeInTheDocument();
+  });
+
   it('shows connected view Off without locking it to the following any Ask', async () => {
     const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: CONNECTED, mode: 'off' }] });
     const view = { ...grantsView(), rows };

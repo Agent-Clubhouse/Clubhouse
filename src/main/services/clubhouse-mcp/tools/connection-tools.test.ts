@@ -303,11 +303,11 @@ describe('gating', () => {
   });
 });
 
-describe('ordinary agents with connection.manage (#3336)', () => {
-  const grantConnections = () => updateAgentGrantChanges('durable_lead', () => ({
-    changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }],
-  }));
+const grantConnections = () => updateAgentGrantChanges('durable_lead', () => ({
+  changes: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }],
+}));
 
+describe('ordinary agents with connection.manage (#3336)', () => {
   beforeEach(() => setOrchestrationEnabled('durable_lead', false));
 
   it('describes the available connection management tools', () => {
@@ -703,6 +703,41 @@ describe('ordinary agents with connection.manage (#3336)', () => {
 
 describe('own connection lookup without the default ask (#5859)', () => {
   beforeEach(() => setOrchestrationEnabled('durable_lead', false));
+
+  it.each(['ordinary', 'helper', 'orchestrator', 'dispatcher'] as const)('reads own connections without asking and without saved choices for a %s, with omitted or exact id', async kind => {
+    const id = kind === 'helper' ? 'durable_h1' : kind === 'dispatcher' ? 'dispatcher-own-default' : 'durable_lead';
+    const callerPath = kind === 'dispatcher' ? path.join(root, 'dispatcher-default') : projectPath;
+    if (kind === 'dispatcher') {
+      fs.mkdirSync(callerPath);
+      const config = agent(id, { name: 'Dispatcher' });
+      configs.set(callerPath, [config]);
+      dispatcherGate.setDispatcherAgent(id, true);
+      const settings = await import('../../dispatcher/dispatcher-settings');
+      vi.spyOn(settings, 'isDispatcherEnabled').mockReturnValue(true);
+      vi.spyOn(dispatcherService, 'getDispatcherState').mockReturnValue({ enabled: true, config, path: callerPath } as ReturnType<typeof dispatcherService.getDispatcherState>);
+      vi.spyOn(dispatcherGate, 'isDispatcherCoordinatorId').mockImplementation(candidate => candidate === id);
+    }
+    agentRegistry.register(id, { projectPath: callerPath, orchestrator: 'claude-code', runtime: 'pty' });
+    setMcpCaller(id, callerPath, kind === 'helper' ? { parentAgentId: 'durable_lead' } : {});
+    setOrchestrationEnabled(id, kind === 'orchestrator');
+    try {
+      await updateAgentGrantChanges(id, () => undefined);
+      expect(getAgentGrantChanges(id)).toBeUndefined();
+      dropGrantRequestsFor(id);
+      for (const args of [{}, { agent: id }]) {
+        const result = await call('list_connections', args, id);
+        expect(result.isError).toBe(false);
+        expect(refusalReasonOf(result.raw)).toBeUndefined();
+        expect(JSON.parse(result.text)).toHaveProperty('connections');
+      }
+      expect(listGrantRequests().filter(r => r.agentId === id)).toEqual([]);
+      expect(getAgentGrantChanges(id)).toBeUndefined();
+    } finally {
+      if (kind === 'dispatcher') dispatcherGate.setDispatcherAgent(id, false);
+      vi.restoreAllMocks(); dropGrantRequestsFor(id); forgetMcpCaller(id);
+      if (id !== 'durable_lead') agentRegistry.untrack(id);
+    }
+  });
 
   it.each(['durable', 'helper', 'quick'] as const)('reads the same saved reply for a %s with omitted or exact own id, keeping may_change false', async (kind) => {
     const id = kind === 'durable' ? 'durable_lead' : kind === 'helper' ? 'durable_h1' : 'quick-own';
