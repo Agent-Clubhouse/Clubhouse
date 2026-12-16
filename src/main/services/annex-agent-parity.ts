@@ -115,7 +115,7 @@ const DEFAULT_DEPS: AnnexAgentParityDeps = {
     orchestrationPolicy.turnOffOrchestration(projectPath, agentId, choice, options),
   updateSessionName: (projectPath, agentId, sessionId, friendlyName) =>
     agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName),
-  setAgentGrant: (projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change, { legacyConnections: change.connectionReadVersion !== 1 }),
+  setAgentGrant: (projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change),
   resetAgentGrants: (projectPath, agentId) => resetAgentGrants(projectPath, agentId),
   restoreFromBackup: (projectPath) => agentConfig.restoreFromBackup(projectPath),
   broadcastSnapshotRefresh: () => {},
@@ -551,7 +551,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     const projectId = decodeParityId(projectIdRaw);
     const agentId = decodeParityId(agentIdRaw);
     if (!projectId || !agentId) return refuse(400, 'invalid_id');
-    if (!isPlainRecord(rawBody) || (rawBody.connectionReadVersion !== undefined && rawBody.connectionReadVersion !== 1) || !hasOnlyBodyKeys(rawBody, new Set(['action', 'target', 'mode', 'connectionReadVersion']))) {
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['action', 'target', 'mode']))) {
       return refuse(400, 'invalid_body');
     }
 
@@ -567,7 +567,6 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
           action: rawBody.action,
           target: rawBody.target,
           mode: rawBody.mode,
-          ...(rawBody.connectionReadVersion === 1 && { connectionReadVersion: 1 as const }),
         } as Omit<GrantChange, 'by' | 'at'>,
       );
       if (!authorized()) return revoked();

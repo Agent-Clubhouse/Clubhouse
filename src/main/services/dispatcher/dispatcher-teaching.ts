@@ -1,3 +1,4 @@
+import { getAgentGrantChanges } from '../agent-grants-store';
 /**
  * What the Dispatcher's first conversation is built from (#3048): its
  * connected agents, for the intro and the suggestions, and what it can do,
@@ -72,8 +73,8 @@ export async function readDispatcherAbilities(): Promise<CapabilityGroup[]> {
   const agentId = getDispatcherAgentId();
   if (!agentId) return dispatcherCapabilities([]);
   const callable = dispatcherToolActions();
-  const grants = (await effectiveAgentGrants(getDispatcherPath(), agentId)).filter((g) => callable.has(g.action));
-  const groups = dispatcherCapabilities(grants);
+  const grants = await effectiveAgentGrants(getDispatcherPath(), agentId);
+  const groups = dispatcherCapabilities(grants, getAgentGrantChanges(agentId), callable);
   const { rows } = await readAgentGrants(getDispatcherPath(), agentId);
   const off = turnedOffCapabilities(rows.filter((r) => callable.has(r.action)), grants);
   return off ? [...groups, off] : groups;

@@ -586,14 +586,13 @@ describe('annex-client', () => {
           '/api/v1/agents/remove-disposed',
           '/api/v1/projects/p1/agents/a1/turn-off-orchestration',
           '/api/v1/agents/a1/sessions/sess-1/name',
-          '/api/v1/mobile/capabilities',
           '/api/v1/projects/p1/agents/a1/grants',
           '/api/v1/projects/p1/agents/a1/grants/reset',
           '/api/v1/projects/p1/agent-backup/restore',
         ]);
         await expect(annexClient.requestSetAgentGrant(fingerprint, '../bad', 'a1', { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestUpdateSessionName(fingerprint, 'p1', 'a1', '../bad', 'x')).rejects.toThrow(/invalid/i);
-        expect(asked).toHaveLength(8);
+        expect(asked).toHaveLength(7);
       });
     });
 
@@ -6532,26 +6531,18 @@ describe('annex-client', () => {
     const FP = 'dd:04:dd:04';
     let requests: Array<{ url: string; method: string; body?: any }>;
     let answers: Array<{ status: number; body: object; headers?: Record<string, string>; hold?: (finish: () => void) => void }>;
-    let splitCapability: ((typeof answers)[number] & { fail?: boolean }) | undefined;
-    let capabilityReads: string[];
 
     beforeEach(() => {
       requests = [];
       answers = [];
-      splitCapability = undefined;
-      capabilityReads = [];
       vi.mocked(https.request).mockImplementation(((url: string, options: any, cb: any) => {
         let body: any;
         const req = Object.assign(new EventEmitter(), {
           setTimeout: vi.fn(), destroy: vi.fn(),
           write: (chunk: string) => { body = JSON.parse(chunk); },
           end: () => {
-            // Capability reads and operation replies are recorded separately.
-            const capability = splitCapability && new URL(url).pathname === '/api/v1/mobile/capabilities';
-            if (capability) capabilityReads.push(url);
-            else requests.push({ url, method: options.method, body });
-            if (capability && splitCapability?.fail) { queueMicrotask(() => req.emit('error', new Error('capability fixture failure'))); return; }
-            const answer = capability ? splitCapability! : answers.shift() ?? { status: 200, body: {} };
+            requests.push({ url, method: options.method, body });
+            const answer = answers.shift() ?? { status: 200, body: {} };
             const res = Object.assign(new EventEmitter(), { statusCode: answer.status, headers: answer.headers });
             const finish = () => {
               cb(res);
@@ -7442,90 +7433,10 @@ describe('annex-client', () => {
         const scope: annexClient.InstructionDocumentScope = { nonce, signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('managed_templates_human_window_required'); } };
         return { scope, retire: () => controller.abort() };
       };
-      beforeEach(() => { splitCapability = { status: 200, body: { connectionRead: { version: 1 } } }; vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
+      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as never); });
       const read = async (scope: annexClient.InstructionDocumentScope) => {
         answers.push({ status: 200, body: view }); return annexClient.requestManagedTemplates(FP, target, scope);
       };
-
-      it.each([
-        { name: 'new host', capability: { status: 200, body: { connectionRead: { version: 1 } } }, marker: true },
-        { name: 'old host', capability: { status: 200, body: {} }, marker: false },
-        { name: 'malformed capability', capability: { status: 200, body: { connectionRead: 1 } }, marker: false },
-        { name: 'unknown version', capability: { status: 200, body: { connectionRead: { version: 2 } } }, marker: false },
-        { name: 'failed capability read', capability: { status: 503, body: { error: 'unavailable' } }, marker: false },
-        { name: 'request failure', capability: { status: 200, body: {}, fail: true }, marker: false },
-      ])('keeps exact per-agent and template payloads for $name', async ({ capability, marker }) => {
-        splitCapability = capability;
-        const management = { action: 'connection.manage', target: { kind: 'self' }, mode: 'off' } as const;
-        answers.push({ status: 200, body: { rows: [] } });
-        await annexClient.requestSetAgentGrant(FP, 'project', 'one', management);
-        expect(requests[0].body).toEqual({ ...management, ...(marker && { connectionReadVersion: 1 }) });
-        const doc = document(), source = await read(doc.scope);
-        const input = { ...proposal, settings: { grants: [{ ...management, connectionReadVersion: 1 as const }] } };
-        const wireDraft = marker ? input : { ...proposal, settings: { grants: [management] } };
-        const admission = { ...ticket(), summary: { ...ticket().summary, draft: wireDraft } };
-        answers.push({ status: 200, body: admission });
-        const result = await annexClient.reviewManagedTemplates(FP, { target, revision: source.revision, readProof: source.readProof, action: 'save', draft: input }, doc.scope);
-        expect(requests[2].body).toEqual({ revision: source.revision, action: 'save', draft: wireDraft, ...(marker && { connectionReadVersion: 1 }) });
-        expect(result.summary.draft).toEqual(input);
-        expect(capabilityReads).toHaveLength(2);
-      });
-
-      it.each([
-        { status: 200, body: {} }, { status: 200, body: { connectionRead: null } }, { status: 503, body: { error: 'unavailable' } },
-      ])('refuses a separate view choice locally when support is unknown: %j', async capability => {
-        splitCapability = capability;
-        const viewing = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
-        await expect(annexClient.requestSetAgentGrant(FP, 'project', 'one', viewing)).rejects.toThrow('Update Clubhouse');
-        expect(requests).toEqual([]);
-        const doc = document(), source = await read(doc.scope);
-        await expect(annexClient.reviewManagedTemplates(FP, { target, revision: source.revision, readProof: source.readProof, action: 'save', draft: { ...proposal, settings: { grants: [viewing] } } }, doc.scope))
-          .rejects.toThrow('managed_templates_connection_read_update_required');
-        expect(requests.map(r => r.method)).toEqual(['GET']);
-        expect(capabilityReads).toHaveLength(2);
-      });
-
-      it('refetches support after failure, update, reconnect and downgrade', async () => {
-        const choice = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
-        splitCapability = { status: 503, body: {} };
-        await expect(annexClient.requestSetAgentGrant(FP, 'project', 'one', choice)).rejects.toThrow('Update Clubhouse');
-        splitCapability = { status: 200, body: { connectionRead: { version: 1 } } };
-        answers.push({ status: 200, body: { rows: [] } });
-        await annexClient.requestSetAgentGrant(FP, 'project', 'one', choice);
-        expect(requests[0].body).toEqual({ ...choice, connectionReadVersion: 1 });
-        annexClient._receiveSatelliteDisconnectForTesting(FP); annexClient._addConnectedSatelliteForTesting(FP);
-        splitCapability = { status: 200, body: {} };
-        await expect(annexClient.requestSetAgentGrant(FP, 'project', 'one', choice)).rejects.toThrow('Update Clubhouse');
-        expect(requests).toHaveLength(1);
-        expect(capabilityReads).toHaveLength(3);
-      });
-
-      it.each([
-        { name: 'new host', capability: { connectionRead: { version: 1 } }, separate: true },
-        { name: 'old host', capability: {}, separate: false },
-      ])('keeps copied-agent and applied-template rows in the right shape for $name', async ({ capability, separate }) => {
-        splitCapability = { status: 200, body: capability };
-        const old = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-        const grants = [{ ...old, connectionReadVersion: 1 as const }, { ...old, action: 'connection.read' as const, legacyConnectionRead: true as const }];
-        const settings = { grants };
-        answers.push({ status: 200, body: { agent: { id: 'created', name: 'Created', color: 'indigo', createdAt: '' } } }, { status: 200, body: { applied: true } });
-        await annexClient.requestCreateManagedAgent(FP, 'project', { name: 'Created', color: 'indigo', settings });
-        await annexClient.requestApplyManagedSettings(FP, 'project', 'one', { settings });
-        expect(requests[0].body).toEqual({ name: 'Created', color: 'indigo', settings: { grants: separate ? grants : [old] } });
-        expect(requests[1].body).toEqual({ settings: { grants: separate ? grants : [old] } });
-        expect(capabilityReads).toHaveLength(2);
-      });
-
-      it('does not send unrepresentable copied or applied view choices to an old host', async () => {
-        splitCapability = { status: 200, body: {} };
-        const settings = { grants: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'off' }] } as const;
-        const grants = [...settings.grants];
-        await expect(annexClient.requestCreateManagedAgent(FP, 'project', { name: 'Created', color: 'indigo', settings: { grants } })).rejects.toThrow('Update Clubhouse');
-        await expect(annexClient.requestApplyManagedSettings(FP, 'project', 'one', { settings: { grants } })).rejects.toThrow('Update Clubhouse');
-        await expect(annexClient.requestManagedPreviewDraft(FP, 'project', { name: 'Created', setup: { blocks: [], skills: [], mcps: [] }, settings: { grants } })).rejects.toThrow('Update Clubhouse');
-        expect(requests).toEqual([]);
-        expect(capabilityReads).toHaveLength(3);
-      });
       it('uses the same document for read/review/one submit/status and strips all local proof material from the wire', async () => {
         const doc = document(), source = await read(doc.scope), admission = ticket(), outcome = receipt(admission.operation);
         expect(source.readProof).toMatch(/^[a-f0-9]{64}$/); expect(source.readProof).not.toBe(source.revision);
@@ -7539,8 +7450,7 @@ describe('annex-client', () => {
           ['GET', '/api/v1/app/managed-templates/templates/template'], ['POST', '/api/v1/app/managed-templates/templates/template/reviews'],
           ['POST', '/api/v1/managed-templates/operations'], ['GET', `/api/v1/managed-templates/operations/${admission.operation}`],
         ]);
-        expect(requests[1].body).toEqual({ revision: source.revision, action: 'save' as const, draft: proposal, connectionReadVersion: 1 });
-        expect(capabilityReads).toEqual([expect.stringMatching(/\/api\/v1\/mobile\/capabilities$/)]);
+        expect(requests[1].body).toEqual({ revision: source.revision, action: 'save' as const, draft: proposal });
         expect(requests[2].body).toEqual({ operation: admission.operation, admission: admission.admission });
         expect(JSON.stringify(requests)).not.toContain(source.readProof); expect(JSON.stringify(requests)).not.toContain(doc.scope.nonce);
         const { appLog } = await import('./log-service');

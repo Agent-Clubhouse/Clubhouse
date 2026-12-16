@@ -1,14 +1,14 @@
 /**
  * A template's Clubhouse permissions (#2971, part of #2921): what agents made
  * from it may do through Clubhouse, over the defaults for what the template
- * makes (an orchestrator or not). Each row is Off, Ask first or Allow.
- * Use default removes an explicit own-view choice. Starting and removing
- * helpers follow Approvals above.
+ * makes (an orchestrator or not). Each row is Off, Ask first or Allow; a row
+ * set back to its default is dropped, except explicit view choices and
+ * an explicit own-connection Ask first. Starting and removing helpers follow Approvals above.
  */
 
 import { useMemo } from 'react';
 import { Button } from '../../components/Button';
-import { grantKey, grantRows, isExplicitConnectionReadChoice, independentConnectionChoice, migrateConnectionReadRows, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
+import { grantKey, grantRows, isExplicitDefaultGrantChoice, isHelperControlRow, type GrantChangeMode, type GrantRow, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { defaultGrants } from '../../../shared/default-grants';
 import { templateGrantFacts } from '../../../shared/grant-summary';
 import type { ManagedTemplateSettings } from '../../../shared/managed-agents-types';
@@ -16,20 +16,21 @@ import { SectionHeading } from '../agents/agentSettingsUi';
 import { GrantRowField, groupGrantRows } from '../agents/AgentGrantsSettings';
 import { settingsHelp } from '../settings/SettingsLayout';
 
-/** Set one independent permission; choosing its default removes the row. */
+/** View choices and an explicit own-connection Ask first remain until Use default. */
 export function withTemplateRow(grants: readonly TemplateGrant[] | undefined, row: GrantRow, mode: GrantChangeMode, defaultMode: GrantChangeMode): TemplateGrant[] | undefined {
-  const rest = migrateConnectionReadRows(grants).filter((g) => grantKey(g) !== grantKey(row));
-  const next = mode === defaultMode && !isExplicitConnectionReadChoice({ ...row, mode }) ? rest : [...rest, independentConnectionChoice({ action: row.action, target: row.target, mode })];
+  const rest = (grants ?? []).filter((g) => grantKey(g) !== grantKey(row));
+  const next = row.action !== 'connection.read' && mode === defaultMode && !isExplicitDefaultGrantChoice({ ...row, mode }) ? rest : [...rest, { action: row.action, target: row.target, mode }];
   return next.length > 0 ? next : undefined;
 }
 
-export function TemplateGrantsSection({ settings, onChange }: {
+export function TemplateGrantsSection({ settings, storedGrants = settings.grants, onChange }: {
   settings: Pick<ManagedTemplateSettings, 'orchestration' | 'grants'>;
   onChange: (grants: TemplateGrant[] | undefined) => void;
+  storedGrants?: readonly TemplateGrant[];
 }) {
   const defaults = useMemo(() => defaultGrants(templateGrantFacts(settings.orchestration)), [settings.orchestration]);
   const groups = useMemo(() => {
-    const template = (settings.grants ?? []).flatMap((g) => (g.mode === null ? [] : [{ ...g, mode: g.mode }]));
+    const template = (settings.grants ?? []).flatMap((g) => (g.mode === null ? [] : [{ action: g.action, target: g.target, mode: g.mode }]));
     return groupGrantRows(grantRows(defaults, { changes: [], template }));
   }, [defaults, settings.grants]);
   const pureDefault = (row: GrantRow): GrantChangeMode => defaults.find((g) => grantKey(g) === grantKey(row))?.mode ?? 'off';
@@ -54,10 +55,12 @@ export function TemplateGrantsSection({ settings, onChange }: {
                 error={undefined}
                 onChange={(mode) => onChange(withTemplateRow(settings.grants, row, mode, pureDefault(row)))}
               />
-              {row.action === 'connection.read' && row.target.kind === 'self' && settings.grants?.some((g) => grantKey(g) === grantKey(row)) && (
+              {(row.action === 'connection.read' || isExplicitDefaultGrantChoice(row)) && settings.grants?.some((g) => grantKey(g) === grantKey(row) && g.mode !== null) && (
                 <Button kind="quiet" className="mb-1" onClick={() => {
-                  const rest = migrateConnectionReadRows(settings.grants).filter((g) => grantKey(g) !== grantKey(row));
-                  onChange(rest.length ? rest : undefined);
+                  const rest = settings.grants?.filter((g) => grantKey(g) !== grantKey(row));
+                  const next = row.action === 'connection.read' && storedGrants?.some(g => grantKey(g) === grantKey(row) && g.mode !== null)
+                    ? [...(rest ?? []), { action: row.action, target: row.target, mode: null }] : rest;
+                  onChange(next?.length ? next : undefined);
                 }}>Use default</Button>
               )}
             </div>

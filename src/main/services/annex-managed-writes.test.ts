@@ -864,6 +864,23 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       }, () => true))).status).toBe(400);
       expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { unknownField: 1 } }, () => true))).status).toBe(400);
 
+      // Older partial writes retain explicit view rows; unreviewed null removals refuse whole.
+      const view = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+      expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { grants: [view] } }, () => true))).status).toBe(200);
+      for (const settings of [
+        { idleSleep: null },
+        { grants: [] },
+        { grants: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' }] },
+        { grants: [{ action: 'connection.manage', target: { kind: 'self' }, mode: null }] },
+      ]) {
+        expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings }, () => true))).status).toBe(200);
+        expect(templateLayerGrants(nova.id)).toContainEqual(view);
+      }
+      const beforeViewRemoval = templateLayerGrants(nova.id);
+      expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { model: 'should-not-save', grants: [{ ...view, mode: null }] } }, () => true))).toEqual({ status: 400, body: { error: 'invalid_body', message: 'Update Clubhouse on the other computer to change who can view connections.' } });
+      expect(templateLayerGrants(nova.id)).toEqual(beforeViewRemoval);
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.model).toBeUndefined();
+
       let apply403Allowed = true;
       const apply403Host = createAnnexManagedWritesHost({
         listProjects: async () => realProjects,

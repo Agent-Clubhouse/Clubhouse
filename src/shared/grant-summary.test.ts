@@ -38,16 +38,9 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     // Nothing is left out: every default grant shows up somewhere.
     const facts = templateGrantFacts({ orchestrate: true });
     const count = grantSummaryGroups(defaultGrants(facts)).reduce((n, g) => n + g.actions.length, 0);
-    expect(count).toBe(new Set(defaultGrants(facts).map((g) => `${JSON.stringify(g.target)}:${g.action}`)).size);
+    expect(count).toBe(new Set(defaultGrants(facts).map((g) => `${JSON.stringify(g.target)}:${g.action}`)).size + 2);
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections');
+    expect(helpers?.actions).toContain('View connections');
     expect(templateGrantSummary(undefined).groups.find((g) => g.label === 'Its helpers')).toBeUndefined();
-  });
-
-  it('retains converted view rows and independent management rows in the template summary', () => {
-    const old = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-    expect(templateGrantSummary(undefined, [old]).groups.find(g => g.label === 'Itself')?.actions)
-      .toEqual(expect.arrayContaining(['View connections (asks first)', 'Make and remove connections (asks first)']));
-    const actions = templateGrantSummary(undefined, [{ ...old, mode: 'off', connectionReadVersion: 1 }]).groups.find(g => g.label === 'Itself')?.actions;
-    expect(actions).toContain('View connections');
-    expect(actions).not.toContain('View connections (asks first)');
   });
 });

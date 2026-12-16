@@ -23,7 +23,7 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChang
 import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
-import { callerGrants, checkToolGrant, checkToolGrantWithEvidence, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
+import { callerGrants, hasConnectionRead, checkToolGrant, checkToolGrantWithEvidence, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
 import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
@@ -39,7 +39,7 @@ import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-add
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
 import { canonical } from '../../../shared/canonical';
-import { getAgentGrantRevision } from '../agent-grants-store';
+import { getAgentGrantChanges, getAgentGrantRevision } from '../agent-grants-store';
 import { captureGroupCallRegistration, resetGroupCallRegistrationsForTesting } from '../group-call-registration';
 import { heldMessageApprovalFactory } from '../held-message-approval';
 import { effectiveAgentGrants } from '../agent-grants-service';
@@ -116,6 +116,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *   action: not for quick agents, which end with their task, not for the
  *   Dispatcher while it is turned off, and never for its chat.
  * - `connections` (#3336): connection management for every caller, subject to grants.
+ * - `connectionReads`: viewing connections, following management until explicitly set.
  * - `dispatcherConnected` (#3041): tools for agents connected to the
  *   Dispatcher (update_my_card), on while the agent has its wire to the
  *   Dispatcher. Also listed for agents whose CLI keeps its first tool list,
@@ -186,9 +187,8 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
   },
   connectionReads: {
-    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
-      && callerGrants(agentId).some((grant) => grant.action === 'connection.read'),
-    refusal: 'Viewing connections needs a connection.read grant.',
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId)) && hasConnectionRead(agentId),
+    refusal: 'Viewing connections needs connection.read or a connection.manage permission it follows.',
   },
   connections: {
     isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
@@ -616,7 +616,7 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
   const groups = tool.group && groupList(tool.group);
   if (groups && !groups.some(g => ['dispatcher', 'orchestration', 'crossProject', 'agentConfiguration', 'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects'].includes(g)
     || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
-    || g === 'connectionReads' && grants.some(grant => grant.action === 'connection.read')
+    || g === 'connectionReads' && hasConnectionRead(agentId, { caller: { kind: 'agent', agentId, projectPath: state.path }, grants })
     || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
     || g === 'fixedToolList' && keepsFirstToolList(agentId))) return false;
   const schema = tool.definition.inputSchema;
@@ -800,7 +800,7 @@ export function dispatcherToolActions(): Set<GrantAction> {
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
 function conditionsKey(agentId: string): string {
   const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage' || grant.action === 'connection.read');
-  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}`;
+  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}r${getAgentGrantRevision(agentId)}v${JSON.stringify(getAgentGrantChanges(agentId))}`;
 }
 
 /** True if `name` is a registered global tool. */

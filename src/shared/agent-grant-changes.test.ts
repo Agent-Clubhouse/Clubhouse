@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   GRANT_ACTION_LABELS, applyGrantChanges, carriedGrants, grantKey, grantRows, grantTargetLabel, isFixedGrant, normalizeGrantChanges, normalizeTemplateGrants,
-  connectionRowsForOlderHost, keepsConnectionReadChoices, migrateConnectionReadChanges, withGrantChange, withoutOwnChanges, withTemplateGrants,
+  isExplicitDefaultGrantChoice, withGrantChange, withoutOwnChanges, withTemplateGrants,
 } from './agent-grant-changes';
 import { GRANT_ACTIONS, type Grant, type GrantAction } from './agent-grants';
 import { defaultGrants } from './default-grants';
@@ -53,34 +53,28 @@ describe('saved grant changes (#2971)', () => {
     expect(withGrantChange(undefined, { action: 'settings.app.write', target: { kind: 'app' }, mode: 'off' }, helperDefaults)).toBeUndefined();
   });
 
-  it('converts saved management choices once and keeps new choices independent through reload, copy and template removal', () => {
-    const old = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-    const expected = [{ ...old, connectionReadVersion: 1 }, { ...old, action: 'connection.read', legacyConnectionRead: true }];
-    const converted = migrateConnectionReadChanges({ changes: [old] });
-    expect(converted).toEqual({ changes: expected });
-    expect(migrateConnectionReadChanges(normalizeGrantChanges(JSON.parse(JSON.stringify(converted))))).toEqual(converted);
-    const off = withGrantChange(converted, { ...old, mode: 'off' }, helperDefaults);
-    expect(off?.changes).toEqual([{ ...old, action: 'connection.read', legacyConnectionRead: true }, { ...old, mode: 'off', connectionReadVersion: 1 }]);
-    expect(carriedGrants(off)).toEqual(off?.changes);
-    const copied = withTemplateGrants(undefined, normalizeTemplateGrants(carriedGrants(off))!);
-    expect(copied?.template).toEqual(off?.changes);
-    expect(withTemplateGrants(copied, [{ ...old, mode: null, connectionReadVersion: 1 }])?.template).toEqual([{ ...old, action: 'connection.read', legacyConnectionRead: true }]);
-    expect(withoutOwnChanges(off)).toBeUndefined();
-  });
-
-  it('keeps both layers, explicit view choices and restrictive old agent-read metadata through carriers', () => {
-    const old = { action: 'connection.manage', target: { kind: 'any' }, mode: 'ask' } as const;
-    const read = { action: 'agent.read', target: { kind: 'self' }, mode: 'off' } as const;
-    const converted = migrateConnectionReadChanges({ changes: [read], template: [old] });
-    expect(converted?.changes).toEqual([{ ...read, connectionReadVersion: 1, legacyConnectionRead: true }]);
-    const carried = carriedGrants(converted);
-    expect(withTemplateGrants(undefined, normalizeTemplateGrants(carried)!)?.template).toEqual(carried);
-    expect(migrateConnectionReadChanges(normalizeGrantChanges(JSON.parse(JSON.stringify(converted))))).toEqual(converted);
-    const explicit = { action: 'connection.read', target: old.target, mode: 'off' } as const;
-    expect(migrateConnectionReadChanges({ changes: [old, explicit] })?.changes).toEqual([{ ...old, connectionReadVersion: 1 }, explicit]);
-    const unsafe = { changes: [], connectionReadInvalid: true } as const;
-    expect(withGrantChange({ ...unsafe, changes: [] }, { ...old, mode: 'allow' }, helperDefaults)?.connectionReadInvalid).toBe(true);
-    expect(withoutOwnChanges({ ...unsafe, changes: [] })).toEqual(unsafe);
+  it('retains only the explicit own-connection Ask first at its default mode, through reload and copying', () => {
+    const own = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
+    expect(isExplicitDefaultGrantChoice(own)).toBe(true);
+    for (const change of [
+      { ...own, mode: 'allow' as const },
+      { ...own, target: { kind: 'any' as const } },
+      { ...own, action: 'agent.read' as const },
+    ]) expect(isExplicitDefaultGrantChoice(change)).toBe(false);
+    for (const by of ['user', 'dispatcher'] as const) {
+      const off = withGrantChange(undefined, { ...own, mode: 'off', by }, helperDefaults);
+      const saved = withGrantChange(off, { ...own, by }, helperDefaults);
+      expect(saved).toEqual({ changes: [{ ...own, by }] });
+      const reloaded = normalizeGrantChanges(JSON.parse(JSON.stringify(saved)));
+      expect(reloaded).toEqual(saved);
+      expect(carriedGrants(reloaded)).toEqual([own]);
+      const copied = withTemplateGrants(undefined, normalizeTemplateGrants(carriedGrants(reloaded))!);
+      expect(copied).toEqual({ changes: [], template: [own] });
+      expect(withoutOwnChanges(saved)).toBeUndefined();
+      // Removing or replacing template rows never removes an own choice.
+      expect(withTemplateGrants(saved, [{ ...own, mode: null }])).toEqual(saved);
+      expect(withTemplateGrants(saved, [{ ...own, mode: 'allow' }])?.changes).toEqual(saved?.changes);
+    }
   });
 
   it('drops anything malformed on read, never widening', () => {
@@ -197,43 +191,6 @@ describe('a template\'s layer (#2971)', () => {
   });
 });
 
-describe('connection choices across app versions (#5861)', () => {
-  const manage = { action: 'connection.manage', target: { kind: 'self' }, mode: 'ask' } as const;
-  const view = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
-  it.each([
-    { name: 'omitted view', before: [view], after: [], keeps: false },
-    { name: 'omitted converted view', before: [manage], after: [], keeps: false },
-    { name: 'unchanged view', before: [view], after: [view], keeps: true },
-    { name: 'unchanged combined choice', before: [manage], after: [manage], keeps: true },
-    { name: 'stricter self', before: [view], after: [{ ...view, mode: 'off' as const }], keeps: true },
-    { name: 'looser self', before: [view], after: [{ ...view, mode: 'allow' as const }], keeps: false },
-    { name: 'null removal', before: [view], after: [{ ...view, mode: null }], keeps: false },
-    { name: 'wider legacy evidence', before: [{ ...manage, target: { kind: 'any' as const } }], after: [{ ...view, target: { kind: 'any' as const } }], keeps: false },
-  ])('$name: keeps=$keeps', ({ before, after, keeps }) => expect(keepsConnectionReadChoices(before, after)).toBe(keeps));
-
-  it('uses the older row shape only for expressible choices', () => {
-    expect(connectionRowsForOlderHost([{ ...manage, connectionReadVersion: 1 }, { ...view, legacyConnectionRead: true }])).toEqual([manage]);
-    for (const row of [view, { ...view, mode: 'off' as const }, { ...view, legacyConnectionRead: true as const }]) {
-      expect(() => connectionRowsForOlderHost([row])).toThrow('Update Clubhouse');
-    }
-  });
-
-  it('a combined edit from an older writer updates its converted view, while an independent view stays', () => {
-    const off = { ...manage, mode: 'off' } as const;
-    expect(migrateConnectionReadChanges({ changes: [off, { ...view, legacyConnectionRead: true }] })?.changes).toEqual([
-      { ...off, connectionReadVersion: 1 }, { ...view, mode: 'off', legacyConnectionRead: true },
-    ]);
-    expect(migrateConnectionReadChanges({ changes: [off, view] })?.changes).toEqual([{ ...off, connectionReadVersion: 1 }, view]);
-  });
-
-  it('keeps an older agent-read restriction even when its mode matches a new independent template row', () => {
-    const read = { action: 'agent.read', target: { kind: 'self' }, mode: 'ask', connectionReadVersion: 1 } as const;
-    const saved = { changes: [], template: [read] };
-    expect(withGrantChange(saved, read, helperDefaults)).toEqual(saved);
-    expect(withGrantChange(saved, read, helperDefaults, true)?.changes).toEqual([{ ...read, legacyConnectionRead: true }]);
-  });
-});
-
 describe('the Wake it target (#3215)', () => {
   const target = { kind: 'connected' as const, wakeOn: true };
 
@@ -330,5 +287,29 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
     expect(effective.some((g) => g.action === 'agent.observe' && g.target.kind === 'app')).toBe(false);
     // Saved legacy values are never mutated or deleted in place.
     expect(JSON.stringify(saved)).toBe(original);
+  });
+});
+
+describe('explicit view choices (#5861)', () => {
+  it.each(['off', 'ask', 'allow'] as const)('keeps %s even when it equals the template, through reload, copy and Reset', mode => {
+    const view = { action: 'connection.read', target: { kind: 'self' }, mode } as const;
+    const template = withTemplateGrants(undefined, [view]);
+    const saved = withGrantChange(template, view, helperDefaults);
+    expect(saved).toEqual({ changes: [view], template: [view] });
+    const reloaded = normalizeGrantChanges(JSON.parse(JSON.stringify(saved)));
+    expect(reloaded).toEqual(saved);
+    expect(carriedGrants(reloaded)).toEqual([view]);
+    const removed = withTemplateGrants(reloaded, [{ ...view, mode: null }]);
+    expect(removed).toEqual({ changes: [view] });
+    expect(withoutOwnChanges(removed)).toBeUndefined();
+  });
+
+  it('describes following and explicit views using the same decision', () => {
+    const own = { kind: 'self' } as const;
+    const row = (saved?: Parameters<typeof grantRows>[1]) => grantRows(helperDefaults, saved).find(r => r.action === 'connection.read' && r.target.kind === 'self');
+    expect(row()).toMatchObject({ mode: 'allow', followsConnections: true });
+    expect(row({ changes: [{ action: 'connection.manage', target: own, mode: 'off' }] })).toMatchObject({ mode: 'off', followsConnections: true });
+    expect(row({ changes: [{ action: 'connection.read', target: own, mode: 'allow' }, { action: 'connection.manage', target: own, mode: 'off' }] })).toMatchObject({ mode: 'allow', followsConnections: false, source: 'user' });
+    expect(row({ changes: [], template: [{ action: 'connection.read', target: own, mode: 'off' }] })).toMatchObject({ mode: 'off', followsConnections: false, source: 'template' });
   });
 });

@@ -20,7 +20,7 @@
  * Grants are a cooperative guardrail on the Clubhouse MCP, not a sandbox.
  */
 
-import { evaluateGrant, GRANT_REFUSAL_MESSAGES, targetCovers, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
+import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
 import { defaultGrants } from '../../../shared/default-grants';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf } from '../../../shared/orchestration-policy';
 import { agentRegistry } from '../agent-registry';
@@ -29,7 +29,7 @@ import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTr
 import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
 import { localConnectionWakeOn } from '../connection-grants-store';
-import { applyGrantChanges, migrateConnectionReadRows } from '../../../shared/agent-grant-changes';
+import { applyGrantChanges, connectionReadDecision as decideConnectionRead } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
 import type { ArgTargets } from './arg-targets';
@@ -250,29 +250,21 @@ function hasAnyAgentSource(args: Record<string, unknown>): boolean {
  * declarations apply; a listing passes none, so it checks what every call
  * needs. A tool registered without a declaration (tests only; real tools
  * can't) is let through. `originalArgs` is the main-owned input before address
- * localization; without it names and addresses keep asking, as before.
+ * localization; without it the own-read exception never applies.
  */
 export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
   return checkToolGrantWithEvidence(agentId, grant, args, { caller: callerOf(agentId), grants: callerGrants(agentId) }, wire, argTargets, listing, originalArgs);
 }
 
-/** Names and addresses keep asking, as before; legacy saved restrictions keep their effect. */
-function connectionReadDecision(agentId: string, target: GrantCallTarget, evidence: { caller: GrantCaller; grants: Grant[] }, originalArgs?: Readonly<Record<string, unknown>>): GrantDecision {
-  const { caller, grants } = evidence;
+/** Shared viewing rule with the same saved evidence as the baseline own-read exception. */
+export function connectionReadEvidence(agentId: string, evidence = { caller: callerOf(agentId), grants: callerGrants(agentId) }) {
   const saved = readAgentGrantChangesForDisplay(agentId);
-  const exactOwn = !!originalArgs && (originalArgs.agent === undefined || originalArgs.agent === agentId)
-    && target.agentId === agentId && target.relations?.includes('self');
-  const readRestricted = evaluateGrant({ caller, action: 'agent.read', target }, grants).outcome !== 'allow'
-    || grants.some((g) => g.ownConnectionReadDefault === 'off');
-  const restricted = saved.state !== 'ok' || saved.value?.connectionReadInvalid
-    || [...(saved.value?.changes ?? []), ...(saved.value?.template ?? [])].some((g) => g.legacyConnectionRead
-      && (g.action === 'connection.read' || g.action === 'agent.read' && readRestricted) && (g.mode === 'ask' || g.mode === 'off')
-      && targetCovers(g.target, caller, target, g.action));
-  const adjusted = grants.flatMap((g): Grant[] => g.action === 'connection.read' && g.ownConnectionReadDefault && (!exactOwn || restricted)
-    ? g.ownConnectionReadDefault === 'ask' ? [{ ...g, mode: 'ask' }] : [] : [g]);
-  const decision = evaluateGrant({ caller, action: 'connection.read', target }, adjusted);
-  return decision.outcome !== 'refuse' && (saved.state !== 'ok' || saved.value?.connectionReadInvalid)
-    ? { outcome: 'ask', grant: { action: 'connection.read', target: { kind: 'any' }, mode: 'ask' } } : decision;
+  return { ...evidence, saved: saved.state === 'ok' ? saved.value : getAgentGrantChanges(agentId), verified: saved.state === 'ok',
+    dispatcher: isDispatcherAgent(agentId), scribe: isMcpCallerScribe(agentId) };
+}
+
+export function hasConnectionRead(agentId: string, evidence?: { caller: GrantCaller; grants: Grant[] }): boolean {
+  return decideConnectionRead(connectionReadEvidence(agentId, evidence), { any: { kind: 'any' } }).decision.outcome !== 'refuse';
 }
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
@@ -318,7 +310,7 @@ export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | u
         return { ok: false, reason: 'no_grant', message: 'You must be a current member of this group project to manage its Actions.', action: 'group_project.admin', targetKind: 'group_project' };
       }
       for (const action of d.actions) {
-        const decision = action === 'connection.read' ? connectionReadDecision(agentId, target, evidence, originalArgs) : evaluateGrant({ caller, action, target }, grants);
+        const decision = action === 'connection.read' ? decideConnectionRead(connectionReadEvidence(agentId, evidence), target, originalArgs).decision : evaluateGrant({ caller, action, target }, grants);
         if (decision.outcome === 'refuse') return { ok: false, reason: decision.reason, message: refusalMessage(decision.reason, action, target), action, targetKind: target.kind };
         if (decision.outcome === 'ask' && !d.askHandledByTool) asks.push({ action, where: whereText(target), ...(target.remoteDispatcher && { requestTarget: 'remote_dispatcher' as const }) });
       }
@@ -347,7 +339,8 @@ export function holdsGrant(agentId: string, action: GrantAction, target: GrantCa
  */
 export function decideGrant(agentId: string, action: GrantAction, target: GrantCallTarget, authenticatedDispatcherRead = false): GrantDecision {
   const extra = authenticatedDispatcherRead && (action === 'agent.read' || action === 'agent.observe') ? action : false;
-  return evaluateGrant({ caller: callerOf(agentId), action, target }, callerGrants(agentId, extra));
+  const evidence = { caller: callerOf(agentId), grants: callerGrants(agentId, extra) };
+  return action === 'connection.read' ? decideConnectionRead(connectionReadEvidence(agentId, evidence), target).decision : evaluateGrant({ ...evidence, action, target }, evidence.grants);
 }
 
 /**
@@ -366,12 +359,13 @@ export function capToHolder<T extends { action: GrantAction; target: Grant['targ
 ): T[] {
   const held = callerGrants(holderId);
   const rank = { off: 0, ask: 1, allow: 2 } as const;
-  return migrateConnectionReadRows(grants).map((g) => {
+  return grants.map((g) => {
     if (g.mode === 'off' || g.mode === null) return g;
     const target = options.elsewhere && g.target.kind === 'project' && g.target.project === 'own' ? { kind: 'project' as const, project: 'any' as const } : g.target;
-    const best = held
+    const view = g.action === 'connection.read' ? decideConnectionRead(connectionReadEvidence(holderId, { caller: callerOf(holderId), grants: held }), { all: target }).decision : undefined;
+    const best = view ? view.outcome === 'refuse' ? 'off' : view.outcome : held
       .filter((h) => h.action === g.action && widerOrSame(h.target, target))
-      .reduce<'off' | 'ask' | 'allow'>((m, h) => { const mode = h.ownConnectionReadDefault ?? h.mode; return rank[mode] > rank[m] ? mode : m; }, 'off');
+      .reduce<'off' | 'ask' | 'allow'>((m, h) => (rank[h.mode] > rank[m] ? h.mode : m), 'off');
     return rank[best] >= rank[g.mode] ? g : { ...g, mode: best };
   });
 }

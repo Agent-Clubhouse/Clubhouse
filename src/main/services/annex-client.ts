@@ -2,7 +2,7 @@ import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt, type LocalManagedMcpView, type LocalManagedMcpChange, type ManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
-import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateChange, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
+import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES, isTemplateTarget, isTemplateView, isTemplateChange, isTemplateAdmission, isTemplateReceipt, sameTemplateTarget, type TemplateTarget, type LocalTemplateView, type LocalTemplateChange } from '../../shared/remote-managed-templates';
 import { GROUP_DELETE_PREFIX as DELETE_PREFIX, GROUP_DELETE_LIMITS as DELETE_LIMITS, isGroupDeleteView, isGroupDeleteChange, isGroupDeleteAdmission, isGroupDeleteReceipt, type LocalGroupDeleteView, type LocalGroupDeleteChange, type GroupDeleteAdmission, type GroupDeleteReceipt, type GroupDeleteSummary } from '../../shared/remote-group-delete';
 import { MANAGED_SKILLS_PREFIX, MANAGED_SKILL_CONTROL_BYTES, MANAGED_PAYLOAD_LIMITS, isManagedSkillHeader, isManagedPayloadChunk, isManagedPayloadDescriptor, isLocalManagedSkillChange, isManagedSkillAdmission, isManagedSkillReceipt, type LocalManagedSkillView, type LocalManagedSkillChange, type ManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { parseManagedSkillDraft } from './managed-skill-payload';
@@ -193,7 +193,7 @@ import {
   updateRemoteProjectTemplate,
   type ManagedWritesTransport,
 } from './annex-managed-writes-client';
-import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ManagedTemplateSettings, ProjectPartReview } from '../../shared/managed-agents-types';
+import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import {
   GROUP_PARITY_CREATE_HOSTS_PATH,
@@ -282,7 +282,6 @@ import type { RunListQuery } from '../../shared/goobers-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
-import { CONNECTION_READ_UPDATE_REQUIRED, connectionRowsForOlderHost } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
 import { readRemoteCliConfigScopes } from './annex-agent-reads-client';
 import {
@@ -5228,13 +5227,10 @@ export async function requestSetAgentGrant(
 ): Promise<AgentGrantsView> {
   assertParityId(projectId, 'projectId');
   assertParityId(agentId, 'agentId');
-  const separate = ['connection.read', 'connection.manage', 'agent.read'].includes(change.action) && await supportsConnectionRead(fingerprint);
-  if (change.action === 'connection.read' && !separate) throw new Error(CONNECTION_READ_UPDATE_REQUIRED);
   return await satelliteHttpsRequest(fingerprint, 'POST', agentGrantsPath(projectId, agentId), {
     action: change.action,
     target: change.target,
     mode: change.mode,
-    ...(separate && { connectionReadVersion: 1 }),
   }) as AgentGrantsView;
 }
 
@@ -6438,7 +6434,7 @@ export async function requestManagedPreviewDraft(
   input: RemoteManagedDraftPreviewInput,
 ): Promise<RemoteManagedPreviewResponse> {
   assertParityId(projectId, 'projectId');
-  return await satelliteHttpsRequest(fingerprint, 'POST', managedPreviewDraftPath(projectId), await compatibleConnectionBody(fingerprint, input) as Record<string, unknown>) as RemoteManagedPreviewResponse;
+  return await satelliteHttpsRequest(fingerprint, 'POST', managedPreviewDraftPath(projectId), input as unknown as Record<string, unknown>) as RemoteManagedPreviewResponse;
 }
 
 export async function requestManagedPreview(
@@ -6473,22 +6469,14 @@ export async function requestManagedPersonaCopies(fingerprint: string, projectId
 
 // Managed-library and template write parity (#4662)
 
-async function compatibleConnectionBody(host: string, body: unknown): Promise<unknown> {
-  const settings = (body as { settings?: ManagedTemplateSettings } | null)?.settings;
-  if (!settings || settings.grants === undefined || await supportsConnectionRead(host)) return body;
-  return { ...(body as Record<string, unknown>), settings: { ...settings, grants: connectionRowsForOlderHost(settings.grants) } };
-}
-
-const managedWritesTransport: ManagedWritesTransport = async (fingerprint, method, urlPath, body, options) => {
-  const compatible = await compatibleConnectionBody(fingerprint, body);
-  return requestSatelliteRaw(fingerprint, {
+const managedWritesTransport: ManagedWritesTransport = (fingerprint, method, urlPath, body, options) =>
+  requestSatelliteRaw(fingerprint, {
     method,
     path: urlPath,
     timeoutMs: 30_000,
     maxResponseBytes: options?.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes,
-    ...(compatible !== undefined && { body: JSON.stringify(compatible), headers: { 'content-type': 'application/json' } }),
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
   });
-};
 
 export function requestCreateManagedPart(
   fingerprint: string,
@@ -7661,18 +7649,6 @@ export async function requestAgentInstructionsOutcome(host: string, target: Agen
   return result;
 }
 const templatesRoute = (target: TemplateTarget) => `app/managed-templates/${target.templateId ? `templates/${encodeURIComponent(target.templateId)}` : 'new'}`;
-
-/** No cache: a reconnect can reach an updated or older host. */
-async function supportsConnectionRead(host: string): Promise<boolean> {
-  try {
-    const response = await satelliteJson(host, 'GET', '/api/v1/mobile/capabilities');
-    const body = response.body as { connectionRead?: { version?: unknown } } | null;
-    return response.status === 200 && body?.connectionRead?.version === 1;
-  } catch {
-    // telemetry-exempt: unknown support uses the older payload shape; never retry a write.
-    return false;
-  }
-}
 export async function requestManagedTemplates(host: string, target: TemplateTarget, document: InstructionDocumentScope): Promise<LocalTemplateView> {
   if (!isTemplateTarget(target)) throw new Error('managed_templates_invalid');
   const lease = instructionTransport(host); document.current();
@@ -7683,27 +7659,10 @@ export async function requestManagedTemplates(host: string, target: TemplateTarg
 export async function reviewManagedTemplates(host: string, change: LocalTemplateChange, document: InstructionDocumentScope) {
   const { readProof, ...raw } = change;
   if (!isTemplateChange(raw) || !/^[a-f0-9]{64}$/.test(readProof)) throw new Error('managed_templates_invalid');
-  // Check the original read lifetime before capability I/O too.
-  const lease = instructionTransport(host);
-  if (!timingSafeEqual(Buffer.from(readProof, 'hex'), Buffer.from(instructionReadProof(lease, document, raw.target, raw.revision), 'hex'))) throw new Error('managed_templates_read_retired');
-  for (const [id, entry] of hostOperationLeases) if ((entry.instructions && entry.used ? entry.instructions.statusExpires : entry.expires) <= performance.now()) hostOperationLeases.delete(id);
-  if (hostOperationLeases.size + hostOperationsPending >= HOST_OPERATION_LIMITS.records) throw new Error('managed_templates_busy');
-  const separate = await supportsConnectionRead(host);
-  const { connectionReadVersion: _version, ...original } = raw;
-  let wire = original as TemplateChange;
-  if (separate) wire = { ...original, connectionReadVersion: 1 };
-  else {
-    try {
-      const settings = { ...raw.draft.settings };
-      if (settings.grants !== undefined) settings.grants = connectionRowsForOlderHost(settings.grants);
-      wire = { ...original, draft: { ...raw.draft, settings } };
-    } catch { throw new Error('managed_templates_connection_read_update_required'); }
-  }
-  const { target, ...body } = wire;
+  const { target, ...body } = raw;
   const result = await reviewHostOperation(host, MANAGED_TEMPLATES_PREFIX, templatesRoute(target) + '/reviews', target, body, MANAGED_TEMPLATES_BYTES,
-    (v): v is { operation: string; admission: string } => isTemplateAdmission(v, wire), { document, readProof, target, revision: raw.revision });
-  if (!isTemplateAdmission(result, wire)) throw new Error('managed_templates_invalid_response');
-  return { ...result, summary: { ...result.summary, draft: raw.draft } };
+    (v): v is { operation: string; admission: string } => isTemplateAdmission(v, raw), { document, readProof, target, revision: raw.revision });
+  if (!isTemplateAdmission(result, raw)) throw new Error('managed_templates_invalid_response'); return result;
 }
 export async function submitManagedTemplates(host: string, target: TemplateTarget, commit: { operation: string; admission: string }, document: InstructionDocumentScope) {
   const result = await submitHostOperation(host, MANAGED_TEMPLATES_PREFIX, 'managed-templates/operations', target, sameTemplateTarget, commit, document, MANAGED_TEMPLATES_BYTES);

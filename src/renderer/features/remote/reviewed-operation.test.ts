@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { describeReceipt, describeRefusal, ReviewedOperationError, runReviewedOperation } from './reviewed-operation';
 
-it('explains a connection-view compatibility refusal without raw host details', () => {
-  expect(describeRefusal('managed_templates_connection_read_update_required', 'template'))
-    .toBe('Update Clubhouse on the other computer to change who can view connections.');
-});
-
 describe('reviewed checkpoint operations', () => {
   it('reports a host refusal without submitting or exposing private error text', async () => {
     const submit = vi.fn();

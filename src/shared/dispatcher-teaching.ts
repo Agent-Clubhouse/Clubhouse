@@ -1,5 +1,5 @@
 import { widerOrSame, type GrantAction, type GrantTarget } from './agent-grants';
-import type { GrantChangeMode } from './agent-grant-changes';
+import { connectionReadSummary, type AgentGrantChanges, type GrantChangeMode } from './agent-grant-changes';
 
 /**
  * What the Dispatcher teaches in its first conversation (#3048, part of
@@ -73,7 +73,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },
   'agent.create': { group: 'new', verb: 'create agents in', noun: 'project' },
-  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent' },
+  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent', line: target => { const scope = scopeOf('agent', target); return target.kind === 'self' ? 'view my own connections' : scope === null ? null : `view connections for ${scope}`; } },
   'connection.manage': { group: 'new', verb: 'make and remove connections for', noun: 'agent' },
   'connection.bootstrap': { group: 'new', verb: 'connect', noun: 'agent', line: () => 'connect agents I create in the same call to me' },
   'library.read': { group: 'new', verb: 'see', noun: 'library' },
@@ -222,7 +222,12 @@ function joinVerbs(verbs: string[]): string {
  * "any agent" isn't followed by "agents connected to me". Lines with the same
  * target and mode in a group share one sentence. Empty groups are left out.
  */
-export function dispatcherCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
+export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: AgentGrantChanges, callable?: ReadonlySet<GrantAction>): CapabilityGroup[] {
+  const readable = grants.flatMap(g => g.mode === 'off' ? [] : [{ action: g.action, target: g.target, mode: g.mode, ...('source' in g && { source: g.source as import('./agent-grants').GrantSource }) }]);
+  return formatCapabilities(connectionReadSummary(readable, saved).filter(g => !callable || callable.has(g.action)));
+}
+
+function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   const on = grants.filter((g) => g.mode !== 'off' && ABILITIES[g.action]);
   // A line of its own (setting up Actions) stays even under a wider grant, which reads differently.
   const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string';
@@ -276,7 +281,7 @@ export function dispatcherCapabilities(grants: readonly GrantLike[]): Capability
 export function turnedOffCapabilities(rows: readonly GrantLike[], on: readonly GrantLike[]): CapabilityGroup | null {
   const off = rows.filter((r) => r.mode === 'off'
     && !on.some((g) => g.mode !== 'off' && g.action === r.action && widerOrSame(g.target, r.target)));
-  const lines = dispatcherCapabilities(off.map((r) => ({ ...r, mode: 'allow' as const })))
+  const lines = formatCapabilities(off.map((r) => ({ ...r, mode: 'allow' as const })))
     .flatMap((g) => g.lines)
     .filter((l) => l.actions.length > 0)
     .map((l) => ({ ...l, asks: false }));

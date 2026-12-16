@@ -129,8 +129,6 @@ export interface Grant {
   target: GrantTarget;
   mode: GrantMode;
   source?: GrantSource;
-  /** Names and addresses keep asking, as before. */
-  ownConnectionReadDefault?: 'ask' | 'off';
 }
 
 /** What is known about the caller, from its bridge identity. */

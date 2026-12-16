@@ -4,13 +4,14 @@ const mocks = vi.hoisted(() => ({
   setAgentGrant: vi.fn(async () => ({ rows: [] })),
   deliver: vi.fn(async (_agentId: string, _text: string, _opts?: unknown): Promise<'delivered' | 'not_running' | 'stopping'> => 'delivered'),
   config: { name: 'Ada' } as { name: string } | null,
+  saved: undefined as import('../../shared/agent-grant-changes').AgentGrantChanges | undefined,
   grants: [] as Array<{ action: string; target: unknown; mode: string }>,
 }));
 vi.mock('./agent-grants-service', () => ({ setAgentGrant: mocks.setAgentGrant }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: mocks.deliver }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.config) }));
-vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => mocks.grants }));
+vi.mock('./clubhouse-mcp/grant-check', () => ({ callerGrants: () => mocks.grants, connectionReadEvidence: (agentId: string) => ({ caller: { kind: 'agent', agentId }, grants: mocks.grants, saved: mocks.saved, verified: true }) }));
 vi.mock('./clubhouse-mcp/tool-registry', () => ({ registerGlobalTool: vi.fn() }));
 
 import { agentRegistry } from './agent-registry';
@@ -31,6 +32,7 @@ beforeEach(() => {
   (answers as { _resetKeptAnswerDeliveryForTesting?: () => void })._resetKeptAnswerDeliveryForTesting?.();
   mocks.config = { name: 'Ada' };
   mocks.grants = [];
+  mocks.saved = undefined;
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   agentRegistry.register('a1', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
   registerGrantRequestTools();
@@ -38,15 +40,6 @@ beforeEach(() => {
 });
 
 describe('request_grant (#2970)', () => {
-  it('accepts connection.read as a separate lasting permission', async () => {
-    const schema = vi.mocked(registerGlobalTool).mock.calls[0][1].inputSchema;
-    expect((schema.properties as Record<string, { enum?: string[] }>).action.enum).toContain('connection.read');
-    const result = await requestGrant('a1', { action: 'connection.read', target: 'any', reason: 'To view saved connections.' });
-    expect(result.isError).toBeFalsy();
-    expect(listGrantRequests()).toEqual([expect.objectContaining({ actions: ['connection.read'], target: { kind: 'any' } })]);
-    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
-  });
-
   it('records a request with the agent\'s reason, and changes nothing', async () => {
     const r = await requestGrant('a1', { action: 'settings.app.write', target: 'app', reason: 'To set the cheap model for easy tasks.' });
     expect(r.isError).toBeFalsy();
@@ -70,6 +63,21 @@ describe('request_grant (#2970)', () => {
     const r = await requestGrant('a1', { action: 'settings.app.write', target: 'app', reason: 'x' });
     expect(text(r)).toContain('already have');
     expect(listGrantRequests()).toEqual([]);
+  });
+
+  it.each([
+    { saved: undefined, held: true },
+    { saved: { changes: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'off' }] }, held: false },
+    { saved: { changes: [], template: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'ask' }] }, held: false },
+    { saved: { changes: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }] }, held: true },
+  ] as const)('requests viewing using the shared fallback and explicit rows (held=$held)', async ({ saved, held }) => {
+    mocks.grants = [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }];
+    mocks.saved = saved && JSON.parse(JSON.stringify(saved));
+    const result = await requestGrant('a1', { action: 'connection.read', target: 'any', reason: 'View saved connections.' });
+    expect(text(result).includes('already have')).toBe(held);
+    expect(listGrantRequests()).toHaveLength(held ? 0 : 1);
+    if (!held) expect(listGrantRequests()[0]).toMatchObject({ actions: ['connection.read'], target: { kind: 'any' } });
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
   });
 
   it('refuses starting and removing helpers, which follow the approval setting', async () => {

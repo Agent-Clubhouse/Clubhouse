@@ -51,8 +51,8 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
   it('describes unconnected setup edits and connections as asking, without claiming model changes', () => {
     const text = capabilitiesText(dispatcherCapabilities(DISPATCHER));
     expect(text).toMatch(/Edit the setup of any agent, after asking you/);
-    expect(text).toMatch(/Make and remove connections for any agent, after asking you/);
     expect(text).toMatch(/View connections for any agent, after asking you/);
+    expect(text).toMatch(/Make and remove connections for any agent, after asking you/);
     expect(text).not.toContain('change the model');
     expect(text).not.toContain('permissions of');
   });
@@ -69,7 +69,7 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     const sayable = DISPATCHER.filter((g) => !UNSAID.has(g.action)
       && g.target.kind !== 'self' && !(g.target.kind === 'connected' && g.target.onlyDispatcher)
       && g.target.kind !== 'group_members');
-    expect([...shown].sort()).toEqual([...new Set(sayable.map((g) => g.action))].sort());
+    expect([...shown].sort()).toEqual([...new Set([...sayable.map((g) => g.action), 'connection.read'])].sort());
   });
 
   it('every grant action is either said or deliberately left out', () => {

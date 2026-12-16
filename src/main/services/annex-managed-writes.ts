@@ -530,7 +530,7 @@ const MAX_CREATION_REQUEST_CACHE = 64;
 const CREATION_REQUEST_TTL_MS = 10 * 60 * 1000;
 
 function isDroppedQuietlyGrant(g: unknown, forPush: boolean): boolean {
-  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode', 'connectionReadVersion', 'legacyConnectionRead'])) return false;
+  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return false;
   const e = g as { action?: GrantAction; target?: TemplateGrant['target']; mode?: unknown };
   if (e.mode !== 'allow' && e.mode !== 'ask' && e.mode !== 'off' && !(forPush && e.mode === null)) return false;
   return !!e.action && !!e.target && typeof e.target === 'object' && !Array.isArray(e.target)
@@ -538,8 +538,8 @@ function isDroppedQuietlyGrant(g: unknown, forPush: boolean): boolean {
 }
 
 function isValidTemplateGrantEntry(g: unknown, forPush: boolean): boolean {
-  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode', 'connectionReadVersion', 'legacyConnectionRead'])) return false;
-  return (normalizeTemplateGrants([g], forPush)?.length ?? 0) > 0 || isDroppedQuietlyGrant(g, forPush);
+  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return false;
+  return normalizeTemplateGrants([g], forPush)?.length === 1 || isDroppedQuietlyGrant(g, forPush);
 }
 
 function canonicalJson(value: unknown): string {
@@ -1038,6 +1038,8 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     }
     const settings = parseManagedSettingsShape(body.settings, true);
     if (!settings) return refuse(400, 'invalid_body');
+    // View removals require the full template operation's original read and explicit null row.
+    if (settings.grants?.some(g => g.action === 'connection.read' && g.mode === null)) return refuse(400, 'invalid_body', 'Update Clubhouse on the other computer to change who can view connections.');
     const found = await findAgent(projectIdRaw, agentIdRaw);
     if (!authorized()) return revoked();
     if (found.error || !found.project || !found.agent) return found.error!;

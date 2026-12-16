@@ -1427,7 +1427,6 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     epoch = res.body.epoch;
     // The bound port is the OS's choice.
     if (res.body.routes) res.body.routes.port = 7432;
-    expect(res.body.connectionRead).toEqual({ version: 1 });
     fixtures.set('capabilities.json', { request: { method: 'GET', path: '/api/v1/mobile/capabilities' }, response: { status: res.status, body: res.body } });
   });
 

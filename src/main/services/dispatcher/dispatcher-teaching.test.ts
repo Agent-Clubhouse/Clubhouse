@@ -34,6 +34,7 @@ vi.mock('../orchestration-policy', () => ({
 }));
 vi.mock('../agent-grants-store', () => ({
   getAgentGrantChanges: (id: string) => mocks.changes.get(id),
+  readAgentGrantChangesForDisplay: (id: string) => ({ state: 'ok', value: mocks.changes.get(id), inputs: [] }),
   updateAgentGrantChanges: vi.fn(async (id: string, fn: (c: unknown) => unknown) => { mocks.changes.set(id, fn(mocks.changes.get(id))); }),
 }));
 vi.mock('../grant-telemetry', () => ({ recordGrantChange: () => {} }));
@@ -120,6 +121,16 @@ describe('readDispatcherAbilities offers only what a tool can do (#3238)', () =>
     const actions = groups.flatMap((g) => g.lines).flatMap((l) => l.actions);
     expect(new Set(actions)).toEqual(new Set(['agent.read', 'agent.message', 'project.read']));
     expect(capabilitiesText(groups)).not.toMatch(/add or open projects|app settings/i);
+  });
+
+  it('keeps view decisions before filtering callable actions', async () => {
+    mocks.callable = new Set(['connection.read']);
+    const viewOnly = await readDispatcherAbilities();
+    expect(viewOnly.flatMap(g => g.lines.flatMap(l => l.actions))).toContain('connection.read');
+    expect(capabilitiesText(viewOnly)).toContain('View connections for agents connected to me');
+    mocks.callable = new Set(['connection.manage']);
+    const changeOnly = await readDispatcherAbilities();
+    expect(changeOnly.flatMap(g => g.lines.flatMap(l => l.actions))).not.toContain('connection.read');
   });
 
   it('offers adding projects, after asking, when add_project is registered', async () => {

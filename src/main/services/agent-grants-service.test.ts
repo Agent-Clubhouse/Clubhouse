@@ -123,18 +123,6 @@ describe('agentHoldsAction (#3344)', () => {
   });
 });
 
-it('the new writer keeps viewing independent from management and old agent-read restrictions', async () => {
-  mocks.config = { id: 'plain', name: 'Plain' };
-  const own = { kind: 'self' } as const;
-  await setAgentGrant('/p', 'plain', { action: 'connection.manage', target: own, mode: 'off' });
-  expect(row(await readAgentGrants('/p', 'plain'), 'connection.read', 'self')?.mode).toBe('allow');
-  expect(mocks.changes).toMatchObject({ changes: [{ action: 'connection.manage', connectionReadVersion: 1 }] });
-  await setAgentGrant('/p', 'plain', { action: 'connection.read', target: own, mode: 'ask' });
-  expect(row(await readAgentGrants('/p', 'plain'), 'connection.manage', 'self')?.mode).toBe('off');
-  await setAgentGrant('/p', 'plain', { action: 'agent.read', target: own, mode: 'off' });
-  expect(mocks.changes).toMatchObject({ changes: expect.arrayContaining([expect.objectContaining({ action: 'agent.read', connectionReadVersion: 1 })]) });
-});
-
 it('refuses grant authority from an unverifiable primary rather than an older backup (#3686)', async () => {
   vi.mocked(getDurableConfig).mockImplementationOnce(async (_p, _id, options) => {
     if (options?.forLaunch) throw new Error('Cannot verify the saved execution policy');

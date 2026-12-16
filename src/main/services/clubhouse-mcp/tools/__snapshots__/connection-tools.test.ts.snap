@@ -24,7 +24,7 @@ exports[`ordinary agents with connection.manage (#3336) > describes the availabl
   ],
   [
     "list_connections",
-    "View saved connections, sources, switches and whether you may change each direction. Needs connection.read. Leave agent out or pass your exact id to view your own without asking by default. Names and addresses keep their existing checks; saved choices still apply. Changes need connection.manage.",
+    "View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default if agent.read on yourself is allowed; saved choices still apply. Names and addresses keep their existing checks. Changes need connection.manage.",
   ],
 ]
 `;

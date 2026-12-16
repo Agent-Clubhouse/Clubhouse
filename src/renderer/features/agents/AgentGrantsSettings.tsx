@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantTarget } from '../../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, isExplicitConnectionReadChoice, grantKey, grantTargetLabel, targetKey,
+  GRANT_ACTION_LABELS, isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
   type AgentGrantsView, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
 import { Button } from '../../components/Button';
@@ -201,7 +201,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     );
   }
 
-  const changed = view.rows.some((r) => r.mode !== r.defaultMode || (isExplicitConnectionReadChoice(r) && (r.source === 'user' || r.source === 'dispatcher')));
+  const changed = view.rows.some((r) => r.mode !== r.defaultMode || ((isExplicitDefaultGrantChoice(r) || r.action === 'connection.read') && (r.source === 'user' || r.source === 'dispatcher')));
   const groups = groupGrantRows(view.rows);
 
   return (
@@ -280,13 +280,14 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
 }) {
   const name = useId();
   const actionLabel = GRANT_ACTION_LABELS[row.action];
-  const off = disabled || row.fixed || !!coveredBy || !!note;
+  const off = disabled || row.fixed || (!!coveredBy && row.action !== 'connection.read') || !!note;
   return (
     <div data-testid={`agent-grant-row-${grantKey(row)}`}>
       <Field label={actionLabel} help={SOURCE_LABEL[row.source]}>
         {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
         {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
         {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
+        {row.action === 'connection.read' && row.followsConnections && mode === row.mode && <span className="text-xs text-ctp-overlay1">Follows Make and remove connections until you set it.</span>}
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
         <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
           {MODES.map((m) => (
@@ -300,6 +301,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
                 value={m.mode}
                 checked={mode === m.mode}
                 disabled={off}
+                onClick={() => { if (row.action === 'connection.read' && m.mode === mode) onChange(m.mode); }}
                 onChange={() => onChange(m.mode)}
                 className="w-3.5 h-3.5 accent-ctp-accent shrink-0 disabled:cursor-not-allowed"
               />

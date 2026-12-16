@@ -68,7 +68,7 @@ describe('tool grant declarations (#2967)', () => {
     }
   });
 
-  it('limits connection viewing to list_connections', () => {
+  it('limits connection.read to list_connections', () => {
     const flagged = registerAll().filter((tool) => toolGrantDeclarations(tool.grant).some((d) => d.actions.includes('connection.read')));
     expect(flagged.map((tool) => `${tool.kind}:${tool.name}`)).toEqual(['global:list_connections']);
   });
