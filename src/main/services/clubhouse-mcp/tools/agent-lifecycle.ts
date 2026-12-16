@@ -486,10 +486,10 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         if (loaded && loaded.handoffId === pendingMove.handoffId) {
           moveHandoff = loaded;
         }
+        bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued, { moveHandoff });
+      } else {
+        bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
       }
-      bootstrap = moveHandoff
-        ? await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued, { moveHandoff })
-        : await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
       initialDeliveredIds = bootstrap.deliveredQueuedIds
         ?? (bootstrap.preservedQueuedCount > 0
           ? preservedQueued.slice(0, bootstrap.preservedQueuedCount).map((m) => m.messageId)

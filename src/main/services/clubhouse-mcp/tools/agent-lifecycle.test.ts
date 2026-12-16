@@ -1064,7 +1064,7 @@ describe('agent-lifecycle', () => {
 
       const ok = await wakeWiredAgent(request);
       expect(ok.isError).toBeFalsy();
-      expect(mocks.buildProviderMoveBootstrap).toHaveBeenCalledWith('target', move, []);
+      expect(mocks.buildProviderMoveBootstrap).toHaveBeenCalledWith('target', move, [], { moveHandoff: null });
       expect(mocks.clearMoveHandoff).not.toHaveBeenCalled();
     });
   });

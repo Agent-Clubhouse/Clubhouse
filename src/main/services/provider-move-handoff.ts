@@ -283,8 +283,8 @@ async function captureWorktreeSnapshot(cwd: string, fallbackBranch?: string): Pr
     const rawBranch = git.branch || fallbackBranch || null;
     const rawHead = git.log?.[0]?.shortHash || git.log?.[0]?.hash || null;
     return {
-      branch: rawBranch ? sanitizeInline(rawBranch, 128) : null,
-      head: rawHead ? sanitizeInline(rawHead, 64) : null,
+      branch: rawBranch ? (sanitizeInline(rawBranch, 128) || null) : null,
+      head: rawHead ? (sanitizeInline(rawHead, 64) || null) : null,
       dirtyFiles: nonNegativeInt(dirty),
     };
   } catch {
@@ -315,7 +315,7 @@ async function captureHelperInventory(projectPath: string, agentId: string): Pro
     const project = helper.controllerHelper
       ? (helper.targetProjectPath ? await resolveProjectLabel(projects, helper.targetProjectPath) : 'Dispatcher')
       : await resolveProjectLabel(projects, helperPath);
-    let branch: string | null = helper.branch ? sanitizeInline(helper.branch, 128) : null;
+    let branch: string | null = helper.branch ? (sanitizeInline(helper.branch, 128) || null) : null;
     let dirty = 0;
     let ahead = 0;
     let behind = 0;
@@ -323,7 +323,8 @@ async function captureHelperInventory(projectPath: string, agentId: string): Pro
       try {
         const git = await getGitInfo(helper.worktreePath);
         if (git.hasGit && !git.statusError) {
-          if (git.branch) branch = sanitizeInline(git.branch, 128);
+          const gitBranch = git.branch ? sanitizeInline(git.branch, 128) : '';
+          if (gitBranch) branch = gitBranch;
           ahead = nonNegativeInt(git.ahead);
           behind = nonNegativeInt(git.behind);
           dirty = nonNegativeInt((await withoutClubhouseOwnedChanges(helper.worktreePath, git.status)).length);
@@ -332,14 +333,14 @@ async function captureHelperInventory(projectPath: string, agentId: string): Pro
         // telemetry-exempt: read-only git inspection on a helper never fails the handoff.
       }
     }
-    const model = helper.model && helper.model !== 'default' ? sanitizeInline(helper.model, 128) : null;
+    const model = helper.model && helper.model !== 'default' ? (sanitizeInline(helper.model, 128) || null) : null;
     return {
       helperId: sanitizeInline(helper.id, 128),
       name: sanitizeInline(helper.name, 128),
       project,
       status: sanitizeInline(liveHelperStatus(helper), 64),
       branch,
-      provider: helper.orchestrator ? sanitizeInline(helper.orchestrator, 64) : null,
+      provider: helper.orchestrator ? (sanitizeInline(helper.orchestrator, 64) || null) : null,
       model,
       dirty,
       ahead,
@@ -461,7 +462,8 @@ export async function writeMoveHandoff(
 
   const durable = await agentConfig.getDurableConfig(projectPath, agentId).catch((): null => null);
   const reg = agentRegistry.get(agentId);
-  const fromProvider = ((reg?.orchestrator ?? durable?.orchestrator) || null) as OrchestratorId | null;
+  const rawFromProvider = reg?.orchestrator ?? durable?.orchestrator;
+  const fromProvider = (rawFromProvider ? (sanitizeInline(rawFromProvider, 64) || null) : null) as OrchestratorId | null;
   const cwd = durable?.worktreePath || projectPath;
 
   const [worktree, helpers] = await Promise.all([

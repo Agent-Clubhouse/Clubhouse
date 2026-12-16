@@ -8,7 +8,9 @@
  * or omit helpers, and nothing is written into the git worktree.
  */
 import { registerGlobalTool } from '../tool-registry';
+import { remoteAskOrigin } from '../ask-origin';
 import type { McpToolResult } from '../types';
+import { currentRemoteCaller } from '../../annex-agent-calls';
 import { agentRegistry } from '../../agent-registry';
 import { getDurableConfig } from '../../agent-config';
 import { isDisposedAgent } from '../../../../shared/agent-helpers';
@@ -45,6 +47,9 @@ export function registerMoveHandoffTools(): void {
       },
     },
     async (agentId, args): Promise<McpToolResult> => {
+      if (currentRemoteCaller() || remoteAskOrigin()) {
+        return textError('Move handoffs can only be written by the local agent itself.');
+      }
       const unexpected = Object.keys(args).filter((key) => key !== 'summary');
       if (unexpected.length > 0) {
         return textError(`Unexpected argument(s): ${unexpected.join(', ')}. Pass only summary.`);

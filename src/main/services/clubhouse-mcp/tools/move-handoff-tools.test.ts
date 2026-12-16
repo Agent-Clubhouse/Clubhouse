@@ -9,6 +9,18 @@ const mocks = vi.hoisted(() => ({
   registryGet: vi.fn(),
   getDurableConfig: vi.fn(),
   writeMoveHandoff: vi.fn(),
+  remoteCaller: undefined as { agentId: string; machineId: string } | undefined,
+  askOrigin: undefined as { name: string; machineName: string } | undefined,
+}));
+
+vi.mock('../../annex-agent-calls', async (original) => ({
+  ...await original<typeof import('../../annex-agent-calls')>(),
+  currentRemoteCaller: () => mocks.remoteCaller as ReturnType<typeof import('../../annex-agent-calls').currentRemoteCaller>,
+}));
+
+vi.mock('../ask-origin', async (original) => ({
+  ...await original<typeof import('../ask-origin')>(),
+  remoteAskOrigin: () => mocks.askOrigin,
 }));
 
 vi.mock('../../agent-registry', () => ({
@@ -39,6 +51,8 @@ import { registerMoveHandoffTools } from './move-handoff-tools';
 describe('write_move_handoff MCP tool (#5886)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.remoteCaller = undefined;
+    mocks.askOrigin = undefined;
     _resetForTesting();
     _resetMcpCallGateForTesting();
     _resetDispatcherGateForTesting();
@@ -131,8 +145,23 @@ describe('write_move_handoff MCP tool (#5886)', () => {
     });
     expect((await callTool('agent-1', 'write_move_handoff', { summary: 'x' })).isError).toBe(true);
 
-    mocks.registryGet.mockReturnValueOnce(undefined);
+    mocks.registryGet.mockReturnValue(undefined);
     expect((await callTool('agent-1', 'write_move_handoff', { summary: 'x' })).isError).toBe(true);
+    expect(mocks.writeMoveHandoff).not.toHaveBeenCalled();
+  });
+
+  it('refuses remote callers and remote ask origins as defense in depth', async () => {
+    mocks.remoteCaller = { agentId: 'remote-1', machineId: 'peer-1' };
+    const remoteRes = await callTool('agent-1', 'write_move_handoff', { summary: 'remote attempt' });
+    expect(remoteRes.isError).toBe(true);
+    expect(remoteRes.content[0].text).toContain('local agent itself');
+
+    mocks.remoteCaller = undefined;
+    mocks.askOrigin = { name: 'Peer', machineName: 'Remote' };
+    const originRes = await callTool('agent-1', 'write_move_handoff', { summary: 'origin attempt' });
+    expect(originRes.isError).toBe(true);
+    expect(originRes.content[0].text).toContain('local agent itself');
+
     expect(mocks.writeMoveHandoff).not.toHaveBeenCalled();
   });
 });
