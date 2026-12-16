@@ -875,25 +875,35 @@ describe('ScribeRuntime (#4755)', () => {
       evidenceRefs: [{ eventSeq: 1, agentId: 'worker-1' }],
     });
 
+    let signalSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => { signalSpawned = resolve; });
     let releasePass!: () => void;
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        req.onHelperSpawned?.('midpass_helper_1');
-        releasePass = () => resolve({ helperAgentId: 'midpass_helper_1', completed: true });
-      });
+    const gate = new Promise<void>((resolve) => { releasePass = resolve; });
+    passHandler = async (req) => {
+      req.onHelperSpawned?.('midpass_helper_1');
+      signalSpawned();
+      await gate;
+      return { helperAgentId: 'midpass_helper_1', completed: true };
+    };
 
     const passPromise = runtime.runPass('mid-pass-stop');
-    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 5));
+    try {
+      await Promise.race([
+        spawned,
+        passPromise.then(({ status, reason }) => {
+          throw new Error(`Pass settled before helper spawned: ${status}${reason ? ' (' + reason + ')' : ''}`);
+        }),
+      ]);
+
+      // Stop the scribe while its pass is still mid-flight.
+      const stopped = await runtime.stopScribe('mid-pass-stop', { reason: 'stopped' });
+      expect(stopped.status).toBe('stopped');
+      expect(disposedHelpers).toEqual(['midpass_helper_1']);
+    } finally {
+      releasePass();
+      await Promise.allSettled([passPromise]);
     }
 
-    // Stop the scribe while its pass is still mid-flight.
-    const stopped = await runtime.stopScribe('mid-pass-stop', { reason: 'stopped' });
-    expect(stopped.status).toBe('stopped');
-    expect(disposedHelpers).toEqual(['midpass_helper_1']);
-
-    // Now the in-flight pass settles: status stays 'stopped', helper is NOT disposed a second time, and open findings stay intact.
-    releasePass();
     await passPromise;
     expect((await store.getScribe('mid-pass-stop'))?.status).toBe('stopped');
     expect(disposedHelpers).toEqual(['midpass_helper_1']);
