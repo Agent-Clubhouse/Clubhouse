@@ -85,7 +85,10 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     let title = '';
     let body = '';
 
-    if (eventKind === 'permission_request' && s.permissionNeeded) {
+    if (eventKind === 'question' && s.permissionNeeded) {
+      title = `${agentName} has a question`;
+      body = 'Waiting for your answer.';
+    } else if (eventKind === 'permission_request' && s.permissionNeeded) {
       title = `${agentName} needs permission`;
       body = detail ? `Wants to use ${detail}` : 'Agent is waiting for approval';
     } else if (eventKind === 'stop' && (s.agentIdle || s.agentStopped)) {
@@ -104,7 +107,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }
 
     // The operating system's sound, unless the person switched it off for this event.
-    const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind);
+    const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind === 'question' ? 'permission_request' : eventKind);
     window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
   },
 

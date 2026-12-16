@@ -1,3 +1,4 @@
+import { initControllerAskSync, controllerAsks } from './features/dispatcher/controllerAsks';
 /**
  * App Event Bridge — non-rendering IPC & event listener registration.
  *
@@ -111,7 +112,19 @@ function initWindowListeners(): (() => void)[] {
   removers.push(
     window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
-      if (agentId === useDispatcherStore.getState().state?.agentId) { openDispatcher({ helper: agentId }); return; }
+      if (agentId === useDispatcherStore.getState().state?.agentId) {
+        const dispatcher = useDispatcherStore.getState().state;
+        const chatStore = useChatStore.getState();
+        const chat = chatStore.live[agentId] ? chatStore.agents[agentId] : undefined;
+        const latest = controllerAsks(agentId, !!dispatcher?.workRunning, Object.values(usePendingPermissionStore.getState().byRequestId), chat?.pendingPermissions ?? [], chat?.pendingQuestions ?? [])
+          .sort((a, b) => (b.question?.ts ?? b.permission?.createdAt ?? 0) - (a.question?.ts ?? a.permission?.createdAt ?? 0))[0];
+        if (latest) {
+          const p = latest.permission;
+          usePendingPermissionStore.getState().selectTarget({ agentId, kind: latest.question ? 'question' : 'permission', requestId: latest.question?.requestId ?? p?.requestId, chatRequestId: p?.chatRequestId, source: p?.source ?? 'chat' });
+          openDispatcher({ helper: agentId });
+        } else openDispatcher();
+        return;
+      }
       if (isDispatcherProjectId(projectId) || isDispatcherAgent({ id: agentId, projectId })) { openDispatcher(); return; }
       closeDispatcher();
       useProjectStore.getState().setActiveProject(projectId);
@@ -950,6 +963,7 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initToolActivityListener());
   cleanups.push(initProtocolActionListener());
   cleanups.push(initChatEventListener());
+  cleanups.push(initControllerAskSync());
   cleanups.push(initControllerAskNotifications());
   // Releases chat state for agents that are gone or that nobody views (#4463).
   cleanups.push(initChatRelease());
@@ -969,24 +983,44 @@ export function initControllerAskNotifications(): () => void {
   const seen = new Set<string>();
   const check = () => {
     const state = useDispatcherStore.getState().state;
-    if (!state?.workRunning || !state.agentId) return;
+    if (!state?.workRunning || !state.agentId) {
+      seen.clear();
+      return;
+    }
     const id = state.agentId;
     const chat = useChatStore.getState();
     const active = chat.live[id] === true ? chat.agents[id] : undefined;
-    const requests = new Map<string, string | undefined>();
-    for (const p of Object.values(usePendingPermissionStore.getState().byRequestId)) {
-      if (p.agentId === id) requests.set(p.chatRequestId ?? p.requestId, p.toolName);
+    const asks = controllerAsks(id, true, Object.values(usePendingPermissionStore.getState().byRequestId), active?.pendingPermissions ?? [], active?.pendingQuestions ?? []);
+    if (!useNotificationStore.getState().settings) return;
+    const key = (requestId: string) => `${id}:${active?.sessionId ?? 'queue'}:${requestId}`;
+    // The initial queue snapshot can precede chat hydration. Carry its identities
+    // into the first known session, while a changed known session starts fresh.
+    if (active?.sessionId) {
+      for (const prior of [...seen]) {
+        const prefix = `${id}:queue:`;
+        if (prior.startsWith(prefix)) {
+          seen.delete(prior);
+          seen.add(key(prior.slice(prefix.length)));
+        }
+      }
     }
-    for (const p of active?.pendingPermissions ?? []) requests.set(p.requestId, p.toolName);
-    for (const q of active?.pendingQuestions ?? []) requests.set(q.requestId, undefined);
-    for (const [requestId, tool] of requests) {
-      const key = `${id}:${requestId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', 'permission_request', tool, id, DISPATCHER_PROJECT_ID);
+    const pendingKeys = new Set(asks.flatMap((ask) => ask.notificationIds.map(key)));
+    for (const prior of seen) if (!pendingKeys.has(prior)) seen.delete(prior);
+    for (const ask of asks) {
+      const keys = ask.notificationIds.map(key);
+      const notified = keys.some((identity) => seen.has(identity));
+      keys.forEach((identity) => seen.add(identity));
+      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID);
     }
   };
-  const off = [useChatStore.subscribe(check), usePendingPermissionStore.subscribe(check), useDispatcherStore.subscribe(check)];
+  const off = [useChatStore.subscribe((next, previous) => {
+    const id = useDispatcherStore.getState().state?.agentId;
+    if (!id) return;
+    const a = next.agents[id];
+    const b = previous.agents[id];
+    if (next.live[id] !== previous.live[id] || a?.sessionId !== b?.sessionId || a?.pendingPermissions !== b?.pendingPermissions || a?.pendingQuestions !== b?.pendingQuestions) check();
+  }), usePendingPermissionStore.subscribe((next, previous) => { if (next.byRequestId !== previous.byRequestId) check(); }), useDispatcherStore.subscribe(check),
+  useNotificationStore.subscribe((next, previous) => { if (next.settings !== previous.settings) check(); })];
   check();
   return () => off.forEach((unsubscribe) => unsubscribe());
 }

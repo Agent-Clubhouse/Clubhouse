@@ -116,8 +116,9 @@ export const chat = {
       ipcRenderer.invoke(IPC.CHAT.REMOVE_QUEUED, agentId, messageIds),
     respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> =>
       ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras),
-    answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers): Promise<void> =>
-      ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers),
+    answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers, expectedSessionId?: string): Promise<void | { status: 'rejected'; reason: 'session_changed'; message: string }> =>
+      expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers)
+        : ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers, expectedSessionId),
     setLevel: (agentId: string, level: PermissionLevel, expectedSessionId?: string): Promise<void> =>
       expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level)
         : ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level, expectedSessionId),

@@ -164,6 +164,7 @@ vi.mock('./stores/agentStore', () => ({
       getState: vi.fn(() => ({
         agents: {},
         activeAgentId: null,
+        agentSettingsOpenFor: null,
         agentDetailedStatus: {},
         agentIcons: {},
         updateAgentStatus: vi.fn(),
@@ -250,6 +251,7 @@ vi.mock('./stores/notificationStore', () => ({
         checkAndNotify: mockCheckAndNotify,
         clearNotification: vi.fn(),
       })),
+      subscribe: vi.fn(() => vi.fn()),
     },
   ),
   isAgentVisible: vi.fn(() => false),
@@ -326,6 +328,11 @@ import { useAgentDetailsStore } from './features/agents/details/detailsStore';
 import { useBulletinReadStore } from './stores/bulletinReadStore';
 import { getKnownProjectIds, getProjectCanvasStore } from './plugins/builtin/canvas/main';
 
+import { createChatViewState, useChatStore } from './stores/chatStore';
+import { useDispatcherStore } from './features/dispatcher/dispatcherStore';
+import { useDispatcherHelpersStore } from './features/dispatcher/dispatcherHelpers';
+import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../shared/dispatcher-types';
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe('initAppEventBridge', () => {
@@ -341,6 +348,33 @@ describe('initAppEventBridge', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('opens the newest pending controller ask on notification click and leaves settled controls closed', () => {
+    const load = vi.spyOn(useChatStore.getState(), 'loadTranscript').mockResolvedValue(undefined);
+    const previousUi = useUIStore.getState();
+    const ui = { ...previousUi, explorerTab: 'agents', setDispatcherOpen: vi.fn() };
+    vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
+    const chat = createChatViewState('controller');
+    chat.sessionId = 'original-session';
+    chat.pendingQuestions = [{ requestId: 'A', ts: 10, questions: [] }, { requestId: 'B', ts: 20, questions: [] }];
+    useChatStore.setState({ agents: { controller: chat }, live: { controller: true } });
+    const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
+    try {
+      clicked('controller', DISPATCHER_PROJECT_ID);
+      expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'B' });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
+      useChatStore.setState({ agents: { controller: { ...chat, pendingQuestions: [] } } });
+      clicked('controller', DISPATCHER_PROJECT_ID);
+      expect(useDispatcherHelpersStore.getState().selected).toBeNull();
+    } finally {
+      load.mockRestore();
+      vi.mocked(useUIStore.getState).mockReturnValue(previousUi);
+      useDispatcherStore.getState().setState(DISPATCHER_OFF);
+      useChatStore.setState({ agents: {}, live: {} });
+      usePendingPermissionStore.setState({ selectedTarget: null });
+    }
   });
 
   it('clears the deleted project from live canvases and read state', () => {

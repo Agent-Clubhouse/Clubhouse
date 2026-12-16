@@ -441,6 +441,22 @@ describe('approvals on the voice call screen', () => {
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
   });
 
+  it('shows and answers the second controller question selected on the call screen', async () => {
+    await startCall();
+    act(() => {
+      setPending([]);
+      const dispatcher = useDispatcherStore.getState().state!;
+      useDispatcherStore.getState().setState({ ...dispatcher, workRunning: true });
+      useChatStore.setState((s) => ({ agents: { ...s.agents, disp_ctl: { ...createChatViewState('disp_ctl'), sessionId: 'controller-session' } }, loaded: { ...s.loaded, disp_ctl: true } }));
+      setQuestions([question('controller-q1', [BRANCH]), question('controller-q2', [TARGET])], 'disp_ctl');
+    });
+    expect(questionCard()).toHaveTextContent('Which branch?');
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(questionCard()).toHaveTextContent('Deploy where?');
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /staging/ }));
+    await waitFor(() => expect(answerQuestion).toHaveBeenCalledWith('disp_ctl', 'controller-q2', { target: 'staging' }));
+  });
+
   it("a chat agent's question shows as its own question card; Show chat hides the screen and the call goes on", async () => {
     await startCall();
     act(() => {

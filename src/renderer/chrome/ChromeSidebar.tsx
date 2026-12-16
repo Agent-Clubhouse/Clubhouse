@@ -745,9 +745,10 @@ export function ChromeSidebar() {
       reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
-    if (reason === 'permission' && (requestId || chatRequestId)) {
+    if ((reason === 'permission' || reason === 'question') && (requestId || chatRequestId)) {
       usePendingPermissionStore.getState().selectTarget({
         agentId: agent.id,
+        kind: reason === 'question' ? 'question' : 'permission',
         source: requestSource ?? (chatRequestId ? 'chat' : 'queue'),
         requestId,
         chatRequestId,

@@ -12,6 +12,7 @@ const runtime = vi.hoisted(() => ({
   setModel: vi.fn(async () => {}),
   setLevel: vi.fn(async () => {}),
   getSessionId: () => 'original-session',
+  answerQuestion: vi.fn(async () => {}),
   setEffort: vi.fn(async () => {}),
   clearContext: vi.fn(async () => {}),
   compact: vi.fn(async () => {}),
@@ -515,5 +516,16 @@ describe('Access session witness', () => {
     await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'invalid', 'original-session')).rejects.toThrow('Unknown permission level');
     await expect(call(IPC.CHAT.SET_LEVEL, 'agent', 'auto', '')).rejects.toThrow();
     expect(runtime.setLevel).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('question session witness', () => {
+  it('keeps legacy callers compatible and rejects a stale session without answering', async () => {
+    await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q1', { choice: 'yes' });
+    await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q2', { choice: 'yes' }, 'original-session');
+    expect(runtime.answerQuestion.mock.calls).toEqual([['q1', { choice: 'yes' }], ['q2', { choice: 'yes' }]]);
+    expect(await call(IPC.CHAT.ANSWER_QUESTION, 'agent', 'q2', { choice: 'yes' }, 'retired-session')).toMatchObject({ status: 'rejected', reason: 'session_changed' });
+    expect(runtime.answerQuestion).toHaveBeenCalledTimes(2);
   });
 });

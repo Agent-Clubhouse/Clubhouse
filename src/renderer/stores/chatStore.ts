@@ -1712,9 +1712,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
         : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
     answerQuestion: (agentId, requestId, answers) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
-        : window.clubhouse.chat.answerQuestion(agentId, requestId, answers))),
+      answerOnce(agentId, requestId, async () => {
+        const expectedSessionId = get().agents[agentId]?.sessionId;
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
+          : expectedSessionId ? await window.clubhouse.chat.answerQuestion(agentId, requestId, answers, expectedSessionId)
+            : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)
       ? remoteChat.setLevel(agentId, expectedSessionId ?? get().agents[agentId]?.sessionId, level)
       : expectedSessionId === undefined ? window.clubhouse.chat.setLevel(agentId, level)
@@ -1750,6 +1755,17 @@ export function useLiveChatPendingPermissions(): Record<string, PendingPermissio
     const out: Record<string, PendingPermission[]> = {};
     for (const [id, a] of Object.entries(s.agents)) {
       if (s.live[id] === true && a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
+    }
+    return out;
+  }));
+}
+
+/** Live questions for exact request selection in Needs you and call cards. */
+export function useLiveChatPendingQuestions(): Record<string, PendingQuestion[]> {
+  return useChatStore(useShallow((s) => {
+    const out: Record<string, PendingQuestion[]> = {};
+    for (const [id, a] of Object.entries(s.agents)) {
+      if (s.live[id] === true && a.pendingQuestions.length) out[id] = a.pendingQuestions;
     }
     return out;
   }));

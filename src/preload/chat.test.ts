@@ -110,3 +110,11 @@ describe('remote File staging', () => {
     expect(mocks.invoke).toHaveBeenCalledWith(IPC.CHAT.STAGE_ATTACHMENT, 'local', { path: '/controller/private.png', name: 'shot.png' });
   });
 });
+
+
+it('keeps legacy question IPC arguments and forwards an optional session witness', async () => {
+  await chat.chat.answerQuestion('controller', 'q1', { choice: 'yes' });
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'q1', { choice: 'yes' });
+  await chat.chat.answerQuestion('controller', 'q1', { choice: 'yes' }, 'rendered-session');
+  expect(mocks.invoke).toHaveBeenLastCalledWith(IPC.CHAT.ANSWER_QUESTION, 'controller', 'q1', { choice: 'yes' }, 'rendered-session');
+});

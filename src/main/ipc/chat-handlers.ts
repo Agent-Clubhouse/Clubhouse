@@ -412,8 +412,12 @@ export function registerChatHandlers(): void {
   ));
 
   ipcMain.handle(IPC.CHAT.ANSWER_QUESTION, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>()],
-    async (_event, agentId, requestId, answers) => requireChatRuntime(agentId).answerQuestion(requestId, answers), IPC.CHAT.ANSWER_QUESTION,
+    [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>(), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
+    async (_event, agentId, requestId, answers, expectedSessionId) => {
+      const runtime = requireChatRuntime(agentId);
+      if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) return { status: 'rejected' as const, reason: 'session_changed' as const, message: 'The original chat session changed. Review the current question.' };
+      await runtime.answerQuestion(requestId, answers);
+    }, IPC.CHAT.ANSWER_QUESTION,
   ));
 
   ipcMain.handle(IPC.CHAT.SET_LEVEL, withHostValidatedArgs(

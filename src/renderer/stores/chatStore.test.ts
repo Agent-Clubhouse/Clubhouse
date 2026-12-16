@@ -1391,6 +1391,15 @@ describe('useChatStore', () => {
     expect(useChatStore.getState().agents[AGENT]).toBeUndefined();
   });
 
+  it('sends the question session witness and surfaces a structured stale-session refusal', async () => {
+    useChatStore.getState().applyEvent(sessionStarted(ev));
+    const sessionId = useChatStore.getState().agents[AGENT].sessionId;
+    const answer = vi.fn().mockResolvedValue({ status: 'rejected', reason: 'session_changed', message: 'The original chat session changed.' });
+    window.clubhouse.chat.answerQuestion = answer;
+    await expect(useChatStore.getState().answerQuestion(AGENT, 'q1', { choice: 'yes' })).rejects.toThrow('original chat session changed');
+    expect(answer).toHaveBeenCalledWith(AGENT, 'q1', { choice: 'yes' }, sessionId);
+  });
+
   it('action wrappers call the chat bridge', async () => {
     const chat = window.clubhouse.chat;
     chat.sendMessage = vi.fn().mockResolvedValue({ delivery: 'queued', messageId: 'm' });

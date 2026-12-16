@@ -113,6 +113,7 @@ function makeRemoteSnapshot(opts: {
 }
 
 beforeEach(() => {
+  useNotificationStore.setState({ settings: { enabled: true, permissionNeeded: true, agentIdle: false, agentStopped: false, agentError: false, agentRequestedAttention: false, playSound: false } });
   localStorage.clear();
   useAgentDetailsStore.setState({ open: false, focus: null });
   useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: {}, dispatcherOpen: false, activeHostId: null });
@@ -1297,7 +1298,7 @@ it('ChatView inline question navigation supersedes an absent permission target u
 
 describe('controller asks', () => {
   it('lists a mirrored controller request once, answers its chat id, and retires it on settlement or stop', async () => {
-    const state = { ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' };
+    const state = { ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' };
     useDispatcherStore.getState().setState(state);
     const chat = createChatViewState('controller');
     chat.sessionId = 'session';
@@ -1325,7 +1326,7 @@ describe('controller asks', () => {
 
 
 it('uses needs-you dots and sends one settings-gated notification for controller queue/chat copies', () => {
-  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' });
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
   const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
   const stop = initControllerAskNotifications();
   try {
@@ -1342,8 +1343,8 @@ it('uses needs-you dots and sends one settings-gated notification for controller
 });
 
 
-it('lists the live controller question and sends only the clicked answer to its request id', async () => {
-  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher' });
+it('lists the live controller question and sends its clicked answer to the right request id', async () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
   const chat = createChatViewState('controller');
   chat.sessionId = 'question-session';
   chat.pendingQuestions = [{ requestId: 'question-one', ts: NOW, questions: [{ id: 'choice', prompt: 'Proceed with the synthetic task?', options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] }];
@@ -1356,4 +1357,129 @@ it('lists the live controller question and sends only the clicked answer to its 
   expect(answer).not.toHaveBeenCalled();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Yes' })); });
   expect(answer).toHaveBeenCalledExactlyOnceWith('controller', 'question-one', { choice: 'yes' });
+});
+
+
+it('keeps a queue-only question tool answerable and replaces it with a later chat question without notifying twice', () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
+  const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+  const stop = initControllerAskNotifications();
+  try {
+    // Terminal-shaped question copies can have an independent queue UUID.
+    usePendingPermissionStore.getState().addPending({ requestId: 'queue-question-copy', agentId: 'controller', toolName: 'AskUserQuestion', message: 'Synthetic question', createdAt: NOW, timeoutMs: 60_000 });
+    const empty = createChatViewState('controller');
+    useChatStore.setState({ agents: { controller: empty }, live: { controller: true }, loaded: { controller: true } });
+    render(<DispatcherHelperView agentId="controller" />);
+    expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-question-copy');
+    const queueHook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
+    expect(queueHook.result.current).toHaveLength(1);
+    expect(queueHook.result.current[0]).toMatchObject({ reason: 'permission', requestId: 'queue-question-copy' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    const chat = createChatViewState('controller');
+    chat.pendingQuestions = [{ requestId: 'chat-question', ts: NOW, questions: [{ id: 'choice', prompt: 'Synthetic choice?', options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] }];
+    act(() => { useChatStore.setState({ agents: { controller: chat }, live: { controller: true } }); });
+    const hook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
+    expect(screen.queryByTestId('queue-permission-card')).toBeNull();
+    expect(screen.getByTestId('chat-question')).toHaveTextContent('Synthetic choice?');
+    expect(hook.result.current).toHaveLength(1);
+    expect(hook.result.current[0]).toMatchObject({ reason: 'question', requestId: 'chat-question' });
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Dispatcher', 'question', undefined, 'controller', DISPATCHER_PROJECT_ID);
+  } finally { stop(); }
+});
+
+it('retires notification deduplication identities when requests settle and when the controller stops', () => {
+  const state = { ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' };
+  useDispatcherStore.getState().setState(state);
+  const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+  const stop = initControllerAskNotifications();
+  const request = { requestId: 'synthetic-reused-id', agentId: 'controller', toolName: 'synthetic_tool', message: 'Synthetic review', createdAt: NOW, timeoutMs: 60_000 };
+  try {
+    usePendingPermissionStore.getState().addPending(request);
+    usePendingPermissionStore.getState().removePending(request.requestId);
+    // A later lifecycle may reuse an id; settled identities are no longer held.
+    usePendingPermissionStore.getState().addPending(request);
+    expect(notify).toHaveBeenCalledTimes(2);
+    useDispatcherStore.getState().setState({ ...state, workRunning: false });
+    useDispatcherStore.getState().setState(state);
+    expect(notify).toHaveBeenCalledTimes(3);
+  } finally { stop(); }
+});
+
+
+it('keeps a chat-first question listed once when its independent queue copy arrives later', () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
+  const chat = createChatViewState('controller');
+  chat.pendingQuestions = [{ requestId: 'chat-first', ts: NOW, questions: [{ id: 'choice', prompt: 'Synthetic choice?', options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] }];
+  useChatStore.setState({ agents: { controller: chat }, live: { controller: true } });
+  const notify = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+  const stop = initControllerAskNotifications();
+  try {
+    const hook = renderHook(() => useLocalNeedsAttention({}, {}, new Set<string>(), 'dispatcher'));
+    expect(hook.result.current).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    act(() => { usePendingPermissionStore.getState().addPending({ requestId: 'queue-later', agentId: 'controller', toolName: 'AskUserQuestion', message: 'Synthetic question', createdAt: NOW, timeoutMs: 60_000 }); });
+    expect(hook.result.current).toHaveLength(1);
+    expect(hook.result.current[0]).toMatchObject({ reason: 'question', requestId: 'chat-first' });
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Dispatcher', 'question', undefined, 'controller', DISPATCHER_PROJECT_ID);
+    render(<DispatcherHelperView agentId="controller" />);
+    expect(screen.queryByTestId('dispatcher-helper-permission')).toBeNull();
+    expect(screen.getByTestId('chat-question')).toHaveTextContent('Synthetic choice?');
+  } finally { stop(); }
+});
+
+it('opens question 2 through its Needs you row and rejects its withdrawn or restarted form', async () => {
+  const state = { ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' };
+  useDispatcherStore.getState().setState(state);
+  useAgentStore.setState((s) => ({ agents: { ...s.agents, dispatcher: makeAgent('dispatcher', DISPATCHER_PROJECT_ID, { name: 'Dispatcher' }) } }));
+  const chat = createChatViewState('controller');
+  chat.sessionId = 'original-session';
+  const q = (id: string, prompt: string) => ({ requestId: id, ts: NOW, questions: [{ id: 'choice', prompt, options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] });
+  chat.pendingQuestions = [q('q1', 'First synthetic question?'), q('q2', 'Second synthetic question?')];
+  useChatStore.setState({ agents: { controller: chat }, live: { controller: true }, loaded: { controller: true } });
+  const answer = vi.spyOn(useChatStore.getState(), 'answerQuestion').mockResolvedValue(undefined);
+  await renderSidebar(<ChromeSidebar />);
+  const rows = screen.getAllByTestId('needs-you-row-controller');
+  expect(rows).toHaveLength(2);
+  await act(async () => { fireEvent.click(rows.find((row) => row.getAttribute('data-request-id') === 'q2')!); });
+  expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
+  expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'q2' });
+  const view = render(<DispatcherHelperView agentId="controller" />);
+  expect(screen.getByTestId('chat-question')).toHaveTextContent('Second synthetic question?');
+  const stale = within(screen.getByTestId('chat-question')).getByRole('button', { name: 'Yes' });
+  act(() => {
+    useChatStore.setState({ agents: { controller: { ...chat, sessionId: 'replacement-session' } } });
+    fireEvent.click(stale);
+  });
+  expect(answer).not.toHaveBeenCalled();
+  const fresh = within(screen.getByTestId('chat-question')).getByRole('button', { name: 'Yes' });
+  act(() => {
+    useChatStore.setState({ agents: { controller: { ...chat, sessionId: 'replacement-session', pendingQuestions: [chat.pendingQuestions[0]] } } });
+    fireEvent.click(fresh);
+  });
+  expect(answer).not.toHaveBeenCalled();
+  act(() => { useDispatcherStore.getState().setState({ ...state, workRunning: false }); });
+  expect(screen.queryByTestId('chat-question')).toBeNull();
+  expect(useDispatcherHelpersStore.getState().selected).toBeNull();
+  view.unmount();
+});
+
+it('waits for real notification settings, uses question wording, and notifies a reused id in a new session', () => {
+  useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
+  const chat = createChatViewState('controller');
+  chat.sessionId = 'session-one';
+  chat.pendingQuestions = [{ requestId: 'reused-question', ts: NOW, questions: [] }];
+  useChatStore.setState({ agents: { controller: chat }, live: { controller: true } });
+  useNotificationStore.setState({ settings: null });
+  const send = vi.spyOn(window.clubhouse.app, 'sendNotification').mockResolvedValue(undefined);
+  const stop = initControllerAskNotifications();
+  try {
+    expect(send).not.toHaveBeenCalled();
+    act(() => { useNotificationStore.setState({ settings: { enabled: true, permissionNeeded: true, agentIdle: false, agentStopped: false, agentError: false, agentRequestedAttention: false, playSound: false } }); });
+    expect(send).toHaveBeenCalledExactlyOnceWith('Dispatcher has a question', 'Waiting for your answer.', true, 'controller', DISPATCHER_PROJECT_ID);
+    act(() => { useChatStore.setState({ agents: { controller: { ...chat, sessionId: 'session-two' } } }); });
+    expect(send).toHaveBeenCalledTimes(2);
+    act(() => { useNotificationStore.setState({ settings: { ...useNotificationStore.getState().settings!, permissionNeeded: false } }); });
+    act(() => { useChatStore.setState({ agents: { controller: { ...chat, sessionId: 'session-three' } } }); });
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally { stop(); }
 });

@@ -16,6 +16,7 @@ import { permissionContentVersion, permissionLogicalId } from './permissionIdent
 /** Targeted permission selection when navigating from Needs you (#5261). */
 export interface PermissionSelectionTarget {
   agentId: string;
+  kind?: 'permission' | 'question';
   source?: 'queue' | 'chat';
   requestId?: string;
   chatRequestId?: string;
