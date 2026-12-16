@@ -12,6 +12,17 @@ describe('parseRoutedText', () => {
     ]);
   });
 
+  it('strips call_wire_tool and fixed-list fallback reply footers (#5887)', () => {
+    const agyReply = '\n\n---\nReply to rover via tool "call_wire_tool" with target="agent-1", tool="send_message", and arguments={"message": "...", "task_id": "t_1"}. Prefix your response with TASK_RESULT:t_1.';
+    const codexReply = '\n\n---\nReply to rover via tool "clubhouse__x__send_message" with task_id="t_1". If you don\'t have that tool, use call_wire_tool with target="agent-1" and tool="send_message". Prefix your response with TASK_RESULT:t_1.';
+    expect(parseRoutedText(`[TASK:t_1] [FROM:rover@Clubhouse] Hello there.${agyReply}`)).toEqual([
+      { sender: { name: 'rover' }, text: 'Hello there.' },
+    ]);
+    expect(parseRoutedText(`[TASK:t_1] [FROM:rover@Clubhouse] Hello there.${codexReply}`)).toEqual([
+      { sender: { name: 'rover' }, text: 'Hello there.' },
+    ]);
+  });
+
   it('reads a one-way send_message and a name with no project', () => {
     expect(parseRoutedText('[TASK:t_1] [FROM:Dispatcher] Hi')).toEqual([{ sender: { name: 'Dispatcher' }, text: 'Hi' }]);
   });

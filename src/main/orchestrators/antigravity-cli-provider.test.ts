@@ -96,6 +96,7 @@ describe('AntigravityCliProvider', () => {
         sessionResume: true,
         supportsPositionalMission: false,
         ignoresToolListChanged: true,
+        prefersCallWireTool: true,
       });
     });
 

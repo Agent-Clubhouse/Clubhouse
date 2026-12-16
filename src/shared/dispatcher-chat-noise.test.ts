@@ -23,6 +23,8 @@ describe('cleanChatText', () => {
   it('drops reply instructions', () => {
     const text = 'Checkout is fixed.\n\n---\nReply to webapp-lead via tool "send_message" with task_id="t_1a2b3c". Prefix your response with TASK_RESULT:t_1a2b3c.';
     expect(cleanChatText(text)).toBe('Checkout is fixed.');
+    const wireText = 'Checkout is fixed.\n\n---\nReply to webapp-lead via tool "call_wire_tool" with target="agent-1", tool="send_message", and arguments={"message": "...", "task_id": "t_1a2b3c"}. Prefix your response with TASK_RESULT:t_1a2b3c.';
+    expect(cleanChatText(wireText)).toBe('Checkout is fixed.');
     expect(cleanChatText('All set.\nTo reply, call send_message with the agent id.')).toBe('All set.');
   });
 

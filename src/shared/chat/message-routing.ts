@@ -40,7 +40,7 @@ const CLUBHOUSE_TAG = /^\[Clubhouse\] /;
 const HELPER_TAG = /^\[FROM HELPER:([^\]]+?) \(([^)\]]+)\)\] /;
 const QUESTION_TAG = /^\[QUESTION FROM HELPER:([^\]]+?) \(([^)\]]+)\)\] .*? is waiting for your answer\. Answer with answer_helper_question, requestId "[^"]*"\. If the user should decide, call it with escalate: true instead\.\n?/;
 const FROM_TAG = /^(?:\[TASK:[^\]]+\] )?\[FROM:([^\]]+)\] /;
-const REPLY_FOOTER = /\n\n---\nReply to [^\n]* via tool "[^"\n]*" with task_id="[^"\n]*"\. Prefix your response with TASK_RESULT:\S*\.$/;
+const REPLY_FOOTER = /\n\n---\nReply to [^\n]* via tool "[^"\n]*" with [^\n]*\. Prefix your response with TASK_RESULT:\S*\.$/;
 /** A woken helper's saved task can be followed by the waker's own tagged message. */
 const HELPER_MISSION_FOOTER = /\n\n---\nYou are a helper agent started by [^\n]*\. Use the message_parent tool to send [^\n]* your progress, questions and results\.(?:\n\n\[FROM:[^\]]+\] )?/;
 const FILE_NOTICE = /^File delivered: ([^\n]*) — read this file for content from [^\n]*\.$/;

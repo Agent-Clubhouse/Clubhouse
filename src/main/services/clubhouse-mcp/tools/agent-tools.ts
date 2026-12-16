@@ -11,7 +11,7 @@ import { captureRecipientDispatcherControl } from '../../annex-recipient-control
 
 import * as path from 'path';
 import { storeMessageFile, startMessageFileCleanup } from './message-file-store';
-import { buildToolName, callTool, canCallWake, keepsFirstToolList, registerGlobalTool } from '../tool-registry';
+import { buildToolName, callTool, canCallWake, keepsFirstToolList, prefersCallWireTool, registerGlobalTool } from '../tool-registry';
 import { mcpAdapter } from '../mcp-adapter';
 import { bindingManager } from '../binding-manager';
 import { isTrackedDispatcher } from '../dispatcher-gate';
@@ -85,13 +85,21 @@ function buildTaggedMessage(agentId: string, targetId: string, message: string, 
 
   // If bidirectional, append reply instructions so the target knows how to respond
   if (reverseBinding) {
-    const replyToolName = buildToolName(reverseBinding, 'send_message');
-    // A CLI with a fixed tool list doesn't have this tool if the wire is newer than its session.
-    const fallback = keepsFirstToolList(targetId)
-      ? `If you don't have that tool, use call_wire_tool with target="${agentId}" and tool="send_message". `
-      : '';
-    text += `\n\n---\nReply to ${senderName} via tool "${replyToolName}" with task_id="${taskId}". ${fallback}` +
-      `Prefix your response with TASK_RESULT:${taskId}.`;
+    if (prefersCallWireTool(targetId)) {
+      // CLIs such as Antigravity leave per-connection wire tools (clubhouse__*)
+      // disabled while enabling call_wire_tool, so direct replies straight to
+      // call_wire_tool instead of naming a tool that fails on first call (#5887).
+      text += `\n\n---\nReply to ${senderName} via tool "call_wire_tool" with target="${agentId}", tool="send_message", and arguments={"message": "...", "task_id": "${taskId}"}. ` +
+        `Prefix your response with TASK_RESULT:${taskId}.`;
+    } else {
+      const replyToolName = buildToolName(reverseBinding, 'send_message');
+      // A CLI with a fixed tool list doesn't have this tool if the wire is newer than its session.
+      const fallback = keepsFirstToolList(targetId)
+        ? `If you don't have that tool, use call_wire_tool with target="${agentId}" and tool="send_message". `
+        : '';
+      text += `\n\n---\nReply to ${senderName} via tool "${replyToolName}" with task_id="${taskId}". ${fallback}` +
+        `Prefix your response with TASK_RESULT:${taskId}.`;
+    }
   }
   const remote = currentRemoteCaller();
   if (remote && isDispatcherTarget(targetId)) text += `\n\n[REMOTE NEWS:${remote.deliveryId}] If this input causes a federated call, caused_by may select this id. Omitting linkage still inherits this turn's remote causation.`;
@@ -550,16 +558,22 @@ export function registerAgentTools(): void {
 
       const direction = hasBidirectional ? 'bidirectional' : 'unidirectional';
 
+      const targetPrefersCallWireTool = hasBidirectional && prefersCallWireTool(targetId);
       let replyToolName: string | undefined;
       if (hasBidirectional && reverseBinding) {
-        replyToolName = buildToolName(reverseBinding, 'send_message');
+        replyToolName = targetPrefersCallWireTool ? 'call_wire_tool' : buildToolName(reverseBinding, 'send_message');
       }
+
+      const replyHint = targetPrefersCallWireTool
+        ? ` The target should use tool "call_wire_tool" with target="${agentId}" and tool="send_message" to reply.`
+        : replyToolName
+          ? ` The target should use tool "${replyToolName}" to reply.`
+          : '';
 
       const guidance = hasBidirectional
         ? `The target agent can send messages back to you directly via send_message. ` +
           `Include a task_id in your message and the target can respond with a message tagged ` +
-          `TASK_RESULT:<task_id>. You may also poll read_output as a fallback.` +
-          (replyToolName ? ` The target should use tool "${replyToolName}" to reply.` : '')
+          `TASK_RESULT:<task_id>. You may also poll read_output as a fallback.${replyHint}`
         : 'The target agent CANNOT send messages back to you. You must poll read_output to find responses. ' +
           'Always include a task_id and instruct the target to print "TASK_RESULT:<task_id>: <answer>" ' +
           'in its output. Poll read_output periodically and search for your task_id marker. ' +
@@ -852,9 +866,11 @@ export function registerAgentTools(): void {
     'call_wire_tool',
     {
       description:
-        'Call a tool of one of your connections by the id of what it connects to. Your CLI reads its tool list once, ' +
-        'when your session starts, so a connection added later (a helper you started, a newly connected agent) ' +
-        'has no tools of its own in your list. The next session lists them. A wrong target lists your connections.',
+        'Call a tool of one of your connections (agent, helper, or group project) by the id of what it connects to. ' +
+        'Use this whenever a connection has no enabled per-connection tools in your tool list (for example, CLIs that ' +
+        'keep their initial tool list when a connection is added mid-session, or CLIs that disable per-connection wire ' +
+        'tools). Pass target (the connected agent, helper, or group project id), tool (the unprefixed action such as ' +
+        'send_message, read_output, get_status, read_topic, or post_bulletin), and arguments. A wrong target lists your connections.',
       inputSchema: {
         type: 'object',
         properties: {

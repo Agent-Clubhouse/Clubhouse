@@ -35,6 +35,7 @@ import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, forwardWakeAgentCall, wakeCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
 import { getProvider } from '../../orchestrators';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { formatAgentAddress, parseAgentAddress } from '../../../shared/agent-address';
 import { remoteFederationController } from '../dispatcher-federation';
 import { getDispatcherPresence } from '../dispatcher-presence';
@@ -84,6 +85,19 @@ export function callGrantIsApproved(agentId: string, toolName: string, args: Rec
 export function keepsFirstToolList(agentId: string): boolean {
   const orchestrator = agentRegistry.get(agentId)?.orchestrator;
   return !!orchestrator && !!getProvider(orchestrator)?.getCapabilities().ignoresToolListChanged;
+}
+
+/**
+ * Whether the agent's CLI should be directed straight to `call_wire_tool`
+ * instead of per-connection wire tools (`clubhouse__*`, `group__*`), because
+ * the CLI does not enable per-connection wire tools (#5887).
+ */
+export function prefersCallWireTool(agentId: string): boolean {
+  const orchestrator = agentRegistry.get(agentId)?.orchestrator;
+  if (!orchestrator) return false;
+  const caps = getProvider(orchestrator)?.getCapabilities();
+  if (caps?.prefersCallWireTool !== undefined) return !!caps.prefersCallWireTool;
+  return orchestrator === ANTIGRAVITY_PROVIDER_ID;
 }
 
 /** Check if a value matches a JSON Schema type (handles array vs object correctly). */
@@ -200,7 +214,7 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
     refusal: 'Only agents connected to the Dispatcher can use this tool.',
   },
   fixedToolList: {
-    isEnabled: keepsFirstToolList,
+    isEnabled: (agentId) => keepsFirstToolList(agentId) || prefersCallWireTool(agentId),
     refusal: 'Your CLI refreshes its tool list, so call the connection\'s own tools instead.',
   },
 };
@@ -618,7 +632,7 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
     || g === 'handoffs' && (grants.some(grant => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId))
     || g === 'connectionReads' && hasConnectionRead(agentId, { caller: { kind: 'agent', agentId, projectPath: state.path }, grants })
     || g === 'connections' && grants.some(grant => grant.action === 'connection.manage')
-    || g === 'fixedToolList' && keepsFirstToolList(agentId))) return false;
+    || g === 'fixedToolList' && (keepsFirstToolList(agentId) || prefersCallWireTool(agentId)))) return false;
   const schema = tool.definition.inputSchema;
   const properties = schema.properties as Record<string, { type?: string }> | undefined;
   if ((schema.required as string[] | undefined)?.some(key => args[key] === undefined || args[key] === null)

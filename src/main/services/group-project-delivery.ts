@@ -65,7 +65,7 @@ import { groupProjectHost } from './group-project-host';
 import { isAgentAlive } from './group-project-lifecycle';
 import { getAgentRuntime } from './agent-runtime';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
-import { buildToolName } from './clubhouse-mcp/tool-registry';
+import { buildToolName, prefersCallWireTool } from './clubhouse-mcp/tool-registry';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { groupProjectMay, roleModeOf } from './group-project-roles';
 import { isChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta, type ChatSessionState } from '../../shared/chat';
@@ -1058,13 +1058,15 @@ function senderList(batch: Batch): string {
  */
 export function noticeParts(gp: GroupProject, state: Pick<MemberState, 'agentId'>, batch: Batch): { text: string; routed: Array<{ fromClubhouse?: boolean; text: string }> } {
   const binding = bindingManager.getBindingsForAgent(state.agentId).find((b) => b.targetId === gp.id && b.targetKind === 'group-project');
-  const readTool = binding ? buildToolName(binding, 'read_topic') : 'read_topic';
+  const readAction = prefersCallWireTool(state.agentId)
+    ? `call_wire_tool with target="${gp.id}" and tool="read_topic"`
+    : binding ? buildToolName(binding, 'read_topic') : 'read_topic';
   const n = batch.messages.length;
   const what = n === 1 ? '1 new message' : `${n} new messages`;
   const details = [
     `${what} in ${topicList(batch)} from ${senderList(batch)}, in group project ${quoted(gp.name)}.`,
     ...(batch.messages.some((m) => m.mentioned) ? ['You were mentioned.'] : []),
-    `Read them with ${readTool} when it fits your work.`,
+    `Read them with ${readAction} when it fits your work.`,
   ].join('\n');
   const header = batch.messages.some((m) => m.urgent) ? 'Urgent Clubhouse group project notice.' : 'Clubhouse group project notice.';
   return { text: `${header}\n${details}`, routed: [{ fromClubhouse: true, text: header }, { text: details }] };

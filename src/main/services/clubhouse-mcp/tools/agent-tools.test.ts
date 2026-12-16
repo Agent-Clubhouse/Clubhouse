@@ -1581,7 +1581,10 @@ describe('AgentTools', () => {
       bindingManager.bind('dispatcher', wire);
       mockAgentRegistryGet.mockImplementation((id: string) => (id === 'dispatcher' ? { orchestrator: 'codex-cli' } : undefined));
       mockGetProvider.mockImplementation((id: string) => ({
-        getCapabilities: () => ({ ignoresToolListChanged: id === 'codex-cli' }),
+        getCapabilities: () => ({
+          ignoresToolListChanged: id === 'codex-cli' || id === 'antigravity-cli',
+          prefersCallWireTool: id === 'antigravity-cli',
+        }),
         getPasteSubmitTiming: () => ({ initialDelayMs: 500, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 50, postEndMarkerDelayMs: 150 }),
       }));
       lifecycle.sleepAgent.mockReset();
@@ -1697,13 +1700,32 @@ describe('AgentTools', () => {
       const reply = (agent: { runtime: string; orchestrator: string }) => {
         mockPtyWrite.mockClear();
         mockAgentRegistryGet.mockImplementation(() => agent);
-        return sendMessage('dispatcher', agentToolName(wire, 'send_message'), { message: 'hi' })
+        return sendMessage('dispatcher', agentToolName(wire, 'send_message'), { message: 'hi', task_id: 'reply-1' })
           .then(() => mockPtyWrite.mock.calls.map(([, data]) => data).join(''));
       };
       bindingManager.bind('target', makeBinding({ agentId: 'target', targetId: 'dispatcher', targetKind: 'agent', label: 'D', targetName: 'Dispatcher' }));
 
-      expect(await reply({ runtime: 'pty', orchestrator: 'codex-cli' })).toContain('use call_wire_tool with target="dispatcher" and tool="send_message"');
-      expect(await reply({ runtime: 'pty', orchestrator: 'claude-code' })).not.toContain('call_wire_tool');
+      const codexReply = await reply({ runtime: 'pty', orchestrator: 'codex-cli' });
+      expect(codexReply).toContain('use call_wire_tool with target="dispatcher" and tool="send_message"');
+      expect(codexReply).toContain('clubhouse__');
+
+      const claudeReply = await reply({ runtime: 'pty', orchestrator: 'claude-code' });
+      expect(claudeReply).not.toContain('call_wire_tool');
+      expect(claudeReply).toContain('clubhouse__');
+
+      // Antigravity leaves per-connection wire tools disabled, so direct it
+      // straight to call_wire_tool without naming clubhouse__* (#5887).
+      const agyReply = await reply({ runtime: 'pty', orchestrator: 'antigravity-cli' });
+      expect(agyReply).toContain('Reply to Dispatcher via tool "call_wire_tool" with target="dispatcher", tool="send_message", and arguments={"message": "...", "task_id": "reply-1"}.');
+      expect(agyReply).toContain('Prefix your response with TASK_RESULT:reply-1.');
+      expect(agyReply).not.toContain('clubhouse__');
+    });
+
+    it('exposes and routes call_wire_tool for an Antigravity caller (#5887)', async () => {
+      mockAgentRegistryGet.mockImplementation((id: string) => (id === 'dispatcher' ? { orchestrator: 'antigravity-cli' } : undefined));
+      expect(getScopedToolList('dispatcher').map((t) => t.name)).toContain('call_wire_tool');
+      const status = JSON.parse((await callTool('dispatcher', 'call_wire_tool', { target: 'target', tool: 'get_status' })).content[0].text as string);
+      expect(status.status).toBe('sleeping');
     });
   });
 
@@ -1965,6 +1987,25 @@ describe('AgentTools', () => {
       expect(data.replyTool).toBeDefined();
       expect(data.replyTool).toMatch(/^clubhouse__/);
       expect(data.replyTool).toContain('send_message');
+    });
+
+    it('reports call_wire_tool for a bidirectional Antigravity target (#5887)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'antigravity-cli' });
+      mockGetProvider.mockReturnValue({
+        getCapabilities: () => ({ ignoresToolListChanged: true, prefersCallWireTool: true }),
+        getPasteSubmitTiming: () => ({ initialDelayMs: 500, retryDelayMs: 300, finalCheckDelayMs: 250 }),
+      });
+      bindingManager.bind('agent-2', {
+        targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1',
+        agentName: 'scrappy-robin', targetName: 'mega-camel', projectName: 'myapp',
+      });
+
+      const result = await callTool('agent-1', connectToolName, {});
+      const data = JSON.parse(result.content[0].text!);
+      expect(data.direction).toBe('bidirectional');
+      expect(data.replyTool).toBe('call_wire_tool');
+      expect(data.guidance).toContain('use tool "call_wire_tool" with target="agent-1" and tool="send_message"');
+      expect(data.guidance).not.toContain('clubhouse__');
     });
 
     it('returns error when target agent not running', async () => {
