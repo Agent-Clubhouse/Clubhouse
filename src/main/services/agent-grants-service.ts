@@ -184,21 +184,31 @@ export async function resetAgentGrants(projectPath: string, agentId: string): Pr
   return viewOf(agentId, config, projectPath);
 }
 
+/** Limits a template's permissions to what their giver holds now. Reads only, and never waits. */
+export type TemplateGrantCap = (grants: readonly TemplateGrant[]) => readonly TemplateGrant[];
+
 /**
  * Write what a template sets (#2971): all of it when an agent is made from
  * the template, only what changed on a push (a null mode takes one away).
  * Only the user's own template edits and creation reach this; the person's
- * own changes stay over it.
+ * own changes stay over it. `cap` can only lower what is saved. It runs as
+ * the list is saved, after any change already queued, so a creator's limits
+ * are the ones it has then.
  */
 export async function applyTemplateGrants(
   agentId: string, grants: readonly TemplateGrant[],
   precondition?: import('./settings-store').SettingsCommitPrecondition,
+  cap?: TemplateGrantCap,
 ): Promise<void> {
   if (grants.length === 0) return;
   dropCallApprovalsFor(agentId);
-  await updateAgentGrantChanges(agentId, (saved) => withTemplateGrants(saved, grants), precondition);
+  let final = grants;
+  await updateAgentGrantChanges(agentId, (saved) => {
+    final = cap ? cap(grants) : grants;
+    return withTemplateGrants(saved, final);
+  }, precondition);
   // One event per push or creation, for the rows the template layer actually took.
-  const applied = grants.filter((g) => !isFixedGrant(g) && !isHelperControlRow(g));
+  const applied = final.filter((g) => !isFixedGrant(g) && !isHelperControlRow(g));
   if (applied.length > 0) recordGrantChange({ agentId, layer: 'template', mode: applied.length === 1 ? applied[0].mode ?? 'reset' : 'allow', actions: applied.map((g) => g.action) });
 }
 

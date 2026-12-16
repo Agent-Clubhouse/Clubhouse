@@ -47,7 +47,7 @@ import { backupMcpFile, hasMcpFileToKeep, MCP_BACKUP_DIR, mcpBackupPath } from '
 import { appLog } from '../log-service';
 import { skillsFolderOf } from '../../../shared/skills-folder';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
-import { applyTemplateGrants } from '../agent-grants-service';
+import { applyTemplateGrants, type TemplateGrantCap } from '../agent-grants-service';
 
 export interface CreateManagedAgentInput {
   /** Temporary renderer row to replace when the durable record appears. */
@@ -129,6 +129,7 @@ export async function applyManagedSettings(
   projectPath: string, agentId: string, settings: ManagedTemplateSettings,
   precondition?: import('../settings-store').SettingsCommitPrecondition,
   agentPrecondition?: agentConfig.ManagedSetupCommitPrecondition,
+  capGrants?: TemplateGrantCap,
 ): Promise<void> {
   assertHandoffControlAuthority();
   const human = handoffControlPrecondition();
@@ -178,8 +179,9 @@ export async function applyManagedSettings(
           agentPrecondition.check(current);
         },
       };
-      await applyTemplateGrants(agentId, settings.grants, grantsPrecondition);
-    } else if (precondition) await applyTemplateGrants(agentId, settings.grants, precondition);
+      await applyTemplateGrants(agentId, settings.grants, grantsPrecondition, capGrants);
+    } else if (capGrants) await applyTemplateGrants(agentId, settings.grants, precondition, capGrants);
+    else if (precondition) await applyTemplateGrants(agentId, settings.grants, precondition);
     else await applyTemplateGrants(agentId, settings.grants);
   }
 }
@@ -230,6 +232,8 @@ export interface ManagedAgentCommitHooks {
   writePrecondition?: agentConfig.AgentConfigWritePrecondition;
   setupPrecondition?: agentConfig.ManagedSetupCommitPrecondition;
   onCommitted?: () => void;
+  /** Limits the template's Clubhouse permissions as they are saved. */
+  capGrants?: TemplateGrantCap;
 }
 
 export async function createManagedAgent(
@@ -264,7 +268,7 @@ export async function createManagedAgent(
       ...(settings.grants?.length && { grants: settings.grants }),
     };
     if (Object.keys(rest).length > 0) await applyManagedSettings(projectPath, config.id, rest,
-      input.preserveOnFailure ? agentConfig.durableCreationPrecondition() : undefined);
+      input.preserveOnFailure ? agentConfig.durableCreationPrecondition() : undefined, undefined, commitHooks?.capGrants);
     await confirmCreationContext(projectPath, config, settings.contextWindow);
     if (input.preserveOnFailure) await agentConfig.finishImportedCreation(projectPath, config.id);
   } catch (err) {

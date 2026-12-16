@@ -24,7 +24,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
 }));
 
-import { agentHoldsAction, effectiveAgentGrants, readAgentGrants, setAgentGrant } from './agent-grants-service';
+import { agentHoldsAction, applyTemplateGrants, effectiveAgentGrants, readAgentGrants, setAgentGrant } from './agent-grants-service';
 
 const row = (view: Awaited<ReturnType<typeof readAgentGrants>>, action: string, kind: string) =>
   view.rows.find((r) => r.action === action && r.target.kind === kind);
@@ -33,6 +33,28 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.config = { id: 'o1', name: 'Orch', orchestration: { orchestrate: true, control: 'hands-off' } } as Partial<DurableAgentConfig>;
   mocks.changes = undefined;
+});
+
+describe('a template\'s permissions are limited as they are saved', () => {
+  const read = { action: 'connection.read', target: { kind: 'any' } } as const;
+
+  it('works the limit out when the save runs, and records what was saved', async () => {
+    let limit: 'allow' | 'off' = 'allow';
+    const { updateAgentGrantChanges } = await import('./agent-grants-store');
+    vi.mocked(updateAgentGrantChanges).mockImplementationOnce(async (_id, fn) => {
+      limit = 'off';
+      return mocks.changes = fn(mocks.changes as never);
+    });
+    changes.length = 0;
+    await applyTemplateGrants('o1', [{ ...read, mode: 'allow' }], undefined, (grants) => grants.map((g) => ({ ...g, mode: limit })));
+    expect(mocks.changes).toEqual({ changes: [], template: [{ ...read, mode: 'off' }] });
+    expect(changes).toEqual([{ agentId: 'o1', layer: 'template', mode: 'off', actions: ['connection.read'] }]);
+  });
+
+  it('saves what it was given when there is no limit', async () => {
+    await applyTemplateGrants('o1', [{ ...read, mode: 'allow' }]);
+    expect(mocks.changes).toEqual({ changes: [], template: [{ ...read, mode: 'allow' }] });
+  });
 });
 
 describe('start and dispose rows follow the approval setting (#2970)', () => {
