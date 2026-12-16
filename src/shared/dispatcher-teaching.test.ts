@@ -57,13 +57,25 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     expect(text).not.toContain('permissions of');
   });
 
-  it('narrows view lines when an explicit exception refuses connected agents', () => {
+  it('marks the typical view line when an explicit exception refuses connected agents', () => {
     const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
     const mutable = { changes: [...saved.changes] };
     const text = capabilitiesText(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
     expect(text).toContain('View my own connections');
-    expect(text).not.toContain('View connections for any agent');
+    expect(text).toContain("View connections for any agent, except where you've set it differently, after asking you");
     expect(text).not.toContain('View connections for agents connected to me');
+  });
+
+  it('keeps a typical any Allow when the own view explicitly asks', () => {
+    const saved = { changes: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain("View connections for any agent, except where you've set it differently");
+    expect(text).not.toContain("View connections for any agent, except where you've set it differently, after asking you");
+    expect(text).toContain('View my own connections, after asking you');
   });
 
   it('answers the Dispatcher\'s defaults in the five groups, in order', () => {

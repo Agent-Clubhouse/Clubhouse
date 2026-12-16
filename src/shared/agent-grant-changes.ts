@@ -303,21 +303,30 @@ export function connectionReadTarget(scope: GrantTarget, caller: GrantCaller): G
 }
 
 /** A passive description, never input to an authorization check. */
-export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges): Grant[] {
-  const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath: '/own' };
+export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath = '/own'): Array<Grant & { varies?: true }> {
+  const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
   const targets = new Map<string, GrantTarget>();
   for (const g of [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
     if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
   }
   if (targets.size) targets.set('self', { kind: 'self' });
   const dispatcher = grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
-  const out = grants.filter(g => g.action !== 'connection.read');
+  const out: Array<Grant & { varies?: true }> = grants.filter(g => g.action !== 'connection.read');
+  const evidence = { caller, grants, saved, verified: true, dispatcher };
+  const explicit = explicitConnectionReads(evidence);
   for (const target of targets.values()) {
-    const evidence = { caller, grants, saved, verified: true, dispatcher };
-    const exact = target.kind !== 'any' && target.kind !== 'project'
-      ? connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision : undefined;
-    const mode = exact ? exact.outcome === 'refuse' ? 'off' : exact.outcome : connectionReadScope(evidence, target);
-    if (mode !== 'off') out.push({ action: 'connection.read', target, mode });
+    // A relation line describes a typical agent; another relation can change a specific call.
+    const decision = connectionReadDecision(evidence, connectionReadTarget(target, caller), {}).decision;
+    if (decision.outcome === 'refuse') continue;
+    const mode = decision.outcome;
+    const varies = (target.kind === 'any' || target.kind === 'project') && explicit.some(row => {
+      if (targetKey(row.target) === targetKey(target) || !connectionTargetsOverlap(row.target, target)) return false;
+      // Wider explicit choices can override this exception throughout the overlap.
+      const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) || widerOrSame(other.target, target))
+        .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, 'off');
+      return overlapMode !== mode;
+    });
+    out.push({ action: 'connection.read', target, mode, ...(varies && { varies: true as const }) });
   }
   return out;
 }

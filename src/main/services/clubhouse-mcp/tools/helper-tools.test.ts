@@ -49,6 +49,7 @@ const cachedPeek = new Map<string, DurableAgentConfig>();
 const where = new Map<string, string>();
 const isAt = (projectPath: string, id: string) => !where.has(id) || where.get(id) === projectPath;
 const configListeners = new Set<(projectPath: string) => void>();
+const permissionLookups = vi.hoisted(() => ({ enabled: false }));
 
 const mockRecordDecision = vi.fn();
 const mockRecordSpawnResult = vi.fn();
@@ -74,7 +75,7 @@ vi.mock('../../agent-config', () => ({
     return () => { configListeners.delete(listener); };
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
-  peekDurableConfigs: vi.fn(async (projectPath: string) => [...agents.values()].filter(agent => isAt(projectPath, agent.id))),
+  peekDurableConfigs: vi.fn(async (projectPath: string) => permissionLookups.enabled ? [...agents.values()].filter(agent => isAt(projectPath, agent.id)) : []),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
   setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: {
     pendingTask?: string | null;
@@ -182,7 +183,7 @@ vi.mock('../../helper-index', () => ({
 /** Registered local projects (#2515), and the git common dir of each path (null: not a repository). */
 const projects: Array<{ id: string; name: string; path: string; displayName?: string }> = [];
 const gitDirs = new Map<string, string | null>();
-vi.mock('../../project-store', () => ({ list: async () => [...projects], peekProjects: async () => [...projects] }));
+vi.mock('../../project-store', () => ({ list: async () => [...projects], peekProjects: async () => permissionLookups.enabled ? [...projects] : [] }));
 vi.mock('../../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] }) }));
 const mockContextCheck = vi.fn();
 vi.mock('../../context-window', () => ({ contextWindowCheck: (...args: unknown[]) => mockContextCheck(...args) }));
@@ -797,6 +798,8 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     const helperBefore = recipientGrantStore.getAgentGrantChanges(helperId);
     const creation = controllableCreation();
     let finished = false;
+    const previousLookups = permissionLookups.enabled;
+    permissionLookups.enabled = true;
     try {
       await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [
         { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
@@ -840,6 +843,7 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
       expect(afterPushText).toContain("You don't have the Clubhouse permission connection.read on your orchestrator.");
       expect(afterPushText).not.toContain('"connections"');
     } finally {
+      permissionLookups.enabled = previousLookups;
       if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
       try { await _settleHelperStartsForTesting(); }
       finally {

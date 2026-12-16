@@ -116,6 +116,13 @@ describe('readDispatcherAbilities follows the Dispatcher\'s live grants', () => 
 });
 
 describe('readDispatcherAbilities offers only what a tool can do (#3238)', () => {
+  it.each([DISPATCHER, '/another-project'])('uses its real project for an explicit view Off on %s', async projectPath => {
+    expect(line(await readDispatcherAbilities(), 'new', 'View my own connections')).toBe('View my own connections');
+    await setAgentGrant(DISPATCHER, 'disp', { action: 'connection.read', target: { kind: 'project', project: { path: projectPath } }, mode: 'off' });
+    const on = (await readDispatcherAbilities()).filter(g => g.id !== 'off');
+    expect(line(on, 'new', 'View my own connections')).toBe(projectPath === DISPATCHER ? undefined : 'View my own connections');
+  });
+
   it('leaves out a grant no registered tool uses, whatever its mode', async () => {
     mocks.callable = new Set(['agent.read', 'agent.message', 'project.read']);
     await setAgentGrant(DISPATCHER, 'disp', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' });

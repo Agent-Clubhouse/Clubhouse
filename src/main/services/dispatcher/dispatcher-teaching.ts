@@ -73,9 +73,10 @@ export async function readDispatcherAbilities(): Promise<CapabilityGroup[]> {
   const agentId = getDispatcherAgentId();
   if (!agentId) return dispatcherCapabilities([]);
   const callable = dispatcherToolActions();
-  const grants = await effectiveAgentGrants(getDispatcherPath(), agentId);
-  const groups = dispatcherCapabilities(grants, getAgentGrantChanges(agentId), callable);
-  const { rows } = await readAgentGrants(getDispatcherPath(), agentId);
+  const projectPath = getDispatcherPath();
+  const grants = await effectiveAgentGrants(projectPath, agentId);
+  const groups = dispatcherCapabilities(grants, getAgentGrantChanges(agentId), callable, projectPath);
+  const { rows } = await readAgentGrants(projectPath, agentId);
   const off = turnedOffCapabilities(rows.filter((r) => callable.has(r.action)), grants);
   return off ? [...groups, off] : groups;
 }

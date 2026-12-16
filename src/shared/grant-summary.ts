@@ -48,25 +48,26 @@ export interface GrantSummaryGroup {
 }
 
 /** Every grant by target, in the order the defaults list them. */
-export function grantSummaryGroups(grants: readonly Grant[], saved?: AgentGrantChanges): GrantSummaryGroup[] {
+export function grantSummaryGroups(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath?: string): GrantSummaryGroup[] {
   const groups = new Map<string, GrantSummaryGroup>();
-  for (const g of connectionReadSummary(grants, saved)) {
+  for (const g of connectionReadSummary(grants, saved, projectPath)) {
     const key = targetKey(g.target);
     let group = groups.get(key);
     if (!group) {
       group = { label: grantTargetLabel(g.target), actions: [] };
       groups.set(key, group);
     }
-    const label = `${GRANT_ACTION_LABELS[g.action] ?? g.action}${g.mode === 'ask' ? ' (asks first)' : ''}`;
+    const notes = [g.mode === 'ask' ? 'asks first' : '', g.varies ? 'except where set differently' : ''].filter(Boolean);
+    const label = `${GRANT_ACTION_LABELS[g.action] ?? g.action}${notes.length ? ` (${notes.join(', ')})` : ''}`;
     if (!group.actions.includes(label)) group.actions.push(label);
   }
   return [...groups.values()];
 }
 
 /** Both, for a template's orchestration settings and its own permissions. */
-export function templateGrantSummary(orchestration: OrchestrationPolicyConfig | undefined, templateGrants: readonly TemplateGrant[] = []): { line: string; groups: GrantSummaryGroup[] } {
+export function templateGrantSummary(orchestration: OrchestrationPolicyConfig | undefined, templateGrants: readonly TemplateGrant[] = [], projectPath?: string): { line: string; groups: GrantSummaryGroup[] } {
   const facts = templateGrantFacts(orchestration);
   const layer = templateGrants.flatMap((g) => (g.mode === null ? [] : [{ action: g.action, target: g.target, mode: g.mode }]));
   const grants = templateBase(defaultGrants(facts), { changes: [], template: layer });
-  return { line: grantSummaryLine(facts, grants), groups: grantSummaryGroups(grants, { changes: [], template: layer }) };
+  return { line: grantSummaryLine(facts, grants), groups: grantSummaryGroups(grants, { changes: [], template: layer }, projectPath) };
 }

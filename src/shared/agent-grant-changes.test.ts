@@ -364,6 +364,44 @@ describe('view availability and whole-scope ceilings', () => {
     const connected = rows.find(r => r.action === 'connection.read' && r.target.kind === 'connected')!;
     expect(connected.coveredBy).toBeUndefined(); expect(connected.askedBy).toBeUndefined();
     const summary = connectionReadSummary(applyGrantChanges(defaults, { changes: [...saved.changes] }), { changes: [...saved.changes] });
-    expect(summary.filter(g => g.action === 'connection.read').map(g => g.target.kind)).toEqual(['self']);
+    expect(summary.filter(g => g.action === 'connection.read')).toEqual([
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'ask', varies: true },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' },
+    ]);
+  });
+});
+
+describe('typical connection-view summaries', () => {
+  const caller = { kind: 'agent', agentId: 'owner', projectPath: '/p' } as const;
+  it.each([
+    { manage: 'allow', rows: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], relation: 'self', related: 'ask', typical: 'allow', varies: true },
+    { manage: 'ask', rows: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }], relation: 'connected', related: 'refuse', typical: 'ask', varies: true },
+    { manage: 'allow', rows: [], relation: 'self', related: 'allow', typical: 'allow', varies: false },
+    { manage: 'allow', rows: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }, { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], relation: 'self', related: 'allow', typical: 'allow', varies: false },
+  ] as const)('describes manage=$manage, related=$related, typical=$typical, varies=$varies', ({ manage, rows, relation, related, typical, varies }) => {
+    const saved = { changes: [...rows] };
+    const grants = applyGrantChanges([{ action: 'connection.manage', target: { kind: 'any' }, mode: manage, source: 'user' }], saved);
+    const evidence = { caller, grants, saved, verified: true };
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: relation === 'self' ? caller.agentId : 'peer', relations: [relation], projectPath: '/p' }, {}).decision.outcome).toBe(related);
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'unrelated', relations: [], projectPath: '/p' }, {}).decision.outcome).toBe(typical);
+    const summary = connectionReadSummary(grants, saved, '/p').find(g => g.action === 'connection.read' && g.target.kind === 'any');
+    expect(summary).toMatchObject({ mode: typical });
+    expect(!!summary?.varies).toBe(varies);
+  });
+
+  it.each([
+    { exception: { kind: 'self' }, mode: 'ask', varies: true, related: 'ask' },
+    { exception: { kind: 'project', project: { path: '/q' } }, mode: 'off', varies: false, related: 'allow' },
+  ] as const)('marks a literal project only when its $exception exception can differ', ({ exception, mode, varies, related }) => {
+    const target = { kind: 'project', project: { path: '/p' } } as const;
+    const saved = { changes: [{ action: 'connection.read', target: exception, mode }] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const grants = applyGrantChanges([{ action: 'connection.manage', target, mode: 'allow' }], mutable);
+    const evidence = { caller, grants, saved: mutable, verified: true };
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: '/p' }, {}).decision.outcome).toBe(related);
+    expect(connectionReadDecision(evidence, { kind: 'agent', agentId: 'unrelated', projectPath: '/p' }, {}).decision.outcome).toBe('allow');
+    const summary = connectionReadSummary(grants, mutable, '/p').find(g => g.action === 'connection.read' && grantKey(g) === 'connection.read@project:path:/p');
+    expect(summary).toMatchObject({ mode: 'allow' });
+    expect(!!summary?.varies).toBe(varies);
   });
 });

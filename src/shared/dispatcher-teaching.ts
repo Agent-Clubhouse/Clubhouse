@@ -200,6 +200,8 @@ export interface GrantLike {
   action: GrantAction;
   target: GrantTarget;
   mode: GrantChangeMode;
+  /** Display only: other saved view choices change calls within this scope. */
+  varies?: true;
 }
 
 const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
@@ -222,9 +224,9 @@ function joinVerbs(verbs: string[]): string {
  * "any agent" isn't followed by "agents connected to me". Lines with the same
  * target and mode in a group share one sentence. Empty groups are left out.
  */
-export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: AgentGrantChanges, callable?: ReadonlySet<GrantAction>): CapabilityGroup[] {
+export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: AgentGrantChanges, callable?: ReadonlySet<GrantAction>, projectPath?: string): CapabilityGroup[] {
   const readable = grants.flatMap(g => g.mode === 'off' ? [] : [{ action: g.action, target: g.target, mode: g.mode, ...('source' in g && { source: g.source as import('./agent-grants').GrantSource }) }]);
-  return formatCapabilities(connectionReadSummary(readable, saved).filter(g => !callable || callable.has(g.action)));
+  return formatCapabilities(connectionReadSummary(readable, saved, projectPath).filter(g => !callable || callable.has(g.action)));
 }
 
 function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
@@ -242,7 +244,9 @@ function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   const buckets = new Map<CapabilityGroupId, Map<string, { scope: string; asks: boolean; verbs: string[]; actions: GrantAction[]; whole?: string }>>();
   for (const g of kept) {
     const ability = ABILITIES[g.action]!;
-    const whole = wholeLine(ability, g.target);
+    const baseLine = wholeLine(ability, g.target);
+    const whole = g.action === 'connection.read' && g.varies && typeof baseLine === 'string'
+      ? `${baseLine}, except where you've set it differently` : baseLine;
     if (whole === null) continue;
     if (whole !== undefined && ownLine(g)) ownLines.add(whole);
     const scope = whole !== undefined ? '' : scopeOf(ability.noun, g.target);

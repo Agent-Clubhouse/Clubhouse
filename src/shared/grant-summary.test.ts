@@ -54,7 +54,7 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     else expect(own?.some(action => action.startsWith('View connections'))).toBe(false);
   });
 
-  it('omits the refused Dispatcher connected view and the broad any claim', () => {
+  it('omits the refused Dispatcher connected view and marks its typical any view as varying', () => {
     const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] } as const;
     const groups = grantSummaryGroups(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [...saved.changes] });
     const connected = groups.find(g => g.label === 'Connected agents');
@@ -62,7 +62,16 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     expect(connected).toBeDefined();
     expect(any).toBeDefined();
     expect(connected?.actions.some(action => action.startsWith('View connections'))).toBe(false);
-    expect(any?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+    expect(any?.actions).toContain('View connections (asks first, except where set differently)');
     expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections');
+  });
+
+  it('describes typical unrestricted agents separately from a saved own Ask', () => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' },
+    ]);
+    expect(groups.find(g => g.label === 'Every agent, project and library')?.actions).toContain('View connections (except where set differently)');
+    expect(groups.find(g => g.label === 'Itself')?.actions).toContain('View connections (asks first)');
   });
 });

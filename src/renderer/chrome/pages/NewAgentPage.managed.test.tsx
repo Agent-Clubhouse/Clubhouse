@@ -164,6 +164,36 @@ describe('NewAgentPage with Clubhouse-managed agents (#2893)', () => {
     expect(useAgentStore.getState().activeAgentId).toBe('m-new');
   });
 
+  it.each(['p1', 'p2'])('uses the selected project path for the template view summary in %s', async projectId => {
+    const template = { ...customTemplate, settings: { grants: [{ action: 'connection.read', target: { kind: 'project', project: { path: projects[0].path } }, mode: 'off' }] } };
+    vi.spyOn(m(), 'listTemplates').mockResolvedValue({ ok: true, value: [template] } as never);
+    openWith({ projectId });
+    await managedSwitch();
+    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'project-view' } });
+    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    const grants = await screen.findByTestId(`managed-template-grants-${template.id}`);
+    const own = within(grants).getByText('Itself').nextElementSibling;
+    expect(own?.textContent?.includes('View connections')).toBe(projectId === 'p2');
+  });
+
+  it.each([
+    { manage: 'allow', target: 'self', mode: 'ask', caption: 'View connections (except where set differently)' },
+    { manage: 'ask', target: 'connected', mode: 'off', caption: 'View connections (asks first, except where set differently)' },
+  ] as const)('shows the typical $manage view with its $target exception in New Agent', async ({ manage, target, mode, caption }) => {
+    const template = { ...customTemplate, settings: { grants: [
+      { action: 'connection.manage', target: { kind: 'any' }, mode: manage },
+      { action: 'connection.read', target: { kind: target }, mode },
+    ] } };
+    vi.spyOn(m(), 'listTemplates').mockResolvedValue({ ok: true, value: [template] } as never);
+    openWith({ projectId: 'p1' });
+    await managedSwitch();
+    fireEvent.change(screen.getByTestId('new-agent-name'), { target: { value: 'varying-view' } });
+    fireEvent.click(screen.getByTestId('new-agent-submit'));
+    const grants = await screen.findByTestId(`managed-template-grants-${template.id}`);
+    const any = within(grants).getByText('Every agent, project and library').nextElementSibling;
+    expect(any?.textContent).toContain(caption);
+  });
+
   it('Customize opens the builder from the template, and Create agent sends the setup and settings', async () => {
     vi.spyOn(m(), 'listTemplates').mockResolvedValue({ ok: true, value: [builtinTemplate] } as never);
     const create = vi.spyOn(m(), 'createAgent').mockResolvedValue({ ok: true, value: { id: 'm-new' } } as never);
