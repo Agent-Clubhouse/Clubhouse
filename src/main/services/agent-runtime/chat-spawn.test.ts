@@ -1848,22 +1848,45 @@ describe('stopAllChatAgents (#2053)', () => {
     const starting = tryStartChatAgent({ ...params, agentId: 'agent-2' }, provider, undefined, null);
     await vi.waitFor(() => expect(driver.pending).toHaveLength(1));
 
-    // The native-id write on session end lands late.
+    await whenSessionCapturesSettled();
     const written: string[] = [];
+    let releaseWrite!: () => void;
+    let signalWriteEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const entered = new Promise<void>((resolve) => { signalWriteEntered = resolve; });
+    let writeEntered = false;
     agentConfig.touchSessionEntry.mockImplementation(async (_p: string, agentId: string, id: string) => {
-      await new Promise((r) => setTimeout(r, 20));
+      writeEntered = true;
+      signalWriteEntered();
+      await gate;
       written.push(`${agentId}:${id}`);
     });
 
-    await stopAllChatAgents();
-    expect(driver.sessions[0].closed).toBe(true);
-    expect(getAgentRuntime('agent-1')).toBeUndefined();
-    expect(driver.pending[0].signal?.aborted).toBe(true);
-    expect(await starting).toBe('cancelled');
-    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-2', 0);
+    const stop = stopAllChatAgents();
+    let snapshot: Promise<string[]> | undefined;
+    try {
+      await Promise.race([entered, stop]);
+      expect(writeEntered).toBe(true);
+      expect(sessionCaptureFor('agent-1')).toBeDefined();
+      expect(written).toEqual([]);
+      snapshot = whenSessionCapturesSettled().then(() => written.slice());
+      void Promise.allSettled([snapshot]);
 
-    await whenSessionCapturesSettled();
-    expect(written).toContain('agent-1:native-1');
+      releaseWrite();
+      await stop;
+      expect(driver.sessions[0].closed).toBe(true);
+      expect(getAgentRuntime('agent-1')).toBeUndefined();
+      expect(driver.pending[0].signal?.aborted).toBe(true);
+      expect(await starting).toBe('cancelled');
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-2', 0);
+
+      await whenSessionCapturesSettled();
+      expect(written).toContain('agent-1:native-1');
+      expect(await snapshot).toContain('agent-1:native-1');
+    } finally {
+      releaseWrite();
+      await Promise.allSettled([stop, starting, snapshot]);
+    }
   });
 
   it('settles even when a driver close fails', async () => {
