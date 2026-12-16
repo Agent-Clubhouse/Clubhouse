@@ -362,42 +362,6 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     }
   }
 
-  async function undoAgentGrantChangeRoute(
-    projectIdRaw: string,
-    agentIdRaw: string,
-    rawBody: unknown,
-    authorized: () => boolean,
-  ): Promise<AgentParityReply> {
-    if (!authorized()) return revoked();
-    const projectId = decodeParityId(projectIdRaw);
-    const agentId = decodeParityId(agentIdRaw);
-    if (!projectId || !agentId) return refuse(400, 'invalid_id');
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['historyEntryId'])) || !isValidGrantHistoryEntryId(rawBody.historyEntryId)) {
-      return refuse(400, 'invalid_body');
-    }
-
-    const project = await resolveProject(projectId, true);
-    if (!authorized()) return revoked();
-    if (!project) return refuse(404, 'project_not_found');
-
-    try {
-      const undo = deps.undoAgentGrantChange ?? undoAgentGrantChange;
-      const view = await undo(project.path, agentId, rawBody.historyEntryId);
-      if (!authorized()) return revoked();
-      return { status: 200, body: view };
-    } catch (err) {
-      if (!authorized()) return revoked();
-      if (err instanceof Error) {
-        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
-        if (err.message === 'Permission change not found.') return refuse(404, 'grant_change_not_found', err.message);
-        if (err.message === 'This permission change was already undone.') return refuse(409, 'grant_change_already_undone', err.message);
-        const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
-        return refuse(400, 'grant_refused', message);
-      }
-      throw err;
-    }
-  }
-
   async function readGrantTools(authorized: () => boolean): Promise<AgentParityReply> {
     if (!authorized()) return revoked();
     const tools = deps.grantToolMap();
