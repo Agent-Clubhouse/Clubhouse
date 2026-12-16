@@ -55,7 +55,6 @@
     "src/main/services/managed-agents/auto-migrate.test.ts": 1,
     "src/main/services/managed-template-source.test.ts": 1,
     "src/main/services/orchestration-policy.test.ts": 8,
-    "src/main/services/project-links-network.test.ts": 1,
     "src/main/services/project-repo-keys.test.ts": 1,
     "src/main/services/scribe/scribe-runtime.test.ts": 1,
     "src/main/services/settings-read-service.test.ts": 1,

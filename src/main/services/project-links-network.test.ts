@@ -40,7 +40,8 @@ describe('project links pinned-member REST replication', () => {
   it('reports a machine synced only after a full push and pull, and not after a reconnect, failure, repin or removal', async () => {
     const local = store(), peer = store(B);
     await local.migrate(); await peer.migrate();
-    const f = network(local, peer), stop = startProjectLinksNetwork(f.options);
+    const f = network(local, peer), onSynced = vi.fn();
+    const stop = startProjectLinksNetwork({ ...f.options, onSynced });
     try {
       await vi.waitFor(() => expect(projectLinksSyncedWith(B)).toBe(true));
       expect(projectLinksSyncedWith(B.toUpperCase())).toBe(true);
@@ -50,8 +51,10 @@ describe('project links pinned-member REST replication', () => {
       f.reconnect();
       expect(projectLinksSyncedWith(B)).toBe(false);
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      onSynced.mockClear();
       release({ status: 500, body: {} });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await vi.waitFor(() => expect(onSynced).toHaveBeenCalledWith(B, false));
+      expect(onSynced).not.toHaveBeenCalledWith(B, true);
       expect(projectLinksSyncedWith(B)).toBe(false);
       f.repin();
       await vi.waitFor(() => expect(projectLinksSyncedWith(B)).toBe(true));
