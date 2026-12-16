@@ -13,7 +13,7 @@ import { captureFederationInputs, prepareFederationInputs } from './dispatcher-f
 import { redactSpawnArgs } from '../../shared/log-redaction';
 import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { AgentResumeError, assertProviderSelection, withAgentActivity } from './agent-transition';
-import { managedProviderStartGuard } from './managed-provider-transition';
+import { managedProviderStartGuard, usesReadOnlyManagedLane } from './managed-provider-transition';
 import { MobileControlError } from './mobile-control';
 import { resolveRuntimeMode } from './chat-runtime-settings';
 import * as path from 'path';
@@ -648,17 +648,30 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     }
   }
   let assertReadOnlyManaged: (() => void) | undefined;
+  let strictManagedAtWake = false;
+  let strictManagedSelectedProvider: OrchestratorId | undefined;
   if (firstConfig?.providerTransition || (params.strictManagedDelivery && firstConfig?.managed)) {
-    if (!firstConfig?.providerTransition || params.systemPrompt || params.agentFile || params.agentSource) throw new MobileControlError('managed_delivery_unsupported');
-    if ((params.model !== undefined && params.model !== firstConfig.model)
-      || (params.effort !== undefined && params.effort !== firstConfig.effort)) throw new MobileControlError('managed_transition_stale');
-    const selected = await resolveOrchestrator(params.projectPath, params.orchestrator ?? firstConfig.orchestrator);
-    const { peekCachedDurableConfig } = await import('./agent-config');
-    assertReadOnlyManaged = await managedProviderStartGuard(params.projectPath, firstConfig, selected, params.cwd,
-      () => peekCachedDurableConfig(params.projectPath, params.agentId));
-    const beforeCreate = params.beforeCreate;
-    params = { ...params, strictResume: params.resume === true || params.strictResume, beforeCreate: (runtime) => { assertReadOnlyManaged!(); beforeCreate?.(runtime); } };
-    assertReadOnlyManaged();
+    if (params.systemPrompt || params.agentFile || params.agentSource || firstConfig?.agentFile || firstConfig?.agentSource) throw new MobileControlError('managed_delivery_unsupported');
+    if ((params.model !== undefined && params.model !== firstConfig?.model)
+      || (params.effort !== undefined && params.effort !== firstConfig?.effort)) throw new MobileControlError('managed_transition_stale');
+    const selected = await resolveOrchestrator(params.projectPath, params.orchestrator ?? firstConfig?.orchestrator);
+    if (firstConfig?.providerTransition) {
+      const { peekCachedDurableConfig } = await import('./agent-config');
+      assertReadOnlyManaged = await managedProviderStartGuard(params.projectPath, firstConfig, selected, params.cwd,
+        () => peekCachedDurableConfig(params.projectPath, params.agentId));
+      const beforeCreate = params.beforeCreate;
+      params = { ...params, strictResume: params.resume === true || params.strictResume, beforeCreate: (runtime) => { assertReadOnlyManaged!(); beforeCreate?.(runtime); } };
+      assertReadOnlyManaged();
+    } else {
+      const isolatedWorktree = !!firstConfig?.worktreePath
+        && path.resolve(params.cwd) === path.resolve(firstConfig.worktreePath)
+        && path.resolve(firstConfig.worktreePath) !== path.resolve(params.projectPath);
+      const readOnlyExpected = !!firstConfig && usesReadOnlyManagedLane(firstConfig, selected);
+      if (!isolatedWorktree || readOnlyExpected) throw new MobileControlError('managed_delivery_unsupported');
+      strictManagedAtWake = true;
+      strictManagedSelectedProvider = selected.id;
+      params = { ...params, strictResume: params.resume === true || params.strictResume };
+    }
   }
   if (firstConfig) {
     // A verified lifecycle may initialize healthy records; strict/passive reads never do.
@@ -840,6 +853,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       throw tagError(new Error('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.'), 'preflight_failed');
     }
     if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
+    if (strictManagedAtWake && provider.id !== strictManagedSelectedProvider) throw new MobileControlError('managed_transition_stale');
     if (!params.orchestrator) {
       // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).
       appLog('core:agent', 'info', 'Agent has no CLI of its own, so it starts on the project default', {
@@ -852,7 +866,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
 
     // Read project-level command prefix for shell environment setup
     commandPrefix = await resolveCommandPrefix(params.projectPath);
-    if (assertReadOnlyManaged && commandPrefix) throw new MobileControlError('managed_delivery_unsupported');
+    if ((assertReadOnlyManaged || strictManagedAtWake) && commandPrefix) throw new MobileControlError('managed_delivery_unsupported');
 
     // Pre-flight: verify the orchestrator CLI is available before spawning.
     // This catches missing binaries and auth issues early with clear errors,
@@ -886,6 +900,9 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       const wrapper = await readLaunchWrapper(params.projectPath);
       installation.route(provider.id, resolveRuntimeMode(provider.id, firstConfig?.runtimeMode),
         !!(wrapper || commandPrefix || durableAutoSwitched || helperAutoSwitched));
+    }
+    if (strictManagedAtWake && await readLaunchWrapper(params.projectPath, { strict: true })) {
+      throw new MobileControlError('managed_delivery_unsupported');
     }
     // Clean up stale JSON in TOML config files (e.g. Codex .codex/config.toml)
     // This handles files created before TOML-aware guards were added.
@@ -925,8 +942,8 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           );
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : String(err);
-          // A refusal (#3792) stops the start: the old files would be wrong, not just stale.
-          const refused = !!installation || isManagedStartRefused(err);
+          // A refusal (#3792) or strict v2 managed delivery stops the start: the old files would be wrong, not just stale.
+          const refused = !!installation || strictManagedAtWake || isManagedStartRefused(err);
           appLog('core:agent', 'warn', refused ? 'Managed setup delivery refused, not spawning' : 'Managed setup delivery failed, continuing spawn', {
             meta: { agentId: params.agentId, error: errorMessage },
           });
@@ -956,7 +973,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     // Resolve launch wrapper config (if any)
     const wrapperConfig = await readLaunchWrapper(params.projectPath);
     if (installation && wrapperConfig) installation.refuse();
-    if (assertReadOnlyManaged && wrapperConfig) throw new MobileControlError('managed_delivery_unsupported');
+    if ((assertReadOnlyManaged || strictManagedAtWake) && wrapperConfig) throw new MobileControlError('managed_delivery_unsupported');
     let resolvedMcpIds: string[] = [];
     if (wrapperConfig) {
       if (params.kind === 'durable') {
@@ -1187,6 +1204,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           ...(p.approvalPolicy && { approvalPolicy: p.approvalPolicy }),
           resume: p.resume,
           strictResume: p.strictResume,
+          ...(strictManagedAtWake && { strictManagedMcp: true }),
           sessionId: p.sessionId,
           interactive: p.interactive,
           ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
@@ -1239,6 +1257,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       broadcastAgentExit(params.agentId, 1);
       announceChatStartFailure(params.agentId, chatFacts, params);
       reportOutcome('not_started', { notStarted: 'start_failed', failure: chatFacts.failure ?? "Chat didn't start." });
+      if (strictManagedAtWake) throw new MobileControlError('chat_start_failed');
       return;
     }
     if (chatStart === 'chat') {
@@ -1260,6 +1279,9 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
       // A driver that opened a new session although a resume was asked for didn't resume.
       reportOutcome('chat', { resumed: !!params.resume && chatFacts.resumeHonored !== false });
       return;
+    }
+    if (strictManagedAtWake && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat') {
+      throw new MobileControlError('managed_delivery_unsupported');
     }
     // Its runtime is chat, but chat didn't take it: say why with the terminal start (#4619).
     const terminalFallback = params.kind === 'durable' && resolveRuntimeMode(provider.id, durableConfig?.runtimeMode).mode === 'chat'
@@ -1629,7 +1651,8 @@ async function spawnPtyAgent(
   // servers: the project's, a managed agent's setup (#2896), or a quick agent's
   // template servers in place of the project's (D25).
   const bridgeOn = mcpPort > 0;
-  if (durableConfig?.providerTransition && !bridgeOn) throw new MobileControlError('managed_mcp_unavailable');
+  const strictManagedMcp = !!(durableConfig?.providerTransition || (params.strictManagedDelivery && durableConfig?.managed));
+  if (strictManagedMcp && !bridgeOn) throw new MobileControlError('managed_mcp_unavailable');
   if (provider.buildMcpArgs) {
     const { buildClubhouseMcpDef } = await import('./clubhouse-mcp/injection');
     const { resolveProjectMcpServers } = await import('./agent-mcp-servers');
@@ -1650,7 +1673,7 @@ async function spawnPtyAgent(
     };
     if (Object.keys(servers).length > 0) {
       args = [...args, ...provider.buildMcpArgs(servers, (message) => {
-        if (durableConfig?.providerTransition) throw new MobileControlError('managed_mcp_unavailable');
+        if (strictManagedMcp) throw new MobileControlError('managed_mcp_unavailable');
         broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, message);
       })];
     }

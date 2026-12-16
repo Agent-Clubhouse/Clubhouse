@@ -858,8 +858,8 @@ export interface WrapperCatalogSnapshot {
 }
 
 export interface DurableConfigUpdates {
-  /** Main-only; rejected without the guided beforeCommit callback. */
-  providerTransition?: ManagedProviderTransition;
+  /** Main-only; rejected without the guided beforeCommit callback. Null clears an older marker during a guided transition. */
+  providerTransition?: ManagedProviderTransition | null;
   /** Operational provenance for a Dispatcher-driven provider move (#4765); null clears it. */
   providerMove?: ProviderMoveProvenance | null;
   /** Opt-in per-agent Auto provider routing policy (#4766); null clears it. Never overwrites saved provider/model/effort/legacy fields. */

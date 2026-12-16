@@ -2119,6 +2119,12 @@ describe('updateDurableConfig: a new CLI (#2593)', () => {
     expect((await getDurableConfig(PROJECT_PATH, 'durable_cli'))!.providerTransition).toEqual(marker);
     await updateDurableConfig(PROJECT_PATH, 'durable_cli', { orchestrator: 'claude-code' });
     expect((await getDurableConfig(PROJECT_PATH, 'durable_cli'))!.providerTransition).toBeUndefined();
+    // Guided null clears an older marker on the same provider; unguided null is refused (#5886).
+    await updateDurableConfig(PROJECT_PATH, 'durable_cli', { orchestrator: 'codex-cli', providerTransition: marker }, async () => {});
+    await expect(updateDurableConfig(PROJECT_PATH, 'durable_cli', { orchestrator: 'codex-cli', providerTransition: null })).rejects.toThrow('guided commit');
+    expect((await getDurableConfig(PROJECT_PATH, 'durable_cli'))!.providerTransition).toEqual(marker);
+    await updateDurableConfig(PROJECT_PATH, 'durable_cli', { orchestrator: 'codex-cli', providerTransition: null }, async () => {});
+    expect((await getDurableConfig(PROJECT_PATH, 'durable_cli'))!.providerTransition).toBeUndefined();
   });
   it('acknowledges a detached durable snapshot only after flush and ignores receipt observer exceptions', async () => {
     setup({ orchestrator: 'claude-code', model: 'opus', sessionHistory: [entry('old', 'claude-code')] });

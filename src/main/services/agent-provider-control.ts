@@ -1,6 +1,8 @@
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
-/** Guided provider changes. V2 prepares only a missing managed primary file;
- * neither version implicitly stops, wakes or transfers session context. */
+/** Guided provider changes. V2 prepares a missing managed primary file for the
+ * read-only Codex terminal lane and delegates other managed targets (chat,
+ * managed skills, and non-Codex CLIs) to deliverManagedSetup at wake; neither
+ * version implicitly stops, wakes or transfers session context. */
 import { createHash } from 'node:crypto';
 import { getDurableConfig, updateDurableConfig, flushAgentConfig, peekCachedDurableConfig, peekDurableConfigsChecked } from './agent-config';
 import { agentRegistry } from './agent-registry';
@@ -20,7 +22,7 @@ import { modelsChosenByHand } from './dispatcher/dispatcher-models';
 import type { DurableAgentConfig, DurableConfigUpdates, ProviderMoveProvenance } from '../../shared/types';
 import type { ProviderControlReceipt, ProviderNextWake, ProviderSelection } from '../../shared/mobile-control';
 import { isDeepStrictEqual } from 'node:util';
-import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderPlan } from './managed-provider-transition';
+import { previewManagedProviderTransition, prepareManagedProviderTransition, managedProviderMarker, managedProviderCommitFence, providerSettingsCommitFence, type ManagedProviderDelivery, type ManagedProviderPlan } from './managed-provider-transition';
 import { renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
 import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
@@ -43,7 +45,13 @@ export interface ProviderControlActor {
   onCommitted?: (agent: DurableAgentConfig) => void;
 }
 /** Main-only witness, never serialized in a preview receipt. */
-export interface ProviderPreviewWitness { catalogFingerprint?: string; markerStale?: boolean; assertCurrent?: (agent: DurableAgentConfig) => void }
+export interface ProviderPreviewWitness {
+  catalogFingerprint?: string;
+  markerStale?: boolean;
+  delivery?: ManagedProviderDelivery;
+  assertCurrent?: (agent: DurableAgentConfig) => void;
+  assertBeforeCreate?: (agent: DurableAgentConfig) => void;
+}
 const hash = (value: unknown): string => createHash('sha256').update(stringifyWithExactIntegers(value)).digest('hex');
 
 /** Verify a managed agent's rendered instructions fit Antigravity's per-file limit (#5893). */
@@ -78,16 +86,21 @@ export function providerNextWake(config: DurableAgentConfig, effectiveProvider: 
     model: { value: model, source: model ? 'agent' : 'provider_default' },
     effort: { value: config.effort || null, source: config.effort ? 'agent' : 'provider_default' } };
 }
-function proposedConfig(config: DurableAgentConfig, current: string, provider: string, selection: ProviderSelection, reestablishMarker = false): DurableAgentConfig {
+function needsManagedMarkerWrite(delivery: ManagedProviderDelivery | undefined, config: DurableAgentConfig | null, markerStale = false): boolean {
+  if (!config?.managed) return false;
+  return delivery === 'managed_at_wake' ? !!config.providerTransition : (!config.providerTransition || markerStale);
+}
+function proposedConfig(config: DurableAgentConfig, current: string, provider: string, selection: ProviderSelection, markerWrite = false, clearMarker = false): DurableAgentConfig {
   const next = snapshot(config);
   // A no-op keeps an inherited provider inherited. A real setting update pins
   // the effective provider, matching the guarded durable write below. Preparing
-  // a missing managed marker is also a write and previews that explicit pin.
-  if (provider !== current || selection.model !== undefined || selection.effort !== undefined || config.managed && (!config.providerTransition || reestablishMarker)) next.orchestrator = provider;
+  // or clearing a managed marker is also a write and previews that explicit pin.
+  if (provider !== current || selection.model !== undefined || selection.effort !== undefined || markerWrite) next.orchestrator = provider;
   if (provider !== current) {
     delete next.model; delete next.effort; delete next.contextWindow; delete next.routing; delete next.lastSessionId; delete next.providerTransition;
     for (const session of next.sessionHistory ?? []) session.orchestrator ??= current;
   }
+  if (clearMarker) delete next.providerTransition;
   if (selection.model !== undefined) {
     const model = selection.model.kind === 'selected' ? selection.model.id : undefined;
     if (model !== next.model) { delete next.effort; delete next.routing; }
@@ -126,8 +139,9 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   let instructions: 'equivalent' | 'different' | 'unverified' = 'unverified';
   let instructionFingerprint: string | null = null;
   let managedBlocked: string | null = null;
-  let managedPreparation: 'create' | 'keep' | null = null;
+  let managedPreparation: 'create' | 'keep' | 'deliver_on_wake' | null = null;
   let managedPlan: ManagedProviderPlan | undefined;
+  let planDelivery: ManagedProviderDelivery | undefined;
   try {
     let antigravityFingerprint: string | null = null;
     if (config.managed && providerId === ANTIGRAVITY_PROVIDER_ID) {
@@ -143,10 +157,14 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
       if (intent && config.managed) {
         const plan = await previewManagedProviderTransition(projectPath, config, current, provider, { reestablishMarker: true });
         managedPlan = plan;
-        if (witness) witness.markerStale = plan.markerStale;
+        planDelivery = plan.delivery ?? 'read_only_managed';
+        if (witness) {
+          witness.markerStale = plan.markerStale;
+          witness.delivery = planDelivery;
+        }
         instructionFingerprint = antigravityFingerprint ? hash([plan.fingerprint, antigravityFingerprint]) : plan.fingerprint;
         managedBlocked = plan.blocked;
-        managedPreparation = plan.target ? 'keep' : 'create';
+        managedPreparation = planDelivery === 'managed_at_wake' ? 'deliver_on_wake' : (plan.target ? 'keep' : 'create');
         instructions = plan.blocked ? 'different' : 'equivalent';
       } else {
         if (!current.inspectInstructions || !provider.inspectInstructions) throw new Error('instruction_inspection_unsupported');
@@ -166,7 +184,9 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   const mode = resolveRuntimeMode(providerId, config.runtimeMode);
   // The project's legacy permission rules can't be carried to another CLI, but they never reach a managed agent (#3243, #3245).
   const legacyRules = !config.managed && ((defaults?.permissions?.deny?.length ?? 0) > 0 || (defaults?.permissions?.allow?.length ?? 0) > 0);
-  const proposed = proposedConfig(config, current.id, providerId, selection, managedPlan?.markerStale);
+  const markerWrite = intent ? needsManagedMarkerWrite(planDelivery, config, managedPlan?.markerStale) : false;
+  const clearMarker = intent ? (planDelivery === 'managed_at_wake' && !!config.providerTransition) : false;
+  const proposed = proposedConfig(config, current.id, providerId, selection, markerWrite, clearMarker);
   const catalog = intent ? await readProviderSelectionCatalog(provider, proposed.model, proposed.effort, !!proposed.model && proposed.model !== 'default') : null;
   if (witness && catalog) witness.catalogFingerprint = catalog.fingerprint;
   const blocked = state !== 'sleeping' ? `agent_${state}`
@@ -195,16 +215,21 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
     result: { status: 'preview', persisted: false, started: false } } : undefined;
   if (witness && intent && managedPlan && !blocked) {
     const assertFiles = managedProviderCommitFence(projectPath, managedPlan);
+    const assertStartFiles = planDelivery === 'managed_at_wake'
+      ? managedProviderCommitFence(projectPath, managedPlan, { allowDeliveredInstructions: true })
+      : assertFiles;
     const launchConfig = (value: DurableAgentConfig) => { const copy = { ...value }; delete copy.lastSleep; return hash(copy); };
     const signedConfig = launchConfig(config);
     const signedCatalog = catalog!.fingerprint;
-    witness.assertCurrent = (live) => {
+    const verifyLive = (live: DurableAgentConfig, fileFence: (agent: DurableAgentConfig) => void) => {
       actor.assertCommitAuthorized?.();
       if (!actor.assertCommitAuthorized || launchConfig(live) !== signedConfig || hash(resolveRuntimeMode(providerId, live.runtimeMode)) !== hash(mode)) return fail('stale_state');
       const currentCatalog = resolveProviderSelectionCatalog(provider.peekModels?.() ?? null, config.model, config.effort, !!config.model && config.model !== 'default', undefined, provider);
       if (currentCatalog.blocked || currentCatalog.fingerprint !== signedCatalog) return fail('stale_state');
-      assertFiles(live);
+      fileFence(live);
     };
+    witness.assertCurrent = (live) => verifyLive(live, assertFiles);
+    witness.assertBeforeCreate = (live) => verifyLive(live, assertStartFiles);
   }
   return {
     agentId, savedProvider: current.id, activeProvider, provider: providerId, state, expectedState,
@@ -218,7 +243,11 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
     ...(contract && { contract, catalog: catalog?.catalog, managedPreparation,
       configuredFingerprint: hash(config),
       runtime: mode,
-      delivery: config.managed ? { nativeInstructions: 'prepared_on_apply', skills: 'none_supported', mcp: 'launch_flags', nextWake: blocked ? 'blocked' : 'revalidation_required', loaded: false } : null }),
+      delivery: config.managed
+        ? (planDelivery === 'managed_at_wake'
+          ? { nativeInstructions: 'delivered_on_wake', skills: 'delivered_on_wake', mcp: provider.conventions.settingsFormat === 'toml' ? 'launch_flags' : 'delivered_on_wake', nextWake: blocked ? 'blocked' : 'managed_delivery_at_wake', loaded: false }
+          : { nativeInstructions: 'prepared_on_apply', skills: 'none_supported', mcp: 'launch_flags', nextWake: blocked ? 'blocked' : 'revalidation_required', loaded: false })
+        : null }),
     ...(config.providerMove && { providerMove: config.providerMove }),
   };
 }
@@ -251,9 +280,15 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
     await actor.assertAuthorized();
     const existing = await readCurrent();
     if (intent && hash(existing) !== preview.configuredFingerprint) return fail('stale_state');
-    if (!previewWitness.markerStale && preview.savedProvider === provider && (!intent || (selection.model === undefined && selection.effort === undefined && (!existing?.managed || existing.providerTransition)))) return { ...preview, status: 'already_selected' as const,
-      ...(preview.contract && { contract: { ...preview.contract, result: { status: 'already_selected' as const, persisted: true, started: false as const } }, nextWake: existing?.managed && existing.providerTransition ? { state: 'ready' as const, expectedState: preview.expectedState } : { state: 'blocked' as const, code: 'provider_start_unsupported' } }) };
-    const reviewed = intent && existing ? proposedConfig(existing, preview.savedProvider, provider, selection, previewWitness.markerStale) : null;
+    const markerWrite = intent ? needsManagedMarkerWrite(previewWitness.delivery, existing, previewWitness.markerStale) : false;
+    if (!markerWrite && preview.savedProvider === provider && (!intent || (selection.model === undefined && selection.effort === undefined))) {
+      const readyToWake = !!existing?.managed && (previewWitness.delivery === 'managed_at_wake' || !!existing.providerTransition);
+      return { ...preview, status: 'already_selected' as const,
+        ...(preview.contract && { contract: { ...preview.contract, result: { status: 'already_selected' as const, persisted: true, started: false as const } },
+          nextWake: readyToWake ? { state: 'ready' as const, expectedState: preview.expectedState } : { state: 'blocked' as const, code: 'provider_start_unsupported' } }) };
+    }
+    const clearMarker = intent ? (previewWitness.delivery === 'managed_at_wake' && !!existing?.providerTransition) : false;
+    const reviewed = intent && existing ? proposedConfig(existing, preview.savedProvider, provider, selection, markerWrite, clearMarker) : null;
     const before = hash(await readCurrent());
     let onRejectedPreparation: (() => Promise<void>) | undefined;
     let mutationAdmitted = false;
@@ -291,11 +326,20 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           const current = await resolveOrchestrator(projectPath, config.orchestrator);
           target = await resolveOrchestrator(projectPath, provider);
           const plan = await previewManagedProviderTransition(projectPath, config, current, target, { reestablishMarker: true });
+          const planDelivery: ManagedProviderDelivery = plan.delivery ?? 'read_only_managed';
           onRejectedPreparation = await prepareManagedProviderTransition(plan, check);
           const prepared = await previewManagedProviderTransition(projectPath, config, current, target, { reestablishMarker: true });
-          if (prepared.blocked || hash([prepared.root, prepared.source, prepared.composition, prepared.launchFingerprint]) !== hash([plan.root, plan.source, plan.composition, plan.launchFingerprint])) return fail('stale_state');
-          updates.providerTransition = managedProviderMarker(agentId, prepared);
-          if (reviewed) reviewed.providerTransition = structuredClone(updates.providerTransition);
+          const preparedDelivery: ManagedProviderDelivery = prepared.delivery ?? 'read_only_managed';
+          if (prepared.blocked || preparedDelivery !== planDelivery
+            || hash([prepared.root, prepared.source, prepared.composition, prepared.launchFingerprint]) !== hash([plan.root, plan.source, plan.composition, plan.launchFingerprint])
+            || (preparedDelivery === 'managed_at_wake' && hash(prepared.target) !== hash(plan.target))) return fail('stale_state');
+          if (preparedDelivery === 'read_only_managed') {
+            updates.providerTransition = managedProviderMarker(agentId, prepared);
+            if (reviewed) reviewed.providerTransition = structuredClone(updates.providerTransition);
+          } else if (config.providerTransition && current.id === provider) {
+            updates.providerTransition = null;
+            if (reviewed) delete reviewed.providerTransition;
+          }
           assertFilesCurrent = managedProviderCommitFence(projectPath, prepared);
         } else if (intent) {
           assertFilesCurrent = providerSettingsCommitFence(projectPath);
@@ -382,7 +426,10 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
         const wake = await previewAgentProvider(projectPath, agentId, provider, actor, undefined, { contractVersion: 2 }, wakeWitness);
         if (wakeWitness.markerStale) return fail('managed_transition_stale');
         if (!isDeepStrictEqual(wake.contract?.saved, providerNextWake(saved!, provider))) return fail('stale_state');
-        nextWake = wake.blocked ? { state: 'blocked', code: wake.blocked } : !saved?.managed || !saved.providerTransition ? { state: 'blocked', code: 'provider_start_unsupported' } : { state: 'ready', expectedState: wake.expectedState };
+        nextWake = wake.blocked ? { state: 'blocked', code: wake.blocked }
+          : !saved?.managed || (wakeWitness.delivery !== 'managed_at_wake' && !saved.providerTransition)
+            ? { state: 'blocked', code: 'provider_start_unsupported' }
+            : { state: 'ready', expectedState: wake.expectedState };
       } catch (err) { nextWake = { state: 'blocked', code: err instanceof MobileControlError ? err.code : 'next_wake_unverified' }; }
     }
     return { ...preview, expectedState: undefined as string | undefined, savedProvider: provider, activeProvider: null as string | null,
@@ -404,14 +451,17 @@ export async function verifyProviderStartPreview(projectPath: string, agentId: s
   if (preview.blocked) return fail(preview.blocked);
   if (witness.markerStale) return fail('managed_transition_stale');
   const config = await getDurableConfig(projectPath, agentId, { forLaunch: true });
-  // Start-v2 currently admits only the proven read-only managed terminal lane.
-  if (!config?.providerTransition || !config.managed || provider !== 'codex-cli' || preview.targetRuntime !== 'terminal') return fail('provider_start_unsupported');
+  // Start-v2 admits the proven read-only managed terminal lane and managed-at-wake lanes
+  // (managed chat, managed skills, and non-Codex targets delivered by deliverManagedSetup).
+  if (!config?.managed) return fail('provider_start_unsupported');
+  if (witness.delivery === 'managed_at_wake' && config.providerTransition) return fail('managed_transition_stale');
+  if (witness.delivery !== 'managed_at_wake' && (!config.providerTransition || provider !== 'codex-cli' || preview.targetRuntime !== 'terminal')) return fail('provider_start_unsupported');
   if (!isDeepStrictEqual(providerNextWake(config, provider), expectedNextWake)) return fail('stale_state');
   if (!witness.assertCurrent) return fail('provider_start_unsupported');
   witness.assertCurrent(config);
   return { config, assertBeforeCreate: () => {
     const live = peekCachedDurableConfig(projectPath, agentId);
     if (!live) return fail('stale_state');
-    witness.assertCurrent!(live);
+    (witness.assertBeforeCreate ?? witness.assertCurrent!)(live);
   } };
 }

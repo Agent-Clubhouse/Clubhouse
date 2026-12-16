@@ -1371,6 +1371,23 @@ describe('AgentTools', () => {
       }
     });
 
+    it.each(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'])('forwards v2 preview_provider and change_provider across %s with model/effort and provenance (#5886)', async (targetProvider) => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: 'changed', savedProvider: targetProvider } as never);
+      const previewArgs = { provider: targetProvider, contractVersion: 2, model: 'target-model', effort: 'high' };
+      const previewRes = await callTool('dispatcher-1', agentToolName(toTarget, 'preview_provider'), previewArgs);
+      expect(previewRes.isError, JSON.stringify(previewRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', false, previewArgs);
+
+      const changeArgs = { ...previewArgs, expectedState: 'reviewed-token', reason: 'quota_exhausted', bootstrap: true };
+      const changeRes = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), changeArgs);
+      expect(changeRes.isError, JSON.stringify(changeRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
+    });
+
     it('preserves structured transition diagnostics from v2 provider errors (#4765)', async () => {
       vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
         { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },

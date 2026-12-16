@@ -2585,7 +2585,7 @@ async function updateDurableConfigInner(
     agent = agents.find(row => row.id === agentId)!;
     precondition?.check(agent);
   }
-  if (updates.providerTransition !== undefined) {
+  if (updates.providerTransition !== undefined && updates.providerTransition !== null) {
     const marker = updates.providerTransition;
     if (!beforeCommit || marker.version !== 2 || marker.provider !== 'codex-cli' || marker.agentId !== agentId
       || marker.delivery !== 'read_only_managed' || marker.provider !== (updates.orchestrator ?? agent.orchestrator)
@@ -2644,7 +2644,9 @@ async function updateDurableConfigInner(
     }
     agent.orchestrator = updates.orchestrator;
   }
-  if (updates.providerTransition !== undefined) {
+  if (updates.providerTransition === null) {
+    delete agent.providerTransition;
+  } else if (updates.providerTransition !== undefined) {
     agent.providerTransition = structuredClone(updates.providerTransition);
   }
   if (updates.providerMove === null) {
