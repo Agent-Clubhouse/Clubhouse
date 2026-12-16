@@ -74,6 +74,7 @@ const REVIEWED: Record<string, number> = {
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
   // Not message sources: saved-permission and agent-default provenance, and library asset sources.
+  'src/main/services/agent-grants-service.ts === user': 2,
   'src/renderer/features/agents/AgentGrantsSettings.tsx === user': 1,
   'src/renderer/features/settings/ProjectAgentDefaultsSection.tsx === user': 1,
   'src/shared/agent-grant-changes.ts === user': 1,

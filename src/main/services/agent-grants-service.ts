@@ -317,6 +317,8 @@ export async function setAgentGrant(
   let modeBefore: GrantChangeMode = 'off';
   let beforeOwnChange: GrantChange | undefined;
   let shouldRecordHistory = false;
+  // A one-time approval was given under the old setting: drop it immediately before waiting on the store write queue (#2970).
+  grantRequests.dropCallApprovalsFor(agentId);
   await agentGrantsStore.updateAgentGrantChanges(
     agentId,
     (current, currentRevision) => {
@@ -359,8 +361,6 @@ export async function setAgentGrant(
       },
     },
   );
-  // A one-time approval was given under the old setting: it doesn't outlive a change (#2970).
-  grantRequests.dropCallApprovalsFor(agentId);
   optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   if (shouldRecordHistory) {
     emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode);
@@ -408,6 +408,7 @@ export async function applySelfGrantChange(
   const historyEntryId = `gh_${randomUUID()}`;
   let modeBefore: GrantChangeMode = 'off';
   let beforeOwnChange: GrantChange | undefined;
+  grantRequests.dropCallApprovalsFor(agentId);
   await agentGrantsStore.updateAgentGrantChanges(
     agentId,
     (current, currentRevision) => {
@@ -452,7 +453,6 @@ export async function applySelfGrantChange(
       ],
     },
   );
-  grantRequests.dropCallApprovalsFor(agentId);
   optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   emitGrantAudit(agentId, checked.action, checked.target.kind, modeBefore, checked.mode, 'self_change');
   recordGrantChange({ agentId, layer: 'own', mode: checked.mode, beforeMode: modeBefore, origin: 'self', action: checked.action, target: checked.target });
@@ -479,6 +479,7 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
   let undoneEntry: GrantChangeHistoryEntry | undefined;
   let beforeUndoMode: GrantChangeMode = 'off';
   let afterUndoMode: GrantChangeMode = 'off';
+  grantRequests.dropCallApprovalsFor(agentId);
   await agentGrantsStore.updateAgentGrantChanges(
     agentId,
     (current, _currentRevision, currentHistory) => {
@@ -518,7 +519,6 @@ export async function undoAgentGrantChange(projectPath: string, agentId: string,
       },
     },
   );
-  grantRequests.dropCallApprovalsFor(agentId);
   optionalExport(grantRequests, 'withdrawPendingGrantRequestsFor')?.(agentId);
   if (undoneEntry) {
     emitGrantAudit(agentId, undoneEntry.action, undoneEntry.target.kind, beforeUndoMode, afterUndoMode, 'undo');
