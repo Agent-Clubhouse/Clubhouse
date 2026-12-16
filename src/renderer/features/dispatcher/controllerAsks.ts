@@ -47,48 +47,61 @@ export function useControllerAsks(): ControllerAsk[] {
 export function initControllerAskSync(): () => void {
   let binding = '';
   let generation = 0;
-  let applying = false;
+  let runSession = '';
+  let runStartSeq = 0;
   let disposed = false;
   let pending: { agentId: string; events: import('../../../shared/chat').ChatEvent[] } | null = null;
   const sync = () => {
     const state = useDispatcherStore.getState().state;
     const id = state?.workRunning ? state.agentId : null;
     const store = useChatStore.getState();
-    if (!id) { binding = ''; generation++; pending = null; return; }
+    if (!id) { binding = ''; generation++; pending = null; runSession = ''; runStartSeq = 0; return; }
     if (!window.clubhouse.chat.getPendingAsks) return;
     const cached = store.agents[id];
-    const nextBinding = `${id}:${cached?.sessionId ?? ''}`;
-    if (applying || binding === nextBinding) return;
+    const nextBinding = `${id}:${cached?.sessionId ?? ''}:${runStartSeq}`;
+    if (binding === nextBinding) return;
     binding = nextBinding;
     const ticket = ++generation;
     const buffer = { agentId: id, events: [] as import('../../../shared/chat').ChatEvent[] };
     pending = buffer;
     // Cached asks from before attach/restart are not evidence of a current wait.
-    const cleared = { ...(cached ?? createChatViewState(id)), pendingPermissions: [], pendingQuestions: [] };
-    useChatStore.setState((s) => ({ agents: { ...s.agents, [id]: cleared } }));
+    if (cached) useChatStore.setState((s) => ({ agents: { ...s.agents, [id]: { ...cached, pendingPermissions: [], pendingQuestions: [] } } }));
     const read = window.clubhouse.chat.getPendingAsks?.(id);
     if (!read) { pending = null; return; }
     void read.then((snapshot) => {
       if (disposed || ticket !== generation) return;
       const current = useChatStore.getState().agents[id];
       pending = null;
-      const replayed = snapshot ? foldChatEvents({ ...createChatViewState(id), sessionId: snapshot.sessionId, pendingPermissions: snapshot.permissions, pendingQuestions: snapshot.questions }, id, buffer.events.filter((event) => event.sessionId === snapshot.sessionId)) : undefined;
-      applying = true;
-      binding = `${id}:${snapshot?.sessionId ?? current?.sessionId ?? ''}`;
+      if (snapshot && runSession && (snapshot.sessionId !== runSession || (snapshot.sessionStartedSeq !== undefined && snapshot.sessionStartedSeq < runStartSeq))) return;
+      if (!snapshot && !current) return;
+      const runEvents = snapshot ? buffer.events.filter((event) => event.sessionId === snapshot.sessionId && event.seq > (snapshot.sessionStartedSeq ?? runStartSeq)) : [];
+      const replayed = snapshot ? foldChatEvents({ ...createChatViewState(id), sessionId: snapshot.sessionId, pendingPermissions: snapshot.permissions, pendingQuestions: snapshot.questions }, id, runEvents) : undefined;
+      runSession = snapshot?.sessionId ?? runSession;
+      runStartSeq = snapshot?.sessionStartedSeq ?? runStartSeq;
+      binding = `${id}:${snapshot?.sessionId ?? current?.sessionId ?? ''}:${runStartSeq}`;
       useChatStore.setState((s) => ({
         agents: { ...s.agents, [id]: { ...(current && current.sessionId === snapshot?.sessionId ? current : createChatViewState(id)), sessionId: snapshot?.sessionId ?? current?.sessionId ?? null, lastSeq: snapshot ? { ...current?.lastSeq, [snapshot.sessionId]: Math.max(current?.lastSeq[snapshot.sessionId] ?? 0, snapshot.sessionStartedSeq ?? 0) } : current?.lastSeq ?? {}, pendingPermissions: replayed?.pendingPermissions ?? [], pendingQuestions: replayed?.pendingQuestions ?? [] } },
-        live: { ...s.live, [id]: !!snapshot && !buffer.events.some((event) => event.sessionId === snapshot.sessionId && event.type === 'session_ended') },
+        live: { ...s.live, [id]: !!snapshot && !runEvents.some((event) => event.type === 'session_ended') },
       }));
-      applying = false;
     }).catch(() => { if (ticket === generation) pending = null; });
   };
   const off = [window.clubhouse.chat.onEvent((event) => {
-    if (pending?.agentId === event.agentId && ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended', 'session_ended'].includes(event.type)) pending.events.push(event);
+    const id = useDispatcherStore.getState().state?.agentId;
+    if (id !== event.agentId) return;
+    if (event.type === 'session_started') {
+      const current = useChatStore.getState().agents[id];
+      if (current?.sessionId !== event.sessionId || (runSession === event.sessionId && event.seq <= runStartSeq)) return;
+      runSession = event.sessionId;
+      runStartSeq = event.seq;
+      binding = '';
+      pending = null;
+      sync();
+      return;
+    }
+    if (pending?.agentId === event.agentId && (event.sessionId !== runSession || event.seq > runStartSeq)
+      && ['permission_request', 'permission_resolved', 'question', 'question_resolved', 'turn_ended', 'session_ended'].includes(event.type)) pending.events.push(event);
   }), useDispatcherStore.subscribe((next, previous) => {
     if (next.state?.agentId !== previous.state?.agentId || next.state?.workRunning !== previous.state?.workRunning) sync();
-  }), useChatStore.subscribe((next, previous) => {
-    const id = useDispatcherStore.getState().state?.agentId;
-    if (id && next.agents[id]?.sessionId !== previous.agents[id]?.sessionId) sync();
   })];
   sync();
   return () => { disposed = true; generation++; off.forEach((unsubscribe) => unsubscribe()); };

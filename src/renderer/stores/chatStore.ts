@@ -1641,7 +1641,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     applyEvent: (event) => {
       const previous = get().agents[event.agentId];
-      if (event.type === 'session_started' && previous?.sessionId !== event.sessionId
+      if (previous && (event.seq <= (previous.lastSeq[event.sessionId] ?? -1)
+        || (event.type === 'session_ended' && previous.sessionId !== event.sessionId))) return;
+      if (previous && event.type === 'session_started' && previous.sessionId !== event.sessionId
         && event.ts >= (previous?.sessionStartedAt ?? 0) && event.seq > (previous?.lastSeq[event.sessionId] ?? -1)) {
         set((s) => ({ agents: { ...s.agents, [event.agentId]: { ...(s.agents[event.agentId] ?? createChatViewState(event.agentId)), pendingPermissions: [], pendingQuestions: [] } } }));
       }

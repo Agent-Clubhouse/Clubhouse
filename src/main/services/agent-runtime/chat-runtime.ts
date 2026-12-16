@@ -1357,7 +1357,6 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async offerQuestion(question: ChatEventDataMap['question']): Promise<void> {
     if (!this.opts.routeQuestion) return;
     this.questions.add(question.requestId);
-    this.questionRequests.set(question.requestId, structuredClone({ ...question, ts: this.now(), turnId: this.questionTurns.get(question.requestId) }));
     let route: QuestionRoute | null = null;
     try {
       route = await this.opts.routeQuestion(question);
@@ -1368,7 +1367,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       });
     }
     // Gone while routing (answered, or the session ended or was cleared).
-    if (!route || !this.questions.has(question.requestId)) return;
+    if (!this.questions.has(question.requestId)) return;
+    this.questionRequests.set(question.requestId, structuredClone({ ...question, ts: this.now(), turnId: this.questionTurns.get(question.requestId) }));
+    if (!route) return;
     this.routedQuestions.set(question.requestId, { ...question });
     question.routedTo = route;
   }
@@ -2783,8 +2784,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     return structuredClone({
       sessionId: this.sessionId,
       sessionStartedSeq: this.controlEvents.find((event) => event.sessionId === this.sessionId && event.type === 'session_started')?.seq,
-      permissions: this.listPendingPermissions().map((p) => ({ ...p, options: [...p.options], ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
-      questions: [...this.questionRequests.values()].filter((q) => this.questions.has(q.requestId) && !this.routedQuestions.has(q.requestId)),
+      permissions: [...this.permissionRequests.values()].filter((p) => {
+        const live = this.permissions.get(p.requestId);
+        return live && this.permissionOrigins.get(live)?.kind === 'ordinary';
+      }).map((p) => ({ requestId: p.requestId, title: p.title, description: p.description, content: p.content, toolName: p.toolName, rawInput: p.rawInput, options: [...p.options], reason: p.reason, toolCallId: p.toolCallId, subagentId: p.subagentId, ts: p.createdAt, turnId: this.permissions.get(p.requestId)?.turnId })),
+      questions: [...this.questionRequests.values()].filter((q) => !this.routedQuestions.has(q.requestId)),
     });
   }
 
@@ -2908,20 +2912,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
-    const question = this.questionRequests.get(requestId);
-    this.questionRequests.delete(requestId);
     const undo = this.answerHere('q', requestId, session);
     try {
       await session.answerQuestion(requestId, answers);
     } catch (err) {
       if (this.isSameLiveSession(session)) {
         this.questions.add(requestId);
-        if (question) this.questionRequests.set(requestId, question);
         undo();
       }
       throw err;
     }
     if (!this.isSameLiveSession(session)) return;
+    this.questionRequests.delete(requestId);
     const ownerTurn = this.questionTurns.get(requestId);
     this.routedQuestions.delete(requestId);
     this.questionTurns.delete(requestId);

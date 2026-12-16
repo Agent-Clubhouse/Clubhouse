@@ -7354,7 +7354,57 @@ describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)',
 
 
 describe('live pending ask snapshot', () => {
-  it('restores pending card data if sending a question answer fails', async () => {
+  it.each((['permission', 'question'] as const).flatMap((kind) => (['success', 'failure'] as const).map((outcome) => ({ kind, outcome }))))('keeps an attaching window informed during a held $kind answer ($outcome)', async ({ kind, outcome }) => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    let accept!: () => void;
+    let reject!: (error: Error) => void;
+    const held = new Promise<void>((resolve, fail) => { accept = resolve; reject = fail; });
+    try {
+      if (kind === 'question') driver.last.emit({ type: 'question', data: { requestId: 'attach-q', questions: [{ id: 'choice', prompt: 'Synthetic attach question?', allowFreeText: true }] } });
+      else driver.last.emit({ type: 'permission_request', data: { requestId: 'attach-p', title: 'Synthetic attach permission', toolName: 'Bash', options: [{ optionId: 'allow', label: 'Allow', kind: 'allow_once' }] } });
+      await flush();
+      if (kind === 'question') vi.spyOn(driver.last, 'answerQuestion').mockReturnValueOnce(held);
+      else vi.spyOn(driver.last, 'respondPermission').mockReturnValueOnce(held);
+      const answering = (kind === 'question' ? runtime.answerQuestion('attach-q', { choice: 'yes' }) : runtime.respondPermission('attach-p', 'allow')).then(() => undefined, (error: Error) => error);
+      const attached = runtime.getPendingAsks()!;
+      expect(kind === 'question' ? attached.questions : attached.permissions).toHaveLength(1);
+      for (const permission of attached.permissions) {
+        expect(permission).not.toHaveProperty('cwd');
+        expect(permission).not.toHaveProperty('provider');
+      }
+      if (outcome === 'failure') reject(new Error('synthetic answer failed'));
+      else accept();
+      const result = await answering;
+      if (outcome === 'failure') {
+        expect(result).toBeInstanceOf(Error);
+        const pending = runtime.getPendingAsks()!;
+        expect(kind === 'question' ? pending.questions : pending.permissions).toHaveLength(1);
+      } else {
+        const pending = runtime.getPendingAsks()!;
+        expect(kind === 'question' ? pending.questions : pending.permissions).toHaveLength(0);
+        expect(transcript.some((event) => event.type === (kind === 'question' ? 'question_resolved' : 'permission_resolved'))).toBe(true);
+      }
+    } finally { accept(); await runtime.stop(); }
+  });
+
+  it('withholds a question while its destination is undecided', async () => {
+    const driver = new FakeChatDriver();
+    let decide!: (route: null) => void;
+    const { runtime } = makeRuntime(driver, { routeQuestion: () => new Promise<null>((resolve) => { decide = resolve; }) });
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'question', data: { requestId: 'routing-q', questions: [{ id: 'choice', prompt: 'Synthetic routing question?', allowFreeText: true }] } });
+      await flush();
+      expect(runtime.getPendingAsks()!.questions).toEqual([]);
+      decide(null);
+      await flush();
+      expect(runtime.getPendingAsks()!.questions.map((q) => q.requestId)).toEqual(['routing-q']);
+    } finally { decide?.(null); await runtime.stop(); }
+  });
+
+  it('retains pending card data if sending a question answer fails', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
     await runtime.start();
