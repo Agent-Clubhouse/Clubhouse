@@ -806,7 +806,7 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     } finally { stop(); }
   });
 
-  it('does not read for an already exhausted provider or one without a reader (#5870)', async () => {
+  it('does not read for an already exhausted provider (#5870)', async () => {
     const read = vi.fn(async () => fullCodexQuota(true));
     const { stop, send } = liveReportHarness(read);
     try {
@@ -814,10 +814,23 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
       send('rate_limit_reached', false);
       await vi.advanceTimersByTimeAsync(0);
       expect(read).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it('a report without a reader consumes no throttle or backoff (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      expect(peekProviderQuota('codex-cli').state).toBe('known');
       H.providers.set('codex-cli', {});
       send('rate_limit_reached', false);
       await vi.advanceTimersByTimeAsync(0);
       expect(read).toHaveBeenCalledTimes(1);
+      H.providers.set('codex-cli', { readPlanQuota: read });
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
     } finally { stop(); }
   });
 
@@ -1046,7 +1059,7 @@ describe('regression tests for #4820 review blockers', () => {
     weekly: { usedPercent: weekPercent, resetsAt: IN_7D_ISO },
   });
 
-  it('blocker 1: partial 5h session update preserves per-window synthetic reset provenance on weekly window', async () => {
+  it('a cooldown leaves both provider resets alone through a partial 5h session update', async () => {
     H.providers.set('claude-code', {
       readPlanQuota: async () => ({
         kind: 'windows',
@@ -1062,7 +1075,9 @@ describe('regression tests for #4820 review blockers', () => {
     const provider = await import('./provider-quota');
     await provider.noteProviderFailure('claude-code', 'quota');
     const synthetic = BASE_NOW + 30 * 60_000;
-    expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+    expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(false);
+    expect(isProviderCoolingDownNow('claude-code')).toBe(true);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 40, resetsAt: IN_7D_ISO }, fiveHour: { usedPercent: 10, resetsAt: IN_2H_ISO } });
 
     const stopWatch = watchSessionQuota();
     try {
@@ -1075,9 +1090,11 @@ describe('regression tests for #4820 review blockers', () => {
         ts: BASE_NOW,
         data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2, resetsAt: IN_2H_MS }] },
       });
-      expect(peekProviderQuota('claude-code').weekly?.resetsAt).toBe(new Date(synthetic).toISOString());
-      expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+      expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 40, resetsAt: IN_7D_ISO }, fiveHour: { usedPercent: 20, resetsAt: IN_2H_ISO } });
+      expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(false);
       expect(isSyntheticQuotaReset('claude-code', IN_2H_MS)).toBe(false);
+      expect(peekProviderQuota('claude-code').weekly?.limitReached).toBeUndefined();
+      expect(peekProviderQuota('claude-code').fiveHour?.limitReached).toBeUndefined();
     } finally {
       stopWatch();
     }

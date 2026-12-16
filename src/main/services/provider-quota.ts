@@ -140,8 +140,8 @@ function windowWireName(window: QuotaWindow): QuotaWindowName {
 }
 
 /**
- * True when `resetsAtMs` matches a per-window fallback cooldown synthesized by
- * `noteProviderFailure` rather than a provider-reported reset.
+ * Compatibility masking for per-window fallback cooldowns from older versions,
+ * rather than provider-reported resets. There is no local producer now.
  */
 export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number, windowName?: QuotaWindowName | null): boolean {
   const windows = entries.get(providerId)?.windows;

@@ -5226,8 +5226,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await noteProviderFailure('codex-cli', 'quota');
     const cooled = await read();
     const cooledQuota = cooled.providers['codex-cli'].quota;
-    // The estimate is hidden, and a reset the provider did give stays.
-    expect(cooledQuota).toMatchObject({ state: 'exhausted', limitingWindow: 'weekly', resetsAt: null, weekly: { resetsAt: null }, fiveHour: { resetsAt: new Date(fiveHourReset).toISOString() } });
+    // A cooldown cannot replace either provider reset in reads or subsequent write responses.
+    const weekReset = new Date(NOW + 3 * 86_400_000).toISOString();
+    expect(cooledQuota).toMatchObject({ state: 'known', limitingWindow: 'weekly', resetsAt: weekReset, weekly: { resetsAt: weekReset }, fiveHour: { resetsAt: new Date(fiveHourReset).toISOString() } });
 
     const update = (commandId: string, fields: Record<string, unknown>) => send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId, type: 'helperRouting.update', ...fields });
     // Each way the write path answers: a setting, a preset write and a project's setting.
