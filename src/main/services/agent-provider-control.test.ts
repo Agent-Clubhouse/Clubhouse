@@ -770,6 +770,19 @@ describe('handoff-gated provider moves (#5886)', () => {
     ...overrides,
   });
 
+  it('omits moveHandoff when absent and unrequested, reports present:false when required, and reports metadata when written', async () => {
+    const bare = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
+    expect(bare.canSave).toBe(true);
+    expect('moveHandoff' in bare).toBe(false);
+
+    const required = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
+    expect(required).toMatchObject({ blocked: 'move_handoff_missing', canSave: false, moveHandoff: { present: false } });
+
+    w.handoff = sampleHandoff({ handoffId: 'handoff-present' });
+    const present = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor);
+    expect(present).toMatchObject({ canSave: true, moveHandoff: { present: true, handoffId: 'handoff-present', helperCount: 1 } });
+  });
+
   it('blocks preview and change with move_handoff_missing when requireHandoff is true and no handoff was written', async () => {
     const p = await previewAgentProvider('/fixture', 'a', 'codex-cli', actor, undefined, {}, undefined, { requireHandoff: true });
     expect(p).toMatchObject({

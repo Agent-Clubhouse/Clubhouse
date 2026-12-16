@@ -124,6 +124,9 @@ it.each([
 });
 
 it('forwards optional requireHandoff and handoffId on preview and change (#5886)', async () => {
+  const bare = await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli' });
+  expect(bare).toMatchObject({ canSave: true, moveHandoff: { present: false } });
+
   await dispatcherProviderControl('dispatcher', 'target', false, {
     provider: 'codex-cli',
     requireHandoff: true,

@@ -288,7 +288,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
           : { nativeInstructions: 'prepared_on_apply', skills: 'none_supported', mcp: 'launch_flags', nextWake: blocked ? 'blocked' : 'revalidation_required', loaded: false })
         : null }),
     ...(config.providerMove && { providerMove: config.providerMove }),
-    moveHandoff,
+    ...((moveHandoff.present || handoffOptions?.requireHandoff === true || Boolean(handoffOptions?.handoffId)) && { moveHandoff }),
   };
 }
 
@@ -341,7 +341,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
     let mutationAdmitted = false;
     const commitReceipt: { received: boolean; saved: Readonly<DurableAgentConfig> | null } = { received: false, saved: null };
     let postCommitIssue = false;
-    const effectiveHandoffId = preview.moveHandoff.present ? preview.moveHandoff.handoffId : undefined;
+    const effectiveHandoffId = preview.moveHandoff?.present ? preview.moveHandoff.handoffId : undefined;
     const shouldRecordProvenance = provider !== preview.savedProvider && (!!moveOptions || !!effectiveHandoffId);
     const provenance: ProviderMoveProvenance | undefined = shouldRecordProvenance ? {
       previousProvider: preview.savedProvider,
@@ -395,9 +395,9 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           assertFilesCurrent = providerSettingsCommitFence(projectPath);
         }
         await actor.assertAuthorized();
-        if (handoffOptions || preview.moveHandoff.present) {
+        if (handoffOptions || preview.moveHandoff?.present) {
           const liveHandoff = await readMoveHandoff(agentId);
-          const expectedId = preview.moveHandoff.present ? preview.moveHandoff.handoffId : null;
+          const expectedId = preview.moveHandoff?.present ? preview.moveHandoff.handoffId : null;
           const expectedDigest = previewWitness.handoffDigest ?? null;
           if (!liveHandoff && (handoffOptions?.requireHandoff || handoffOptions?.handoffId !== undefined)) {
             return fail('move_handoff_missing');
