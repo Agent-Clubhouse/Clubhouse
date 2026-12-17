@@ -332,6 +332,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     wake_helper: INTERNAL_WRITE,
     list_projects: INTERNAL_READ,
     message_parent: INTERNAL_WRITE,
+    transfer_helper: INTERNAL_WRITE,
     // Live model/limit reads may contact a provider, even if a cached call does not.
     list_models: OPEN_READ,
     read_provider_usage: OPEN_READ,

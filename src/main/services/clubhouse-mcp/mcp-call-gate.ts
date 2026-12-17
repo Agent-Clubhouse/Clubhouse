@@ -94,6 +94,27 @@ export function mcpCallerParent(agentId: string): string | undefined {
   return parents.get(agentId);
 }
 
+/**
+ * Update a running helper's parent immediately after reparenting (#5888) so
+ * `parent` and `my_helpers` grant checks and tool lists resolve to the new
+ * managing orchestrator without waiting for a restart or watcher cycle.
+ * Returns true when an active durable/helper caller was updated.
+ */
+export function setMcpParent(agentId: string, parentAgentId: string | undefined): boolean {
+  const kind = callers.get(agentId);
+  if (!kind || kind === 'quick') return false;
+  const parentBefore = parents.get(agentId);
+  if (parentAgentId) {
+    parents.set(agentId, parentAgentId);
+    if (kind !== 'unreadable') callers.set(agentId, 'helper');
+  } else {
+    parents.delete(agentId);
+    if (kind !== 'unreadable') callers.set(agentId, 'durable');
+  }
+  if (parentBefore !== parentAgentId) notifyToolGateChange(agentId);
+  return true;
+}
+
 /** What this running agent was recorded as. */
 export function mcpCallerKind(agentId: string): McpCallerKind | undefined {
   return callers.get(agentId);

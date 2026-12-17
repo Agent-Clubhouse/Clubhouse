@@ -19,6 +19,7 @@ import { registerGroupProjectDirectoryTools } from './group-project-directory-to
 import { registerNotifyTools } from './notify-tools';
 import { registerHelperDisposeTools } from './helper-dispose-tools';
 import { registerHelperTools } from './helper-tools';
+import { registerHelperTransferTools } from './helper-transfer';
 import { registerModelTools } from './model-tools';
 import { registerDispatcherTools } from './dispatcher-tools';
 import { registerDispatcherChatTools } from './dispatcher-chat-tools';
@@ -68,6 +69,7 @@ export function registerClubhouseMcpTools(): void {
   registerNotifyTools();
   registerHelperDisposeTools();
   registerHelperTools();
+  registerHelperTransferTools();
   registerModelTools();
   registerDispatcherTools();
   registerDispatcherChatTools();
