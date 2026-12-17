@@ -872,7 +872,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
     // An explicit start isn't blocked by quota or a cooldown, only told, from what is already known.
     if (plan?.provider && !plan.pendingAuto) {
-      quotaWarning = await providerStartWarning(plan.provider);
+      quotaWarning = await providerStartWarning(plan.provider, plan.model);
       if (quotaWarning) plan = { ...plan, routing: { ...plan.routing, warning: quotaWarning } };
     }
   }

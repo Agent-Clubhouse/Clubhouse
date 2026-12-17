@@ -675,9 +675,9 @@ export function antigravityGroupForModel(
   const exact = groups.find((g) => g.toLowerCase() === normalized);
   if (exact) return exact;
   const tokens: string[] = [];
-  if (normalized.includes('gemini')) tokens.push('gemini');
+  if (normalized.includes('gemini') || /(?:^|[-_/:.\s(])(?:neon|hydrogen|carbon)(?:$|[-_/:.\s)])/.test(normalized)) tokens.push('gemini');
   else if (/claude|opus|sonnet|haiku|fable/.test(normalized)) tokens.push('claude');
-  else if (/^(?:gpt|o\d)|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
+  else if (/(?:^|[-_/:.\s(])(?:gpt|o\d)(?:$|[-_/:.\s)\d])|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
   else {
     const prefix = normalized.split(/[-_/:.\s]/)[0];
     if (prefix && prefix.length >= 3) tokens.push(prefix);

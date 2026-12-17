@@ -18,6 +18,7 @@ import { useNow } from './useNow';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../../shared/types';
+import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import type { BranchChanges } from '../../../../shared/git-branch';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -271,7 +272,10 @@ function LocalAgentDetails({ agent, chat, agentMap, onShowInStream, missedSubage
     lastSession && lastSession.durationMs > 0 ? formatShortDuration(lastSession.durationMs) : null,
     lastSession && lastSession.costUsd > 0 ? formatUsd(lastSession.costUsd) : null,
   ].filter(Boolean).join(' · ');
-  const limits = chat?.capabilities?.limits ? chat.usage.limits : [];
+  const activeModel = resolveActiveChatModel(chat?.model, agent.model);
+  const limits = chat?.capabilities?.limits
+    ? relevantUsageLimits(chat.usage.limits, { model: activeModel, provider: chat.provider ?? agent.orchestrator })
+    : [];
   const showEvidence = !dispatcher && (!asleep || !!chat);
   const available = new Set<CardId>(['settings', 'actions']);
   if (!dispatcher) { available.add('changes'); available.add('session'); }

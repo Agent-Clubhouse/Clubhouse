@@ -26,6 +26,7 @@ import {
   type HelperRouting,
   type QuotaWindow,
   antigravityAutoQuota,
+  antigravityGroupForModel,
   isUntriedPool,
   poolLabel,
   poolQuota,
@@ -352,5 +353,18 @@ describe('independent group exhaustion (#5760)', () => {
     expect(remote).not.toHaveProperty('unscopedLimitReached');
     expect(antigravityAutoQuota('antigravity-cli', remote, now, { model: 'gemini-3-pro' }).state).toBe('exhausted');
     expect(poolQuota('antigravity-cli', remote, 'Gemini Models', now).quota.state).toBe('exhausted');
+  });
+
+  it('matches Antigravity model families and codenames case-insensitively (#5906)', () => {
+    const buckets = [{ group: 'Gemini Models' }, { group: 'Claude and GPT models' }];
+    for (const model of ['gemini-4-neon-high', 'gemini-3-pro', 'neon', 'Neon', 'hydrogen', 'CARBON', 'orchestrator-neon']) {
+      expect(antigravityGroupForModel(model, buckets)).toBe('Gemini Models');
+    }
+    for (const model of ['claude-sonnet-4-6', 'Claude-Opus-4-6', 'gpt-5', 'GPT-4o', 'o1', 'o3-mini', 'o4-mini']) {
+      expect(antigravityGroupForModel(model, buckets)).toBe('Claude and GPT models');
+    }
+    for (const model of [undefined, '', 'default', 'foo1', 'unknown-model']) {
+      expect(antigravityGroupForModel(model, buckets)).toBeUndefined();
+    }
   });
 });

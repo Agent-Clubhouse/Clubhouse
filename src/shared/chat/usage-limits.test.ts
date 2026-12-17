@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import type { UsageLimit } from './events';
+import { relevantUsageLimits, resolveActiveChatModel, scopeUsageLimits } from './usage-limits';
+
+const AGY_LIMITS: UsageLimit[] = [
+  { window: 'week:Gemini Models', utilization: 0.56, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+  { window: 'Gemini Models 5h', utilization: 0.2, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+  { window: 'week:Claude and GPT models', utilization: 1, status: 'exceeded', resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+  { window: 'Claude and GPT models 5h', utilization: 1, status: 'exceeded', resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+];
+
+const CLAUDE_LIMITS: UsageLimit[] = [
+  { window: '5h', utilization: 0.25 },
+  { window: 'week', utilization: 0.4 },
+  { window: 'week_opus', utilization: 1, status: 'exceeded' },
+  { window: 'week_sonnet', utilization: 0.3 },
+  { window: 'week_oauth_apps', utilization: 0.1 },
+  { window: 'week_overage_included', utilization: 0.2 },
+  { window: 'overage', utilization: 0.05 },
+];
+
+describe('resolveActiveChatModel', () => {
+  it('prefers the live session model, falls back to agent model, and ignores default/empty values', () => {
+    expect(resolveActiveChatModel('gemini-4-neon-high', 'claude-sonnet-4-6')).toBe('gemini-4-neon-high');
+    expect(resolveActiveChatModel(null, 'gemini-4-neon-high')).toBe('gemini-4-neon-high');
+    expect(resolveActiveChatModel('default', 'gemini-4-neon-high')).toBe('gemini-4-neon-high');
+    expect(resolveActiveChatModel('DEFAULT', '  ')).toBeUndefined();
+    expect(resolveActiveChatModel(undefined, null)).toBeUndefined();
+  });
+});
+
+describe('scopeUsageLimits (#5906)', () => {
+  it.each([
+    'gemini-4-neon-high',
+    'gemini-4-neon-xhigh',
+    'gemini-3-pro',
+    'gemini-4-hydrogen-high',
+    'gemini-4-carbon-high',
+    'neon',
+    'Neon',
+    'hydrogen',
+    'carbon',
+    'orchestrator-neon',
+    'Gemini 4 Neon (High)',
+  ])('scopes Antigravity limits to Gemini Models for %s', (model) => {
+    const scoped = scopeUsageLimits(AGY_LIMITS, { model, provider: 'antigravity-cli' });
+    expect(scoped.relevant.map((l) => l.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+    expect(scoped.other.map((l) => l.window)).toEqual(['week:Claude and GPT models', 'Claude and GPT models 5h']);
+  });
+
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-6[1m]',
+    'Claude-Sonnet-4-6',
+    'gpt-5',
+    'GPT-4o',
+    'o1',
+    'o3-mini',
+    'o4-mini',
+  ])('scopes Antigravity limits to Claude and GPT models for %s', (model) => {
+    const scoped = scopeUsageLimits(AGY_LIMITS, { model, provider: 'antigravity-cli' });
+    expect(scoped.relevant.map((l) => l.window)).toEqual(['week:Claude and GPT models', 'Claude and GPT models 5h']);
+    expect(scoped.other.map((l) => l.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+  });
+
+  it('scopes multi-group Antigravity limits even when provider is omitted or only weekly/5h windows exist', () => {
+    const weeklyOnly = AGY_LIMITS.filter((l) => l.window.startsWith('week:'));
+    expect(relevantUsageLimits(weeklyOnly, { model: 'gemini-4-neon-high' }).map((l) => l.window)).toEqual(['week:Gemini Models']);
+    expect(relevantUsageLimits(weeklyOnly, { model: 'gpt-5' }).map((l) => l.window)).toEqual(['week:Claude and GPT models']);
+
+    const fiveHourOnly = AGY_LIMITS.filter((l) => l.window.endsWith('5h'));
+    expect(relevantUsageLimits(fiveHourOnly, { model: 'gemini-4-neon-high' }).map((l) => l.window)).toEqual(['Gemini Models 5h']);
+    expect(relevantUsageLimits(fiveHourOnly, { model: 'claude-sonnet-4-6' }).map((l) => l.window)).toEqual(['Claude and GPT models 5h']);
+  });
+
+  it('groups Antigravity duplicate-bucket dedup suffixes under their base pool', () => {
+    const deduped: UsageLimit[] = [
+      { window: 'week:Gemini Models', utilization: 0.4 },
+      { window: 'week:Gemini Models (Pro Weekly)', utilization: 0.56 },
+      { window: 'Gemini Models 5h (Pro 5h)', utilization: 0.2 },
+      { window: 'week:Claude and GPT models', utilization: 1, status: 'exceeded' },
+    ];
+    const scoped = scopeUsageLimits(deduped, { model: 'gemini-4-neon-high', provider: 'antigravity-cli' });
+    expect(scoped.relevant.map((l) => l.window)).toEqual([
+      'week:Gemini Models',
+      'week:Gemini Models (Pro Weekly)',
+      'Gemini Models 5h (Pro 5h)',
+    ]);
+    expect(scoped.other.map((l) => l.window)).toEqual(['week:Claude and GPT models']);
+  });
+
+  it('keeps general Claude windows plus only the matching model-specific window', () => {
+    const sonnet = scopeUsageLimits(CLAUDE_LIMITS, { model: 'claude-sonnet-4-6', provider: 'claude-code' });
+    expect(sonnet.relevant.map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week_sonnet',
+      'week_oauth_apps',
+      'week_overage_included',
+      'overage',
+    ]);
+    expect(sonnet.other.map((l) => l.window)).toEqual(['week_opus']);
+
+    const opus = scopeUsageLimits(CLAUDE_LIMITS, { model: 'claude-opus-4-6[1m]', provider: 'claude-code' });
+    expect(opus.relevant.map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week_opus',
+      'week_oauth_apps',
+      'week_overage_included',
+      'overage',
+    ]);
+    expect(opus.other.map((l) => l.window)).toEqual(['week_sonnet']);
+
+    const haiku = scopeUsageLimits(CLAUDE_LIMITS, { model: 'claude-haiku-4-5', provider: 'claude-code' });
+    expect(haiku.relevant.map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week_oauth_apps',
+      'week_overage_included',
+      'overage',
+    ]);
+    expect(haiku.other.map((l) => l.window)).toEqual(['week_opus', 'week_sonnet']);
+  });
+
+  it('scopes Claude week:<model> model-scoped windows accurately with or without provider', () => {
+    const limits: UsageLimit[] = [
+      { window: '5h', utilization: 0.2 },
+      { window: 'week', utilization: 0.35 },
+      { window: 'week:Opus', utilization: 1, status: 'exceeded' },
+      { window: 'week:Sonnet', utilization: 0.3 },
+      { window: 'week:Fable', utilization: 0.9 },
+    ];
+    expect(relevantUsageLimits(limits, { model: 'claude-sonnet-4-6', provider: 'claude-code' }).map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week:Sonnet',
+    ]);
+    expect(relevantUsageLimits(limits, { model: 'claude-sonnet-4-6' }).map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week:Sonnet',
+    ]);
+    expect(relevantUsageLimits(limits, { model: 'fable', provider: 'claude-code' }).map((l) => l.window)).toEqual([
+      '5h',
+      'week',
+      'week:Fable',
+    ]);
+  });
+
+  it('falls back gracefully to all limits when model is unknown/default or no group matches', () => {
+    expect(relevantUsageLimits(AGY_LIMITS, { model: undefined, provider: 'antigravity-cli' })).toEqual(AGY_LIMITS);
+    expect(relevantUsageLimits(AGY_LIMITS, { model: 'default', provider: 'antigravity-cli' })).toEqual(AGY_LIMITS);
+    expect(relevantUsageLimits(AGY_LIMITS, { model: 'unrecognized-model', provider: 'antigravity-cli' })).toEqual(AGY_LIMITS);
+
+    const unknownGroups: UsageLimit[] = [
+      { window: 'week:Pool Alpha', utilization: 0.2 },
+      { window: 'Pool Beta 5h', utilization: 0.9 },
+    ];
+    expect(relevantUsageLimits(unknownGroups, { model: 'gemini-4-neon-high', provider: 'antigravity-cli' })).toEqual(unknownGroups);
+
+    // Never drops a single unmatched model-specific limit to blank.
+    const singleModelOnly: UsageLimit[] = [{ window: 'week_opus', status: 'ok' }];
+    expect(relevantUsageLimits(singleModelOnly, { model: 'claude-sonnet-4-6', provider: 'claude-code' })).toEqual(singleModelOnly);
+  });
+});
