@@ -65,7 +65,7 @@ vi.mock('../clubhouse-mcp/injection', () => ({
   isInjectedClubhouseBridge: vi.fn(() => false),
 }));
 vi.mock('../agent-mcp-servers', () => ({ resolveAgentMcpServers: vi.fn(async () => ({})) }));
-const agentConfig = vi.hoisted(() => ({ touchSessionEntry: vi.fn(async () => {}), updateDurableConfig: vi.fn(async () => {}) }));
+const agentConfig = vi.hoisted(() => ({ touchSessionEntry: vi.fn(async (_path: string, _agentId: string, _sessionId: string, _provider?: string) => {}), updateDurableConfig: vi.fn(async () => {}) }));
 vi.mock('../agent-config', () => agentConfig);
 const exitBroadcast = vi.hoisted(() => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../agent-exit-broadcast', () => exitBroadcast);
@@ -85,7 +85,7 @@ import { appLog } from '../log-service';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
 import { getAgentRuntime, clearChatRuntimes, isChatAgent, registerChatRuntime } from './index';
 import { FakeChatDriver } from './fake-chat-driver';
-import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
+import { ChatAgentRuntime, ChatStartCancelledError, RESTART_OPEN_EXIT_WAIT_MS, type ChatAgentRuntimeOptions } from './chat-runtime';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { chatIdleTimeoutMs, clearAgentIdleSleep, setAgentIdleSleep } from '../chat-idle-settings';
 import { clearHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../helper-activity';
@@ -1839,6 +1839,52 @@ describe('overlapping chat starts (#2087)', () => {
     await flushMicrotasks();
     expect(driver.last.closed).toBe(true);
     expect(getAgentRuntime('agent-1')).toBeUndefined();
+  });
+
+  it('Restart cancels a hung opening and keeps its exact source until its late process exit is proven', async () => {
+    const driver = new HangingDriver(); registerChatDriver(driver);
+    const started = tryStartChatAgent({ ...params, mission: undefined }, provider, undefined, null);
+    await vi.waitFor(() => expect(driver.starts).toHaveLength(1));
+    const original = getAgentRuntime('agent-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopping = cancelChatStart('agent-1', { confirmRestartExit: true });
+      const refused = expect(stopping).rejects.toThrow('not confirmed exit');
+      await vi.advanceTimersByTimeAsync(RESTART_OPEN_EXIT_WAIT_MS); await refused;
+    } finally { vi.useRealTimers(); }
+    expect(driver.starts[0].opts.signal?.aborted).toBe(true);
+    expect(getAgentRuntime('agent-1')).toBe(original);
+    expect(hasChatStartInFlight('agent-1')).toBe(true);
+    driver.starts[0].resolve();
+    const close = driver.last.close.bind(driver.last);
+    const stop = vi.fn(async () => { await close(); return { exitConfirmed: true }; });
+    Object.assign(driver.last, { close: vi.fn(async () => {}), stopForRestart: stop, hasExited: () => driver.last.closed });
+    await settle();
+    expect(await cancelChatStart('agent-1', { confirmRestartExit: true })).toBe(true);
+    expect(await started).toBe('cancelled');
+    expect(stop).toHaveBeenCalled();
+    expect(hasChatStartInFlight('agent-1')).toBe(false);
+    expect(getAgentRuntime('agent-1')).toBeUndefined();
+    expect(fallbackNotices()).toEqual([]);
+  });
+
+  it('preserves an unknown initial prompt through Restart cancellation rather than reporting not started', async () => {
+    class PendingMissionDriver extends FakeChatDriver {
+      entered = false;
+      override async start(opts: ChatDriverStartOptions): Promise<ChatDriverSession> {
+        const session = await super.start(opts);
+        session.send = async () => { this.entered = true; return new Promise<never>(() => {}); };
+        Object.assign(session, { stopForRestart: async () => { await session.close(); return { exitConfirmed: true }; }, hasExited: () => this.last.closed });
+        return session;
+      }
+    }
+    const driver = new PendingMissionDriver(); registerChatDriver(driver);
+    const started = tryStartChatAgent({ ...params, mission: 'synthetic initial prompt' }, provider, undefined, null);
+    const unknown = expect(started).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    await vi.waitFor(() => expect(driver.entered).toBe(true));
+    await getAgentRuntime('agent-1')?.takeQueueForRestart?.({});
+    expect(await cancelChatStart('agent-1', { confirmRestartExit: true })).toBe(true);
+    await unknown; expect(fallbackNotices()).toEqual([]); expect(driver.sessions).toHaveLength(1);
   });
 
   it('reports no start in flight when there is nothing to cancel', async () => {

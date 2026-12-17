@@ -894,11 +894,19 @@ class AcpDriverSession implements ChatDriverSession {
     return this.ended;
   }
 
-  async close(): Promise<void> {
-    if (this.closing) return this.ended;
+  hasExited(): boolean { return this.conn.hasExited(); }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
     this.closing = true;
     this.planLimitsAbort?.abort();
-    if (!this.conn.ended && this.sessionId && this.negotiated?.close) {
+    return this.conn.stopForRestart();
+  }
+
+  async close(): Promise<void> {
+    const alreadyClosing = this.closing;
+    this.closing = true;
+    this.planLimitsAbort?.abort();
+    if (!alreadyClosing && !this.conn.ended && this.sessionId && this.negotiated?.close) {
       await this.conn.request(ACP_AGENT_METHODS.sessionClose, { sessionId: this.sessionId }, { timeoutMs: this.timeouts.closeMs })
         .catch((err: Error) => this.log('debug', 'session/close not confirmed', { error: err.message }));
     }

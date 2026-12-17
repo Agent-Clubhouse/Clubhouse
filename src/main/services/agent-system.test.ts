@@ -2613,6 +2613,57 @@ describe('agent-system', () => {
       expect(settled).toBe(true);
     });
 
+    it('an old unknown wake result cannot untrack a different runtime with the same agent id', async () => {
+      const { registerChatRuntime, clearChatRuntimes, getAgentRuntime } = await import('./agent-runtime');
+      const original = { kind: 'chat', agentId: 'agent-1', isRunning: () => false };
+      const replacement = { kind: 'chat', agentId: 'agent-1', isRunning: () => true };
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      mockTryStartChatAgent.mockImplementationOnce(async params => {
+        params.observeCandidate?.(original);
+        registerChatRuntime(replacement as never); agentRegistry.setRuntime('agent-1', 'chat');
+        throw unknown;
+      });
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'first prompt' })).rejects.toBe(unknown);
+        expect(getAgentRuntime('agent-1')).toBe(replacement); expect(agentRegistry.get('agent-1')).toBeDefined();
+      } finally { clearChatRuntimes(); }
+    });
+
+    it('uses confirmed process exit only for restart callers and lets an unconfirmed stop be retried', async () => {
+      const { registerChatRuntime, clearChatRuntimes, getAgentRuntime } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {});
+      const stopForRestart = vi.fn().mockResolvedValueOnce({ exitConfirmed: false }).mockResolvedValueOnce({ exitConfirmed: true });
+      const runtime = { agentId: 'synthetic-restart', kind: 'chat', isRunning: () => true, stop, stopForRestart };
+      registerChatRuntime(runtime as never);
+      try {
+        await expect(killAgent(runtime.agentId, '/project', undefined, 'user', { confirmRestartExit: true })).rejects.toThrow('has not exited');
+        expect(getAgentRuntime(runtime.agentId)).toBe(runtime);
+        expect(stop).not.toHaveBeenCalled();
+        await killAgent(runtime.agentId, '/project', undefined, 'user', { confirmRestartExit: true });
+        expect(stopForRestart).toHaveBeenCalledTimes(2);
+        await killAgent(runtime.agentId, '/project');
+        expect(stop).toHaveBeenCalledOnce();
+        expect(stopForRestart).toHaveBeenCalledTimes(2);
+      } finally { clearChatRuntimes(); }
+    });
+
+    it('cancels an opening chat start for Restart before launching anything else', async () => {
+      mockCancelChatStart.mockResolvedValueOnce(true);
+      await killAgent('opening-restart', '/project', undefined, 'user', { confirmRestartExit: true, throwOnFailure: true });
+      expect(mockCancelChatStart).toHaveBeenLastCalledWith('opening-restart', { confirmRestartExit: true, throwOnFailure: true });
+      expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+    });
+
+    it('treats a chat provider without confirmed-stop support as unconfirmed', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {});
+      registerChatRuntime({ agentId: 'synthetic-unsupported', kind: 'chat', isRunning: () => true, stop } as never);
+      try {
+        await expect(killAgent('synthetic-unsupported', '/project', undefined, 'user', { confirmRestartExit: true })).rejects.toThrow('has not exited');
+        expect(stop).not.toHaveBeenCalled();
+      } finally { clearChatRuntimes(); }
+    });
+
     it('awaits the chat runtime stop instead of falling through to PTY shutdown', async () => {
       const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
       let finish!: () => void;

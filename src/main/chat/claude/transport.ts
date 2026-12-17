@@ -62,6 +62,8 @@ export interface ClaudeImageInput {
 }
 
 export interface ClaudeUserInput {
+  /** Caller-generated identity echoed by CLI consumption receipts. */
+  uuid?: string;
   text: string;
   images?: ClaudeImageInput[];
   /**
@@ -116,6 +118,9 @@ export interface ClaudeTransport {
   mcpServerStatus?(): Promise<unknown>;
   /** End the session: closes stdin and lets the CLI exit, killing it if it doesn't. */
   close(): Promise<void>;
+  /** Main-only restart stop, with positive process-exit evidence. */
+  stopForRestart?(): Promise<{ exitConfirmed: boolean }>;
+  hasExited?(): boolean;
 }
 
 /** Build the stream-json user message both transports send. */
@@ -131,6 +136,7 @@ export function toWireUserMessage(input: ClaudeUserInput, sessionId: string): Re
     parent_tool_use_id: null,
     session_id: sessionId,
   };
+  if (input.uuid) msg.uuid = input.uuid;
   if (input.priority) msg.priority = input.priority;
   if (input.shouldQuery === false) msg.shouldQuery = false;
   return msg;

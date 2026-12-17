@@ -77,7 +77,9 @@ Open the agent's **Details** and the **Skills and MCP** card. A server that fail
 
 ## The Dispatcher is stuck
 
-Choose **Restart Dispatcher** in the Dispatcher's menu. **Restart, keep chat** keeps the conversation, and **Restart and start new chat** clears it. Its memory, agents, connections, Actions and settings stay either way. **Start new chat** in the same menu only clears the chat.
+Choose **Restart Dispatcher** in the Dispatcher's menu. It keeps your conversation and its context, and queued messages continue only if their sender is still allowed and Restart succeeds within 30 minutes. Waiting Actions, Group Project notices, handoffs and helper notices without a sender check are not sent; the chat tells you. Work with an unknown outcome is not repeated automatically. Its memory, agents, connections, Actions and settings stay. **Start new chat** in the same menu clears the chat separately.
+
+After 15 minutes without progress, a notice offers the same Restart. It waits 60 minutes while a tool or helper is running, and stays hidden while a visible question or approval is waiting for you. The notice disappears when progress resumes. A different saved chat CLI starts a new conversation and keeps the old one saved. A terminal CLI choice is refused before stopping the current chat. If chat falls back to terminal during Restart, waiting input is not sent; use Wake to open the terminal or choose a chat CLI and retry. If Restart cannot confirm that the old process stopped, it keeps the waiting messages in this app and offers another Restart. After 30 minutes, waiting messages are not sent and need to be sent again. While Restart is needed, new messages from other agents are refused as not delivered.
 
 To see what it does behind the scenes, turn on **Dispatcher debug view** in **Settings > Experimental**. A read-only **Dispatcher controller** row appears under the Dispatcher.
 

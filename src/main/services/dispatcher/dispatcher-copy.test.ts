@@ -96,7 +96,7 @@ describe('the Dispatcher uses one identity and calls its controller by its curre
     // Choose models yourself's job label (#3191) is read too, and passes.
     expect(seen).toContain('Working in the background');
     expect(seen).toContain('Dispatcher controller');
-    expect(seen).toContain('Restart, keep chat');
+    expect(seen).toContain('Restart');
   }, 60_000); // It parses every source file, which is slow on a loaded machine.
 
   it('no help page, and nothing either agent is told, mentions one either', () => {
@@ -120,4 +120,10 @@ describe('the Dispatcher uses one identity and calls its controller by its curre
       expect(FORBIDDEN.test(text), text).toBe(false);
     }
   });
+});
+
+it.each(['agents-dispatcher.chrome.md', 'troubleshooting-common.chrome.md'])('explains waiting message release in %s', file => {
+  const help = fs.readFileSync(path.join(ROOT, 'src/renderer/features/help/content', file), 'utf8');
+  expect(help).toContain('Restart succeeds within 30 minutes');
+  expect(help).toContain('Actions, Group Project notices, handoffs and helper notices without a sender check are not sent; the chat tells you');
 });

@@ -85,6 +85,22 @@ async function settle(): Promise<void> {
 // ChatDriverSession.isClosed comes with the #3804 contract; read it structurally until then.
 const closed = (session: ChatDriverSession) => (session as { isClosed?(): boolean }).isClosed?.();
 
+describe('ACP restart stop retries', () => {
+  it('ordinary Stop still closes the transport after a failed strict stop', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const close = vi.fn(); const strict = vi.fn(async () => ({ exitConfirmed: false }));
+    const driver = createAcpChatDriver(SPEC, { connect: () => handlers => {
+      const transport = agent.connector(handlers);
+      return { ...transport, stopForRestart: strict, close: async () => { close(); await transport.close(); } };
+    }, clientVersion: '9.9.9' });
+    const session = await driver.start(START);
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: false });
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: false });
+    expect(strict).toHaveBeenCalledTimes(2);
+    await session.close(); expect(close).toHaveBeenCalledOnce();
+  });
+});
+
 describe('ACP driver: negotiation', () => {
   it('checks scoped authority at prompt publication without fencing local sends', async () => {
     const { agent, session } = await open();

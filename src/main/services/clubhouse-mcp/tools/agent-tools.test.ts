@@ -276,6 +276,32 @@ describe('AgentTools', () => {
         };
       }
 
+      it.each(['send_message', 'send_file'] as const)('reports %s Restart uncertainty to paired and local senders without retrying', async tool => {
+        const target = runtime('idle');
+        vi.mocked(target.sendMessage).mockRejectedValue(Object.assign(new Error('synthetic old send'), { code: 'chat_input_outcome_unknown' }));
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
+        const message = "Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.";
+        try {
+          remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+          const paired = await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'hi', content: 'hi' });
+          expect(paired).toMatchObject({ isError: true, annexDelivery: { state: 'indeterminate', reason: 'runtime_restarted' }, content: [{ type: 'text', text: message }] });
+          remoteCaller.value = undefined;
+          const local = await callTool('agent-1', agentToolName(sourceBinding, tool), { message: 'hi', content: 'hi' });
+          expect(local).toMatchObject({ isError: true, content: [{ type: 'text', text: message }] });
+          expect(local).not.toHaveProperty('annexDelivery'); expect(target.sendMessage).toHaveBeenCalledTimes(2);
+        } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
+      });
+
+      it('keeps an unrelated send error on its existing path', async () => {
+        const target = runtime('idle'); vi.mocked(target.sendMessage).mockRejectedValueOnce(new Error('Synthetic ordinary failure'));
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
+        try {
+          const result = await callTool('agent-1', sendToolName, { message: 'hi' });
+          expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Failed to send message: Synthetic ordinary failure' }] });
+          expect(result).not.toHaveProperty('annexDelivery'); expect(target.sendMessage).toHaveBeenCalledOnce();
+        } finally { lookup.mockRestore(); }
+      });
+
       it.each(['starting', 'running', 'waiting_permission'] as const)('leaves %s targets untouched by a remote file for a safe durable retry', async (state) => {
         const target = runtime(state);
         const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
@@ -1531,6 +1557,28 @@ describe('AgentTools', () => {
     });
 
     afterEach(() => { dispatcherDelivery.isDispatcherTarget.mockReset().mockReturnValue(false); setDispatcherIdLookup(null); _resetDispatcherGateForTesting(); });
+
+    it.each([false, true])('reports a Dispatcher send with Restart uncertainty (paired: %s)', async paired => {
+      dispatcherDelivery.deliverToDispatcher.mockRejectedValueOnce(Object.assign(new Error('old send'), { code: 'chat_input_outcome_unknown' }));
+      if (paired) remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+      try {
+        const result = paired
+          ? await runAgentToolForRemoteCaller('send_message', 'disp', 'sender@peer', { message: 'hi' })
+          : await callTool('agent-1', agentToolName(toDispatcher, 'send_message'), { message: 'hi' });
+        expect(result.isError).toBe(true); expect(result.content[0].text).toMatch(/^Delivery unknown\./);
+        if (paired) expect(result).toMatchObject({ annexDelivery: { state: 'indeterminate', reason: 'runtime_restarted' } });
+        else expect(result).not.toHaveProperty('annexDelivery');
+        expect(dispatcherDelivery.deliverToDispatcher).toHaveBeenCalledTimes(1);
+      } finally { remoteCaller.value = undefined; }
+    });
+
+    it('keeps an interrupted wake message unknown instead of claiming it was not delivered', async () => {
+      bindingManager.setDisabledTools('agent-1', 'disp', [], ['wake_agent']);
+      dispatcherDelivery.wakeDispatcher.mockRejectedValueOnce(Object.assign(new Error('old prompt'), { code: 'chat_input_outcome_unknown' }));
+      const result = await callTool('agent-1', agentToolName(toDispatcher, 'wake_agent'), { message: 'hi' });
+      expect(result.isError).toBe(true); expect(result.content[0].text).toMatch(/^Delivery unknown\./);
+      expect(result.content[0].text).not.toContain('not delivered'); expect(dispatcherDelivery.wakeDispatcher).toHaveBeenCalledOnce();
+    });
 
     it.each([undefined, 'ship it'])('wake_agent reaches the Dispatcher wake with message %s (#3465)', async (message) => {
       bindingManager.setDisabledTools('agent-1', 'disp', [], ['wake_agent']);

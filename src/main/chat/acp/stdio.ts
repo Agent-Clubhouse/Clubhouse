@@ -5,6 +5,7 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
+import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 import { killStructuredChild, type StructuredSpawnCommand } from '../../orchestrators/adapters/structured-spawn';
@@ -14,8 +15,6 @@ import type { AcpConnector, AcpLog, JsonRpcMessage } from './connection';
 export const MAX_ACP_LINE_CHARS = 32 * 1024 * 1024;
 /** Stderr kept for diagnostics, from the end. */
 const STDERR_TAIL_CHARS = 8 * 1024;
-/** How long close() waits after SIGTERM before SIGKILL. */
-const KILL_GRACE_MS = 5_000;
 
 export interface AcpStdioOpts {
   command: StructuredSpawnCommand;
@@ -50,6 +49,8 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
       return { send() { /* never started */ }, async close() { /* nothing to stop */ } };
     }
     opts.onSpawn?.(child);
+    let processExited = false;
+    child.once('exit', () => { processExited = true; });
     const redactor = new LogRedactor(opts.command.args).startRun();
 
     let ended = false;
@@ -57,7 +58,6 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
     let buffer = '';
     let dropping = false;
     let stderrTail = '';
-    const exited = new Promise<void>((resolve) => child.once('close', () => resolve()));
 
     const end = (code: number | null, signal: string | null, error?: Error, spawn = false) => {
       if (ended) return;
@@ -140,14 +140,18 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
         onBeforeWrite?.();
         child.stdin.write(line);
       },
+      hasExited() { return processExited || child.exitCode != null || child.signalCode != null; },
+      async stopForRestart() {
+        if (processExited || child.exitCode != null || child.signalCode != null) return { exitConfirmed: true };
+        const stopped = await stopStructuredChild(child);
+        return { exitConfirmed: stopped || processExited || child.exitCode != null || child.signalCode != null };
+      },
       async close() {
-        if (spawnFailed || child.exitCode !== null || child.signalCode !== null) return;
-        await killStructuredChild(child);
-        const timer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        }, KILL_GRACE_MS);
-        await exited;
-        clearTimeout(timer);
+        if (!spawnFailed && !processExited && child.exitCode == null && child.signalCode == null) {
+          await stopStructuredChild(child);
+        }
+        // Ordinary Stop is bounded even if the OS has not confirmed exit.
+        end(child.exitCode, child.signalCode);
       },
     };
   };

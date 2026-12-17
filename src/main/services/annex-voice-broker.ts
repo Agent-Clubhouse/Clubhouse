@@ -207,7 +207,7 @@ export interface AnnexVoiceBrokerDeps {
   dispatcherChatId?: () => string | null;
   /** Whether a key is set. Only presence: the broker never reads the key. */
   hasKey?: () => boolean;
-  dispatcherPort?: () => VoiceDispatcherPort;
+  dispatcherPort?: typeof createDispatcherPort;
   /** A desktop call is on or starting. */
   desktopVoiceBusy?: () => boolean;
   /** Told whether the broker has a call, so a desktop start waits. Null on dispose. */
@@ -1108,7 +1108,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const live = session;
     const liveBackend = backend;
     try {
-      const port = portFor();
+      const originalCaller = { ...call.caller };
+      const port = portFor({ stillAllowed: () => {
+        if (!callsAllowed() || deps.authorize(originalCaller) !== 'ok') throw new Error('The original voice device is no longer allowed to send.');
+      } });
       call.pendingSession = null;
       call.session = live;
       call.providerId = liveBackend.info.id;

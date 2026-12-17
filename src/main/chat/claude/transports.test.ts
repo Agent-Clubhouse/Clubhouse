@@ -146,6 +146,14 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     expect(new Set(seqs).size).toBe(seqs.length);
   });
 
+  it('carries a supplied input UUID through the wire and normalizes its consumption receipt', async () => {
+    const t = await start();
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    t.send({ text: 'receipt', uuid });
+    expect(await collector.waitFor('input_receipt')).toMatchObject({ inputIds: [uuid] });
+    await collector.waitFor('turn_ended');
+  });
+
   it('numbers turns and keeps turn_ended on its own turn', async () => {
     const t = await start();
     t.send({ text: 'first' });

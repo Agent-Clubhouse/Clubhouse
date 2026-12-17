@@ -18,6 +18,13 @@ import {
   _resetDispatcherRequestsForTesting,
   _whenRequestsSavedForTesting,
   beginRequest,
+  holdQueuedRequestsForRecovery,
+  endHeldRequestsNotSent,
+  beginWorkRequestRecovery,
+  markRequestOutcomeUnknown,
+  findRequestFor,
+  pendingRestartRequestNotice,
+  acknowledgeRestartRequestNotice,
   checkRequestTimeouts,
   doneList,
   getRequest,
@@ -415,6 +422,50 @@ describe('saved state', () => {
     expect(ended$).not.toHaveBeenCalled();
   });
 
+  it('restores one notice after quit distinguishing never-sent and uncertain held requests without replay', async () => {
+    now = Date.now();
+    const queued = handOff('queued request from another agent', 'queued');
+    const accepted = handOff('may have reached the provider');
+    const pending = beginRequest('still at the host admission gate', now);
+    if (pending.kind !== 'new') throw new Error(pending.kind);
+    holdQueuedRequestsForRecovery([queued, pending.request.id], [accepted]);
+    await _whenRequestsSavedForTesting();
+    await _resetDispatcherRequestsForTesting();
+    const notices = pendingRestartRequestNotice();
+    expect(notices.map(request => request.id)).toEqual([queued, accepted, pending.request.id]);
+    expect(getRequest(queued)).toMatchObject({ status: 'failed', recoveryNoticePending: true });
+    expect(getRequest(queued)?.outcomeUnknown).toBeUndefined();
+    expect(getRequest(pending.request.id)?.outcomeUnknown).toBeUndefined();
+    expect(getRequest(accepted)?.outcomeUnknown).toBe(true);
+    expect(ended$).not.toHaveBeenCalled();
+    acknowledgeRestartRequestNotice(notices.map(request => request.id));
+    await _whenRequestsSavedForTesting(); await _resetDispatcherRequestsForTesting();
+    expect(pendingRestartRequestNotice()).toEqual([]);
+    expect(getRequests().every(request => request.status === 'failed')).toBe(true);
+  });
+
+  it('keeps a sending attempt unknown through afterRestore and reopening, while retaining an unsent preparation', async () => {
+    now = Date.now();
+    const attempted = beginRequest('attempt entered provider', now), unsent = beginRequest('never submitted preparation', now);
+    if (attempted.kind !== 'new' || unsent.kind !== 'new') throw new Error('new requests expected');
+    const recovery = beginWorkRequestRecovery();
+    holdQueuedRequestsForRecovery([unsent.request.id], [attempted.request.id]);
+    markRequestOutcomeUnknown(attempted.request.id, now);
+    withdrawRequest(attempted, now);
+    expect(getRequest(attempted.request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    expect(recovery.finish([attempted.request.id], [attempted.request.id], [attempted.request.id, unsent.request.id])).toEqual([attempted.request.id]);
+    expect(recovery.finish([], [attempted.request.id], [unsent.request.id])).toEqual([]);
+    expect(getRequest(unsent.request.id)).toMatchObject({ status: 'failed', recoveryUnsent: true });
+    expect(getRequest(unsent.request.id)?.outcomeUnknown).toBeUndefined();
+    await _whenRequestsSavedForTesting(); await _resetDispatcherRequestsForTesting();
+    expect(getRequest(attempted.request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    expect(getRequest(unsent.request.id)?.outcomeUnknown).toBeUndefined();
+    expect(pendingRestartRequestNotice()).toEqual([]);
+    expect(findRequestFor({ kind: 'answer', request: attempted.request.id }, now)?.id).toBe(attempted.request.id);
+    settleRequest(attempted.request.id, 'answer', now);
+    expect(getRequest(attempted.request.id)?.status).toBe('done'); expect(ended$).not.toHaveBeenCalled();
+  });
+
   it('writes through a temporary file, leaving none behind', async () => {
     now = Date.now();
     handOff('one');
@@ -470,4 +521,30 @@ describe('endWaitingRequests: Start fresh (#3240)', () => {
     ended('error');
     expect(getRequest(during)?.status).toBe('failed');
   });
+});
+
+it('records expired held requests as not sent without changing an unknown request', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const unsent = handOff('waiting input', 'queued'), unknown = handOff('attempted input');
+    holdQueuedRequestsForRecovery([unsent], [unknown], now);
+    markRequestOutcomeUnknown(unknown, now);
+    endHeldRequestsNotSent([unsent, unknown], now);
+    expect(getRequest(unsent)).toMatchObject({ status: 'failed', turn: 'past', recoveryUnsent: true });
+    expect(getRequest(unsent)?.recoveryHeld).toBeUndefined();
+    expect(getRequest(unknown)).toMatchObject({ outcomeUnknown: true });
+    expect(getRequest(unknown)?.recoveryUnsent).toBeUndefined();
+    await _whenRequestsSavedForTesting();
+    await _resetDispatcherRequestsForTesting();
+    expect(getRequest(unsent)).toMatchObject({ status: 'failed', recoveryUnsent: true });
+    expect(getRequest(unknown)).toMatchObject({ outcomeUnknown: true });
+  } finally { clock.mockRestore(); }
+});
+
+it('keeps an attempted request unknown when a separate unsent part has the same request id', () => {
+  const id = handOff('two parts of one request', 'queued');
+  const recovery = beginWorkRequestRecovery(now);
+  expect(recovery.finish([id], [id], [id], now)).toEqual([id]);
+  expect(getRequest(id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
+  expect(getRequest(id)?.recoveryUnsent).toBeUndefined();
 });

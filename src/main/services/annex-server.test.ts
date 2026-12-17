@@ -3396,7 +3396,7 @@ describe('annex-server', () => {
       const sent = await request(port, 'POST', '/api/v1/mobile/commands', input);
       expect(sent.status).toBe(200);
       expect(sent.body).toContain('sent-agy');
-      expect(sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Continue' }], { source: 'annex', delivery: 'auto', clientCommandId: 'annex-agy-send' });
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Continue' }], { source: 'annex', delivery: 'auto', clientCommandId: 'annex-agy-send', stillAllowed: expect.any(Function) });
 
       clearChatRuntimes();
       const history = await request(port, 'GET', '/api/v1/mobile/agents/a/chat?sessionId=agy-chat');
@@ -3536,7 +3536,7 @@ describe('annex-server', () => {
         const sent = await send('POST', '/api/v1/mobile/commands', chatSend);
         expect(sent.body).toMatchObject({ status: 'completed', result: { messageId: 'm1' } });
         expect(sendMessage).toHaveBeenCalledWith([{ type: 'image', mimeType: 'image/png', path: expect.stringContaining('chat-attachments'), name: 'phone-image' }],
-          { source: 'annex', delivery: 'auto', clientCommandId: 'photo-1' });
+          { source: 'annex', delivery: 'auto', clientCommandId: 'photo-1', stillAllowed: expect.any(Function) });
         // Retries are idempotent; an id this phone never uploaded is refused.
         expect(await send('POST', '/api/v1/mobile/commands', chatSend)).toMatchObject({ status: sent.status, body: sent.body });
         const foreign = await send('POST', '/api/v1/mobile/commands', { ...chatSend, commandId: 'photo-2', attachmentIds: ['not-mine'] });
@@ -3663,7 +3663,7 @@ describe('annex-server', () => {
         expect(sent.body).toMatchObject({ status: 'completed', result: { messageId: 'm-file' } });
         expect(sendMessage).toHaveBeenCalledWith(
           [{ type: 'file', path: expect.stringMatching(/chat-attachments.*\.md$/), name: 'report.md' }],
-          { source: 'annex', delivery: 'auto', clientCommandId: 'file-1' },
+          { source: 'annex', delivery: 'auto', clientCommandId: 'file-1', stillAllowed: expect.any(Function) },
         );
         const storedPath = sendMessage.mock.calls[0][0][0].path as string;
         expect(path.basename(storedPath)).not.toBe('report.md');

@@ -895,6 +895,13 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     await this.requireSession().rpc.history.compact();
   }
 
+  hasExited(): boolean { return this.server.exitConfirmed?.() === true; }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    await this.close();
+    return { exitConfirmed: this.server.exitConfirmed?.() === true };
+  }
+
   async close(): Promise<void> {
     try {
       this.closing = true;

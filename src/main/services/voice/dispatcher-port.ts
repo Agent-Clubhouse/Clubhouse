@@ -143,7 +143,8 @@ function isSlashCommand(text: string): boolean {
   return start.startsWith('/') || start.startsWith('\uFF0F');
 }
 
-export function createDispatcherPort(): VoiceDispatcherPort {
+export function createDispatcherPort(options: { stillAllowed?: () => void } = {}): VoiceDispatcherPort {
+  const stillAllowed = options.stillAllowed ?? (() => {});
   const port: VoiceDispatcherPort = {
     available() {
       return isDispatcherEnabled() && !!chatRuntime(getDispatcherChatAgentId());
@@ -171,7 +172,7 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       // new utterance is never dropped, and while a person is being asked
       // something it can't be taken as the answer.
       const busy = port.waitingOnPerson() === 'dispatcher' || !!runtime.getPendingSnapshot?.()?.hasActiveTurn;
-      const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
+      const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto', stillAllowed });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
     sendCallContextRequest(text) {

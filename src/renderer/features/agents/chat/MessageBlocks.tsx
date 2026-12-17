@@ -314,7 +314,7 @@ export function PlanDocumentCard({ item, error }: { item: PlanDocumentItem; erro
   );
 }
 
-export function NoticeRow({ item }: { item: NoticeItem }) {
+export function NoticeRow({ item, onRestart }: { item: NoticeItem; onRestart?: () => void }) {
   if (item.code === 'action_changed' && item.actionSummary) return <ActionSummaryCard summary={item.actionSummary} />;
   if (item.code === VOICE_CALL_CARD_CODE && item.voiceCall) return <VoiceCallCard card={item.voiceCall} />;
   if (item.running) {
@@ -334,6 +334,7 @@ export function NoticeRow({ item }: { item: NoticeItem }) {
     >
       {SPOKEN_NOTICE_CODES.has(item.code) ? <MicIcon size={13} /> : <AlertIcon size={13} />}
       <span className="min-w-0 wrap-anywhere">{item.message}</span>
+      {onRestart && <button type="button" onClick={onRestart} className="shrink-0 underline underline-offset-2 hover:text-ctp-text">Restart</button>}
     </div>
   );
 }

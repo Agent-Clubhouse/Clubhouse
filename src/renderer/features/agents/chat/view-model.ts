@@ -27,6 +27,24 @@ export interface GroupBlock { type: 'group'; key: string; tools: ToolCallItem[];
 export interface SubagentBlock { type: 'subagent'; key: string; info: SubagentInfo; tool?: ToolCallItem; children: ChatItem[] }
 export type StreamBlock = ItemBlock | ExploreBlock | GroupBlock | SubagentBlock;
 
+/** Saved settlement notices remove a silent-progress hint on live updates and transcript reloads. */
+export function dispatcherRecoveryNotices(items: readonly ChatItem[]): { hidden: Set<string>; actionableId?: string } {
+  const hidden = new Set<string>();
+  let settled = false;
+  let actionableId: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind !== 'notice') continue;
+    if (item.code === 'dispatcher_work_progress_resumed' || item.code === 'dispatcher_work_silence_ended') { hidden.add(item.id); settled = true; }
+    else if (item.code === 'dispatcher_work_started_fresh') settled = true;
+    else if (item.code === 'dispatcher_work_silent' || item.code === 'dispatcher_restart_needed') {
+      if (settled && item.code === 'dispatcher_work_silent') hidden.add(item.id);
+      if (!settled && !actionableId) actionableId = item.id;
+    }
+  }
+  return { hidden, actionableId };
+}
+
 const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
 
 function isReadOnlyTool(tool: ToolCallItem): boolean {
@@ -90,7 +108,9 @@ function groupRole(item: ChatItem, opts: StreamBlockOptions): 'counted' | 'carri
  *   the user should see or act on ends the run and stays in place (groupRole).
  */
 export function buildStreamBlocks(state: Pick<ChatViewState, 'items' | 'subagents' | 'capabilities'>, opts: StreamBlockOptions = {}): StreamBlock[] {
-  const { items, subagents } = state;
+  const { subagents } = state;
+  const recovery = dispatcherRecoveryNotices(state.items);
+  const items = recovery.hidden.size ? state.items.filter((item) => !recovery.hidden.has(item.id)) : state.items;
   const nestSubagents = state.capabilities?.subagents === 'full';
 
   const childrenOf = new Map<string, ChatItem[]>();

@@ -59,6 +59,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private query: Query | null = null;
   private child: ChildProcess | null = null;
+  private processExitObserved = false;
   private pump: Promise<void> | null = null;
   private installationClosed = false;
 
@@ -127,6 +128,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       spawnClaudeCodeProcess: (so) => {
         const child = sdkSpawnHook(so, opts.commandPrefix, (level, message, meta) => this.log(level, message, meta), this.logRedactor);
         this.child = child;
+        child.once('exit', () => { this.processExitObserved = true; });
         return child as unknown as SpawnedProcess;
       },
     };
@@ -287,6 +289,15 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     const query = this.requireQuery() as Partial<Pick<Query, 'mcpServerStatus'>>;
     if (typeof query.mcpServerStatus !== 'function') return undefined;
     return query.mcpServerStatus();
+  }
+
+  hasExited(): boolean {
+    return this.processExitObserved || !!this.child && (this.child.exitCode != null || this.child.signalCode != null);
+  }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    await this.close();
+    return { exitConfirmed: this.hasExited() };
   }
 
   async close(): Promise<void> {

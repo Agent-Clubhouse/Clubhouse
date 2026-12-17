@@ -1,3 +1,4 @@
+import { IPC } from '../../../../shared/ipc-channels';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -69,6 +70,7 @@ vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mocks.getBindingsForAgent } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
+import { sessionCaptureFor, whenSessionCapturesSettled } from '../../session-capture-barrier';
 import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 
 const request = { callerId: 'dispatcher', targetId: 'target', targetName: 'boss' };
@@ -898,6 +900,45 @@ describe('agent-lifecycle', () => {
         bootstrapDelivered: true,
         bootstrap: { preservedQueuedCount: 1, preservedQueuedRemaining: 1 },
       });
+    });
+
+    it('saves an unknown chunk removal before wake finishes or quit settles, leaving its tail in order', async () => {
+      running = false;
+      let stored = ['q1', 'q2', 'q3'].map((messageId, index) => ({ messageId, source: 'mcp', queuedAt: index, text: messageId }));
+      mocks.readPreservedQueue.mockImplementation(async () => [...stored]);
+      mocks.formatPreservedQueueChunk.mockImplementation((items: typeof stored) => ({ text: items[0].text, deliveredIds: [items[0].messageId], remainingCount: items.length - 1, truncated: items.length > 1 }));
+      system.spawnAgent.mockImplementation(async (params: { onOutcome?: (outcome: unknown) => void }) => { running = true; params.onOutcome?.({ runtime: 'chat', resumed: false }); });
+      let save!: () => void;
+      const saved = new Promise<void>(resolve => { save = resolve; });
+      mocks.removePreservedQueueMessages.mockImplementation(async (_id: string, ids: string[]) => {
+        if (ids.includes('q2')) await saved;
+        stored = stored.filter(item => !ids.includes(item.messageId)); return stored.length;
+      });
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      mocks.deliverNow.mockRejectedValueOnce(unknown);
+      let finished = false;
+      const result = wakeWiredAgent(request).then(value => { finished = true; return value; }, error => { finished = true; return error; });
+      await vi.waitFor(() => expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q2']));
+      expect(sessionCaptureFor('target')).toBeDefined();
+      let quitReady = false; const quit = whenSessionCapturesSettled().then(() => { quitReady = true; });
+      await Promise.resolve(); expect(finished).toBe(false); expect(quitReady).toBe(false);
+      expect(parsed(await wakeWiredAgent(request)).status).toBe('starting');
+      save(); expect(await result).toBe(unknown); await quit;
+      expect(stored.map(item => item.messageId)).toEqual(['q3']);
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+      running = false; await wakeWiredAgent(request);
+      expect(system.spawnAgent.mock.calls.map(([params]) => params.mission)).toEqual(['q1', 'q3']);
+      expect(stored).toEqual([]); expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports an initial wake prompt as unknown and removes only its attempted preserved chunk', async () => {
+      running = false;
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'initial chunk' }]);
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      system.spawnAgent.mockRejectedValueOnce(unknown);
+      await expect(wakeWiredAgent({ ...request, mission: 'new prompt' })).rejects.toBe(unknown);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(mocks.broadcast.mock.calls.some(call => call[0] === IPC.AGENT.AGENT_WAKE_FAILED)).toBe(false);
     });
 
     it('QA4836 delivers remaining preserved queue chunks via deliverNow and removes only each delivered chunk (M2)', async () => {

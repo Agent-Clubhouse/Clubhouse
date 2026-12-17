@@ -1,3 +1,4 @@
+import { trackSessionCapture } from '../../session-capture-barrier';
 import { LogRedactor } from '../../../../shared/log-redaction';
 /**
  * Waking and sleeping another agent over MCP (#2577).
@@ -457,6 +458,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   waking.add(targetId);
   let announced = false;
   let effectiveMission = mission;
+  let initialDeliveredIds: string[] = [];
+  let unknownChunkIds: string[] = [];
   try {
     // Read after any wait above: the exit just saved the session id this wake resumes.
     const durable = await locate(targetId);
@@ -481,7 +484,6 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     let bootstrap: ProviderMoveBootstrapResult | undefined;
     let moveHandoff: ProviderMoveHandoff | null = null;
     let effectiveMissionRouted = missionRouted;
-    let initialDeliveredIds: string[] = [];
     if (pendingMove) {
       if (pendingMove.handoffId) {
         const loaded = await readMoveHandoff(targetId);
@@ -535,7 +537,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         } }) }),
       });
     } catch (err) {
-      remoteTurn?.notSubmitted();
+      if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') remoteTurn?.accepted('woke');
+      else remoteTurn?.notSubmitted();
       throw err;
     }
     // A terminal's first input is pasted before its process exists; later chunks go to the process this spawn left.
@@ -605,7 +608,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             taskId,
             beforeChunkInput,
           );
-        } catch {
+        } catch (error) {
+          if ((error as { code?: unknown })?.code === 'chat_input_outcome_unknown') { unknownChunkIds = nextChunk.deliveredIds; throw error; }
           // telemetry-exempt: stop chunk loop cleanly; undelivered messages remain durably on disk.
           break;
         }
@@ -664,6 +668,18 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       ...(!bootstrap && remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
     });
   } catch (err) {
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+      // The waking gate stays closed until this saved removal finishes. Quit
+      // waits for the same write, so a later wake cannot replay this chunk.
+      const ids = unknownChunkIds.length ? unknownChunkIds : initialDeliveredIds;
+      if (ids.length) {
+        const removal = removePreservedQueueMessages(targetId, ids);
+        trackSessionCapture(targetId, removal.then(() => {}));
+        try { await removal; }
+        catch (error) { throw Object.assign(new Error(`${errorText(err)} The saved queue could not be updated; do not wake this agent again until the storage error is fixed.`), { code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, cause: error }); }
+      }
+      throw err;
+    }
     // telemetry-exempt: logged, and the error reaches the caller as the tool result
     const reason = errorText(err);
     if (announced) broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetId, reason);

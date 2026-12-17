@@ -1,10 +1,14 @@
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ChatCapabilities, ChatMcpServer } from '../../../../shared/chat';
 import type { ChatItem, ChatRun, ChatViewState } from '../../../stores/chatStore';
+import { useChatStore } from '../../../stores/chatStore';
 import type { GroupChatDebugMark } from '../../dispatcher/group-chat';
 import { stripTaskMarker } from '../../../../shared/chat';
 import { useAgentStore } from '../../../stores/agentStore';
-import { agentMessagesToName, buildStreamBlocks, commandOutputIds, isNavigationStop, toolErrorText, type StreamBlock } from './view-model';
+import { agentMessagesToName, buildStreamBlocks, commandOutputIds, dispatcherRecoveryNotices, isNavigationStop, toolErrorText, type StreamBlock } from './view-model';
+import { requestStartFresh } from '../../dispatcher/ClearChat';
+import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { firstVisibleIndex, measureScroll, movedAScreen, scrollLogLimiter, scrollWithin, unexplainedMoveCause, type ScrollMeasure, type ScrollMoveCause } from './scroll';
 import { Tooltip } from '../../../components/Tooltip';
 import { NEXT_AGENT_MESSAGE_EVENT, PREVIOUS_AGENT_MESSAGE_EVENT } from '../../../stores/keyboardShortcutsStore';
@@ -12,7 +16,7 @@ import { RichLinkProvider } from './rich/RichLinks';
 import { useRichChatContent } from './rich/rich-flag';
 import { ChatMediaContext } from './rich/ChatImages';
 import { FileChipProvider } from './rich/FileChips';
-import { isRemoteAgentId } from '../../../stores/remoteProjectStore';
+import { isRemoteAgentId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useRemoteChat } from './remote-chat';
 import { rendererLog } from '../../../plugins/renderer-logger';
 import { fnv1a } from '../../../../shared/telemetry/diag';
@@ -86,6 +90,7 @@ const NAV_BUTTON = 'h-6 min-w-6 px-1.5 flex items-center justify-center rounded 
 export const CHAT_STREAM_WINDOW_SIZE = 250;
 
 interface BlockProps {
+  onRestart?: () => void;
   block: StreamBlock;
   turnNumber: number;
   capabilities: ChatCapabilities | null;
@@ -162,6 +167,7 @@ function sameBlock(prev: BlockProps, next: BlockProps): boolean {
   if (prev.turnNumber !== next.turnNumber || prev.capabilities !== next.capabilities || prev.mcpServers !== next.mcpServers) return false;
   if (prev.inlineSubagentId !== next.inlineSubagentId || prev.onOpenSubagent !== next.onOpenSubagent || prev.preformatted !== next.preformatted || prev.agentName !== next.agentName) return false;
   if (prev.errorTiming !== next.errorTiming) return false;
+  if (prev.onRestart !== next.onRestart) return false;
   const a = prev.block;
   const b = next.block;
   if (a.type === 'item' && b.type === 'item') return a.item === b.item && a.tool === b.tool;
@@ -203,7 +209,7 @@ function BlockBody(props: BlockProps) {
     case 'plan_document': return <PlanDocumentCard item={item} error={block.tool && toolErrorText(block.tool)} />;
     case 'permission': return <InlineApproval item={item} />;
     case 'question': return <InlineApproval item={item}><QuestionRow item={item} error={block.tool && toolErrorText(block.tool)} /></InlineApproval>;
-    case 'notice': return <NoticeRow item={item} />;
+    case 'notice': return <NoticeRow item={item} onRestart={props.onRestart} />;
     case 'error': return <ErrorRow item={item} timing={errorTiming} />;
     case 'turn_end': return <TurnFooter item={item} turnNumber={turnNumber} capabilities={capabilities} />;
     default: return null;
@@ -366,6 +372,13 @@ const ChatStreamInner = memo(function ChatStreamInner({
   const commandOutput = useMemo(() => commandOutputIds(items, commands), [items, commands]);
   const storedName = useAgentStore((s) => s.agents[state.agentId]?.name);
   const shownName = agentName ?? storedName ?? 'Agent';
+  const remoteParts = useMemo(() => isRemoteAgentId(state.agentId) ? parseNamespacedId(state.agentId) : null, [state.agentId]);
+  const localDispatcher = useDispatcherStore((s) => s.state?.chatAgentId === state.agentId);
+  const remoteDispatcher = useAnnexClientStore((s) => !!remoteParts && s.satellites.some((sat) => sat.id === remoteParts.satelliteId && sat.snapshot?.dispatcher?.agent?.id === remoteParts.agentId));
+  const recovery = useMemo(() => dispatcherRecoveryNotices(items), [items]);
+  const restart = useCallback(() => requestStartFresh(shownName, remoteParts?.satelliteId), [shownName, remoteParts]);
+  const currentSessionId = useChatStore((s) => s.agents[state.agentId]?.sessionId);
+  const canRestart = currentSessionId === state.sessionId && (localDispatcher || remoteDispatcher);
   const named = useMemo(() => agentMessagesToName(items), [items]);
   const [windowStart, setWindowStart] = useState(() => Math.max(0, blocks.length - CHAT_STREAM_WINDOW_SIZE));
   const [followTail, setFollowTail] = useState(true);
@@ -846,6 +859,7 @@ const ChatStreamInner = memo(function ChatStreamInner({
                 })()}
                 <Block
                   block={b}
+                  onRestart={canRestart && b.type === 'item' && b.item.id === recovery.actionableId ? restart : undefined}
                   turnNumber={b.type === 'item' ? turnNumbers.get(b.item.id) ?? 0 : 0}
                   capabilities={capabilities}
                   mcpServers={state.mcpServers}

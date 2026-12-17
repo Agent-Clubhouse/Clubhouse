@@ -78,6 +78,7 @@ import { getDispatcherChatPath, getDispatcherPath, isDispatcherChatPath, isDispa
 import { isEmptyMirror, mirrorUpdates } from './dispatcher-identity';
 import { registerConcealedTools } from '../agent-runtime/concealed-tools';
 import { hasChatStartInFlight } from '../agent-runtime/chat-spawn';
+import { dispatcherNeedsRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import { dispatcherEnablement, getSettings as getDispatcherSettings, isDispatcherEnabled, updateSettings } from './dispatcher-settings';
 import { behaviorAuto, getDispatcherBehavior, resolveDispatcherModels, saveDispatcherBehavior } from './dispatcher-behavior';
 import { onHelperRoutingChanged } from '../helper-routing';
@@ -261,7 +262,9 @@ export async function prepareDispatcherSessionStart(projectPath: string, agentId
   // Verify before controller wakes, model preparation or instruction writes can read/recover storage.
   const verified = await agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true });
   if (!verified) return null;
-  if (isDispatcherChatPath(projectPath)) await wakeDispatcherController();
+  // The chat must remain available to explain and finish a held work restart.
+  const workNeedsRestart = !!config && dispatcherNeedsRestart(config.id);
+  if (isDispatcherChatPath(projectPath) && !workNeedsRestart) await wakeDispatcherController();
   const dir = isDispatcherChatPath(projectPath) ? getDispatcherChatPath() : getDispatcherPath();
   const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
   return enqueue(async () => {

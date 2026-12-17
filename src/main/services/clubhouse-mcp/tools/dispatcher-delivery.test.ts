@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   askFirst: vi.fn(),
   dispatcherEnabled: true,
   chatMode: true,
+  bindings: [] as Array<{ targetId: string; disabledTools?: string[] }>,
+  senderRegistration: { projectPath: '/synthetic-sender', runtime: 'chat' },
 }));
 vi.mock('../../chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: mocks.chatMode ? 'chat' : 'terminal' }) }));
 vi.mock('../../agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
@@ -39,7 +41,7 @@ vi.mock('../../helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => 
 vi.mock('../../agent-config', () => ({ getDurableConfig: mocks.getDurableConfig, listDurable: vi.fn(async () => []) }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
-vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
+vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: (id: string) => id === 'sender' ? mocks.bindings : [] } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../grant-check', () => ({ decideGrant: mocks.decideGrant }));
 vi.mock('../ask-first', () => ({ askFirst: mocks.askFirst }));
@@ -52,6 +54,7 @@ vi.mock('../../dispatcher/dispatcher-service', () => ({
   isDispatcherEnabled: () => mocks.dispatcherEnabled,
 }));
 
+import { freezeDispatcherAdmissions, holdDispatcherUntilRestart, noteDispatcherProcessStopped } from './dispatcher-delivery-hold';
 import { IPC } from '../../../../shared/ipc-channels';
 import { registerAgentTools } from './agent-tools';
 import { mcpAdapter } from '../mcp-adapter';
@@ -60,8 +63,14 @@ import {
   type DispatcherDeliveryRequest,
 } from './dispatcher-delivery';
 import { clearAgentMessages, findInInbox } from '../../dispatcher/dispatcher-news-inbox';
-import { ChatAgentRuntime } from '../../agent-runtime/chat-runtime';
+import { ChatAgentRuntime, ChatInputOutcomeUnknownError } from '../../agent-runtime/chat-runtime';
 import { FakeChatDriver } from '../../agent-runtime/fake-chat-driver';
+import { captureFederationInputs, captureKnownFederationTurnInputs, prepareFederationInput, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput } from '../../dispatcher-federation-context';
+import { publishChatEvent } from '../../agent-runtime/chat-event-bus';
+import { CHAT_CONTRACT_VERSION } from '../../../../shared/chat';
+import * as localCausalWork from '../../dispatcher-federation-local-work';
+import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
+import type { ContentBlock, MessageDelivery } from '../../../../shared/chat';
 
 const DISPATCHER_PATH = '/home/.clubhouse/dispatcher';
 
@@ -85,12 +94,13 @@ describe('messages to the Dispatcher (#3037)', () => {
     clearAgentMessages();
     mocks.dispatcherEnabled = true;
     mocks.chatMode = true;
+    mocks.bindings = [{ targetId: 'disp' }];
     running = false;
     system.isAgentRunning.mockImplementation((id: string) => id === 'disp' && running);
     system.isAgentStopping.mockReturnValue(false);
     system.waitForAgentStopped.mockResolvedValue(true);
     system.spawnAgent.mockImplementation(async () => { running = true; });
-    mocks.registryGet.mockImplementation((id: string) => (id === 'disp' && running ? { projectPath: DISPATCHER_PATH, runtime: 'chat' } : undefined));
+    mocks.registryGet.mockImplementation((id: string) => (id === 'sender' ? mocks.senderRegistration : id === 'disp' && running ? { projectPath: DISPATCHER_PATH, runtime: 'chat' } : undefined));
     mocks.sendMessage.mockResolvedValue(undefined);
     mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', sendMessage: mocks.sendMessage, isRunning: () => true, getState: () => 'idle', hasPendingWork: () => false, hasReceivedInput: () => false });
     mocks.deliverNow.mockResolvedValue('delivered');
@@ -102,6 +112,101 @@ describe('messages to the Dispatcher (#3037)', () => {
   });
 
   describe('holding deliveries while the controller restarts (#3818)', () => {
+    it.each(['message', 'wake'])('a held message keeps the origin it was sent with', async (kind) => {
+      running = kind === 'message';
+      const tracking = startFederationTurnTracking('sender'); let seq = 0;
+      const emit = (draft: import('../../../../shared/chat').ChatEventDraft) => publishChatEvent({ v: CHAT_CONTRACT_VERSION, agentId: 'sender', sessionId: 'synthetic-source', seq: ++seq, ts: seq, ...draft });
+      const old = { id: 'synthetic-original-origin', cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest;
+      prepareFederationInput('sender', old)?.accepted('prompt'); emit({ type: 'turn_started', turnId: 'synthetic-original-turn', data: { trigger: 'prompt' } });
+      const capture = vi.spyOn(localCausalWork, 'localCausalInputs').mockImplementation(async () => { const read = captureKnownFederationTurnInputs('sender'); await Promise.resolve(); return read(); });
+      let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+      const hold = holdDispatcherDeliveries('disp', () => gate); const origins: string[][] = [];
+      mocks.sendMessage.mockImplementation(async () => { origins.push(captureFederationInputs().map(input => input.id)); });
+      system.spawnAgent.mockImplementation(async () => { origins.push(captureFederationInputs().map(input => input.id)); running = true; });
+      try {
+        const sent = localCausalWork.withLocalCausalCall('sender', {}, () => kind === 'message' ? deliverToDispatcher(request()) : wakeDispatcher({ callerId: 'sender', targetId: 'disp', targetName: 'Dispatcher', mission: 'synthetic wake mission', taskId: 'synthetic-wake' }));
+        await vi.waitFor(() => expect(capture).toHaveBeenCalled()); await Promise.resolve();
+        emit({ type: 'turn_ended', turnId: 'synthetic-original-turn', data: { stopReason: 'end_turn' } }); prepareFederationInput('sender', { ...old, id: 'synthetic-later-origin' })?.accepted('prompt'); emit({ type: 'turn_started', turnId: 'synthetic-later-turn', data: { trigger: 'prompt' } });
+        release(); await hold; await sent;
+        expect(origins).toEqual([[old.id]]);
+      } finally { release(); await hold; capture.mockRestore(); tracking(); }
+    });
+
+    it('settles a hung direct send only after proven exit, releases two producer messages in order, and ignores its late reply', async () => {
+      running = true;
+      const oldDriver = new FakeChatDriver(); const nextDriver = new FakeChatDriver();
+      const make = (driver: FakeChatDriver) => new ChatAgentRuntime({ agentId: 'disp', provider: 'claude-code', driverId: driver.id, cwd: DISPATCHER_PATH, level: 'ask', idleTimeoutMs: 0,
+        startSession: () => driver.start({ agentId: 'disp', provider: 'claude-code', cwd: DISPATCHER_PATH, binaryPath: '/synthetic', level: 'ask' }) });
+      const old = make(oldDriver); const next = make(nextDriver); let current = old;
+      const tracking = startFederationTurnTracking('disp');
+      const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+      const flush = async () => { for (let index = 0; index < 12; index++) await new Promise(resolve => setImmediate(resolve)); };
+      let lateReply!: (delivery: MessageDelivery) => void; let confirm!: () => void;
+      const pending = new Promise<MessageDelivery>(resolve => { lateReply = resolve; });
+      const confirmation = new Promise<void>(resolve => { confirm = resolve; });
+      let firstOutcome: unknown; let firstFinished = false; let unconfirmed = false;
+      const origin = (id: string) => ({ id, cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest);
+      mocks.getAgentRuntime.mockImplementation(() => current);
+      let recovery: Promise<void> | undefined;
+      try {
+        await old.start();
+        Object.assign(oldDriver.last, { send: async (content: ContentBlock[], delivery: MessageDelivery) => { oldDriver.last.sent.push({ content, delivery }); return pending; },
+          stopForRestart: vi.fn().mockResolvedValueOnce({ exitConfirmed: false }).mockResolvedValueOnce({ exitConfirmed: true }) });
+        const first = withFederationInput(origin('synthetic-first-origin'), () => deliverToDispatcher(request({ text: 'synthetic in-flight A', taskId: 'synthetic-task-A' })))
+          .then(result => { firstOutcome = result; firstFinished = true; }, error => { firstOutcome = error; firstFinished = true; });
+        await vi.waitFor(() => expect(oldDriver.last.sent).toHaveLength(1));
+        const second = withFederationInput(origin('synthetic-second-origin'), () => deliverToDispatcher(request({ text: 'synthetic held B', taskId: 'synthetic-task-B' })))
+          .then(result => ({ result }), error => ({ error }));
+        const third = withFederationInput(origin('synthetic-third-origin'), () => deliverToDispatcher(request({ text: 'synthetic held C', taskId: 'synthetic-task-C' })))
+          .then(result => ({ result }), error => ({ error }));
+        recovery = holdDispatcherDeliveries('disp', async () => {
+          const custody = await old.takeQueueForRestart();
+          expect(custody.unknownTaskIds).toEqual(['synthetic-task-A']);
+          expect(await old.stopForRestart()).toEqual({ exitConfirmed: false }); unconfirmed = true;
+          await confirmation;
+          expect(await old.stopForRestart()).toEqual({ exitConfirmed: true });
+          await next.restoreQueueAfterRestart(custody); await next.start(); current = next; next.setRecoveryHold(false);
+        });
+        await vi.waitFor(() => expect(unconfirmed).toBe(true));
+        expect(firstFinished).toBe(false); expect(nextDriver.sessions).toHaveLength(0); expect(oldDriver.last.sent).toHaveLength(1);
+        confirm(); await recovery;
+        await vi.waitFor(() => expect(firstFinished).toBe(true));
+        await first;
+        expect(firstOutcome).toBeInstanceOf(ChatInputOutcomeUnknownError);
+        expect(firstOutcome).toMatchObject({ code: 'chat_input_outcome_unknown', message: expect.stringContaining('Delivery unknown') });
+        const waiting = await Promise.all([second, third]); await flush();
+        expect(waiting).toEqual([{ result: expect.objectContaining({ delivered: true }) }, { result: expect.objectContaining({ delivered: true }) }]);
+        expect(nextDriver.last.sent.map(item => item.content)).toEqual([[{ type: 'text', text: 'synthetic held B' }]]);
+        nextDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-second-turn', data: { trigger: 'prompt' } }); await flush();
+        expect(requireKnownFederationTurnInputs('disp').map(input => input.id)).toEqual(['synthetic-second-origin']);
+        nextDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-second-turn', data: { stopReason: 'end_turn' } }); await flush();
+        nextDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-third-turn', data: { trigger: 'prompt' } }); await flush();
+        lateReply('prompt'); await flush();
+        expect(nextDriver.last.sent.map(item => item.content)).toEqual([[{ type: 'text', text: 'synthetic held B' }], [{ type: 'text', text: 'synthetic held C' }]]);
+        expect(oldDriver.last.sent).toHaveLength(1); expect(firstOutcome).toBeInstanceOf(ChatInputOutcomeUnknownError);
+        expect(requireKnownFederationTurnInputs('disp').map(input => input.id)).toEqual(['synthetic-third-origin']);
+      } finally { confirm(); lateReply('prompt'); await recovery?.catch(() => {}); await old.stop(); await next.stop(); tracking(); activation.mockRestore(); }
+    });
+
+    it('enters recovery despite an unresponsive send, then admits waiting local and remote news once in order', async () => {
+      running = true;
+      let settleOld!: () => void;
+      const gate = new Promise<void>((resolve) => { settleOld = resolve; });
+      mocks.sendMessage.mockImplementationOnce(() => gate);
+      const first = deliverToDispatcher(request({ text: 'old in flight' }));
+      await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+      let release!: () => void;
+      const recovering = new Promise<void>((resolve) => { release = resolve; });
+      const entered = vi.fn();
+      const hold = holdDispatcherDeliveries('disp', async () => { entered(); await recovering; settleOld(); });
+      const local = deliverToDispatcher(request({ text: 'queued local', taskId: 'local' }));
+      const remote = deliverToDispatcher(request({ text: 'queued remote', taskId: 'remote', wakeAsReceiver: true, queueRemoteNews: true }));
+      await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1));
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([hold, first, local, remote]);
+      expect(mocks.sendMessage.mock.calls.map(([text]) => text)).toEqual(['old in flight', 'queued local', 'queued remote']);
+    });
     /** A hold whose `fn` runs until released, recording when it starts. */
     function held(order: string[], ending: 'resolve' | 'throw') {
       let release!: () => void;
@@ -154,6 +259,41 @@ describe('messages to the Dispatcher (#3037)', () => {
     });
   });
 
+  it('refuses deliveries while Restart is needed without keeping them for a later Restart', async () => {
+    holdDispatcherUntilRestart('disp');
+    const results = await Promise.all([deliverToDispatcher(request({ text: 'first refused' })), deliverToDispatcher(request({ text: 'second refused' }))]);
+    expect(results).toEqual(Array(2).fill({ delivered: false, text: 'The Dispatcher needs Restart. This message was not delivered.' }));
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    await holdDispatcherDeliveries('disp', async () => { running = true; });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    await deliverToDispatcher(request({ text: 'synthetic new admission' }));
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith('synthetic new admission', expect.anything());
+  });
+
+  it('refuses a waiting producer promptly when Restart becomes needed, without refusing already submitted input', async () => {
+    running = true; let finish!: () => void;
+    mocks.sendMessage.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const submitted = deliverToDispatcher(request({ text: 'synthetic submitted' }));
+    await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+    const waiting = deliverToDispatcher(request({ text: 'synthetic waiting' }));
+    holdDispatcherUntilRestart('disp');
+    await expect(waiting).resolves.toMatchObject({ delivered: false, text: expect.stringContaining('needs Restart') });
+    await expect(deliverToDispatcher(request({ text: 'synthetic newly refused' }))).resolves.toMatchObject({ delivered: false, text: expect.stringContaining('needs Restart') });
+    finish(); await expect(submitted).resolves.toMatchObject({ delivered: true });
+    await holdDispatcherDeliveries('disp', async () => {});
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a temporary recovery check before selecting the runtime for delivery', async () => {
+    running = true;
+    const delivery = deliverToDispatcher(request({ text: 'synthetic check-held delivery' }));
+    const release = freezeDispatcherAdmissions('disp');
+    await Promise.resolve(); await Promise.resolve();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    release(); await delivery;
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith('synthetic check-held delivery', expect.not.objectContaining({ restartQueue: true }));
+  });
+
   it('knows the Dispatcher, and delivers to the Dispatcher agent itself today', () => {
     expect(isDispatcherTarget('disp')).toBe(true);
     expect(isDispatcherTarget('peer')).toBe(false);
@@ -164,9 +304,87 @@ describe('messages to the Dispatcher (#3037)', () => {
     running = true;
     const req = request({ submit: false });
     await expect(deliverToDispatcher(req)).resolves.toEqual({ delivered: true, woke: false });
-    expect(mocks.sendMessage).toHaveBeenCalledWith(req.text, { source: 'mcp', taskId: 't1', submit: false, routed: req.routed });
+    expect(mocks.sendMessage).toHaveBeenCalledWith(req.text, { source: 'mcp', taskId: 't1', submit: false, routed: req.routed, beforeInput: expect.any(Function) });
     expect(system.spawnAgent).not.toHaveBeenCalled();
-    expect(mocks.decideGrant).not.toHaveBeenCalled();
+    expect(mocks.decideGrant).toHaveBeenCalledWith('sender', 'agent.message', expect.anything());
+  });
+
+  it.each(['connection', 'permission'].flatMap(withdrawal => [false, true].map(asleep => ({ withdrawal, asleep }))))('refuses a local admission withdrawn during Restart and lets the next delivery continue (%o)', async ({ withdrawal, asleep }) => {
+    running = true;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const hold = holdDispatcherDeliveries('disp', () => barrier);
+    const delivery = deliverToDispatcher(request({ text: 'synthetic withdrawn' }));
+    if (withdrawal === 'connection') mocks.bindings = [];
+    else mocks.decideGrant.mockReturnValue({ outcome: 'deny' });
+    if (asleep) running = false;
+    release(); await hold;
+    await expect(delivery).resolves.toEqual({ delivered: false, text: 'The connection or message permission changed before delivery.' });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+    running = true;
+    mocks.bindings = [{ targetId: 'disp' }]; mocks.decideGrant.mockReturnValue({ outcome: 'allow' });
+    await expect(deliverToDispatcher(request({ text: 'synthetic next' }))).resolves.toEqual({ delivered: true, woke: false });
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith('synthetic next', expect.anything());
+  });
+
+  it.each(['asleep-sender', 'restarted-sender', 'action', 'action-revoked', 'action-unchecked', 'ask-approved', 'ask-new'] as const)('checks current release authority by sender id (%s)', async (mode) => {
+    running = true;
+    if (mode === 'ask-approved') mocks.decideGrant.mockReturnValue({ outcome: 'ask' });
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const hold = holdDispatcherDeliveries('disp', async () => { await gate; noteDispatcherProcessStopped('disp'); });
+    const sent = deliverToDispatcher(request({ ...(mode.startsWith('action') && { fromAction: true, ...(mode !== 'action-unchecked' && { messageOptions: { stillAllowed: () => { if (mode === 'action-revoked') throw new Error('synthetic Action revoked'); } } }) }) }));
+    const prior = mocks.registryGet.getMockImplementation()!;
+    mocks.registryGet.mockImplementation((id: string) => id === 'sender' ? mode === 'asleep-sender' || mode === 'action' ? undefined : { projectPath: '/synthetic-new-launch' } : prior(id));
+    if (mode === 'action') mocks.bindings = [];
+    if (mode === 'action-revoked' || mode === 'action-unchecked') running = false;
+    if (mode === 'ask-new') mocks.decideGrant.mockReturnValue({ outcome: 'ask' });
+    release(); await hold;
+    const refused = mode === 'ask-new' || mode === 'action-revoked' || mode === 'action-unchecked';
+    await expect(sent).resolves.toMatchObject({ delivered: !refused });
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('releases an unchanged admission after a hold without a stop', async () => {
+    running = true; let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const hold = holdDispatcherDeliveries('disp', () => gate);
+    const sent = deliverToDispatcher(request({ fromAction: true })); release(); await hold;
+    await expect(sent).resolves.toMatchObject({ delivered: true });
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(request().text, expect.not.objectContaining({ restartQueue: true }));
+  });
+
+  it.each([false, true].flatMap(awake => ['allow', 'wire', 'disabled', 'wake', 'message', 'no-message', 'ask-kept', 'ask-new'].map(mode => ({ awake, mode }))))('checks a held wake at release (%o)', async ({ awake, mode }) => {
+    running = awake; let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    let wake: 'allow' | 'ask' | 'refuse' = mode === 'ask-kept' ? 'ask' : 'allow'; let message: 'allow' | 'ask' | 'refuse' = wake;
+    mocks.decideGrant.mockImplementation((_id: string, action: string) => ({ outcome: action === 'agent.wake' ? wake : message }));
+    const hold = holdDispatcherDeliveries('disp', () => gate);
+    const sent = wakeDispatcher({ callerId: 'sender', targetId: 'disp', targetName: 'Dispatcher', ...(mode !== 'no-message' && { mission: 'synthetic held mission' }) });
+    if (mode === 'wire') mocks.bindings = [];
+    if (mode === 'disabled') mocks.bindings[0].disabledTools = ['wake_agent'];
+    if (mode === 'wake') wake = 'refuse';
+    if (mode === 'message' || mode === 'no-message') message = 'refuse';
+    if (mode === 'ask-new') { wake = 'ask'; message = 'ask'; }
+    release(); await hold;
+    const result = await sent; const allowed = ['allow', 'no-message', 'ask-kept'].includes(mode);
+    expect(!!result.isError).toBe(!allowed);
+    expect(system.spawnAgent).toHaveBeenCalledTimes(!awake && allowed ? 1 : 0);
+    expect(mocks.deliverNow).toHaveBeenCalledTimes(awake && allowed && mode !== 'no-message' ? 1 : 0);
+    if (allowed && mode !== 'no-message') {
+      const beforeInput = awake ? mocks.deliverNow.mock.calls[0][4] : system.spawnAgent.mock.calls[0][0].beforeInput;
+      expect(beforeInput).toBeTypeOf('function'); wake = 'refuse'; expect(beforeInput).toThrow();
+    }
+  });
+
+  it.each(['connection', 'permission', 'receiver-admission'] as const)('retains the original admission check for a runtime queue transferred by Restart (%s)', async (withdrawal) => {
+    running = true; let receiverAllowed = true;
+    await deliverToDispatcher(request({ ...(withdrawal === 'receiver-admission' && { wakeAsReceiver: true, queueRemoteNews: true, admission: () => receiverAllowed }) }));
+    const beforeInput = mocks.sendMessage.mock.calls[0][1].beforeInput as () => void;
+    expect(beforeInput).toBeTypeOf('function');
+    if (withdrawal === 'connection') mocks.bindings = [];
+    if (withdrawal === 'permission') mocks.decideGrant.mockReturnValue({ outcome: 'deny' });
+    receiverAllowed = false;
+    expect(beforeInput).toThrow(/revoked|changed/);
   });
 
   it('passes Action queue and steer policies through the shared Dispatcher delivery path', async () => {

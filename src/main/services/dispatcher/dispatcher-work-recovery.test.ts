@@ -10,6 +10,7 @@ import * as path from 'path';
 
 const h = vi.hoisted(() => ({ base: '' }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
+vi.mock('../helper-activity', () => ({ hasActiveHelpers: () => false }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
 vi.mock('./dispatcher-clear-chat', () => ({ startDispatcherFresh: vi.fn(async () => ({ work: 'now' })) }));
@@ -43,7 +44,7 @@ function event<T extends keyof ChatEventDataMap>(type: T, data: ChatEventDataMap
 /** Both listeners see every controller event, as they do in the app. */
 function emit(e: ChatEvent): void {
   noteWorkEvent(e, now);
-  noteWorkChatEvent(e, { nativeSessionId: () => 'bad-native', startFresh });
+  noteWorkChatEvent(e, { nativeSessionId: () => 'bad-native', startFresh, runtimeOf: () => ({ freezeQueueForStop: () => ({ release() {} }), getPendingWorkDiagnostic: () => ({}), getPendingSnapshot: () => ({ pendingPermissionIds: [], pendingQuestionIds: [] }), getRestartNoticeSnapshot: () => ({ turnLive: false }) } as unknown as import('../../../shared/chat').AgentRuntime) });
 }
 
 function handOff(text: string): string {
@@ -76,8 +77,8 @@ describe('Dispatcher controller recovery with the request ledger (#3240, #3260)'
     }
     expect(ids.map((id) => getRequest(id)?.status)).toEqual(ids.map(() => 'failed'));
     expect(ended).toHaveBeenCalledTimes(REPEATED_TURN_FAILURES);
-    expect(startFresh).toHaveBeenCalledTimes(1);
     await _whenRecoveredForTesting();
+    expect(startFresh).toHaveBeenCalledTimes(1);
   });
 
   it('a provider outage fails its requests but never starts the controller fresh', () => {

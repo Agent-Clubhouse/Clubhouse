@@ -269,6 +269,7 @@ export async function withLocalCausalInput<T>(target: string, task: string | und
 }
 /** Persist the task(s) actually dispatched, not merely a queued input. Unrelated input clears association. */
 export async function activateLocalCausalInput(target: string, inputs: readonly FederatedRequest[]): Promise<() => Promise<void>> {
+  if (inputs.some(input => Number.isFinite(input.expiresAt) && input.expiresAt <= Date.now())) return async () => {};
   const projected = distinct(inputs);
   const ids = [...new Set(projected.flatMap((r) => r.localWorkIds ?? []))];
   if (!retained && !ids.length) {

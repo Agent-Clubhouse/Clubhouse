@@ -1,3 +1,4 @@
+import { _resetDispatcherDeliveryHoldForTesting, holdDispatcherUntilRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -176,6 +177,7 @@ const chatDir = () => path.join(h.baseDir, 'dispatcher-chat');
 const settle = () => svc._whenIdleForTesting();
 
 beforeEach(async () => {
+  _resetDispatcherDeliveryHoldForTesting();
   h.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-test-'));
   h.federation = true;
   h.peers = [];
@@ -272,6 +274,15 @@ describe('gating', () => {
     await svc.initDispatcher();
     await svc.wakeDispatcherController();
     expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the chat available while work waits for Restart without waking past its held queue', async () => {
+    await svc.initDispatcher();
+    holdDispatcherUntilRestart(svc.getDispatcherAgentId()!);
+    vi.mocked(agentSystem.spawnAgent).mockClear();
+    await svc.prepareDispatcherSessionStart(chatDir(), svc.getDispatcherChatAgentId()!);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    _resetDispatcherDeliveryHoldForTesting();
   });
 
   it('waking its chat also wakes the controller idle, and opening it respects Off (#3465)', async () => {

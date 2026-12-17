@@ -166,6 +166,23 @@ describe('CodexChatDriver', () => {
     }
   });
 
+  it('confirms a restart stop only after its app-server child exits', async () => {
+    const { session } = await startSession();
+    vi.useFakeTimers();
+    try {
+      server.proc.kill.mockImplementation(() => true);
+      const stopping = session.stopForRestart!();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await stopping).toEqual({ exitConfirmed: false });
+      expect(session.hasExited!()).toBe(false);
+      server.exit(0);
+      const retry = session.stopForRestart!();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await retry).toEqual({ exitConfirmed: true });
+      expect(session.hasExited!()).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   // ── Start and resume ─────────────────────────────────────────────────────
 
   describe('replacement creation authority', () => {

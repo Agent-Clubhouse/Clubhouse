@@ -37,6 +37,8 @@ export interface CopilotServer {
   readonly exited: Promise<void>;
   /** The exit code once it has exited, for the log. */
   exitCode(): number | null;
+  /** Positive child-process evidence for host restart. */
+  exitConfirmed?(): boolean;
   /** The end of what it wrote to stderr, for error messages. */
   stderrTail(): string;
   stderrTailForLog?(): string;
@@ -93,6 +95,9 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
     // hold it (see process-group.ts).
     const group = processGroup ? ownProcessGroup(child) : undefined;
     const kill = () => group ? group.stop() : killStructuredChild(child, { endStdin: false });
+    let processExited = false;
+    child.once('exit', () => { processExited = true; });
+    const exitConfirmed = () => processExited || child.exitCode != null || child.signalCode != null;
     const exited = new Promise<void>((done) => {
       const end = () => { logRedactor.endRun(); done(); };
       child.once('close', end);
@@ -131,7 +136,7 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
       stdout = (stdout + d.toString()).slice(-STDERR_TAIL_CHARS);
       const port = LISTENING_RE.exec(stdout)?.[1];
       if (!port) return;
-      settle(() => resolve({ host: '127.0.0.1', port: Number(port), connectionToken, exited, exitCode: () => child.exitCode, stderrTail: tail, stderrTailForLog: () => stderrForLog.trim(), kill }));
+      settle(() => resolve({ host: '127.0.0.1', port: Number(port), connectionToken, exited, exitConfirmed, exitCode: () => child.exitCode, stderrTail: tail, stderrTailForLog: () => stderrForLog.trim(), kill }));
     });
     child.once('error', (err) => fail(`Could not launch ${opts.binary}: ${err.message}`, 'spawn_failed'));
     child.once('close', (code) => fail(`Copilot exited with code ${code} before it was ready${tail() ? `: ${tail()}` : ''}`, 'process_exited'));

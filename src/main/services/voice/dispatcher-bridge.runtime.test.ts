@@ -29,9 +29,11 @@ import type { ClaudeChatEventBody } from '../../chat/claude/events';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
+import { FakeChatDriver } from '../agent-runtime/fake-chat-driver';
+import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { createCodexAppServer } from '../agent-runtime/lifecycle-conformance/codex-app-server-fake';
-import type { ChatDriver } from '../../../shared/chat';
+import type { ChatEvent, ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
@@ -106,6 +108,52 @@ afterEach(async () => {
   await bridge?.stop();
   await runtime?.stop?.();
   removeAllChatEventListeners();
+});
+
+describe('voice port while an ordinary typed input awaits its first start', () => {
+  let driver: FakeChatDriver;
+  beforeEach(async () => {
+    driver = new FakeChatDriver('claude_stream_json', 'claude-code', { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native', interrupt: true });
+    await open(driver);
+  });
+
+  it('sends spoken messages after the typed input in order exactly once using the ordinary native queue', async () => {
+    const typed = await runtime.sendMessage('synthetic typed input', { source: 'user' });
+    expect(runtime.getState()).toBe('idle');
+    const port = createDispatcherPort();
+    const first = await port.sendVoiceMessage('synthetic first spoken input');
+    const second = await port.sendVoiceMessage('synthetic second spoken input');
+    expect(first).toMatchObject({ kind: 'sent', delivery: 'queued' });
+    expect(second).toMatchObject({ kind: 'sent', delivery: 'queued' });
+    if (first.kind !== 'sent' || second.kind !== 'sent') throw new Error('Synthetic spoken input was refused');
+    expect(new Set([typed.messageId, first.messageId, second.messageId]).size).toBe(3);
+    expect(driver.last.sent).toEqual([
+      { content: [{ type: 'text', text: 'synthetic typed input' }], delivery: 'prompt' },
+      { content: [{ type: 'text', text: 'synthetic first spoken input' }], delivery: 'queued' },
+      { content: [{ type: 'text', text: 'synthetic second spoken input' }], delivery: 'queued' },
+    ]);
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    for (const [index, trigger] of ['prompt', 'queued', 'queued'].entries()) {
+      driver.last.emit({ type: 'turn_started', turnId: `synthetic-voice-turn-${index}`, data: { trigger: trigger as 'prompt' | 'queued' } });
+      driver.last.emit({ type: 'turn_ended', turnId: `synthetic-voice-turn-${index}`, data: { stopReason: 'end_turn' } });
+      await settle();
+    }
+    expect(driver.last.sent).toHaveLength(3);
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+  });
+
+  it('preserves the ordinary removable call-context idle prompt optimization without Restart admission', async () => {
+    await runtime.sendMessage('synthetic typed input', { source: 'user' });
+    const request = createDispatcherPort().sendCallContextRequest('synthetic call context');
+    expect(await request.sent).toMatchObject({ kind: 'sent', delivery: 'prompt' });
+    expect(driver.last.sent).toEqual([
+      { content: [{ type: 'text', text: 'synthetic typed input' }], delivery: 'prompt' },
+      { content: [{ type: 'text', text: 'synthetic call context' }], delivery: 'prompt' },
+    ]);
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    request.cancel(); await settle();
+    expect(driver.last.sent).toHaveLength(2);
+  });
 });
 
 describe('over the real runtime and Claude driver', () => {
@@ -307,5 +355,40 @@ describe('over the real runtime and Codex driver (client queue, turn receipts)',
     server.say('The build is green.');
     await server.control.endTurn('end_turn');
     await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green.']));
+  });
+});
+
+describe('voice held through Restart', () => {
+  it.each(['local', 'paired', 'unpaired', 'repaired'] as const)('checks the accepted sender on release: %s', async kind => {
+    const first = new FakeChatDriver(); await open(first);
+    const old = runtime;
+    Object.assign(first.last, { hasExited: () => first.last.closed, stopForRestart: async () => { await first.last.close(); return { exitConfirmed: true }; } });
+    let pairing = 'accepted-pairing', paired = true;
+    const originalPairing = pairing;
+    const port = createDispatcherPort(kind === 'local' ? {} : { stillAllowed: () => {
+      if (!paired || pairing !== originalPairing) throw new Error('Original voice pairing is no longer allowed');
+    } });
+    await old.sendMessage('synthetic active turn', { source: 'user' });
+    first.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } });
+    await settle();
+    await port.sendVoiceMessage('synthetic held spoken words');
+    const queue = await old.takeQueueForRestart({});
+    expect(await old.stopForRestart()).toEqual({ exitConfirmed: true });
+    if (kind === 'unpaired') paired = false;
+    if (kind === 'repaired') pairing = 'new-pairing';
+    const second = new FakeChatDriver();
+    runtime = new ChatAgentRuntime({ agentId: AGENT, provider: second.provider, driverId: second.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+      startSession: () => second.start({ agentId: AGENT, provider: second.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask' }) });
+    registry.runtimes.set(AGENT, runtime);
+    const events: ChatEvent[] = []; runtime.onEvent(event => { events.push(event); });
+    await runtime.restoreQueueAfterRestart(queue); await runtime.start(); runtime.setRecoveryHold(false);
+    await settle();
+    if (kind === 'local' || kind === 'paired') {
+      expect(second.last.sent).toHaveLength(1);
+      expect(second.last.sent[0].content).toEqual([{ type: 'text', text: 'synthetic held spoken words' }]);
+    } else {
+      expect(second.last.sent).toEqual([]);
+      expect(events.some(event => event.type === 'notice' && /not sent|not delivered/i.test(event.data.message))).toBe(true);
+    }
   });
 });
