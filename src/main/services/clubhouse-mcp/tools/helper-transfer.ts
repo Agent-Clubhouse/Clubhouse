@@ -76,6 +76,7 @@ import { agentRegistry } from '../../agent-registry';
 import * as agentSystem from '../../agent-system';
 import { diffProjectAgents } from '../../app-event-sources';
 import { getDispatcherHelpersPath, isDispatcherHelpersPath, isDispatcherPath } from '../../dispatcher/dispatcher-paths';
+import { isDispatcherAgentId } from '../../dispatcher/dispatcher-service';
 import { agentAccess } from '../../free-agent-settings';
 import { isHelperSpawning } from '../../helper-activity';
 import { hasPendingDisposeRequest } from '../../helper-dispose-requests';
@@ -738,7 +739,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   }
 
   // Locate receiving manager.
-  if (isDispatcherCoordinatorId(targetRef) || isTrackedDispatcher(targetRef) || isTrackedDispatcherChat(targetRef)) {
+  if (isDispatcherAgentId(targetRef) || isDispatcherCoordinatorId(targetRef) || isTrackedDispatcher(targetRef) || isTrackedDispatcherChat(targetRef)) {
     throw new HelperTransferError('Helpers can only be transferred to a project orchestrator, not the Dispatcher.');
   }
   const foundTarget = await locateAgent(targetRef, targetSearchPaths, {
@@ -750,6 +751,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
   }
   const { projectPath: targetPath } = foundTarget;
   if (isDispatcherPath(targetPath) || isDispatcherHelpersPath(targetPath)
+    || isDispatcherAgentId(foundTarget.config.id)
     || isDispatcherCoordinatorId(foundTarget.config.id)
     || isTrackedDispatcher(foundTarget.config.id)
     || isTrackedDispatcherChat(foundTarget.config.id)) {
