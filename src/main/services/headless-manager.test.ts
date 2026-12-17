@@ -113,7 +113,7 @@ vi.mock('../orchestrators/adapters/structured-spawn', async (importOriginal) => 
 });
 
 import { IPC } from '../../shared/ipc-channels';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, WindowsTreeCleanupError, structuredTreeCleanupError } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, ownStructuredChildTree, StructuredTreeCleanupError, WindowsTreeCleanupError, structuredTreeCleanupError } from '../orchestrators/adapters/structured-spawn';
 import { appLog } from './log-service';
 import { onAppEvent, publishFromHookEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
 import { onAgentExit } from './agent-exit-broadcast';
@@ -887,6 +887,31 @@ describe('headless-manager', () => {
         Object.defineProperty(process, 'platform', { value: platform });
         cleanup.mockImplementation(original);
       }
+    });
+
+    it('emits error_cleanup only for StructuredTreeCleanupError and not for a plain Error with the same message', async () => {
+      const cause = new WindowsTreeCleanupError('discovery', 'timeout');
+      const wrapped = structuredTreeCleanupError(cause);
+      expect(wrapped).toBeInstanceOf(Error);
+      expect(wrapped).toBeInstanceOf(StructuredTreeCleanupError);
+      expect(wrapped.name).toBe('StructuredTreeCleanupError');
+      expect(wrapped.message).toBe('Process tree cleanup is incomplete.');
+      expect((wrapped as Error & { cause?: unknown }).cause).toBe(cause);
+      expect(Object.getOwnPropertyDescriptor(wrapped, 'cause')?.enumerable).toBe(false);
+
+      await spawnHeadless('plain-error-agent', '/project', 'fake-agy', [], undefined, 'stream-json');
+      mockProcess.emit('error', new Error('Process tree cleanup is incomplete.'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockWriteStream.write).not.toHaveBeenCalledWith(expect.stringContaining('"subtype":"error_cleanup"'));
+
+      vi.mocked(mockWriteStream.write).mockClear();
+      mockProcess = createMockProcess();
+      await spawnHeadless('typed-cleanup-agent', '/project', 'fake-agy', [], undefined, 'stream-json');
+      mockProcess.emit('error', wrapped);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockWriteStream.write).toHaveBeenCalledWith(expect.stringContaining('"subtype":"error_cleanup"'));
     });
 
     it('on Windows, a stopped run that the tree kill ends with code 1 is reported as stopped (#3160)', async () => {

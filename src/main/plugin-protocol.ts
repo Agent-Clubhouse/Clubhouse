@@ -149,6 +149,17 @@ export async function resolvePluginModulePath(
 }
 
 /**
+ * Thrown when a `clubhouse-plugin-sandbox:` module path resolves outside its
+ * allowed plugin root or community plugins root.
+ */
+export class PluginSandboxAccessDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PluginSandboxAccessDeniedError';
+  }
+}
+
+/**
  * Resolve a `clubhouse-plugin-sandbox://<opaque-host>/v<version>/<relative-path>`
  * URL to a real, validated file path confined to BOTH this plugin's directory
  * (`pluginRoot`) AND the overall community plugins directory (`pluginsRoot`).
@@ -169,11 +180,11 @@ export async function resolvePluginSandboxModulePath(
   const candidate = path.resolve(pluginRoot, parsed.relativePath);
   const withinPlugin = await realPathWithinRoot(candidate, pluginRoot, realpathFn);
   if (withinPlugin === null) {
-    throw new Error(`Access denied: "${parsed.relativePath}" is outside the plugin root`);
+    throw new PluginSandboxAccessDeniedError(`Access denied: "${parsed.relativePath}" is outside the plugin root`);
   }
   const withinPluginsRoot = await realPathWithinRoot(withinPlugin, pluginsRoot, realpathFn);
   if (withinPluginsRoot === null) {
-    throw new Error(`Access denied: "${parsed.relativePath}" is outside the plugins root`);
+    throw new PluginSandboxAccessDeniedError(`Access denied: "${parsed.relativePath}" is outside the plugins root`);
   }
   return withinPluginsRoot;
 }
