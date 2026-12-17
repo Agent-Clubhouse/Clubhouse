@@ -17,6 +17,8 @@ import { bindingManager } from '../binding-manager';
 import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
 import { captureControllerPublication, captureRemoteCallAdmission, captureHeldMessageInput, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
+import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
+import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -300,6 +302,7 @@ export function registerAgentTools(): void {
         // The call as the user would approve it, if waking asks first.
         const binding = bindingManager.getBindingsForAgent(agentId).find(b => b.targetId === targetId);
         const toolName = binding ? buildToolName(binding, 'send_message') : 'send_message';
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'queued') : undefined;
         try {
           const delivery = await deliverToDispatcher({
             senderId: agentId, targetId, targetName: tagged.targetName, text: tagged.text, routed: tagged.routed,
@@ -307,11 +310,15 @@ export function registerAgentTools(): void {
             taskId, submit: forceSubmit, toolName, args,
           });
           if (delivery.delivered === false) {
+            remoteTurn?.notSubmitted();
             const failure = { content: [{ type: 'text' as const, text: delivery.text }], isError: true };
             return receiverWake && !receiverAdmission() ? remoteDelivery(failure, 'refused', 'authorization_revoked') : failure;
           }
+          remoteTurn?.accepted(delivery.delivery ?? 'prompt');
           return remoteInputReceipt({ content: [{ type: 'text', text: sentText(tagged.targetName, tagged.isBidirectional, delivery.woke) }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined, true);
         } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
           // telemetry-exempt: logged, and the error reaches the sender as the tool result
           if (isAgentStoppingError(err)) {
             return { content: [{ type: 'text', text: `${tagged.targetName} is shutting down, so the message was not delivered. Try again in a moment.` }], isError: true };
@@ -346,7 +353,16 @@ export function registerAgentTools(): void {
           meta: { targetAgent: targetId, taskId, runtime: runtime.kind, forceSubmit, messageLength: taggedMessage.length },
         });
         const beforeInput = remote ? captureHeldMessageInput(targetId, args) : undefined;
-        const sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'queued') : undefined;
+        let sent: RuntimeSendResult;
+        try {
+          sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
+          remoteTurn?.accepted(sent?.delivery ?? 'prompt');
+        } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
+          throw err;
+        }
         noteDispatcherReached(agentId, targetId);
 
         return remoteInputReceipt({ content: [{ type: 'text', text: sentText(targetName, isBidirectional) }] }, sent, true);
@@ -670,10 +686,22 @@ export function registerAgentTools(): void {
 
         if (isDispatcherTarget(targetId)) {
           const tagged = buildTaggedMessage(agentId, targetId, `File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`, taskId);
-          const delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
-            taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
-          if (delivery.delivered === false) return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },
-            receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
+          const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+          let delivery: Awaited<ReturnType<typeof deliverToDispatcher>>;
+          try {
+            delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
+              taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
+          } catch (err) {
+            if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+            else remoteTurn?.notSubmitted();
+            throw err;
+          }
+          if (delivery.delivered === false) {
+            remoteTurn?.notSubmitted();
+            return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },
+              receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
+          }
+          remoteTurn?.accepted(delivery.delivery ?? 'prompt');
           return remoteInputReceipt({ content: [{ type: 'text', text: `File delivered to ${targetName}. task_id=${taskId}, path=${filePath}` }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined);
         }
         if (!reg) return sleepingError(agentId, targetId, 'sending files', true);
@@ -688,15 +716,24 @@ export function registerAgentTools(): void {
         }
         const notice = `[TASK:${taskId}] [FROM:${senderLabel}] File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`;
         let sent: RuntimeSendResult | undefined;
-        if (runtime.kind === 'pty') {
-          // Terminals keep the single fixed-delay Enter this tool has always sent.
-          const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
-          await writeLineThenEnter(targetId, notice, timing.initialDelayMs);
-        } else {
-          sent = await runtime.sendMessage(notice, {
-            source: 'mcp', taskId,
-            routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
-          });
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+        try {
+          if (runtime.kind === 'pty') {
+            // Terminals keep the single fixed-delay Enter this tool has always sent.
+            const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
+            await writeLineThenEnter(targetId, notice, timing.initialDelayMs);
+            remoteTurn?.accepted('prompt');
+          } else {
+            sent = await runtime.sendMessage(notice, {
+              source: 'mcp', taskId,
+              routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
+            });
+            remoteTurn?.accepted(sent?.delivery ?? 'prompt');
+          }
+        } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
+          throw err;
         }
 
         return remoteInputReceipt({

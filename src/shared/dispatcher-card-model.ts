@@ -57,7 +57,7 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
     const any = view.rows.find((r: GrantRow) => r.action === action && r.target.kind === 'any');
     const connectedMode = connected?.mode ?? 'off';
     const anyMode = any?.mode ?? 'off';
-    const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'template';
+    const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'self' || any?.source === 'template';
     const widerApplies = explicitAny && anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
     const everyAgent = widerApplies && (action !== 'connection.read' || anyMode === 'allow');
     return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent,

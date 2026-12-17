@@ -6489,6 +6489,10 @@ const handleAgentResetGrantsRoute = agentParityWriteRoute(
   (_ctx, match, body, authorized) => annexAgentParity.resetAgentGrants(match[1], match[2], body, authorized),
   'reset_grants_failed',
 );
+const handleAgentUndoGrantChangeRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.undoAgentGrantChange(match[1], match[2], body, authorized),
+  'undo_grant_change_failed',
+);
 const handleProjectAgentBackupRestoreRoute = agentParityWriteRoute(
   (_ctx, match, body, authorized) => annexAgentParity.restoreFromBackup(match[1], body, authorized),
   'restore_backup_failed',
@@ -11457,6 +11461,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?]+)\/sessions\/([^/?]+)\/name$/, handler: handleAgentSessionNameRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/undo$/, handler: handleAgentUndoGrantChangeRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/repo-keys$/, handler: handleProjectRepoKeysRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/check-git$/, handler: handleProjectCheckGitRoute },

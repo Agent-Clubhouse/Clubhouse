@@ -14,8 +14,12 @@ vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.con
 vi.mock('./orchestration-policy', () => ({ setOrchestrationPolicy: mocks.setOrchestrationPolicy }));
 vi.mock('./agent-grants-store', () => ({
   getAgentGrantChanges: () => mocks.changes,
+  getAgentGrantHistory: () => [],
   readAgentGrantChangesForDisplay: () => ({ state: 'ok', value: mocks.changes, inputs: [] }),
-  updateAgentGrantChanges: vi.fn(async (_id: string, fn: (c: unknown) => unknown) => { mocks.changes = fn(mocks.changes); }),
+  updateAgentGrantChanges: vi.fn(async (_id: string, fn: (c: unknown, rev: string, hist: readonly unknown[]) => unknown) => {
+    mocks.changes = fn(mocks.changes, 'rev-0', []);
+    return mocks.changes;
+  }),
 }));
 const changes = vi.hoisted(() => [] as unknown[]);
 vi.mock('./grant-telemetry', () => ({ recordGrantChange: (c: unknown) => { changes.push(c); } }));
@@ -43,7 +47,9 @@ describe('a template\'s permissions are limited as they are saved', () => {
     const { updateAgentGrantChanges } = await import('./agent-grants-store');
     vi.mocked(updateAgentGrantChanges).mockImplementationOnce(async (_id, fn) => {
       limit = 'off';
-      return mocks.changes = fn(mocks.changes as never);
+      const next = fn(mocks.changes as never, 'rev-0', []);
+      mocks.changes = next;
+      return next;
     });
     changes.length = 0;
     await applyTemplateGrants('o1', [{ ...read, mode: 'allow' }], undefined, (grants) => grants.map((g) => ({ ...g, mode: limit })));

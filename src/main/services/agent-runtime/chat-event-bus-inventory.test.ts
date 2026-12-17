@@ -21,6 +21,7 @@ const classified = {
   'main/services/helper-ownership/helper-tap-watcher.ts': [excluded],
   'main/services/person-asks.ts': [excluded],
   'main/services/provider-quota.ts': [excluded],
+  'main/services/remote-turn-provenance.ts': [excluded],
   'main/services/scribe/event-collector.ts': [excluded],
   'main/services/scribe/inactivity-alerts.ts': [excluded],
   'main/services/scribe/scribe-judge.ts': [excluded, excluded],

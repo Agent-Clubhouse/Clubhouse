@@ -196,6 +196,7 @@ export const IPC = {
     GET_GRANT_TOOLS: 'agent:get-grant-tools',
     SET_GRANT: 'agent:set-grant',
     RESET_GRANTS: 'agent:reset-grants',
+    UNDO_GRANT_CHANGE: 'agent:undo-grant-change',
     /** Main → renderer (#2970): a Clubhouse permission request waiting on the user. */
     GRANT_REQUEST: 'agent:grant-request',
     /** Main → renderer (#2970): permission requests that were answered, expired or dropped. */
@@ -707,6 +708,7 @@ export const IPC = {
     AGENT_UPDATE_SESSION_NAME: 'annex-client:agent-update-session-name',
     AGENT_SET_GRANT: 'annex-client:agent-set-grant',
     AGENT_RESET_GRANTS: 'annex-client:agent-reset-grants',
+    AGENT_UNDO_GRANT_CHANGE: 'annex-client:agent-undo-grant-change',
     AGENT_RESTORE_FROM_BACKUP: 'annex-client:agent-restore-from-backup',
     APP_GET_LOGGING_SETTINGS: 'annex-client:app-get-logging-settings',
     APP_SAVE_LOGGING_SETTINGS: 'annex-client:app-save-logging-settings',

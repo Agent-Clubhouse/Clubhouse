@@ -8,14 +8,21 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fixture.di
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: () => ({ projectPath: fixture.dir }) } }));
 vi.mock('../../agent-config', () => ({ getDurableConfig: async () => ({ id: 'sender', name: 'Project agent' }) }));
-vi.mock('../../dispatcher/dispatcher-service', () => ({ isDispatcherAgentId: () => false }));
-vi.mock('../../agent-grants-service', () => ({ effectiveAgentGrants: async (project: string, id: string) => {
-  const { callerGrants } = await import('../grant-check'); return [...callerGrants(id), ...(fixture.effectiveExtra ? [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] : [])];
-} }));
+vi.mock('../../dispatcher/dispatcher-service', () => ({
+  isDispatcherAgentId: () => false,
+  resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
+}));
+vi.mock('../../agent-grants-service', () => ({
+  effectiveAgentGrants: async (project: string, id: string) => {
+    const { callerGrants } = await import('../grant-check'); return [...callerGrants(id), ...(fixture.effectiveExtra ? [{ action: 'agent.read', target: { kind: 'self' }, mode: 'allow' }] : [])];
+  },
+  inspectAgentGrantRow: () => undefined,
+}));
 vi.mock('../../dispatcher-presence', () => ({ getDispatcherPresence: () => ({ remotes: [{ machineId: fixture.machine, machineName: 'Laptop', address: `remote-controller@${fixture.machine}`, label: 'Dispatcher on Laptop', state: 'offline', dispatcherName: 'Dispatcher', link: { state: 'paused' } }] }) }));
 vi.mock('../../dispatcher-federation', () => ({ remoteFederationController: () => ({ agentId: 'remote-controller', enabled: true }) }));
 vi.mock('../../annex-agent-calls', () => ({
   captureControllerPublication: () => ({ epoch: { sender: 'a', receiver: 'b' }, current: () => fixture.current }),
+  currentRemoteCaller: () => undefined,
   forwardPreparedAgentCall: fixture.forward, remoteMachineOf: () => undefined,
 }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));

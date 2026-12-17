@@ -21,9 +21,30 @@ export interface GrantChange {
   target: GrantTarget;
   mode: GrantChangeMode;
   /** Who made it, shown beside it. */
-  by?: 'user' | 'dispatcher';
+  by?: 'user' | 'dispatcher' | 'self';
   /** ISO time, for "changed 2m ago". */
   at?: string;
+}
+
+export type GrantChangeOrigin = 'user' | 'dispatcher' | 'self' | 'undo';
+
+/** One recorded permission change in app-data history, for audit display and lossless one-click undo. */
+export interface GrantChangeHistoryEntry {
+  id: string;
+  at: string;
+  action: GrantAction;
+  target: GrantTarget;
+  beforeMode: GrantChangeMode;
+  afterMode: GrantChangeMode;
+  by: GrantChangeOrigin;
+  /** Prior own-change entry before this change (absent when none existed, e.g. connection.read following connection.manage). */
+  beforeOwnChange?: GrantChange;
+  /** Optional bounded reason supplied by the agent. */
+  reason?: string;
+  /** ISO time this entry was undone, if undone. */
+  undoneAt?: string;
+  /** History entry id that undid this change, if undone. */
+  undoneByEntryId?: string;
 }
 
 export interface AgentGrantChanges {
@@ -92,16 +113,28 @@ export function templateBase(defaults: readonly Grant[], saved: AgentGrantChange
   return overlay(defaults, saved?.template, () => 'template', facts);
 }
 
+function ownChangeSource(by: GrantChange['by']): 'user' | 'dispatcher' | 'self' {
+  if (by === 'dispatcher') return 'dispatcher';
+  if (by === 'self') return 'self';
+  return 'user';
+}
+
 /** The grants an agent has: its defaults, its template's layer, then its own changes. */
 export function applyGrantChanges(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): Grant[] {
-  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => (c.by === 'dispatcher' ? 'dispatcher' : 'user'), facts);
+  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => ownChangeSource(c.by), facts);
 }
 
 /** What an agent carries over its defaults, the template's and its own together (its own win): for Copy and Save as template. */
 export function carriedGrants(saved: AgentGrantChanges | undefined): GrantChange[] {
   const out = new Map<string, GrantChange>();
   for (const c of [...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
-    if (!isFixedGrant(c) && !isHelperControlRow(c)) out.set(grantKey(c), { action: c.action, target: c.target, mode: c.mode });
+    if (isFixedGrant(c) || isHelperControlRow(c)) continue;
+    // Never carry self-permission auto-apply (`grant.self.write = allow`) into copies or templates.
+    if (c.action === 'grant.self.write' && c.mode === 'allow') {
+      out.delete(grantKey(c));
+      continue;
+    }
+    out.set(grantKey(c), { action: c.action, target: c.target, mode: c.mode });
   }
   return [...out.values()];
 }
@@ -136,7 +169,7 @@ function parseEntries(list: unknown, withWho: boolean): GrantChange[] {
     if (!isGrantAction(action) || !isGrantTarget(target) || (mode !== 'allow' && mode !== 'ask' && mode !== 'off')) continue;
     out.push({
       action, target: rebuildTarget(target), mode,
-      ...(withWho && (by === 'user' || by === 'dispatcher') && { by }),
+      ...(withWho && (by === 'user' || by === 'dispatcher' || by === 'self') && { by }),
       ...(withWho && typeof at === 'string' && at.length <= 40 && { at }),
     });
   }
@@ -381,7 +414,7 @@ export interface GrantRow {
   mode: GrantChangeMode;
   /** The default's mode, for "Reset" and to show a change. */
   defaultMode: GrantChangeMode;
-  source: 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'none';
+  source: 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'self' | 'none';
   fixed: boolean;
   /** No explicit viewing row covers this target. */
   followsConnections?: boolean;
@@ -440,7 +473,7 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     const defaultMode: GrantChangeMode = t?.mode ?? base?.mode ?? 'off';
     rows.push({
       action: e.action, target: e.target, mode: change?.mode ?? defaultMode, defaultMode,
-      source: change ? (change.by === 'dispatcher' ? 'dispatcher' : 'user')
+      source: change ? ownChangeSource(change.by)
         : t ? 'template'
           : base ? (base.source === 'every_agent' ? 'every_agent' : 'structural') : 'none',
       fixed,
@@ -465,13 +498,13 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
       const own = changes.get(key), inherited = template.get(key);
       const existing = rows.find(r => grantKey(r) === key);
       const row: GrantRow = { action: 'connection.read', target, mode: own?.mode ?? inherited?.mode ?? modeOf(result), defaultMode: modeOf(before),
-        source: own ? own.by === 'dispatcher' ? 'dispatcher' : 'user' : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
+        source: own ? ownChangeSource(own.by) : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
       if (existing) Object.assign(existing, row); else rows.push(row);
     }
   }
   for (const row of rows) {
     const widerWith = (mode: GrantMode) => rows.find((other) => other !== row && other.action === row.action && other.mode === mode
-      && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'template')
+      && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
       && grantKey(other) !== grantKey(row) && widerOrSame(other.target, row.target) && !widerOrSame(row.target, other.target));
     const allows = widerWith('allow');
     if (allows) {
@@ -489,6 +522,8 @@ export interface AgentGrantsView {
   rows: GrantRow[];
   /** What it carries over its defaults (template's and its own), for Copy another agent. */
   carried?: GrantChange[];
+  /** Bounded recent permission changes for audit display and lossless undo. */
+  history?: GrantChangeHistoryEntry[];
   helper: boolean;
   dispatcher: boolean;
   orchestrates: boolean;
@@ -539,6 +574,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'browser.read': 'Read canvas browsers',
   'browser.act': 'Use canvas browsers',
   'grant.request': 'Ask for permissions',
+  'grant.self.write': 'Change own permissions',
   'handoff.offer': 'Offer handoffs',
   'handoff.accept': 'Accept handoffs and apply work',
   'annex.read': 'Read local Annex status',
