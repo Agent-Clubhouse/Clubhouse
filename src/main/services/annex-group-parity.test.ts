@@ -12,6 +12,7 @@ import type {
   RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import { withGroupWriteScope, assertGroupWriteCurrent, beforeGroupWriteEffect } from './group-project-write-authority';
+import { GroupProjectError } from './group-project-errors';
 import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
 
 const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
@@ -670,5 +671,73 @@ describe('annex-group-parity (PR 3: membership writes and cross-host creation #4
       body: { error: 'group_write_outcome_unknown', committed: true },
       committed: true,
     });
+  });
+
+  it('maps typed GroupProjectError codes to bounded HTTP refusals and does not classify plain Errors by message text', async () => {
+    const { host, deps } = makeDeps();
+
+    vi.mocked(deps.addMember).mockRejectedValueOnce(new GroupProjectError('agent_not_found', 'That agent does not exist here.'));
+    expect(await host.addMember('gp_1', { agentId: 'a1' }, () => true)).toEqual({
+      status: 404,
+      body: { error: 'agent_not_found' },
+    });
+
+    vi.mocked(deps.addMember).mockRejectedValueOnce(new GroupProjectError('not_host', 'A quick agent joins a group project only on the machine that hosts it.'));
+    expect(await host.addMember('gp_1', { agentId: 'a1' }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'not_host' },
+    });
+
+    vi.mocked(deps.setAutomaticMembership).mockRejectedValueOnce(
+      new GroupProjectError('unlinked_members_pending', 'Review who leaves the unlinked project copy before changing automatic membership.'),
+    );
+    expect(await host.setAutomaticMembership('gp_1', { autoJoin: false, includeLinkedComputers: false }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'unlinked_members_pending' },
+    });
+
+    vi.mocked(deps.setAutomaticMembership).mockRejectedValueOnce(new GroupProjectError('invalid_body', 'Invalid automatic membership options.'));
+    expect(await host.setAutomaticMembership('gp_1', { autoJoin: false, includeLinkedComputers: false }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+
+    vi.mocked(deps.createOnHost).mockRejectedValueOnce(
+      new GroupProjectError('invalid_scope', 'A group project hosted on another computer must be shared with your network.'),
+    );
+    expect(await host.createOnHost({
+      host: REMOTE_FP,
+      name: 'ScopeErr',
+      options: { scope: { level: 'app', reach: 'network' } },
+    }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_scope' },
+    });
+
+    vi.mocked(deps.createOnHost).mockRejectedValueOnce(new GroupProjectError('network_unavailable', 'This computer has no Annex Network identity.'));
+    expect(await host.createOnHost({
+      host: REMOTE_FP,
+      name: 'NoNetErr',
+      options: { scope: { level: 'app', reach: 'network' } },
+    }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'network_unavailable' },
+    });
+
+    // Plain Errors with the same wording fall through to unexpected error (rethrow) rather than typed refusals.
+    vi.mocked(deps.addMember).mockRejectedValueOnce(new Error('That agent does not exist here.'));
+    await expect(host.addMember('gp_1', { agentId: 'a1' }, () => true)).rejects.toThrow('That agent does not exist here.');
+
+    vi.mocked(deps.setAutomaticMembership).mockRejectedValueOnce(new Error('Invalid automatic membership options.'));
+    await expect(host.setAutomaticMembership('gp_1', { autoJoin: false, includeLinkedComputers: false }, () => true)).rejects.toThrow(
+      'Invalid automatic membership options.',
+    );
+
+    vi.mocked(deps.createOnHost).mockRejectedValueOnce(new Error('This computer has no Annex Network identity.'));
+    await expect(host.createOnHost({
+      host: REMOTE_FP,
+      name: 'PlainNetErr',
+      options: { scope: { level: 'app', reach: 'network' } },
+    }, () => true)).rejects.toThrow('This computer has no Annex Network identity.');
   });
 });

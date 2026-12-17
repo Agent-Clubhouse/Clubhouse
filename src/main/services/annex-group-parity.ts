@@ -28,6 +28,7 @@ import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type { GroupWriteScope } from './group-project-write-authority';
 import type { RemoteCreateCommitGuard } from './group-project-remote-create';
+import { GroupProjectError } from './group-project-errors';
 import {
   GROUP_PARITY_MAX_LIST_LIMIT,
   GROUP_PARITY_MAX_MESSAGE_BYTES,
@@ -371,14 +372,18 @@ function mapGroupError(err: unknown): GroupParityReply | null {
     return refuse(code === 'network_unavailable' ? 409 : 400, code);
   }
   if (name === 'GroupProjectNetworkError') return refuse(400, 'invalid_body');
-  if (err.message === 'That agent does not exist here.') return refuse(404, 'agent_not_found');
-  if (err.message === 'A quick agent joins a group project only on the machine that hosts it.') return refuse(409, 'not_host');
-  if (err.message === 'Review who leaves the unlinked project copy before changing automatic membership.') return refuse(409, 'unlinked_members_pending');
+  if (err instanceof GroupProjectError) {
+    switch (err.code) {
+      case 'agent_not_found': return refuse(404, 'agent_not_found');
+      case 'not_host': return refuse(409, 'not_host');
+      case 'unlinked_members_pending': return refuse(409, 'unlinked_members_pending');
+      case 'invalid_body': return refuse(400, 'invalid_body');
+      case 'invalid_scope': return refuse(400, 'invalid_scope');
+      case 'network_unavailable': return refuse(409, 'network_unavailable');
+    }
+  }
   if (/could not be (verified|checked)/i.test(err.message)) return refuse(409, 'inventory_unavailable');
-  if (err.message === 'Invalid automatic membership options.') return refuse(400, 'invalid_body');
   if (err.message === GROUP_CREATE_REQUEST_MISSING_MESSAGE) return refuse(404, 'request_not_found');
-  if (err.message === 'A group project hosted on another computer must be shared with your network.') return refuse(400, 'invalid_scope');
-  if (err.message === 'This computer has no Annex Network identity.') return refuse(409, 'network_unavailable');
   if (/does not exist\.$/i.test(err.message)) return refuse(404, 'group_project_not_found');
   return null;
 }
