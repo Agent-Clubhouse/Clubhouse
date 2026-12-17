@@ -792,16 +792,21 @@ describe('annex-server', () => {
           fakeDecoder();
           fs.mkdirSync(path.join(dir, 'a0.png'));
           serveAgentsWithIcons(['a0.png']);
-          const timers = shortenRetryRefresh(20);
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          const timers = vi.spyOn(globalThis, 'setTimeout');
           try {
             const refs = await connectWithRefs(true);
-            await vi.waitFor(() => expect(snapshots(refs)).toHaveLength(1 + ICON_RETRY_REFRESH_MAX), { timeout: 10_000 });
-            await new Promise((r) => setTimeout(r, 300));
+            for (let i = 0; i < ICON_RETRY_REFRESH_MAX; i++) {
+              await vi.advanceTimersByTimeAsync(ICON_RETRY_REFRESH_DELAY_MS);
+              await vi.waitFor(() => expect(snapshots(refs)).toHaveLength(i + 2));
+            }
+            await vi.advanceTimersByTimeAsync(ICON_RETRY_REFRESH_DELAY_MS * 2);
             expect(snapshots(refs)).toHaveLength(1 + ICON_RETRY_REFRESH_MAX);
             expect(retryRefreshes(timers)).toBe(ICON_RETRY_REFRESH_MAX);
             for (const snapshot of snapshots(refs)) expect(snapshot).not.toHaveProperty('iconRefs');
           } finally {
             timers.mockRestore();
+            vi.useRealTimers();
           }
         }, 30_000);
 
@@ -1635,7 +1640,7 @@ describe('annex-server', () => {
         annexServer._testing.wss!.emit('connection', live);
         await vi.waitFor(() => expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2));
         expect(sent(live).filter((f) => f.type === 'snapshot')[1].payload.projects[0].repoKey).toBe('github.com/org/site');
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(2);
         expect(readOrigin).toHaveBeenCalledTimes(1);
       } finally {
@@ -1656,8 +1661,8 @@ describe('annex-server', () => {
         annexServer._testing.wss!.emit('connection', live);
         await vi.waitFor(() => expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(1));
         expect(sent(live).find((f) => f.type === 'snapshot').payload.projects[0].repoKey).toBe('github.com/org/site');
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(readOrigin).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(readOrigin).toHaveBeenCalledTimes(2));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(sent(live).filter((f) => f.type === 'snapshot')).toHaveLength(1);
       } finally {
         _resetRepoKeysForTesting(async () => null);
@@ -1836,8 +1841,10 @@ describe('annex-server', () => {
       ws.readyState = 3;
       ws.emit('close', 1006, Buffer.from(''));
 
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockClear();
       finishList([]);
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(pluginManifestRegistry.listAllManifests).toHaveBeenCalled());
+      for (let i = 0; i < 16; i++) await Promise.resolve();
 
       expect(ws.send).not.toHaveBeenCalled();
     });
@@ -2038,9 +2045,11 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(live.send).toHaveBeenCalled());
         live.send.mockClear();
 
+        vi.mocked(pluginManifestRegistry.listAllManifests).mockClear();
         oversized();
         annexServer.broadcastSnapshotRefresh();
-        await new Promise((r) => setTimeout(r, 200));
+        await vi.waitFor(() => expect(pluginManifestRegistry.listAllManifests).toHaveBeenCalled());
+        for (let i = 0; i < 16; i++) await Promise.resolve();
 
         expect(sent(live).filter((f) => f.type === 'snapshot')).toEqual([]);
         expect(live.close).not.toHaveBeenCalled();
