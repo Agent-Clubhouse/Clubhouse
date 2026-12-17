@@ -25,6 +25,12 @@ function successfulInstallerChild(): ReturnType<typeof spawn> {
   return child as ReturnType<typeof spawn>;
 }
 
+async function flushMicrotasks(turns = 16): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 const testUserDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-auto-update-'));
 
 describe('auto-update-service', () => {
@@ -87,7 +93,7 @@ describe('auto-update-service', () => {
       const beforeInstall = vi.fn(() => { if (getStatus().availableVersion !== update.version) throw new Error('approved artifact changed'); });
       const installing = applyLinuxUpdate(update, { relaunch: false, beforeInstall });
       const rejected = expect(installing).rejects.toThrow('approved artifact changed');
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await flushMicrotasks();
       expect(spawn).not.toHaveBeenCalled();
       finishManifest();
       await check;
@@ -159,7 +165,7 @@ describe('auto-update-service', () => {
       const pending = applyLinuxUpdate(context(), { relaunch: true, beforeExit });
       const rejected = expect(pending).rejects.toMatchObject({ category: 'elevation' });
       await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await flushMicrotasks();
       await checkForUpdates(true);
       expect(https.get).not.toHaveBeenCalled();
       expect(beforeExit).not.toHaveBeenCalled();
