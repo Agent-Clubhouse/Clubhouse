@@ -94,10 +94,14 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   interactive?: boolean;
   /** Main-only; a refusal fails this launch, never another driver or CLI fallback. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
+  /** Main-only Restart queue installation before a candidate driver opens. */
+  prepareRestartCandidate?: (runtime: AgentRuntime) => Promise<void>;
   /** Main-only authority for the initial mission, distinct from process creation. */
   beforeInput?: () => void;
   /** New runtime only, after start; no reuse, new launch guard or driver authority. */
   observeStarted?: (runtime: AgentRuntime) => void;
+  /** Passive exact-candidate observation, including starts that fail before input settles. */
+  observeCandidate?: (runtime: AgentRuntime) => void;
 }
 
 /** Free Agent Mode maps onto the permission ladder; otherwise ask first. */
@@ -302,6 +306,8 @@ interface InflightStart {
   projectPath: string;
   /** Set before the abort: a kill, or a newer start for the agent. */
   cancelReason?: 'killed' | 'superseded';
+  /** Keep a cancelled opening registered until Restart proves its process exited. */
+  confirmRestartExit?: boolean;
 }
 
 /** One chat start at a time per agent. */
@@ -314,15 +320,19 @@ const inflightStarts = new Map<string, InflightStart>();
  * cancelled start then returns 'cancelled' and never falls back. Returns
  * false when no start was in progress.
  */
-export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: boolean } = {}): Promise<boolean> {
+export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: boolean; confirmRestartExit?: boolean } = {}): Promise<boolean> {
   const start = inflightStarts.get(agentId);
   if (!start) return false;
-  inflightStarts.delete(agentId);
+  if (!opts.confirmRestartExit) inflightStarts.delete(agentId);
   appLog('core:chat', 'info', 'Cancelling chat start', { meta: { agentId, reason: 'killed', runtimeRegistered: !!start.runtime } });
   start.cancelReason = 'killed';
+  start.confirmRestartExit ||= opts.confirmRestartExit;
   start.controller.abort();
   if (start.runtime) {
-    await start.runtime.stop(opts);
+    if (opts.confirmRestartExit) {
+      const result = await start.runtime.stopForRestart();
+      if (!result.exitConfirmed) throw new Error('The starting process has not confirmed exit. Press Restart to try again.');
+    } else await start.runtime.stop(opts);
   } else {
     if (start.prepared) configPipeline.restoreForAgent(agentId);
     untrackAgent(agentId);
@@ -331,6 +341,7 @@ export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: 
     if (sleep) trackSessionCapture(agentId, recordSleep(start.projectPath, agentId, sleep));
     broadcastAgentExit(agentId, 0);
   }
+  if (inflightStarts.get(agentId) === start) inflightStarts.delete(agentId);
   return true;
 }
 
@@ -472,7 +483,7 @@ export async function tryStartChatAgent(
     facts.reason = start.cancelReason ?? 'killed';
     return 'cancelled';
   } finally {
-    if (inflightStarts.get(params.agentId) === start) inflightStarts.delete(params.agentId);
+    if (!start.confirmRestartExit && inflightStarts.get(params.agentId) === start) inflightStarts.delete(params.agentId);
   }
   } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
@@ -820,9 +831,10 @@ async function runChatStart(
       shouldIdleSleep: () => !hasActiveHelpers(params.agentId),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
         if (params.installation && (!guardPending || resumeId || assertAuthorized)) params.installation.refuse();
-        if (guardPending && params.beforeCreate) {
+        if (guardPending && (params.beforeCreate || params.prepareRestartCandidate)) {
           try {
-            params.beforeCreate(runtime);
+            await params.prepareRestartCandidate?.(runtime);
+            params.beforeCreate?.(runtime);
             if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before process creation.');
           } catch (error) {
             guardFailed = true;
@@ -910,6 +922,7 @@ async function runChatStart(
 
     registerChatRuntime(runtime);
     start.runtime = runtime;
+    params.observeCandidate?.(runtime);
     // The agent's own auto-sleep (#2143): read from its config now, and
     // applied live when the details card or settings change it.
     setAgentIdleSleep(params.agentId, durableConfig?.idleSleep);
@@ -933,12 +946,15 @@ async function runChatStart(
       if (signal.aborted || runtime.wasStopped) {
         // Killed or replaced mid-start. stop() already ended it the usual way;
         // a replaced start is abandoned here, without onEnded.
-        await runtime.abandon();
-        unregisterChatRuntime(params.agentId, runtime);
+        if (!start.confirmRestartExit) {
+          await runtime.abandon();
+          unregisterChatRuntime(params.agentId, runtime);
+        }
         if (guardFailed) {
           await cleanupGuardFailure();
           throw err;
         }
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
       }
       // Close the chat CLI without firing onEnded: a fallback reuses this

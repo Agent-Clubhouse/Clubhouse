@@ -251,6 +251,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if (delivery.delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery: 'queued' });
       return done(step, delivery.woke ? `Woke ${name} with the message` : `Sent the message to ${name}`, { agentId: id, delivery: 'delivered' });
     } catch (err) {
+      if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') return fail(step, err instanceof Error ? err.message : 'Delivery unknown. Check the agent before sending again.', id);
       // telemetry-exempt: the reason is the step's result, shown and toasted
       if (isAgentStoppingError(err)) return fail(step, `Couldn’t deliver the message: ${name} was going to sleep.`, id);
       return fail(step, `Couldn’t deliver the message to ${name}: ${err instanceof Error ? err.message : String(err)}`, id);

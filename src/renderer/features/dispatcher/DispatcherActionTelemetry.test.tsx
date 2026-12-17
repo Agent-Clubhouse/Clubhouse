@@ -178,7 +178,7 @@ describe('Dispatcher UI failure telemetry (#4729)', () => {
       await renderSettled(<StartFreshHost />);
       act(() => requestStartFresh('Remote Dispatcher', 'host-1'));
 
-      await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-start-fresh-both')); });
+      await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-start-fresh-work')); });
 
       expect(screen.getByTestId('dispatcher-start-fresh-confirm')).toBeTruthy();
       expect(useToastStore.getState().toasts.some((t) => t.message.includes('Host refused: secret-restart-remote'))).toBe(true);

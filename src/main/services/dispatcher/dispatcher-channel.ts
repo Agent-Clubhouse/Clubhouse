@@ -32,7 +32,7 @@ import type { RoutedMessagePart } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ChatDecision, ChatHold, ChatMessage, ChatReport } from './dispatcher-news';
 import { getDispatcherChatPath } from './dispatcher-paths';
-import { beginRequest, doneList, noteHandedOff, withdrawRequest, workTurnMark } from './dispatcher-requests';
+import { beginRequest, doneList, noteHandedOff, markRequestOutcomeUnknown, withdrawRequest, workTurnMark } from './dispatcher-requests';
 import { isDispatcherEnabled } from './dispatcher-settings';
 import {
   dispatcherDisplayName,
@@ -190,6 +190,7 @@ export async function handOffToDispatcher(callerId: string, request: string, req
   }
   const id = begun.request.id;
   if (begun.kind === 'already') {
+    if (begun.request.outcomeUnknown) throw Object.assign(new Error("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again."), { code: 'chat_input_outcome_unknown' });
     appLog(NS, 'info', 'Dispatcher hand-off already under way', { meta: { request: id } });
     return { outcome: 'delivered', requestId: id, reuse: 'already' };
   }
@@ -216,7 +217,8 @@ export async function handOffToDispatcher(callerId: string, request: string, req
       args: { request, ...(requestId && { request_id: requestId }) },
     });
   } catch (err) {
-    withdrawRequest(begun);
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') markRequestOutcomeUnknown(id);
+    else withdrawRequest(begun);
     throw err;
   }
   let result: HandOffResult;

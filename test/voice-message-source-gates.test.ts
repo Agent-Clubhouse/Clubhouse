@@ -73,6 +73,11 @@ const REVIEWED: Record<string, number> = {
   'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
+  // Restart queue settlement marks group_project notices expired instead of dropped; nothing about voice.
+  'src/main/services/agent-runtime/chat-runtime.ts === group_project': 3,
+  // Restart queue release requires an explicit check for every source except local 'user' and 'system' ('voice' stays out on purpose).
+  'src/main/services/agent-runtime/chat-runtime.ts includes system': 1,
+  'src/main/services/agent-runtime/chat-runtime.ts includes user': 1,
   // Not message sources: saved-permission and agent-default provenance, and library asset sources.
   'src/main/services/agent-grants-service.ts === user': 2,
   'src/renderer/features/agents/AgentGrantsSettings.tsx === user': 1,

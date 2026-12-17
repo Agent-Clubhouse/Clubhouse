@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
 const ON = { enabled: true, flagOn: true, agentId: 'disp', path: 'dispatcher-folder', config: null, behavior: { level: 'standard', provider: 'claude-code', auto: { ready: true } } } as unknown as DispatcherState;
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
   getDispatcherState: vi.fn(() => ON),
+  getDispatcherChatAgentId: () => null,
   setDispatcherEnabled: vi.fn(async (on: boolean) => ({ ...ON, enabled: on })),
   setDispatcherBehavior: vi.fn(async (level: string) => ({ ...ON, behavior: { ...ON.behavior, level } })),
   setDispatcherModels: vi.fn(async () => ON),

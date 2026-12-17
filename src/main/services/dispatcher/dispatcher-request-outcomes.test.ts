@@ -70,10 +70,11 @@ vi.mock('../clubhouse-mcp/tool-registry', () => ({
 
 import { publishChatEvent, removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import type { ChatEvent, ChatEventDataMap } from '../../../shared/chat';
+import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { registerDispatcherChatTools } from '../clubhouse-mcp/tools/dispatcher-chat-tools';
 import { _resetDispatcherChannelForTesting, setChatDelivery, type ChannelResult } from './dispatcher-channel';
 import { installRequestTracking, requestEndedMessage } from './dispatcher-request-outcomes';
-import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, getRequest, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, _whenRequestsSavedForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone, requestsUnderWay } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-outcomes-test-'));
 
@@ -247,6 +248,13 @@ afterAll(async () => {
 });
 
 describe('a request whose turn fails after it was accepted (#3237)', () => {
+  it('start_work reports an exact Restart unknown outcome without claiming it did not start', async () => {
+    vi.mocked(deliverToDispatcher).mockRejectedValueOnce(Object.assign(new Error('Synthetic unknown send'), { code: 'chat_input_outcome_unknown' }));
+    const result = await tool('start_work', 'chat', { request: 'synthetic request interrupted by Restart' });
+    expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: "Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again." }] });
+    expect(getRequests()[0]).toMatchObject({ status: 'failed', outcomeUnknown: true });
+  });
+
   it('start_work gives a request id, and the chat gets that request\'s failure', async () => {
     const text = await startWork('Tag 1.0 on main.');
     const id = idIn(text);

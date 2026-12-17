@@ -71,6 +71,7 @@ interface PendingControl {
 export class ClaudeStreamTransport extends ClaudeTransportBase {
   readonly kind = 'stream-json' as const;
   private child: ChildProcess | null = null;
+  private processExitObserved = false;
   private stdoutBuf = '';
   private nextRequestId = 1;
   private readonly pendingControl = new Map<string, PendingControl>();
@@ -100,6 +101,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       commandPrefix: opts.commandPrefix,
     });
     this.child = child;
+    child.once('exit', () => { this.processExitObserved = true; });
 
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => this.onStdout(chunk));
@@ -194,10 +196,19 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     return (await this.control({ subtype: 'mcp_status' }, 5_000)).mcpServers;
   }
 
+  hasExited(): boolean {
+    return this.processExitObserved || !!this.child && (this.child.exitCode != null || this.child.signalCode != null);
+  }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    await this.close();
+    return { exitConfirmed: this.hasExited() };
+  }
+
   async close(): Promise<void> {
     try {
       const child = this.child;
-      if (!child || this.isEnded) return;
+      if (!child || this.hasExited()) return;
       child.stdin?.end();
       const exited = await Promise.race([
         this.exited.then(() => true),

@@ -1,12 +1,12 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
 import { buildChatPage } from '../annex-chat-pages';
-import { federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput } from '../dispatcher-federation-context';
+import { federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput, withFederationInputs } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
 import { chatControls } from '../mobile-control';
-import type { ChatEvent, ChatCapabilities, ChatSendReceipt, ChatDriverSendOptions, ContentBlock, MessageDelivery } from '../../../shared/chat';
+import type { ChatEvent, ChatCapabilities, ChatSendReceipt, ChatDriverSendOptions, ChatTurnInputReceipt, ContentBlock, MessageDelivery } from '../../../shared/chat';
 import { ChatNonAdmissionError, DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 
@@ -41,9 +41,11 @@ vi.mock('./delivery-unknown-ledger', () => ({
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
-import { ChatAgentRuntime, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
+import { ChatAgentRuntime, ChatInputOutcomeUnknownError, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
+import { ClaudeChatDriver } from '../../chat/claude/driver';
+import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { registerConcealedTools } from './concealed-tools';
 import { registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, isChatAgent } from './index';
 import { onChatEvent, removeAllChatEventListeners } from './chat-event-bus';
@@ -52,6 +54,7 @@ import * as permissionQueue from '../annex-permission-queue';
 import { agentRegistry } from '../agent-registry';
 import { accessLevelOf } from '../../../shared/orchestration-policy';
 import { appLog } from '../log-service';
+import { takeNextStartNotices } from './stale-session';
 import { closeAgentWork, hasAgentWorkInFlight, reopenLaunches } from '../launch-gate';
 import { ActionsEngine, type EngineState } from '../actions/engine';
 import { createStepRunner } from '../actions/steps';
@@ -90,6 +93,326 @@ function makeRuntime(driver: FakeChatDriver, extra: Partial<ConstructorParameter
 }
 
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
+
+describe('ordinary Claude queue evidence', () => {
+  const parent = { id: 'synthetic-queued-parent', cause: { rootId: 'synthetic-queued-root', depth: 1 } } as FederatedRequest;
+  async function ordinaryClaude() {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native', interrupt: true });
+    const inputIds: string[] = [];
+    let receive: ((receipt: ChatTurnInputReceipt) => void) | undefined;
+    const { runtime } = makeRuntime(driver, { now: Date.now, startSession: async () => {
+      const session = await driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' });
+      Object.assign(session, {
+        onTurnInputReceipt: (listener: (receipt: ChatTurnInputReceipt) => void) => { receive = listener; return () => { receive = undefined; }; },
+        send: async (content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+          beforeInput?.(); inputIds.push(options?.inputId ?? 'synthetic-no-receipt-support');
+          driver.last.sent.push({ content, delivery });
+          // Accepted streamed input need not produce a separately observed turn.
+          return delivery;
+        },
+      });
+      return session;
+    } });
+    const tracking = startFederationTurnTracking(runtime.agentId);
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    await runtime.start();
+    return { driver, runtime, inputIds, receipt: (turnId: string, ids: string[]) => receive?.({ turnId, inputIds: ids }),
+      async cleanup() { await runtime.stop(); tracking(); activation.mockRestore(); } };
+  }
+
+  async function queuedHistory(test: Awaited<ReturnType<typeof ordinaryClaude>>, foreignOutstanding = false) {
+    if (foreignOutstanding) await Promise.all([
+      withFederationInput({ ...parent, id: 'synthetic-unmatched-parent' }, () => test.runtime.sendMessage('synthetic first accepted notice', { source: 'mcp' })),
+      test.runtime.sendMessage('synthetic second accepted notice', { source: 'mcp' }),
+    ]);
+    else {
+      await test.runtime.sendMessage('synthetic first accepted notice', { source: 'mcp' });
+      await test.runtime.sendMessage('synthetic second accepted notice', { source: 'mcp' });
+    }
+    const queued = [];
+    for (let index = 0; index < 4; index++) queued.push(await withFederationInput(parent, () => test.runtime.sendMessage(`synthetic waiting update ${index}`, { source: 'mcp', delivery: 'queued', clientQueue: true })));
+    expect(new Set(queued.map(input => input.messageId)).size).toBe(1);
+    expect(test.driver.last.sent).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(9 * 60_000); await flush();
+    expect(test.driver.last.sent).toHaveLength(2);
+    expect(test.runtime.getState()).toBe('idle');
+    expect(test.runtime.getQueueState().queuedMessageIds).toEqual([queued[0].messageId]);
+    test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-cli-opened', data: { trigger: 'queued' } }); await flush();
+    expect(test.driver.last.sent).toHaveLength(2);
+  }
+
+  it('releases a long-held queue when the CLI names the accepted input carried by its own turn', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const test = await ordinaryClaude();
+    try {
+      await queuedHistory(test);
+      test.receipt('synthetic-cli-opened', [...test.inputIds]); await flush();
+      test.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-cli-opened', data: { stopReason: 'end_turn' } }); await flush();
+      expect(test.driver.last.sent).toHaveLength(3);
+      test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-delivered-updates', data: { trigger: 'prompt' } });
+      test.driver.last.emit({ type: 'tool_call', turnId: 'synthetic-delivered-updates', data: { toolCallId: 'synthetic-authority-tool', kind: 'other', title: 'Synthetic authority operation', status: 'in_progress' } }); await flush();
+      expect(requireKnownFederationTurnInputs(test.runtime.agentId).map(input => input.id)).toEqual(Array(4).fill(parent.id));
+      expect(test.runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await test.cleanup(); vi.useRealTimers(); }
+  });
+
+  it.each([false, true])('keeps unmatched input unknown but admits a later independently receipted turn (older foreign input: %s)', async (foreignOutstanding) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const test = await ordinaryClaude();
+    try {
+      await queuedHistory(test, foreignOutstanding);
+      test.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-cli-opened', data: { stopReason: 'end_turn' } }); await flush();
+      expect(test.driver.last.sent).toHaveLength(3);
+      test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-new-input-turn', data: { trigger: 'prompt' } });
+      test.driver.last.emit({ type: 'tool_call', turnId: 'synthetic-new-input-turn', data: { toolCallId: 'synthetic-refused-tool', kind: 'other', title: 'Synthetic authority operation', status: 'in_progress' } }); await flush();
+      expect(() => requireKnownFederationTurnInputs(test.runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      test.receipt('synthetic-new-input-turn', [test.inputIds[2]]); await flush();
+      test.driver.last.emit({ type: 'tool_call', turnId: 'synthetic-new-input-turn', data: { toolCallId: 'synthetic-proven-tool', kind: 'other', title: 'Synthetic authority operation', status: 'in_progress' } }); await flush();
+      if (foreignOutstanding) expect(() => requireKnownFederationTurnInputs(test.runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      else expect(requireKnownFederationTurnInputs(test.runtime.agentId).map(input => input.id)).toEqual(Array(4).fill(parent.id));
+      test.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-new-input-turn', data: { stopReason: 'end_turn' } }); await flush();
+      if (foreignOutstanding) expect(federationAncestryKnown(test.runtime.agentId)).toBe(false);
+      // The old reservations were never identified or retired by that receipt.
+      const held = await test.runtime.takeQueueForRestart(); expect(held.unknownMessageIds).toHaveLength(1);
+      test.runtime.restoreTakenQueueAfterRestartDecline(held); test.runtime.setRecoveryHold(false);
+      await withFederationInput({ ...parent, id: 'synthetic-later-unproven-parent' }, () => test.runtime.sendMessage('synthetic unproven follow-up', { source: 'mcp', delivery: 'prompt' }));
+      test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-still-unproven', data: { trigger: 'prompt' } }); await flush();
+      expect(() => requireKnownFederationTurnInputs(test.runtime.agentId)).toThrow('Causal input ancestry is unknown');
+    } finally { await test.cleanup(); vi.useRealTimers(); }
+  });
+
+  it.each([false, true])('checks background-turn message and helper authority without receipts (earlier foreign input: %s)', async (foreign) => {
+    const test = await ordinaryClaude(); const childDriver = new FakeChatDriver(); const { runtime: child } = makeRuntime(childDriver, { agentId: 'synthetic-child' });
+    let helperStarted = false;
+    try {
+      await child.start();
+      await Promise.all([foreign ? withFederationInput(parent, () => test.runtime.sendMessage('synthetic earlier input one', { source: 'mcp' })) : test.runtime.sendMessage('synthetic earlier input one', { source: 'mcp' }), test.runtime.sendMessage('synthetic earlier input two', { source: 'mcp' })]);
+      test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared-turn', data: { trigger: 'prompt' } });
+      test.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared-turn', data: { stopReason: 'end_turn' } }); await flush();
+      test.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-background-turn', data: { trigger: 'queued' } });
+      test.driver.last.emit({ type: 'tool_call', turnId: 'synthetic-background-turn', data: { toolCallId: 'synthetic-background-message', kind: 'other', title: 'send_message', status: 'in_progress' } }); await flush();
+      const send = () => localCausalWork.withLocalCausalCall(test.runtime.agentId, {}, () => withFederationInputs(localCausalWork.localCallInputs(), () => child.sendMessage('synthetic background result', { source: 'mcp' })));
+      const startHelper = () => localCausalWork.withLocalCausalCall(test.runtime.agentId, {}, () => { localCausalWork.localCallInputs(); helperStarted = true; });
+      expect(test.runtime.getTurnInputs()).toEqual([]);
+      if (foreign) {
+        await expect(Promise.resolve().then(send)).rejects.toThrow('Causal input ancestry is unknown'); expect(startHelper).toThrow('Causal input ancestry is unknown');
+        expect(childDriver.last.sent).toEqual([]); expect(helperStarted).toBe(false);
+      } else {
+        await send(); startHelper(); expect(childDriver.last.sent).toHaveLength(1); expect(helperStarted).toBe(true); expect(requireKnownFederationTurnInputs(test.runtime.agentId)).toEqual([]);
+      }
+    } finally { await child.stop(); await test.cleanup(); }
+  });
+});
+
+describe.each(['claude_agent_sdk', 'claude_stream_json'] as const)('consumption receipts under ChatAgentRuntime (%s)', (driverId) => {
+  const parent = { id: 'synthetic-receipt-parent', cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest;
+  async function setupReceipts() {
+    const transport = new ScriptedClaudeTransport();
+    const driver = new ClaudeChatDriver(driverId, { createTransport: () => transport });
+    const { runtime } = makeRuntime(new FakeChatDriver(), {
+      driverId,
+      startSession: () => driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic-claude', level: 'ask' }),
+    });
+    const stop = startFederationTurnTracking(runtime.agentId);
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    await runtime.start();
+    const overlap = () => {
+      let entered = 0; let release!: () => void;
+      const bothPrepared = new Promise<void>(resolve => { release = resolve; });
+      onTestFinished(release);
+      activation.mockImplementation(async () => {
+        if (++entered === 2) release();
+        await bothPrepared;
+        return async () => {};
+      });
+    };
+    return { runtime, transport, overlap, cleanup: async () => { await runtime.stop(); stop(); activation.mockRestore(); } };
+  }
+
+  it.each([false, true])('keeps one ordinary input known without receipts, including a tool before the first frame (foreign: %s)', async (foreign) => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      const sending = () => runtime.sendMessage('synthetic single input', { source: 'user' });
+      const next = await (foreign ? withFederationInput(parent, sending) : sending());
+      await flush();
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([next.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+      transport.tool('synthetic-tool', 'Read', { file_path: '/synthetic/file' });
+      await flush();
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([next.messageId]);
+      transport.answer('synthetic no-receipt answer'); await flush();
+      expect(runtime.getState()).toBe('idle');
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('resolves a burst only from later complete consumption evidence (foreign: %s)', async (foreign) => {
+    const { runtime, transport, overlap, cleanup } = await setupReceipts();
+    try {
+      overlap();
+      const sendFirst = () => runtime.sendMessage('synthetic first', { source: 'mcp' });
+      const [first, second] = await Promise.all([
+        foreign ? withFederationInput(parent, sendFirst) : sendFirst(),
+        runtime.sendMessage('synthetic second', { source: 'mcp' }),
+      ]);
+      await flush();
+      const [one, two] = transport.sent.map(input => input.uuid!);
+      expect(one).toMatch(/^[a-f0-9-]{36}$/);
+      expect(two).not.toBe(one);
+      expect(runtime.getTurnInputs()).toEqual([]);
+      if (foreign) expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      transport.emit({ kind: 'input_receipt', inputIds: [one] }); await flush();
+      expect(runtime.getTurnInputs()).toEqual([]);
+      if (foreign) expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      transport.emit({ kind: 'input_receipt', inputIds: [one, two] }); await flush();
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([first.messageId, second.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+      transport.answer('synthetic answer'); await flush();
+      const later = await withFederationInput({ ...parent, id: 'synthetic-later-parent' }, () => runtime.sendMessage('synthetic later', { source: 'mcp' }));
+      await flush();
+      if (foreign) { expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown'); expect(runtime.getTurnInputs()).toEqual([]); }
+      else { expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(['synthetic-later-parent']); expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([later.messageId]); }
+      transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[2].uuid!] }); await flush();
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([later.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(['synthetic-later-parent']);
+      const publicText = JSON.stringify(transcript);
+      expect(publicText).not.toContain(one); expect(publicText).not.toContain(two);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(one);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a foreign burst fenced when no receipt ever arrives', async () => {
+    const { runtime, transport, overlap, cleanup } = await setupReceipts();
+    try {
+      overlap();
+      await Promise.all([
+        withFederationInput(parent, () => runtime.sendMessage('synthetic foreign', { source: 'mcp' })),
+        runtime.sendMessage('synthetic local', { source: 'mcp' }),
+      ]);
+      await flush();
+      transport.tool('synthetic-tool', 'Read', { file_path: '/synthetic/file' }); await flush();
+      expect(runtime.getTurnInputs()).toEqual([]);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      transport.answer('synthetic answer'); await flush();
+      await runtime.sendMessage('synthetic unrelated follow-up', { source: 'user' }); await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true].flatMap(foreign => ['same-turn', 'next-turn', 'never'].map(order => ({ foreign, order }))))('keeps accepted steers provisional until consumption (%o)', async ({ foreign, order }) => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      await runtime.sendMessage('synthetic base prompt', { source: 'user' }); await flush();
+      const base = transport.sent[0].uuid!;
+      const send = () => runtime.sendMessage('synthetic provisional steer', { source: 'mcp' });
+      await (foreign ? withFederationInput(parent, send) : send()); await flush();
+      const steer = transport.sent[1].uuid!;
+      transport.emit({ kind: 'input_receipt', inputIds: [base] }); await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+      if (order === 'same-turn') transport.emit({ kind: 'input_receipt', inputIds: [base, steer] });
+      await flush();
+      transport.answer('synthetic base answer'); await flush();
+      if (order === 'next-turn') {
+        transport.emit({ kind: 'input_receipt', inputIds: [steer] }); await flush();
+        expect(runtime.getTurnInputs().map(input => input.source)).toEqual(['mcp']);
+      }
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('marks a receipt that contradicts ordinary attribution unknown without tainting a later ordinary turn (foreign: %s)', async (foreign) => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      await runtime.sendMessage('synthetic ordinary first', { source: 'user' }); await flush();
+      const sending = () => runtime.sendMessage('synthetic ordinary steer', { source: 'mcp' });
+      await (foreign ? withFederationInput(parent, sending) : sending()); await flush();
+      expect(runtime.getTurnInputs()).toHaveLength(2);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      // The ordinary turn already carried the first input. A claimed full
+      // list omitting it disagrees with that positive attribution.
+      transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[1].uuid!] }); await flush();
+      expect(runtime.getTurnInputs()).toEqual([]);
+      if (foreign) expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      transport.answer('synthetic answer'); await flush();
+      const later = await runtime.sendMessage('synthetic later ordinary input', { source: 'user' }); await flush();
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([later.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(foreign ? ['synthetic-receipt-parent'] : []);
+    } finally { await cleanup(); }
+  });
+
+  it('stops waiting for a completed Claude steer without granting receipt ownership', async () => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      await runtime.sendMessage('synthetic local prompt', { source: 'user' }); await flush();
+      await withFederationInput(parent, () => runtime.sendMessage('synthetic unnamed steer', { source: 'mcp' }));
+      transport.answer('synthetic completed turn'); await flush();
+      expect(runtime.getRestartNoticeSnapshot().messagesWaiting).toBe(0);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toContain(parent.id);
+      const custody = await runtime.takeQueueForRestart({ automatic: true }); expect(custody.unknownMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('does not use an old turn receipt to identify a later turn', async () => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      await withFederationInput(parent, () => runtime.sendMessage('synthetic old input', { source: 'mcp' }));
+      await flush();
+      const old = transport.sent[0].uuid!;
+      transport.emit({ kind: 'input_receipt', inputIds: [old] }); await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      transport.answer('synthetic old answer'); await flush();
+      await runtime.sendMessage('synthetic newer input', { source: 'user' }); await flush();
+      transport.emit({ kind: 'input_receipt', inputIds: [old] }); await flush();
+      expect(runtime.getTurnInputs()).toEqual([]);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      // The invalid receipt disqualifies this turn even if another frame
+      // later supplies a plausible new list.
+      transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[1].uuid!] }); await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true].flatMap(foreign => ['prompt', 'queued', 'older'].map(route => ({ foreign, route }))))('handles receipt lists across reported turns (%o)', async ({ foreign, route }) => {
+    const { runtime, transport, cleanup } = await setupReceipts();
+    try {
+      const send = () => runtime.sendMessage('synthetic first input', { source: 'user' });
+      await (foreign ? withFederationInput(parent, send) : send()); await flush();
+      let id = transport.sent[0].uuid!;
+      if (route === 'queued') {
+        expect((await runtime.sendMessage('synthetic queued input', { source: 'user', delivery: 'queued' })).delivery).toBe('queued'); await flush(); id = transport.sent[1].uuid!;
+      }
+      transport.answer('synthetic first result'); await flush();
+      if (route === 'queued') { transport.tool('synthetic-observed-tool', 'Read', {}); await flush(); transport.answer('synthetic second result'); await flush(); }
+      transport.emit({ kind: 'input_receipt', inputIds: [route === 'older' ? 'synthetic-older-input' : id] }); await flush();
+      expect(runtime.getTurnInputs()).toEqual([]);
+      for (const tool of ['send_message', 'message_parent', 'start_helper']) {
+        transport.tool(`synthetic-${tool}`, tool, {}); await flush();
+        if (foreign) expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+        else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      }
+    } finally { await cleanup(); }
+  });
+
+  it('reconciles the remaining input after a release check', async () => {
+    const { runtime, transport, cleanup } = await setupReceipts(); let allowed = true;
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); await flush();
+      await withFederationInput(parent, () => runtime.sendMessage('synthetic refused part', { source: 'mcp', delivery: 'queued', clientQueue: true, beforeInput: () => { if (!allowed) throw new Error('synthetic refusal'); } }));
+      await runtime.sendMessage('synthetic remaining part', { source: 'mcp', delivery: 'queued', clientQueue: true, beforeInput: () => {} });
+      runtime.setRecoveryHold(true); runtime.setRecoveryHold(false);
+      vi.mocked(localCausalWork.activateLocalCausalInput).mockImplementationOnce(async () => { allowed = false; return async () => {}; });
+      transport.answer('synthetic first result'); await flush();
+      expect(transport.sent.map(input => input.text)).toEqual(['synthetic active', 'synthetic remaining part']);
+      transport.emit({ kind: 'input_receipt', inputIds: [transport.sent[1].uuid!] }); await flush();
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]); expect(runtime.getTurnInputs()).toHaveLength(1);
+    } finally { await cleanup(); }
+  });
+});
 
 describe('generic coalesced submission ownership (#5187)', () => {
   const nativeQueue = { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native' as const, interrupt: true };
@@ -200,6 +523,763 @@ describe('generic coalesced submission ownership (#5187)', () => {
     if (result.kind === 'rejected') throw result.error;
     return result.value;
   }
+
+  it.each([false, true])('stamps only the exact driver child exit fact before terminal notification (observed: %s)', async (observed) => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      Object.assign(driver.last, { hasExited: () => observed });
+      const order: string[] = [];
+      const facts: Array<true | undefined> = [];
+      runtime.onEvent(event => { if (event.type === 'session_ended') {
+        order.push('terminal');
+        facts.push(event.data.processExitConfirmed);
+      } });
+      runtime.onExit(() => { order.push('exit'); });
+      // Provider fields are not themselves physical process-exit proof.
+      driver.last.emit({ type: 'session_ended', data: { reason: 'process_exit', exitCode: 0, processExitConfirmed: true } });
+      driver.last.exit(); await flush();
+      expect(order).toEqual(['terminal', 'exit']);
+      expect(facts).toEqual([observed ? true : undefined]);
+    } finally { await cleanup(); }
+  });
+
+  it('holds Restart queued input behind an accepted prompt until its observed turn boundary', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const first = await runtime.sendMessage('synthetic first prompt', { source: 'user' });
+      const second = await runtime.sendMessage('synthetic held admission', { source: 'user', delivery: 'queued', clientQueue: true, restartQueue: true });
+      expect(first.delivery).toBe('prompt');
+      expect(second.delivery).toBe('queued');
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic first prompt' }], delivery: 'prompt' }]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-first-turn').map(input => input.messageId)).toEqual([first.messageId]);
+      expect(driver.last.sent).toHaveLength(1);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic first prompt' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic held admission' }], delivery: 'prompt' },
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-second-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-second-turn').map(input => input.messageId)).toEqual([second.messageId]);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps ordinary explicit client queue optimization and steering unchanged without Restart admission', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic ordinary first', { source: 'user' });
+      const second = await runtime.sendMessage('synthetic ordinary queued', { source: 'system', delivery: 'queued', clientQueue: true });
+      expect(second.delivery).toBe('prompt');
+      expect(driver.last.sent.map(item => item.delivery)).toEqual(['prompt', 'prompt']);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-ordinary-turn', data: { trigger: 'prompt' } }); await flush();
+      const steer = await runtime.sendMessage('synthetic ordinary steer', { source: 'user' });
+      expect(steer.delivery).toBe('steer');
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic ordinary first' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic ordinary queued' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic ordinary steer' }], delivery: 'steer' },
+      ]);
+    } finally { await cleanup(); }
+  });
+
+  it('resumes held Restart admissions when the earlier prompt fails before provider dispatch', async () => {
+    const { driver, runtime, activation, gate, cleanup, own, assertLive, cancelled } = await setup();
+    const held = gate();
+    const failure = new Error('synthetic preparation failure');
+    let enter!: () => void;
+    const entry = own(new Promise<void>(resolve => { enter = resolve; }));
+    activation.mockImplementationOnce(async () => { enter(); await held.wait(); throw failure; });
+    try {
+      const first = own(runtime.sendMessage('synthetic unsent first', { source: 'user' }));
+      await requireEntry(entry, first, 'Synthetic prompt preparation', assertLive, cancelled);
+      const second = await runtime.sendMessage('synthetic held admission', { source: 'mcp', delivery: 'queued', clientQueue: true, restartQueue: true, stillAllowed: () => {} });
+      expect(second.delivery).toBe('queued');
+      expect(driver.last.sent).toEqual([]);
+      held.release();
+      await expect(valueOf(first)).rejects.toBe(failure);
+      await flush();
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic held admission' }], delivery: 'prompt' }]);
+      expect(runtime.getState()).toBe('idle');
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(transcript.filter(event => event.type === 'user_message' && event.data.messageId === second.messageId)).toHaveLength(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-held-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: { stopReason: 'end_turn' } }); await flush();
+      expect(driver.last.sent).toHaveLength(1);
+    } finally { await cleanup(); }
+  });
+
+  it('resumes held Restart admissions after a proven pre-write rejection without a turn start', async () => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let enter!: () => void;
+    const entry = own(new Promise<void>(resolve => { enter = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const spy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery, _beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+      if (content.some(block => block.type === 'text' && block.text === 'synthetic rejected first')) {
+        enter(); await held.wait();
+        throw new ChatNonAdmissionError('synthetic pre-write rejection', { stage: 'before_write', code: 'before_input_refused', attemptId: options?.attemptId });
+      }
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => spy.mockRestore());
+    try {
+      const first = own(runtime.sendMessage('synthetic rejected first', { source: 'user' }));
+      await requireEntry(entry, first, 'Synthetic pre-write rejection', assertLive, cancelled);
+      const second = await runtime.sendMessage('synthetic held admission', { source: 'user', delivery: 'queued', clientQueue: true, restartQueue: true });
+      expect(second.delivery).toBe('queued');
+      held.release();
+      await expect(valueOf(first)).rejects.toThrow('synthetic pre-write rejection');
+      await flush();
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic held admission' }], delivery: 'prompt' }]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(transcript.filter(event => event.type === 'user_message' && event.data.messageId === second.messageId)).toHaveLength(1);
+    } finally { await cleanup(); }
+  });
+
+  it('hands the complete unsent queue to a new runtime in order and preserves every coalesced task and parent', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    const replacementDriver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
+    const { runtime: replacement } = makeRuntime(replacementDriver);
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } });
+      await flush();
+      const first = await withFederationInput(remote, () => runtime.sendMessage('synthetic first queued', { source: 'mcp', stillAllowed: () => {}, taskId: 'synthetic-task-one', delivery: 'queued' }));
+      const second = await withFederationInput({ ...remote, id: 'synthetic-second-parent' }, () => runtime.sendMessage('synthetic second queued', { source: 'mcp', stillAllowed: () => {}, taskId: 'synthetic-task-two', delivery: 'queued' }));
+      const third = await runtime.sendMessage('synthetic final queued', { source: 'user', taskId: 'synthetic-task-three', delivery: 'queued', clientQueue: true });
+      expect(second.messageId).toBe(first.messageId);
+      const custody = await runtime.takeQueueForRestart();
+      expect(custody.restoredMessageIds).toEqual([first.messageId, third.messageId]);
+      expect(custody.restoredTaskIds).toEqual(['synthetic-task-one', 'synthetic-task-two', 'synthetic-task-three']);
+      expect(runtime.getQueueState().queuedMessageIds).toContain(first.messageId);
+      await expect(replacement.restoreQueueAfterRestart(custody)).rejects.toThrow('before the original process has exited');
+      Object.assign(driver.last, { stopForRestart: async () => { await driver.last.close(); return { exitConfirmed: true }; } });
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+      await replacement.restoreQueueAfterRestart(custody);
+      await replacement.start();
+      expect(replacementDriver.last.sent).toEqual([]);
+      replacement.setRecoveryHold(false);
+      await flush();
+      expect(replacementDriver.last.sent).toHaveLength(1);
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-restored', data: { trigger: 'prompt' } });
+      await flush();
+      expect(replacement.getTurnInputs().map(input => input.messageId)).toEqual([first.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(['synthetic-remote', 'synthetic-second-parent']);
+      replacementDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-restored', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(replacementDriver.last.sent).toHaveLength(2);
+      expect(replacementDriver.last.sent[1].content).toEqual([{ type: 'text', text: 'synthetic final queued' }]);
+      await expect(replacement.restoreQueueAfterRestart(custody)).rejects.toThrow();
+    } finally { await replacement.stop(); await cleanup(); }
+  });
+
+  it('keeps custody through an unconfirmed stop and a failed replacement start, then permits retry', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    let failStart = true;
+    let failedId = 0; let retriedId = 0;
+    const replacementDriver = new FakeChatDriver();
+    const { runtime: failed } = makeRuntime(replacementDriver, { newId: () => `synthetic-failed-${++failedId}`, startSession: async () => { if (failStart) throw new Error('synthetic startup failure'); return replacementDriver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask' }); } });
+    const { runtime: retried } = makeRuntime(replacementDriver, { newId: () => `synthetic-retried-${++retriedId}` });
+    const originalSettled = vi.fn(); const arrivedSettled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } });
+      await flush();
+      const queued = await runtime.sendMessage('synthetic held', { source: 'user', taskId: 'synthetic-task', delivery: 'queued', clientQueue: true, actionQueue: { actionId: 'synthetic-original-action', onSettled: originalSettled } });
+      const custody = await runtime.takeQueueForRestart();
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: false });
+      expect(driver.last.closed).toBe(false);
+      Object.assign(driver.last, { stopForRestart: vi.fn().mockResolvedValueOnce({ exitConfirmed: false }).mockImplementationOnce(async () => { await driver.last.close(); return { exitConfirmed: true }; }) });
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: false });
+      expect(runtime.isRunning()).toBe(true);
+      expect(runtime.getState()).not.toBe('sleeping');
+      expect(await runtime.takeQueueForRestart()).toBe(custody);
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+      await failed.restoreQueueAfterRestart(custody);
+      await expect(failed.start()).rejects.toThrow('synthetic startup failure');
+      expect(failed.ownsRestartQueue(custody)).toBe(true);
+      expect(await failed.takeQueueForRestart()).toBe(custody);
+      const arrived = await failed.sendMessage('synthetic arrival during failed start', { source: 'user', delivery: 'queued', clientQueue: true, restartQueue: true, actionQueue: { actionId: 'synthetic-arrived-action', onSettled: arrivedSettled } });
+      expect(custody.restoredMessageIds).toEqual([queued.messageId, arrived.messageId]);
+      expect(await failed.abandon()).toBe(custody);
+      expect(originalSettled).not.toHaveBeenCalled(); expect(arrivedSettled).not.toHaveBeenCalled();
+      expect(transcript.filter(event => event.type === 'user_message' && [queued.messageId, arrived.messageId].includes(event.data.messageId)).map(event => event.data.content)).toEqual([[{ type: 'text', text: 'synthetic held' }], [{ type: 'text', text: 'synthetic arrival during failed start' }]]);
+      expect(failed.ownsRestartQueue(custody)).toBe(false);
+      await retried.restoreQueueAfterRestart(custody);
+      expect(retried.ownsRestartQueue(custody)).toBe(true);
+      failStart = false;
+      await retried.start();
+      expect(replacementDriver.last.sent).toEqual([]);
+      retried.setRecoveryHold(false);
+      await flush();
+      expect(retried.getPendingWorkDiagnostic().queuedCount).toBe(1);
+      expect(replacementDriver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic held' }], delivery: 'prompt' }]);
+      expect(originalSettled).toHaveBeenCalledExactlyOnceWith('delivered'); expect(arrivedSettled).not.toHaveBeenCalled();
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-held-first', data: { trigger: 'prompt' } });
+      replacementDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-held-first', data: { stopReason: 'end_turn' } }); await flush();
+      expect(replacementDriver.last.sent[1].content).toEqual([{ type: 'text', text: 'synthetic arrival during failed start' }]);
+      expect(arrivedSettled).toHaveBeenCalledExactlyOnceWith('delivered');
+      expect(transcript.filter(e => e.type === 'user_message' && e.data.messageId === queued.messageId)).toHaveLength(1);
+    } finally { await failed.stop(); await retried.stop(); await cleanup(); }
+  });
+
+  it('reports accepted running prompts and steers as unknown while only transferring unsent items', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      const prompt = await runtime.sendMessage('synthetic running prompt', { source: 'user', taskId: 'synthetic-prompt-task' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-running-turn', data: { trigger: 'prompt' } }); await flush();
+      const steer = await runtime.sendMessage('synthetic running steer', { source: 'mcp', taskId: 'synthetic-steer-task' });
+      const queued = await runtime.sendMessage('synthetic unsent', { source: 'user', taskId: 'synthetic-unsent-task', delivery: 'queued', clientQueue: true });
+      const custody = await runtime.takeQueueForRestart();
+      expect(custody.unknownMessageIds).toEqual(expect.arrayContaining([prompt.messageId, steer.messageId]));
+      expect(custody.unknownTaskIds).toEqual(expect.arrayContaining(['synthetic-prompt-task', 'synthetic-steer-task']));
+      expect(custody.restoredMessageIds).toEqual([queued.messageId]);
+      expect(custody.restoredTaskIds).toEqual(['synthetic-unsent-task']);
+      expect(custody.unknownMessageIds).not.toContain(queued.messageId);
+      expect(driver.last.sent).toHaveLength(2);
+    } finally { await cleanup(); }
+  });
+
+  it.each(['copilot_sdk', 'antigravity_acp'] as const)('retires completed progress slots independently of unknown ownership (%s)', async (id) => {
+    const driver = new FakeChatDriver(id, id); const { runtime } = makeRuntime(driver);
+    const tracking = startFederationTurnTracking(runtime.agentId);
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    try {
+      await runtime.start();
+      await Promise.all([withFederationInput(remote, () => runtime.sendMessage('synthetic overlap one', { source: 'mcp' })), runtime.sendMessage('synthetic overlap two', { source: 'mcp' })]);
+      for (const turnId of ['synthetic-progress-one', 'synthetic-progress-two']) {
+        driver.last.emit({ type: 'turn_started', turnId, data: { trigger: 'prompt' } });
+        driver.last.emit({ type: 'turn_ended', turnId, data: { stopReason: 'end_turn' } }); await flush();
+      }
+      expect(runtime.getRestartNoticeSnapshot().messagesWaiting).toBe(0);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      const custody = await runtime.takeQueueForRestart({ automatic: true }); expect(custody.unknownMessageIds).toEqual([]);
+    } finally { await runtime.stop(); tracking(); activation.mockRestore(); }
+  });
+
+  it.each(['process_exit', 'abandon'] as const)('keeps exact-process stop facts after %s and retries its stop handle', async (terminal) => {
+    const { runtime, driver, cleanup } = await setup();
+    let exited = false;
+    const strict = vi.fn(async () => ({ exitConfirmed: exited }));
+    Object.assign(driver.last, { hasExited: () => exited, stopForRestart: strict });
+    try {
+      const custody = await runtime.takeQueueForRestart();
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: false });
+      if (terminal === 'abandon') await runtime.abandon(); else { await driver.last.close(); await flush(); }
+      expect(runtime.getRestartSourceFacts()).toEqual({ exitProven: false, stopHandleAvailable: true, noHandleLeft: false });
+      expect(runtime.isRunning()).toBe(true);
+      expect(() => runtime.authorizeRestartQueueWithoutExit(custody, () => {})).toThrow();
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: false });
+      expect(strict).toHaveBeenCalledTimes(2);
+      exited = true;
+      expect(runtime.getRestartSourceFacts().exitProven).toBe(true);
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a pending physical open unconfirmed and stops the actual late session', async () => {
+    const driver = new FakeChatDriver();
+    let deliver!: (session: Awaited<ReturnType<FakeChatDriver['start']>>) => void;
+    const opening = new Promise<Awaited<ReturnType<FakeChatDriver['start']>>>(resolve => { deliver = resolve; });
+    const { runtime } = makeRuntime(driver, { startSession: () => opening });
+    const start = runtime.start().catch(error => error);
+    await flush();
+    const custody = await runtime.takeQueueForRestart();
+    expect(runtime.getRestartSourceFacts()).toEqual({ exitProven: false, stopHandleAvailable: false, noHandleLeft: false });
+    const stopping = runtime.stopForRestart();
+    const session = await driver.start({ agentId: runtime.agentId, provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic', level: 'ask' });
+    const strict = vi.fn(async () => ({ exitConfirmed: true }));
+    Object.assign(session, { stopForRestart: strict }); deliver(session);
+    expect(await stopping).toEqual({ exitConfirmed: true });
+    expect(await start).toBeInstanceOf(ChatStartCancelledError);
+    expect(strict).toHaveBeenCalledTimes(1);
+    expect(custody.restoredMessageIds).toEqual([]);
+  });
+
+  it('requires one exact no-handle authorization and preserves source requirements when combining queues', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime: lost } = makeRuntime(driver, { startSession: async () => { throw new Error('synthetic lost start'); } });
+    const { runtime: other } = makeRuntime(new FakeChatDriver());
+    const { runtime: target } = makeRuntime(new FakeChatDriver());
+    await expect(lost.start()).rejects.toThrow('synthetic lost start');
+    const first = await lost.takeQueueForRestart(); const second = await other.takeQueueForRestart();
+    const authorize = vi.fn();
+    expect(lost.getRestartSourceFacts()).toEqual({ exitProven: false, stopHandleAvailable: false, noHandleLeft: true });
+    lost.authorizeRestartQueueWithoutExit(first, authorize);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(() => lost.authorizeRestartQueueWithoutExit(first, authorize)).toThrow();
+    expect(lost.getRestartSourceFacts().exitProven).toBe(false);
+    const combined = target.combineRestartQueues([first, second]);
+    await expect(target.restoreQueueAfterRestart(combined)).rejects.toThrow();
+    other.authorizeRestartQueueWithoutExit(second, () => {});
+    await target.restoreQueueAfterRestart(combined);
+    expect(target.ownsRestartQueue(combined)).toBe(true);
+    await target.abandon();
+  });
+
+  it('waits for the failing turn publication before automatic transfer checks the live turn', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    let taken: Promise<unknown> | undefined;
+    const unsubscribe = runtime.onEvent(event => { if (event.type === 'turn_ended') taken = runtime.takeQueueForRestart({ automatic: true }); });
+    try {
+      await runtime.sendMessage('synthetic failing work', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-failed-turn', data: { trigger: 'prompt' } }); await flush();
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-failed-turn', data: { stopReason: 'error' } }); await flush();
+      expect(taken).toBeDefined(); await expect(taken!).resolves.toBeDefined();
+    } finally { unsubscribe(); await cleanup(); }
+  });
+
+  it('rechecks the original admission for a restored message and continues after refusal', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    const replacementDriver = new FakeChatDriver(); const { runtime: replacement } = makeRuntime(replacementDriver);
+    let admitted = true; const check = vi.fn(() => { if (!admitted) throw new Error('Synthetic admission was revoked'); });
+    const settlement = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic running', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-running', data: { trigger: 'prompt' } }); await flush();
+      await runtime.sendMessage('synthetic revoked held', { source: 'user', delivery: 'queued', clientQueue: true, beforeInput: check, actionQueue: { actionId: 'synthetic-action', onSettled: settlement } });
+      await runtime.sendMessage('synthetic allowed following', { source: 'user', delivery: 'queued', clientQueue: true });
+      const custody = await runtime.takeQueueForRestart();
+      Object.assign(driver.last, { stopForRestart: async () => { await driver.last.close(); return { exitConfirmed: true }; } });
+      await runtime.stopForRestart();
+      await replacement.restoreQueueAfterRestart(custody); await replacement.start();
+      admitted = false; replacement.setRecoveryHold(false); await flush();
+      expect(replacementDriver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic allowed following' }], delivery: 'prompt' }]);
+      expect(settlement).toHaveBeenCalledExactlyOnceWith('dropped');
+      expect(replacement.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await replacement.stop(); await cleanup(); }
+  });
+
+  it.each([false, true])('drops only a refused sender part after Restart (revoked during driver preparation: %s)', async (late) => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); const { runtime: next } = makeRuntime(nextDriver);
+    let allowed = true; let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const firstSettled = vi.fn(); const secondSettled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-running', data: { trigger: 'prompt' } }); await flush();
+      await runtime.sendMessage('synthetic revoked sender part', { source: 'mcp', delivery: 'queued', clientQueue: true, beforeInput: () => { if (!allowed) throw new Error('synthetic revoked'); }, actionQueue: { actionId: 'synthetic-first', onSettled: firstSettled } });
+      await runtime.sendMessage('synthetic allowed sender part', { source: 'mcp', delivery: 'queued', clientQueue: true, beforeInput: () => {}, actionQueue: { actionId: 'synthetic-second', onSettled: secondSettled } });
+      const custody = await runtime.takeQueueForRestart(); Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await next.restoreQueueAfterRestart(custody); await next.start();
+      if (late) {
+        let first = true; Object.assign(nextDriver.last, { send: async (content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void) => { if (first) { first = false; await gate; } beforeInput?.(); nextDriver.last.sent.push({ content, delivery }); return delivery; } });
+      } else allowed = false;
+      next.setRecoveryHold(false); await flush(); allowed = false; release(); await flush();
+      expect(nextDriver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic allowed sender part' }], delivery: 'prompt' }]);
+      expect(firstSettled).toHaveBeenCalledExactlyOnceWith('dropped'); expect(secondSettled).toHaveBeenCalledExactlyOnceWith('delivered');
+      expect(transcript.some(event => event.type === 'notice' && event.data.code === 'restart_input_not_sent')).toBe(true);
+      expect(transcript.some(event => event.type === 'user_message' && event.data.content.some(block => block.type === 'text' && block.text === 'synthetic revoked sender part'))).toBe(true);
+    } finally { release(); await next.stop(); await cleanup(); }
+  });
+
+  it('keeps pre-provider preparation provably unsent when Restart holds it', async () => {
+    const driver = new FakeChatDriver(); let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { runtime } = makeRuntime(driver, { beforePrompt: () => gate });
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    await runtime.start();
+    const sending = runtime.sendMessage('synthetic preparation', { source: 'mcp', taskId: 'synthetic-prepared-task' }).catch(error => error);
+    try {
+      await flush(); const custody = await runtime.takeQueueForRestart();
+      expect(custody.provenUnsentMessageIds).toHaveLength(1); expect(custody.provenUnsentTaskIds).toEqual(['synthetic-prepared-task']);
+      expect(custody.unknownMessageIds).toEqual([]); expect(custody.unknownTaskIds).toEqual([]); expect(driver.last.sent).toEqual([]);
+      Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      release(); const error = await sending;
+      expect(error).toBeInstanceOf(Error); expect(error).not.toBeInstanceOf(ChatInputOutcomeUnknownError); expect(driver.last.sent).toEqual([]);
+    } finally { release(); await runtime.stop(); activation.mockRestore(); }
+  });
+
+  it('checks stillAllowed only on Restart release and preserves the allowed coalesced part', async () => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); const { runtime: next } = makeRuntime(nextDriver);
+    const refused = vi.fn(() => { throw new Error('synthetic revoked'); }); const settled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      await runtime.sendMessage('synthetic refused part', { source: 'mcp', delivery: 'queued', clientQueue: true, stillAllowed: refused, actionQueue: { actionId: 'synthetic-refused', onSettled: settled } });
+      await runtime.sendMessage('synthetic allowed part', { source: 'mcp', delivery: 'queued', clientQueue: true, stillAllowed: () => {} });
+      expect(refused).not.toHaveBeenCalled();
+      const custody = await runtime.takeQueueForRestart(); Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await next.restoreQueueAfterRestart(custody); await next.start(); next.setRecoveryHold(false); await flush();
+      expect(nextDriver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic allowed part' }], delivery: 'prompt' }]); expect(settled).toHaveBeenCalledExactlyOnceWith('dropped');
+    } finally { await next.stop(); await cleanup(); }
+  });
+
+  it.each(['mcp', 'group_project', 'voice'] as const)('does not release unchecked %s input and keeps its text readable', async (source) => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); const { runtime: next } = makeRuntime(nextDriver); const settled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      const message = await runtime.sendMessage('synthetic unchecked notice', { source, delivery: 'queued', clientQueue: true, actionQueue: { actionId: 'synthetic-notice', onSettled: settled } });
+      const custody = await runtime.takeQueueForRestart(); Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await next.restoreQueueAfterRestart(custody); await next.start(); next.setRecoveryHold(false); await flush(); next.setRecoveryHold(false); await flush();
+      expect(nextDriver.last.sent).toEqual([]); expect(settled).toHaveBeenCalledExactlyOnceWith(source === 'group_project' ? 'expired' : 'dropped');
+      expect(transcript.find(event => event.type === 'user_message' && event.data.messageId === message.messageId)).toMatchObject({ data: { content: [{ type: 'text', text: 'synthetic unchecked notice' }] } });
+    } finally { await next.stop(); await cleanup(); }
+  });
+
+  it.each([false, true])('ends a held queue once and ignores a late release (restored target: %s)', async (restored) => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); const { runtime: next } = makeRuntime(nextDriver); const settled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      const message = await runtime.sendMessage('synthetic held text', { source: 'user', delivery: 'queued', clientQueue: true, taskId: 'synthetic-held-task', actionQueue: { actionId: 'synthetic-held', onSettled: settled } });
+      const custody = await runtime.takeQueueForRestart();
+      if (restored) { Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart(); await next.restoreQueueAfterRestart(custody); await next.start(); }
+      const result = await runtime.endHeldQueueForRestart(custody);
+      expect(result).toEqual({ notSentMessageIds: [message.messageId], notSentTaskIds: ['synthetic-held-task'] });
+      expect(await runtime.endHeldQueueForRestart(custody)).toEqual(result);
+      if (restored) expect(await next.endHeldQueueForRestart(custody)).toEqual(result);
+      runtime.setRecoveryHold(false); next.setRecoveryHold(false); await flush();
+      expect(settled).toHaveBeenCalledExactlyOnceWith('dropped'); expect(nextDriver.sessions.flatMap(session => session.sent)).toEqual([]); expect(driver.last.sent).toHaveLength(1);
+      expect(transcript.filter(event => event.type === 'notice' && event.data.code === 'restart_queue_ended')).toHaveLength(0);
+      await expect(next.restoreQueueAfterRestart(custody)).rejects.toThrow('held queue has ended');
+    } finally { await next.stop(); await cleanup(); }
+  });
+
+  it.each([false, true])('records one release notice in the Dispatcher chat (notice deferred: %s)', async (deferred) => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); const { runtime: next } = makeRuntime(nextDriver);
+    const chatDriver = new FakeChatDriver(); const { runtime: chat } = makeRuntime(chatDriver, { agentId: 'synthetic-visible-chat' });
+    const service = await import('../dispatcher/dispatcher-service');
+    const workId = vi.spyOn(service, 'getDispatcherAgentId').mockReturnValue(runtime.agentId); const chatId = vi.spyOn(service, 'getDispatcherChatAgentId').mockReturnValue(chat.agentId);
+    let later: ChatAgentRuntime | undefined; let failing: { mockRestore(): void } | undefined;
+    try {
+      await chat.start(); registerChatRuntime(chat); chat.setRecoveryHold(true);
+      if (deferred) failing = vi.spyOn(chat, 'addNotice').mockRejectedValue(new Error('synthetic reporting failure'));
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      for (const source of ['annex', 'mission'] as const) await runtime.sendMessage('synthetic unchecked item', { source, delivery: 'queued', clientQueue: true });
+      await runtime.sendMessage('synthetic allowed item', { source: 'user', delivery: 'queued', clientQueue: true });
+      const custody = await runtime.takeQueueForRestart(); Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await next.restoreQueueAfterRestart(custody); await next.start(); next.setRecoveryHold(false); await flush();
+      expect(nextDriver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic allowed item' }], delivery: 'prompt' }]);
+      if (deferred) {
+        expect(failing).toHaveBeenCalledTimes(1); await chat.stop(); unregisterChatRuntime(chat.agentId, chat);
+        later = makeRuntime(new FakeChatDriver(), { agentId: chat.agentId, startNotices: takeNextStartNotices(chat.agentId) }).runtime;
+        registerChatRuntime(later); await later.start();
+      }
+      expect(transcript.filter(event => event.agentId === chat.agentId && event.type === 'notice' && event.data.code === 'restart_input_not_sent')).toHaveLength(1);
+      expect(chatDriver.last.sent).toEqual([]);
+    } finally { failing?.mockRestore(); workId.mockRestore(); chatId.mockRestore(); takeNextStartNotices(chat.agentId); unregisterChatRuntime(chat.agentId, later ?? chat); await later?.stop(); await chat.stop(); await next.stop(); await cleanup(); }
+  });
+
+  it('rechecks returned parts and preserves unchecked input after a declined take', async () => {
+    const { runtime, driver, cleanup } = await setup(); let allowed = true; const settled = vi.fn();
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' }); driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      await runtime.sendMessage('synthetic unchecked input', { source: 'mcp', delivery: 'queued', clientQueue: true });
+      await runtime.sendMessage('synthetic checked input', { source: 'mcp', delivery: 'queued', clientQueue: true, beforeInput: () => { if (!allowed) throw new Error('synthetic revoked'); }, actionQueue: { actionId: 'synthetic-check', onSettled: settled } });
+      const custody = await runtime.takeQueueForRestart(); runtime.restoreTakenQueueAfterRestartDecline(custody); allowed = false; runtime.setRecoveryHold(false);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-active', data: { stopReason: 'end_turn' } }); await flush();
+      expect(driver.last.sent.map(item => item.content)).toEqual([[{ type: 'text', text: 'synthetic active' }], [{ type: 'text', text: 'synthetic unchecked input' }]]);
+      expect(settled).toHaveBeenCalledExactlyOnceWith('dropped');
+    } finally { await cleanup(); }
+  });
+
+  it('counts only still-pending requests withdrawn by a proven stop, including through combined custody', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    let releaseAnswer!: () => void;
+    const answerGate = new Promise<void>(resolve => { releaseAnswer = resolve; });
+    const response = vi.spyOn(driver.last, 'respondPermission').mockImplementation(() => answerGate);
+    let answering: Promise<void> | undefined;
+    try {
+      for (const requestId of ['synthetic-answered-question', 'synthetic-pending-question']) driver.last.emit({ type: 'question', data: { requestId, questions: [{ id: 'choice', prompt: 'Synthetic choice?', multiSelect: false, allowFreeText: true }] } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'synthetic-answering-permission', title: 'Synthetic permission', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } }); await flush();
+      const custody = await runtime.takeQueueForRestart(); const combined = runtime.combineRestartQueues([custody]);
+      expect(custody.withdrawnApprovalCount).toBe(0);
+      await runtime.answerQuestion('synthetic-answered-question', {});
+      answering = runtime.respondPermission('synthetic-answering-permission', 'allow'); await flush();
+      Object.assign(driver.last, { stopForRestart: vi.fn().mockResolvedValueOnce({ exitConfirmed: false }).mockResolvedValueOnce({ exitConfirmed: true }) });
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: false }); expect(custody.withdrawnApprovalCount).toBe(0);
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+      expect(custody.withdrawnApprovalCount).toBe(1); expect(combined.withdrawnApprovalCount).toBe(1);
+      const { runtime: target } = makeRuntime(new FakeChatDriver());
+      await target.restoreQueueAfterRestart(combined); target.setRecoveryHold(false);
+      expect(combined.withdrawnApprovalCount).toBe(1); await target.stop();
+      releaseAnswer(); await answering;
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true }); expect(combined.withdrawnApprovalCount).toBe(1);
+    } finally { releaseAnswer(); await answering; response.mockRestore(); await cleanup(); }
+  });
+
+  it('combines older and newer held queues in order without resending accepted input', async () => {
+    const { runtime: older, driver: olderDriver, cleanup } = await setup();
+    const newerDriver = new FakeChatDriver(); const targetDriver = new FakeChatDriver(); let seq = 0;
+    const { runtime: newer } = makeRuntime(newerDriver, { newId: () => `synthetic-newer-${++seq}` });
+    const { runtime: target } = makeRuntime(targetDriver, { newId: () => `synthetic-target-${++seq}` });
+    try {
+      await older.sendMessage('synthetic older accepted', { source: 'user' });
+      olderDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-older-active', data: { trigger: 'prompt' } }); await flush();
+      const first = await older.sendMessage('synthetic older queued', { source: 'user', taskId: 'synthetic-older-task', delivery: 'queued', clientQueue: true });
+      const firstQueue = await older.takeQueueForRestart();
+      Object.assign(olderDriver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await older.stopForRestart();
+      await newer.start(); await newer.sendMessage('synthetic newer accepted', { source: 'user' });
+      newerDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-newer-active', data: { trigger: 'prompt' } }); await flush();
+      const second = await newer.sendMessage('synthetic newer queued', { source: 'user', taskId: 'synthetic-newer-task', delivery: 'queued', clientQueue: true });
+      const secondQueue = await newer.takeQueueForRestart();
+      const combined = newer.combineRestartQueues([firstQueue, secondQueue]);
+      expect(combined.restoredMessageIds).toEqual([first.messageId, second.messageId]);
+      expect(combined.restoredTaskIds).toEqual(['synthetic-older-task', 'synthetic-newer-task']);
+      await expect(target.restoreQueueAfterRestart(combined)).rejects.toThrow();
+      Object.assign(newerDriver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await newer.stopForRestart();
+      await target.restoreQueueAfterRestart(combined); await target.start(); target.setRecoveryHold(false); await flush();
+      targetDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-restored', data: { trigger: 'prompt' } });
+      targetDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-restored', data: { stopReason: 'end_turn' } }); await flush();
+      expect(targetDriver.last.sent.map(item => item.content)).toEqual([[{ type: 'text', text: 'synthetic older queued' }], [{ type: 'text', text: 'synthetic newer queued' }]]);
+    } finally { await newer.stop(); await target.stop(); await cleanup(); }
+  });
+
+  it('settles a cancelled opening when its late process exit has already been proved', async () => {
+    const driver = new FakeChatDriver(); const onEnded = vi.fn();
+    const { runtime } = makeRuntime(driver, { onEnded });
+    await runtime.start(); let exited = false;
+    Object.assign(driver.last, { hasExited: () => exited });
+    await runtime.takeQueueForRestart();
+    exited = true;
+    expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+    expect(onEnded).toHaveBeenCalledTimes(1); expect(runtime.isRunning()).toBe(false);
+    expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+    expect(onEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts accepted input waiting for its first turn once in the notice snapshot', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic accepted waiting', { source: 'user' });
+      expect(runtime.getRestartNoticeSnapshot()).toMatchObject({ turnLive: false, messagesWaiting: 1, lastRealProgressAt: null });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-counted-turn', data: { trigger: 'prompt' } }); await flush();
+      expect(runtime.getRestartNoticeSnapshot()).toMatchObject({ turnLive: true, messagesWaiting: 0 });
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a held restart source bound to its process until Restart finishes', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      const custody = await runtime.takeQueueForRestart(); const close = vi.spyOn(driver.last, 'close');
+      await expect(runtime.clearContext()).rejects.toThrow('Finish Restart before starting a new chat.');
+      expect(close).not.toHaveBeenCalled(); expect(await runtime.takeQueueForRestart()).toBe(custody);
+      expect(driver.sessions).toHaveLength(1);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps an input whose captured parent expired during Restart unknown at dispatch', async () => {
+    let clock = Date.now(); const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const { runtime, driver, cleanup } = await setup(() => clock);
+    const replacementDriver = new FakeChatDriver(); const { runtime: replacement } = makeRuntime(replacementDriver, { now: () => clock });
+    try {
+      await runtime.sendMessage('synthetic running', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-running', data: { trigger: 'prompt' } }); await flush();
+      await withFederationInput({ ...remote, expiresAt: clock + 10 }, () => runtime.sendMessage('synthetic expiring held', { source: 'mcp', stillAllowed: () => {}, delivery: 'queued', clientQueue: true }));
+      const custody = await runtime.takeQueueForRestart();
+      Object.assign(driver.last, { stopForRestart: async () => { await driver.last.close(); return { exitConfirmed: true }; } }); await runtime.stopForRestart();
+      clock += 11;
+      await replacement.restoreQueueAfterRestart(custody); await replacement.start(); replacement.setRecoveryHold(false); await flush();
+      expect(replacementDriver.last.sent).toHaveLength(1);
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-expired-running', data: { trigger: 'prompt' } }); await flush();
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+    } finally { await replacement.stop(); await cleanup(); now.mockRestore(); }
+  });
+
+  it('returns a declined take only to its original live source while preserving an external freeze', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      const external = runtime.freezeQueueForStop();
+      await expect(runtime.takeQueueForRestart({ automatic: true, assertAuthorized: () => { throw new Error('synthetic decline'); } })).rejects.toThrow('synthetic decline');
+      await expect(runtime.sendMessage('synthetic still frozen', { source: 'user' })).rejects.toThrow('frozen');
+      external.release();
+      const custody = await runtime.takeQueueForRestart();
+      runtime.restoreTakenQueueAfterRestartDecline(custody);
+      runtime.setRecoveryHold(false);
+      await runtime.sendMessage('synthetic normal admission', { source: 'user' });
+      expect(driver.last.sent).toHaveLength(1);
+    } finally { await cleanup(); }
+  });
+
+  it('tracks twenty minutes of real provider progress while ignoring admission and usage-only activity', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = 1_000_000;
+    vi.setSystemTime(start);
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
+    const { runtime } = makeRuntime(driver, { now: () => Date.now() });
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    try {
+      await runtime.start();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-long-turn', data: { trigger: 'prompt' } }); await flush();
+      for (let minute = 1; minute <= 20; minute++) {
+        vi.setSystemTime(start + minute * 60_000);
+        driver.last.emit({ type: 'agent_message_chunk', data: { messageId: 'synthetic-progress', text: 'Synthetic provider progress' } }); await flush();
+        expect(runtime.getRestartNoticeSnapshot().lastRealProgressAt).toBe(Date.now());
+      }
+      const progress = Date.now();
+      vi.setSystemTime(progress + 60_000);
+      await runtime.sendMessage('synthetic user input', { source: 'user' });
+      driver.last.emit({ type: 'usage', data: { scope: 'session', costUsd: 1 } }); await flush();
+      expect(runtime.getRestartNoticeSnapshot().lastRealProgressAt).toBe(progress);
+      vi.setSystemTime(progress + 20 * 60_000);
+      expect(Date.now() - runtime.getRestartNoticeSnapshot().lastRealProgressAt!).toBeGreaterThan(15 * 60_000);
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'synthetic-long-tool', kind: 'other', title: 'Synthetic tool', status: 'in_progress' } }); await flush();
+      expect(runtime.getRestartNoticeSnapshot().lastRealProgressAt).toBe(Date.now());
+      vi.setSystemTime(Date.now() + 1000);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-long-turn', data: { stopReason: 'end_turn' } }); await flush();
+      expect(runtime.getRestartNoticeSnapshot().lastRealProgressAt).toBe(Date.now());
+    } finally { await runtime.stop(); activation.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('derives the Restart notice from live turn, visible waits and held queue state', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    try {
+      expect(runtime.getRestartNoticeSnapshot()).toMatchObject({ turnLive: false, toolOrHelperRunning: false, personVisibleRequestWaiting: false, messagesWaiting: 0 });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'synthetic-tool', kind: 'other', title: 'Synthetic tool', status: 'in_progress' } });
+      driver.last.emit({ type: 'question', data: { requestId: 'synthetic-visible', questions: [{ id: 'q', prompt: 'Synthetic choice', multiSelect: false, allowFreeText: true }] } }); await flush();
+      const queued = await runtime.sendMessage('synthetic waiting', { source: 'user', delivery: 'queued', clientQueue: true });
+      expect(queued.delivery).toBe('queued');
+      expect(runtime.getRestartNoticeSnapshot()).toMatchObject({ turnLive: true, lastRealProgressAt: 1000, toolOrHelperRunning: true, personVisibleRequestWaiting: true, messagesWaiting: 1 });
+    } finally { await cleanup(); }
+  });
+
+  it('lists a queued send in flight as unknown and never includes it in transferred input', async () => {
+    const { driver, runtime, cleanup, gate, own, restoreOnCleanup } = await setup();
+    const held = gate();
+    const send = driver.last.send.bind(driver.last);
+    const spy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      const result = await send(content, delivery);
+      if (content.some(block => block.type === 'text' && block.text === 'synthetic inflight')) await held.wait();
+      return result;
+    });
+    restoreOnCleanup(() => spy.mockRestore());
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } });
+      await flush();
+      const inFlight = await runtime.sendMessage('synthetic inflight', { source: 'user', taskId: 'synthetic-inflight-task', delivery: 'queued', clientQueue: true });
+      const unsent = await runtime.sendMessage('synthetic unsent', { source: 'user', taskId: 'synthetic-unsent-task', delivery: 'queued', clientQueue: true });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-active', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(2);
+      const custody = await valueOf(own(runtime.takeQueueForRestart()));
+      expect(custody.restoredMessageIds).toEqual([unsent.messageId]);
+      expect(custody.unknownMessageIds).toContain(inFlight.messageId);
+      expect(custody.unknownTaskIds).toEqual(['synthetic-inflight-task']);
+      Object.assign(driver.last, { stopForRestart: async () => { await driver.last.close(); return { exitConfirmed: true }; } });
+      expect(await runtime.stopForRestart()).toEqual({ exitConfirmed: true });
+      held.release(); await flush();
+      expect(driver.last.sent).toHaveLength(2);
+    } finally { await cleanup(); }
+  });
+
+  it('refuses automatic queue transfer while a question is awaiting an answer', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      driver.last.emit({ type: 'question', data: { requestId: 'synthetic-question', questions: [{ id: 'q', prompt: 'Synthetic choice?', multiSelect: false, allowFreeText: true }] } });
+      await flush();
+      await expect(runtime.takeQueueForRestart({ automatic: true })).rejects.toThrow('waiting for an answer');
+      expect(runtime.getPendingSnapshot().pendingQuestionIds).toEqual(['synthetic-question']);
+      expect(driver.last.closed).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('handles a resumed provider turn', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
+    const { runtime } = makeRuntime(driver, { resumeNativeSessionId: 'synthetic-resumed' });
+    const stop = startFederationTurnTracking(runtime.agentId);
+    try {
+      await runtime.start();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-replayed', data: { trigger: 'queued' } });
+      await flush();
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-replayed', data: { stopReason: 'end_turn' } });
+      await flush();
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic new input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-matched', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs().map(input => input.messageId)).toEqual([next.messageId]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(['synthetic-remote']);
+    } finally { await runtime.stop(); stop(); }
+  });
+
+  it('tracks restored input across resumed turns', async () => {
+    const { runtime, driver, cleanup } = await setup();
+    const replacementDriver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
+    const { runtime: replacement } = makeRuntime(replacementDriver, { resumeNativeSessionId: 'synthetic-restored-conversation' });
+    try {
+      await runtime.sendMessage('synthetic active', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } }); await flush();
+      await withFederationInput(remote, () => runtime.sendMessage('synthetic restored foreign', { source: 'mcp', stillAllowed: () => {}, delivery: 'queued', clientQueue: true }));
+      const custody = await runtime.takeQueueForRestart();
+      Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await replacement.restoreQueueAfterRestart(custody); replacement.prepareRestartResume(custody.hadOriginInput === true); await replacement.start();
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-unmatched-replay', data: { trigger: 'queued' } }); await flush();
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      replacementDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-unmatched-replay', data: { stopReason: 'end_turn' } }); await flush();
+      replacement.setRecoveryHold(false); await flush();
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-matched-restored', data: { trigger: 'prompt' } }); await flush();
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map(input => input.id)).toEqual(['synthetic-remote']);
+    } finally { await replacement.stop(); await cleanup(); }
+  });
+
+  it.each([false, true].flatMap(origin => [false, true].map(resume => ({ origin, resume }))))('prepares a session after held input ended (%o)', async ({ origin, resume }) => {
+    const { runtime, driver, cleanup } = await setup(); const nextDriver = new FakeChatDriver(); let receipt!: (value: ChatTurnInputReceipt) => void;
+    const { runtime: next } = makeRuntime(nextDriver, { ...(resume && { resumeNativeSessionId: 'synthetic-resume' }), startSession: async () => {
+      const session = await nextDriver.start({ agentId: runtime.agentId, provider: 'claude-code', cwd: '/synthetic', binaryPath: 'synthetic', level: 'ask' });
+      Object.assign(session, { onTurnInputReceipt: (listener: typeof receipt) => { receipt = listener; return () => {}; } }); return session;
+    } });
+    try {
+      const send = () => runtime.sendMessage('synthetic accepted input', { source: 'mcp' }); await (origin ? withFederationInput(remote, send) : send());
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-source-turn', data: { trigger: 'prompt' } }); await flush();
+      await runtime.sendMessage('synthetic held item', { source: 'user', delivery: 'queued', clientQueue: true });
+      const custody = await runtime.takeQueueForRestart(); expect(custody.hadOriginInput).toBe(origin); await runtime.endHeldQueueForRestart(custody); expect(custody.hadOriginInput).toBe(origin);
+      Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      if (resume) next.prepareRestartResume(custody.hadOriginInput === true);
+      await next.start(); nextDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-unmatched-turn', data: { trigger: 'queued' } }); await flush();
+      if (resume) expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown'); else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      nextDriver.last.emit({ type: 'turn_ended', turnId: 'synthetic-unmatched-turn', data: { stopReason: 'end_turn' } }); await flush();
+      await next.sendMessage('synthetic new local input', { source: 'user' }); nextDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-matched-turn', data: { trigger: 'prompt' } }); await flush();
+      receipt({ turnId: 'synthetic-matched-turn', invalid: true, contradiction: true }); await flush();
+      expect(next.getTurnInputs()).toEqual([]);
+      if (resume && origin) expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown'); else expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+    } finally { await next.stop(); await cleanup(); }
+  });
+
+  it('keeps a resumed replay of accepted input unknown even with no unsent input to restore', async () => {
+    const { runtime, driver, cleanup } = await setup(); const replacementDriver = new FakeChatDriver();
+    const { runtime: replacement } = makeRuntime(replacementDriver, { resumeNativeSessionId: 'synthetic-accepted-resume' });
+    try {
+      const accepted = await withFederationInput(remote, () => runtime.sendMessage('synthetic accepted foreign', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-accepted-before-restart', data: { trigger: 'prompt' } }); await flush();
+      const custody = await runtime.takeQueueForRestart();
+      expect(custody.restoredMessageIds).toEqual([]); expect(custody.unknownMessageIds).toContain(accepted.messageId);
+      Object.assign(driver.last, { stopForRestart: async () => ({ exitConfirmed: true }) }); await runtime.stopForRestart();
+      await replacement.restoreQueueAfterRestart(custody); replacement.prepareRestartResume(custody.hadOriginInput === true); await replacement.start(); replacement.setRecoveryHold(false);
+      replacementDriver.last.emit({ type: 'turn_started', turnId: 'synthetic-accepted-replay', data: { trigger: 'queued' } }); await flush();
+      expect(replacementDriver.last.sent).toEqual([]);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+    } finally { await replacement.stop(); await cleanup(); }
+  });
+
+  it('reproduces later foreign ancestry refusal after a burst of receiptless local input', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      for (let i = 0; i < 4; i++) await runtime.sendMessage(`synthetic notification ${i}`, { source: 'mcp' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-burst', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-burst', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-burst')).toEqual([]);
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      await withFederationInput(remote, () => runtime.sendMessage('synthetic later foreign input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-later-foreign', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-later-foreign', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      await runtime.sendMessage('synthetic ordinary follow-up', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-unrelated', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-unrelated', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Put this agent to sleep and wake it');
+    } finally { await cleanup(); }
+  });
 
   it.each(['remote', 'action'] as const)('sends later idle %s input exactly once when modeled coalescence retained no provenance', async (source) => {
     const { driver, runtime, cleanup } = await setup();

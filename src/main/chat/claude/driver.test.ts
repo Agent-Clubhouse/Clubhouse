@@ -7,6 +7,7 @@ import { CHAT_CONTRACT_VERSION, COMPACTION_STARTED, isChatEvent, type ChatEventD
 import { ChatNonAdmissionError, isChatNonAdmissionError, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import {
   ClaudeChatDriver,
+  CLAUDE_RESTART_DRAIN_MS,
   claudeCapabilities,
   claudeImageInput,
   claudeInputDiff,
@@ -634,6 +635,37 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     await drafts.waitFor('session_started');
     return { transport, session, drafts };
   }
+  it.each(['missing', 'scalar', 'malformed', 'foreign', 'duplicate', 'capped'] as const)('keeps %s consumption evidence unknown', async (variant) => {
+    const { session, transport, drafts } = await scripted();
+    const receipts: Array<{ turnId: string; inputIds?: readonly string[] }> = [];
+    session.onTurnInputReceipt!(receipt => receipts.push(receipt));
+    await session.send([{ type: 'text', text: 'synthetic first' }], 'prompt');
+    const id = transport.sent[0].uuid!;
+    if (variant === 'capped') for (let i = 1; i < 64; i++) await session.send([{ type: 'text', text: `synthetic member ${i}` }], 'steer');
+    if (variant !== 'missing' && variant !== 'scalar') transport.emit({ kind: 'input_receipt', inputIds:
+      variant === 'malformed' ? [id, 17] : variant === 'foreign' ? [id, 'synthetic-foreign-id'] : variant === 'duplicate' ? [id, id] : transport.sent.map(input => input.uuid!),
+    });
+    transport.emit({ kind: 'message', messageId: 'synthetic-reply', text: 'Synthetic reply' });
+    await drafts.waitFor('agent_message');
+    expect(receipts.at(-1)?.inputIds).toBeUndefined();
+    expect(JSON.stringify(drafts.all)).not.toContain(id);
+    await session.close();
+  });
+
+  it('reports a complete combined list without a scalar echo or a version-based assumption', async () => {
+    const { session, transport, drafts } = await scripted();
+    await session.send([{ type: 'text', text: 'synthetic first' }], 'prompt');
+    await session.send([{ type: 'text', text: 'synthetic second' }], 'steer');
+    const ids = transport.sent.map(input => input.uuid!);
+    transport.emit({ kind: 'input_receipt', inputIds: ids });
+    transport.emit({ kind: 'message', messageId: 'synthetic-combined', text: 'Synthetic combined reply' });
+    await drafts.waitFor('agent_message');
+    const receipts: Array<{ turnId: string; inputIds?: readonly string[] }> = [];
+    const off = session.onTurnInputReceipt!(receipt => receipts.push(receipt));
+    expect(receipts.at(-1)).toEqual({ turnId: 'turn-1', inputIds: ids });
+    off(); await session.close();
+  });
+
   it('refuses scoped input after attachment preparation without retaining its fence', async () => {
     const { session, transport } = await scripted();
     let live = true;
@@ -1767,4 +1799,16 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
     expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
   });
+});
+
+it('bounds the event pump drain after Restart has physical exit proof', async () => {
+  const transport = new ScriptedTransport();
+  Object.assign(transport, { stopForRestart: async () => ({ exitConfirmed: true }) });
+  const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start({ agentId: 'a', provider: 'claude-code', cwd: os.tmpdir(), binaryPath: 'claude', level: 'ask' });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const stopping = session.stopForRestart!();
+    await vi.advanceTimersByTimeAsync(CLAUDE_RESTART_DRAIN_MS);
+    expect(await stopping).toEqual({ exitConfirmed: true });
+  } finally { vi.useRealTimers(); await transport.close(); }
 });

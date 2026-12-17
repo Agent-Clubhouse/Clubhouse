@@ -159,6 +159,12 @@ async function runTurn(msg) {
     return;
   }
 
+  if (text === 'receipt') {
+    out({ type: 'assistant', user_message_uuids: [msg.uuid], message: { id: 'synthetic-receipt', role: 'assistant', content: [{ type: 'text', text: 'Synthetic receipt' }] }, parent_tool_use_id: null, ...base() });
+    result('Synthetic receipt', { user_message_uuids: [msg.uuid] });
+    return;
+  }
+
   if (text === 'hello') {
     // Each hello is its own message, so a UI that keys messages by id shows every reply.
     const id = ++helloCount === 1 ? 'msg_hello' : `msg_hello_${helloCount}`;

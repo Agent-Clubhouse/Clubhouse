@@ -887,3 +887,15 @@ it('round-trips a generated request id through the existing phone command contra
     expect(response.body).toMatchObject({ status: 'completed', result: { answered: true, requestId } });
   }
 });
+
+it('keeps the accepted sender release check after the mobile request ends', async () => {
+  const rt = runtime(); let requestOpen = true, paired = true;
+  const assertCurrent = () => { if (!requestOpen) throw new Error('request ended'); };
+  const stillAllowed = () => { if (!paired) throw new Error('original device revoked'); };
+  const cmd = parseMobileCommand(command(new MobileCommandService()));
+  await executeChatCommand(cmd as any, rt, async () => true, assertCurrent, undefined, undefined, stillAllowed);
+  requestOpen = false;
+  const release = vi.mocked(rt.sendMessage).mock.calls.at(-1)![1].stillAllowed!;
+  expect(() => release()).not.toThrow(); paired = false;
+  expect(() => release()).toThrow('original device revoked');
+});

@@ -36,6 +36,8 @@ export interface AcpTransport {
   send(message: JsonRpcMessage, onBeforeWrite?: () => void): void;
   /** Ends the transport; resolves once it has closed. */
   close(): Promise<void>;
+  stopForRestart?(): Promise<{ exitConfirmed: boolean }>;
+  hasExited?(): boolean;
 }
 
 export interface AcpTransportHandlers {
@@ -168,6 +170,12 @@ export class AcpConnection {
       // A notification has no answer to wait for; the transport reports its own end.
       this.log('warn', 'ACP notification not written', { method, error: err instanceof Error ? err.message : String(err) });
     }
+  }
+
+  hasExited(): boolean { return this.transport.hasExited?.() === true; }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    return await this.transport.stopForRestart?.() ?? { exitConfirmed: false };
   }
 
   close(): Promise<void> {

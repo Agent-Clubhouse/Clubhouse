@@ -8589,8 +8589,18 @@ async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegEx
   }
 }
 
+/** Restart release uses the accepted device's pin and pairing, not a live request or socket. */
+function captureRestartSender(principal: AnnexPrincipal): () => void {
+  const original = { ...principal };
+  const pairing = humanPairings.capture(original.fingerprint);
+  return () => {
+    if (!pairing.key || !pairing.current() || !stillAuthorized(original, authorizerDeps)) throw new MobileControlError('authorization_revoked', 403);
+  };
+}
+
 async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
+  const stillAllowed = captureRestartSender(ctx.principal);
   readJsonBody(ctx, async (body) => {
     const agentId = body.agentId as string;
     const message = body.message as string;
@@ -8609,7 +8619,7 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
         const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
         await injectPtyText(agentId, message, timing);
       } else if (runtime) {
-        await runtime.sendMessage(message, { source: 'annex' });
+        await runtime.sendMessage(message, { source: 'annex', stillAllowed });
       }
       sendJson(ctx.res, 200, { ok: true });
     } catch (err) {
@@ -10272,7 +10282,7 @@ function localizeCommandAgent<T extends MobileCommand>(command: T): T {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as T;
 }
 
-async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], patchCaller?: HumanPatchReviewCaller): Promise<unknown> {
+async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], patchCaller?: HumanPatchReviewCaller, stillAllowed?: () => void): Promise<unknown> {
   assertAuthorized();
   if (input.type === DELETE_PATCH_COMMAND) {
     if (!patchCaller) throw new MobileControlError('authorization_revoked', 403);
@@ -10334,7 +10344,7 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       assertLocalTarget();
       if (getAgentRuntime(command.agentId) !== runtime) throw new MobileControlError('session_mismatch');
     }, (ids, caps) => mobileAttachments.resolveFor(principal, command.agentId, ids, caps),
-    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted));
+    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed);
   }
   if (command.type === 'project.setPinned' || command.type === 'project.setInactive') {
     const project = await findProjectById(command.projectId);
@@ -10730,7 +10740,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
       catch { const denied = mobileCommands.reject('authorization_revoked', 403); reply(denied.statusCode, denied.body); return; } // telemetry-exempt: pre-body original authority retired before ledger admission.
     }
     const patchCaller = dedicatedPatch ? { owner: { host: patchHost, requester: ctx.mobilePrincipal, pairing: originalHumanPairing.key! }, current: patchOwner! } : undefined;
-    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), patchCaller),
+    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), patchCaller, captureRestartSender(ctx.principal)),
       peer ? controllerSurface(peer) : 'mobile', pairing, originalLifetime ? originalHumanPairing.key : undefined);
     if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || originalLifetime && !originalHumanPairing.current())) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {

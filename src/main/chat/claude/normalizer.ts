@@ -99,7 +99,14 @@ export class ClaudeNormalizer {
     const sid = str(msg.session_id);
     // A nested init must not replace the parent transport's native identity.
     if (sid && !(msg.type === 'system' && msg.subtype === 'init' && str(msg.parent_tool_use_id))) this.sessionId = sid;
-    return this.map(msg).map((b) => {
+    const bodies = this.map(msg);
+    // Only main-thread reply frames report consumption. A replayed user
+    // message acknowledges storage, which does not identify a turn's inputs.
+    if (!str(msg.parent_tool_use_id) && ['assistant', 'stream_event', 'result'].includes(msg.type)
+      && Object.prototype.hasOwnProperty.call(msg, 'user_message_uuids')) {
+      bodies.unshift({ kind: 'input_receipt', inputIds: msg.user_message_uuids });
+    }
+    return bodies.map((b) => {
       const ev = this.emit(b);
       if (b.kind === 'turn_ended') this.turnPending = true;
       return ev;

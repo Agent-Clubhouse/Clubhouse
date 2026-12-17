@@ -502,3 +502,16 @@ describe('buildStreamJsonArgs', () => {
     expect([kept.toolNames.size, kept.streamMessageIds.size]).toEqual([0, 0]);
   });
 });
+
+
+describe('main-thread consumption receipt normalization', () => {
+  it.each(['assistant', 'stream_event', 'result'])('preserves the full array on %s frames independently of a scalar', (type) => {
+    const normalizer = new ClaudeNormalizer();
+    const wire = { type, user_message_uuids: ['synthetic-one', 'synthetic-two'], message: { content: [] }, event: { type: 'message_start', message: { id: 'synthetic-message' } }, subtype: 'success' };
+    expect(normalizer.normalize(wire)[0]).toMatchObject({ kind: 'input_receipt', inputIds: ['synthetic-one', 'synthetic-two'] });
+    expect(normalizer.normalize({ ...wire, user_message_uuids: 'invalid' })[0]).toMatchObject({ kind: 'input_receipt', inputIds: 'invalid' });
+    const { user_message_uuids: _ids, ...scalar } = wire;
+    expect(normalizer.normalize({ ...scalar, user_message_uuid: 'synthetic-last' }).some(event => event.kind === 'input_receipt')).toBe(false);
+    expect(normalizer.normalize({ ...wire, parent_tool_use_id: 'synthetic-subagent' }).some(event => event.kind === 'input_receipt')).toBe(false);
+  });
+});

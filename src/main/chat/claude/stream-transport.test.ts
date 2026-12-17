@@ -69,6 +69,29 @@ async function startWith(child: ScriptedChild): Promise<{ transport: ClaudeStrea
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+describe.skipIf(process.platform === 'win32')('ClaudeStreamTransport restart stop', () => {
+  it('reports unconfirmed until the child supplies an exit status', async () => {
+    const child = new ScriptedChild();
+    const { transport } = await startWith(child);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopping = transport.stopForRestart();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await stopping).toEqual({ exitConfirmed: false });
+    expect(transport.hasExited()).toBe(false);
+      const kill = vi.spyOn(child, 'kill').mockImplementation(() => {
+        child.signalCode = 'SIGTERM';
+        child.emit('exit', null, 'SIGTERM'); child.emit('close', null, 'SIGTERM'); return true;
+      });
+      const retry = transport.stopForRestart();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await retry).toEqual({ exitConfirmed: true });
+      expect(kill).toHaveBeenCalled();
+    expect(transport.hasExited()).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('ClaudeStreamTransport.close with a CLI that ignores SIGTERM (#4412)', () => {
   /** Close a child that ignores everything but what `onKill` answers. */
   async function closing(onKill: (child: ScriptedChild, signal: string) => void) {

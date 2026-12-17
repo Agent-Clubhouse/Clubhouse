@@ -57,7 +57,7 @@ import { IPC } from '../../../shared/ipc-channels';
 import {
   CHAT_UPDATE_TAG, HAND_OFF_TAG, _resetDispatcherChannelForTesting, deliverToChat, deliverUpdateToChat, handOffToDispatcher, setChatDelivery,
 } from './dispatcher-channel';
-import { _resetDispatcherRequestsForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
+import { _resetDispatcherRequestsForTesting, beginWorkRequestRecovery, _whenRequestsSavedForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-channel-test-'));
 afterAll(() => removeTestTempDirSync(h.base));
@@ -123,6 +123,20 @@ describe('handing work from the chat to the Dispatcher (#3036)', () => {
     expect(await handOffToDispatcher('chat', 'x')).toEqual({ outcome: 'undelivered', error: 'Dispatcher is asleep, so the message was not delivered. Asked the user.' });
     // A request that never went isn't one.
     expect(getRequests()).toEqual([]);
+  });
+
+  it('retains an exact Restart unknown outcome before afterRestore accounting, without retrying', async () => {
+    const error = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+    vi.mocked(deliverToDispatcher).mockRejectedValueOnce(error);
+    const recovery = beginWorkRequestRecovery();
+    const sending = handOffToDispatcher('chat', 'synthetic request');
+    await expect(sending).rejects.toBe(error);
+    const request = getRequests()[0]; expect(request).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    await expect(handOffToDispatcher('chat', 'synthetic request', request.id)).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    expect(recovery.finish([], [request.id])).toEqual([request.id]);
+    expect(getRequest(request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    expect(vi.mocked(deliverToDispatcher).mock.calls.filter(([input]) => input.taskId === request.id)).toHaveLength(1);
+    await _whenRequestsSavedForTesting();
   });
 
   it('forgets a request whose delivery threw', async () => {

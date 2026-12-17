@@ -3,7 +3,8 @@ import { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-req
 import { CHAT_CONTRACT_VERSION, type ChatEventDraft } from '../../shared/chat';
 import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
-import { captureFederationInput, createFederationTurnContext, withFederationInput, federationAncestryKnown, requireKnownFederationTurnInputs, captureKnownFederationTurnInputs, markFederationInputOwnershipUnknown, onFederationTurnInput, prepareFederationInput, startFederationTurnTracking, federationTurnInputs, federationTurnOpen } from './dispatcher-federation-context';
+import { UnknownFederationInputAncestryError, captureFederationInput, createFederationTurnContext, withFederationInput, federationAncestryKnown, requireKnownFederationTurnInputs, captureKnownFederationTurnInputs, markFederationInputOwnershipUnknown, onFederationTurnInput, prepareFederationInput, startFederationTurnTracking, federationTurnInputs, federationTurnOpen } from './dispatcher-federation-context';
+import { setDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
 import { publishAppEvent } from './app-event-bus';
 const input = (id: string) => ({ id } as FederatedRequest);
 
@@ -271,6 +272,23 @@ describe('runtime-delivered federation ancestry', () => {
     expect(context.inputs()).toEqual([input('synthetic-new-parent')]);
   });
 
+  it.each([false, true])('gives the affected agent a recovery action and a stable internal refusal code (Dispatcher: %s)', (dispatcher) => {
+    const agentId = 'synthetic-readable-refusal';
+    const stop = startFederationTurnTracking(agentId);
+    setDispatcherAgent(agentId, dispatcher);
+    try {
+      markFederationInputOwnershipUnknown(agentId);
+      prepareFederationInput(agentId, input('synthetic-parent'))?.accepted('prompt');
+      let failure: unknown;
+      try { requireKnownFederationTurnInputs(agentId); } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(UnknownFederationInputAncestryError);
+      expect(failure).toMatchObject({
+        code: 'causal_input_ancestry_unknown',
+        message: expect.stringContaining(dispatcher ? 'Restart the Dispatcher and try again.' : 'Put this agent to sleep and wake it, then try again.'),
+      });
+    } finally { setDispatcherAgent(agentId, false); stop(); }
+  });
+
   it('keeps ordinary admission nonthrowing but fences authority readers across session replacement', () => {
     const agentId = 'synthetic-authority-reader';
     const stop = startFederationTurnTracking(agentId);
@@ -341,6 +359,70 @@ describe('runtime-delivered federation ancestry', () => {
     context.end(); context.start(); context.end(); context.start();
     stale.accepted('steer'); // A later generation cannot claim this input.
     expect(context.ancestryKnown()).toBe(false);
+    expect(context.inputs()).toEqual([]);
+  });
+
+  it('preserves tool-derived input through a provider-only receipt and turn end', () => {
+    const context = createFederationTurnContext(); context.ownSession('synthetic-tool-session');
+    const prompt = context.prepare(input('synthetic-prompt')); const receipt = prompt.receipt;
+    prompt.accepted('prompt'); context.start(true, 'chat', 'synthetic-tool-turn');
+    context.prepare(input('synthetic-read-output'), 'steer');
+    expect(context.confirmTurnReceipt('synthetic-tool-session', 'synthetic-tool-turn', [receipt])).toBe(true);
+    expect(context.inputs().map(value => value.id)).toEqual(expect.arrayContaining(['synthetic-prompt', 'synthetic-read-output']));
+    context.end();
+    expect(context.inputs().map(value => value.id)).toContain('synthetic-read-output');
+  });
+
+  it('keeps a captured input that expired before dispatch unknown despite a consumption receipt', () => {
+    let clock = 1000; const context = createFederationTurnContext(() => clock);
+    context.ownSession('synthetic-expired-session');
+    const captured = { ...input('synthetic-expired-dispatch'), expiresAt: 1001 };
+    clock = 1002;
+    const handle = context.prepare(captured); const receipt = handle.receipt;
+    handle.accepted('prompt'); context.start(true, 'chat', 'synthetic-expired-turn');
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.confirmTurnReceipt('synthetic-expired-session', 'synthetic-expired-turn', [receipt])).toBe(true);
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.settleInputOwnership('synthetic-expired-session', 'synthetic-expired-turn')).toBe(false);
+  });
+
+  it('checks captured expiry again at the provider write boundary', () => {
+    let clock = 1000; const context = createFederationTurnContext(() => clock);
+    const input = context.prepare({ id: 'synthetic-prepared-expiry', expiresAt: 1001 } as FederatedRequest);
+    clock = 1002; input.beforeDispatch();
+    context.start(); expect(context.ancestryKnown()).toBe(false);
+    input.notSubmitted(); expect(context.ancestryKnown()).toBe(true);
+  });
+
+  it('identifies only receipt-named contributions and never applies an old receipt to another turn or epoch', () => {
+    const context = createFederationTurnContext();
+    context.ownSession('synthetic-receipt-session');
+    context.unknownInputOwnership();
+    const first = context.prepare(input('synthetic-first'));
+    const sibling = context.prepare(input('synthetic-sibling'), 'queued', true);
+    // Both are registered provider inputs before the CLI can report consumption.
+    const firstReceipt = first.receipt; const siblingReceipt = sibling.receipt;
+    context.unknownInputOwnership();
+    first.accepted('prompt'); sibling.accepted('queued');
+    context.start(true, 'chat', 'synthetic-T');
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.confirmTurnReceipt('synthetic-receipt-session', 'synthetic-T', [firstReceipt])).toBe(true);
+    first.accepted('prompt'); // Late completion cannot re-taint an identified contribution.
+    expect(context.inputs().map(value => value.id)).toEqual(['synthetic-first']);
+    expect(context.settleInputOwnership('synthetic-receipt-session', 'synthetic-T')).toBe(false);
+    context.end();
+    expect(context.ancestryKnown()).toBe(false); // Its unresolved sibling still matters.
+    context.start(true, 'chat', 'synthetic-U');
+    expect(context.confirmTurnReceipt('synthetic-receipt-session', 'synthetic-T', [siblingReceipt])).toBe(false);
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.confirmTurnReceipt('synthetic-receipt-session', 'synthetic-U', [siblingReceipt])).toBe(true);
+    expect(context.settleInputOwnership('synthetic-receipt-session', 'synthetic-U')).toBe(true);
+    context.end();
+    context.prepare(input('synthetic-ordinary-after-proof')).accepted('prompt');
+    context.start(true, 'chat', 'synthetic-V');
+    expect(context.inputs().map(value => value.id)).toEqual(['synthetic-ordinary-after-proof']);
+    context.clear(); context.ownSession('synthetic-replacement'); context.start(true, 'chat', 'synthetic-U');
+    expect(context.confirmTurnReceipt('synthetic-replacement', 'synthetic-U', [first.receipt])).toBe(false);
     expect(context.inputs()).toEqual([]);
   });
 

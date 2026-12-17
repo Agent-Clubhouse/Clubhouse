@@ -132,6 +132,19 @@ function remoteDelivery(result: McpToolResult, state: NonNullable<AgentToolRunRe
   return currentRemoteCaller() ? { ...result, annexDelivery: { state, ...(reason && { reason }) } } : result;
 }
 
+const RESTART_DELIVERY_UNKNOWN = "Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.";
+function isRestartDeliveryUnknownError(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === 'chat_input_outcome_unknown';
+}
+function isUncertainDeliveryError(error: unknown): boolean {
+  return isSubmitUnconfirmedError(error) || isRestartDeliveryUnknownError(error);
+}
+function restartDeliveryUnknown(error: unknown): AgentToolRunResult | undefined {
+  if (!isRestartDeliveryUnknownError(error)) return;
+  const message = RESTART_DELIVERY_UNKNOWN + ((error as { preservedQueueRemovalFailed?: boolean }).preservedQueueRemovalFailed ? ' The saved waiting messages could not be updated. Do not wake this agent again until the storage error is fixed.' : '');
+  return remoteDelivery({ content: [{ type: 'text', text: message }], isError: true }, 'indeterminate', 'runtime_restarted');
+}
+
 /** Messages can queue in structured runtimes; files still need idle input and fresh private files. */
 function remoteInputPreflight(targetId: string, receiverWake = false, queueNews = false): AgentToolRunResult | undefined {
   if (!currentRemoteCaller()) return undefined;
@@ -319,8 +332,10 @@ export function registerAgentTools(): void {
           remoteTurn?.accepted(delivery.delivery ?? 'prompt');
           return remoteInputReceipt({ content: [{ type: 'text', text: sentText(tagged.targetName, tagged.isBidirectional, delivery.woke) }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined, true);
         } catch (err) {
-          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
           else remoteTurn?.notSubmitted();
+          const unknown = restartDeliveryUnknown(err);
+          if (unknown) return unknown;
           // telemetry-exempt: logged, and the error reaches the sender as the tool result
           if (isAgentStoppingError(err)) {
             return { content: [{ type: 'text', text: `${tagged.targetName} is shutting down, so the message was not delivered. Try again in a moment.` }], isError: true };
@@ -361,7 +376,7 @@ export function registerAgentTools(): void {
           sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
           remoteTurn?.accepted(sent?.delivery ?? 'prompt');
         } catch (err) {
-          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
           else remoteTurn?.notSubmitted();
           throw err;
         }
@@ -369,6 +384,8 @@ export function registerAgentTools(): void {
 
         return remoteInputReceipt({ content: [{ type: 'text', text: sentText(targetName, isBidirectional) }] }, sent, true);
       } catch (err) {
+        const unknown = restartDeliveryUnknown(err);
+        if (unknown) return unknown;
         if (isAgentStoppingError(err)) {
           appLog('core:mcp', 'info', 'send_message: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
           return { content: [{ type: 'text', text: `${targetName} is shutting down, so the message was not delivered.` }], isError: true };
@@ -694,7 +711,7 @@ export function registerAgentTools(): void {
             delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
               taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
           } catch (err) {
-            if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+            if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
             else remoteTurn?.notSubmitted();
             throw err;
           }
@@ -733,7 +750,7 @@ export function registerAgentTools(): void {
             remoteTurn?.accepted(sent?.delivery ?? 'prompt');
           }
         } catch (err) {
-          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
           else remoteTurn?.notSubmitted();
           throw err;
         }
@@ -745,6 +762,8 @@ export function registerAgentTools(): void {
           }],
         }, sent);
       } catch (err) {
+        const unknown = restartDeliveryUnknown(err);
+        if (unknown) return unknown;
         if (isAgentStoppingError(err)) {
           appLog('core:mcp', 'info', 'send_file: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
           return { content: [{ type: 'text', text: `${targetName} is shutting down, so the file notice was not delivered.` }], isError: true };
@@ -860,11 +879,15 @@ export function registerAgentTools(): void {
       } : undefined;
       const wake = { taskId, callerId: agentId, targetId, targetName, mission: tagged?.text, missionRouted: tagged?.routed,
         ...(admission && { admission, authorize, ...(admission.locate && { locate: admission.locate }) }) };
-      const result = isDispatcherTarget(targetId)
-        ? await wakeDispatcher(wake)
-        : await wakeWiredAgent(wake);
-      if (tagged && !result.isError) noteDispatcherReached(agentId, targetId);
-      return result;
+      try {
+        const result = isDispatcherTarget(targetId) ? await wakeDispatcher(wake) : await wakeWiredAgent(wake);
+        if (tagged && !result.isError) noteDispatcherReached(agentId, targetId);
+        return result;
+      } catch (error) {
+        const unknown = restartDeliveryUnknown(error);
+        if (unknown) return unknown;
+        throw error;
+      }
     },
   });
 

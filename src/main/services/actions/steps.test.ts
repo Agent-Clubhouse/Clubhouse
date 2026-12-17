@@ -540,6 +540,13 @@ describe('step runner', () => {
       expect(r).toMatchObject({ outcome: 'failed', detail: 'Couldn’t deliver the message: Rosie is asleep, and waking it asks the user first.' });
     });
 
+    it('keeps Restart uncertainty readable without claiming non-delivery or retrying', async () => {
+      deliver.mockRejectedValueOnce(Object.assign(new Error('Delivery unknown. Check the agent before sending again.'), { code: 'chat_input_outcome_unknown' }));
+      const result = await createStepRunner(withDispatcher()).run({ kind: 'message', agentId: 'disp', text: 'hi' }, owned({ kind: 'app' }));
+      expect(result).toMatchObject({ outcome: 'failed', detail: 'Delivery unknown. Check the agent before sending again.' });
+      expect(deliver).toHaveBeenCalledOnce();
+    });
+
     it('a message to an awake Dispatcher is sent, and a delivery error is a failure', async () => {
       deliver.mockResolvedValueOnce({ delivered: true, woke: false });
       expect(await createStepRunner(withDispatcher()).run({ kind: 'message', agentId: 'disp', text: 'hi' }, owned({ kind: 'app' })))

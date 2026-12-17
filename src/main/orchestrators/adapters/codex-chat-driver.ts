@@ -724,6 +724,14 @@ class CodexChatSession implements ChatDriverSession {
     await this.client.request('thread/compact/start', { threadId: this.requireThread() }, rpcOptions);
   }
 
+  hasExited(): boolean { return this.client.hasExited(); }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    this.closing = true;
+    try { return await this.client.stopForRestart(); }
+    finally { this.logRedactor.endRun(); }
+  }
+
   async close(): Promise<void> {
     try {
       if (!this.client.alive) return;

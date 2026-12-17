@@ -185,6 +185,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   managedTemplate?: QuickTemplateChoice;
   /** Main-only, synchronous authorization fence immediately before runtime creation. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
+  /** Main-only Restart queue installation before a candidate driver opens. */
+  prepareRestartCandidate?: (runtime: AgentRuntime) => Promise<void>;
   /** Main-only scoped remote wake: authority for its first message, after creation. */
   beforeInput?: () => void;
   /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
@@ -281,7 +283,7 @@ const startsByAgent = new Map<string, AgentStart>();
  * callback) needs a start of its own, so it can't share one already running.
  */
 function needsOwnStart(params: SpawnAgentParams): boolean {
-  return !!(params.mission || params.strictResume || params.beforeCreate || params.beforeInput
+  return !!(params.mission || params.strictResume || params.beforeCreate || params.prepareRestartCandidate || params.beforeInput
     || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
 }
 
@@ -891,6 +893,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     agentRegistry.register(params.agentId, nextRegistration);
     return agentRegistry.get(params.agentId)!;
   }, record => { if (agentRegistry.get(params.agentId) === record) agentRegistry.untrack(params.agentId); });
+  let chatStartRuntime: AgentRuntime | undefined;
   const observeQuickRuntime = (isCurrent: () => boolean) => {
     if (quickRun) noteQuickAgentRuntime(quickRun, spawnRegistration, () => agentRegistry.get(params.agentId) === spawnRegistration && isCurrent());
   };
@@ -1211,6 +1214,8 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),
           beforeCreate: p.beforeCreate,
+          prepareRestartCandidate: p.prepareRestartCandidate,
+          observeCandidate: runtime => { chatStartRuntime = runtime; },
           ...(p.beforeInput && { beforeInput: p.beforeInput }),
           ...(quickRun && { observeStarted: (runtime: NonNullable<ReturnType<typeof getAgentRuntime>>) => observeQuickRuntime(() => getAgentRuntime(p.agentId) === runtime) }),
         }, provider, commandPrefix, durableConfig, () => { chatStartMs = Date.now(); }, chatFacts));
@@ -1458,6 +1463,11 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     announceAwake(params.agentId);
     reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
   } catch (err) {
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+      await settleHelperWake('cancelled', err);
+      if (chatStartRuntime && getAgentRuntime(params.agentId) === chatStartRuntime && !chatStartRuntime.isRunning()) untrackAgent(params.agentId);
+      throw err;
+    }
     await settleHelperWake('spawn_failed', err);
     if (recoveryAttempt && agentRegistry.get(params.agentId) === spawnRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_failed');
     if (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
@@ -2007,6 +2017,8 @@ async function clearResume(projectPath: string, orchestrator: string, agentId: s
 const KILL_WAIT_TIMEOUT_MS = 12_000;
 
 export interface KillAgentOptions {
+  /** Restart-only: retain the current runtime unless its provider confirms process exit. */
+  confirmRestartExit?: boolean;
   /**
    * Resolve only once the PTY has exited and its session id is persisted.
    * For restarts that resume (runtime switch): without it the respawn reads
@@ -2043,7 +2055,7 @@ export async function killAgent(
   if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
-    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) {
+    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure, confirmRestartExit: opts.confirmRestartExit })) {
       // Cancellation has already broadcast the exit. A restart still needs its writes.
       if (opts.waitForExit) await sessionCaptureFor(agentId);
       return;
@@ -2060,7 +2072,10 @@ export async function killAgent(
       // resolve stop before its onEnded cleanup registers sleep/history writes.
       const exit = opts.waitForExit && runtime ? originalChatExit(runtime) : undefined;
       try {
-        if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
+        if (opts.confirmRestartExit) {
+          const result = await runtime?.stopForRestart?.();
+          if (!result?.exitConfirmed) throw new Error('The agent process has not exited. Its queued messages are still held. Try Restart again.');
+        } else if (opts.throwOnFailure) await runtime?.stop({ throwOnFailure: true });
         else await runtime?.stop();
         if (exit) {
           const didExit = await settleKill(agentId, exit.exited);
@@ -2069,6 +2084,7 @@ export async function killAgent(
       } finally { exit?.cancel(); }
       return;
     }
+    if (opts.confirmRestartExit) throw new Error('This provider cannot confirm process exit for Restart. Its queued messages are still held.');
     if (tracked?.runtime === 'headless' || (!tracked && headlessManager.isHeadless(agentId))) {
       assertRemoteManagementAuthority();
       opts.beforeStop?.();
@@ -2095,7 +2111,7 @@ export async function killAgent(
     appLog('core:agent', 'warn', 'killAgent failed (process may already be dead)', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
     });
-    if (opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
+    if (opts.confirmRestartExit || opts.throwOnFailure || opts.beforeStop || err instanceof RemoteManagementAuthorityError) throw err;
   }
 }
 

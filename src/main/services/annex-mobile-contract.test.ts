@@ -1815,6 +1815,19 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     });
   });
 
+  it('pins a held chat message to the accepted device after its request has ended', async () => {
+    let release: (() => void) | undefined;
+    const runtime = chatRuntime('durable_chat', 'sess_live', CHAT_CAPS, LIVE_TRANSCRIPT, true);
+    registerChatRuntime({ ...runtime, sendMessage: async (_blocks: unknown, opts: { stillAllowed?: () => void }) => { release = opts.stillAllowed; return { delivery: 'queued', messageId: 'held-device-input' }; } } as never);
+    const peer = W.peers.get('mobile-fixture-identity');
+    try {
+      const reply = await send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'held-device-pin', type: 'chat.send', agentId: 'durable_chat', sessionId: 'sess_live', text: 'held text' });
+      expect(reply.status).toBe(200); expect(release).toBeDefined(); expect(() => release!()).not.toThrow();
+      W.peers.set('mobile-fixture-identity', { ...peer, tlsCertificateFingerprint: 'different-device-pin', pairingId: 'new-pairing' });
+      expect(() => release!()).toThrow();
+    } finally { W.peers.set('mobile-fixture-identity', peer); registerChatRuntime(runtime as never); }
+  });
+
   it('chat commands', async () => {
     const chat = { agentId: 'durable_chat', sessionId: 'sess_live' };
     await command('accepted', { type: 'chat.send', ...chat, text: 'Run the tests', delivery: 'auto' });

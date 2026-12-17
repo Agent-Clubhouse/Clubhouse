@@ -3164,3 +3164,19 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a group leg offers the floor,
       .toMatchObject({ relay: true, offerFloor: true });
   });
 });
+
+it('keeps the original voice device admission after the call request has ended', async () => {
+  let release: (() => void) | undefined;
+  let admitted = true;
+  const original = { ...PHONE };
+  const env = setup({ authorize: caller => admitted && caller.deviceId === original.deviceId && caller.pairingIncarnation === original.pairingIncarnation ? 'ok' : 'not_paired',
+    dispatcherPort: options => { if (options?.stillAllowed) release = options.stillAllowed; return fakePort().port; } });
+  try {
+    await okStart(env, original);
+    expect(release).toBeDefined(); expect(() => release!()).not.toThrow();
+    admitted = false;
+    expect(() => release!()).toThrow('original voice device');
+    original.pairingIncarnation = 'replacement-pairing'; admitted = true;
+    expect(() => release!()).toThrow('original voice device');
+  } finally { await env.broker.dispose(); }
+});

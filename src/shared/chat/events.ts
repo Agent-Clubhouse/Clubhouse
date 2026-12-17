@@ -460,7 +460,7 @@ export interface ChatEventDataMap {
     contextLimits?: import('../context-window').ContextLimits;
   };
   session_state: { state: ChatSessionState };
-  session_ended: { reason: SessionEndReason; exitCode?: number; message?: string };
+  session_ended: { reason: SessionEndReason; exitCode?: number; message?: string; /** Runtime-owned physical child exit observation. */ processExitConfirmed?: true };
 
   turn_started: {
     /** 'system': the agent's own work, which delivers no queued message. */

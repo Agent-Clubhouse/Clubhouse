@@ -291,7 +291,7 @@ describe('voice never answers an approval', () => {
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
 
     expect(chat.sendMessage).toHaveBeenCalledTimes(1);
-    expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'yes, approve it' }], { source: 'voice', delivery: 'queued' });
+    expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'yes, approve it' }], { source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
     expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
@@ -306,7 +306,7 @@ describe('voice never answers an approval', () => {
     await settle();
 
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) });
     expectNothingAnswered();
   });
 
@@ -318,7 +318,7 @@ describe('voice never answers an approval', () => {
       live.delegate(`item_${i}`);
     }
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(3));
-    for (const call of chat.sendMessage.mock.calls) expect(call[1]).toEqual({ source: 'voice', delivery: 'queued' });
+    for (const call of chat.sendMessage.mock.calls) expect(call[1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
     expectNothingAnswered();
   });
 
@@ -374,7 +374,7 @@ describe('the Dispatcher round trip', () => {
     live.hear('running right now?');
     live.say('Let me check.');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'What is running right now?' }], { source: 'voice', delivery: 'auto' }));
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'What is running right now?' }], { source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) }));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     expect(timeouts()).toHaveLength(1);
 
@@ -411,7 +411,7 @@ describe('the Dispatcher round trip', () => {
     live.hear('and also run the tests');
     live.delegate('item_2');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
-    expect(chat.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued' }]);
+    expect(chat.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) }]);
     expect(bridge.pending).toEqual(['item_1', 'item_2']);
 
     // Each answer goes to the delegation whose message started that turn.
@@ -540,7 +540,7 @@ describe('answers belong to the turn their own message started', () => {
     live.hear('what did the release do');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
 
     // The typed turn answers someone else, and may describe another agent's approval.
     endTurn('Typed answer: helper-7 is waiting for you to approve a push.');
@@ -1256,7 +1256,7 @@ describe('what voice will not send', () => {
     live.hear('yes, approve it');
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
     expectNothingAnswered();
   });
 });
@@ -1326,7 +1326,7 @@ describe('speakable', () => {
     live.hear('what is the build status');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) });
     endTurn('The build is green.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green. Agent on this computer: Review permission in Clubhouse.']);
     expect(live.linesFor('item_1')[1]).not.toContain('masons-mini');
@@ -1397,7 +1397,7 @@ describe('one-voice delegation gating (#5252)', () => {
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     expect(chat.sendMessage).toHaveBeenCalledWith(
       [{ type: 'text', text: 'Check the build status.' }],
-      { source: 'voice', delivery: 'auto' },
+      { source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) },
     );
     endTurn('The build is **green**.');
     expect(live.linesFor('act_1')).toEqual([CHECKING_LINE, 'The build is green.']);

@@ -114,6 +114,7 @@ export function registerDispatcherChatTools(): void {
       } catch (err) {
         // telemetry-exempt: logged, and the error reaches the agent as the tool result
         appLog('core:mcp', 'warn', 'start_work failed', { meta: { agentId, error: errorText(err) } });
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') return text("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.", true);
         return text(`It could not be started: ${errorText(err)}`, true);
       }
     },

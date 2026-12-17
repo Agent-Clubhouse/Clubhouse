@@ -98,6 +98,19 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     }
   });
 
+  it('returns the owned server child exit evidence for a restart stop', async () => {
+    let exited = false;
+    let finish!: () => void;
+    const ended = new Promise<void>(resolve => { finish = resolve; });
+    fake.launch.mockResolvedValueOnce({ host: '127.0.0.1', port: 12345, connectionToken: 'fake', exited: ended, kill: async () => { finish(); }, stderrTail: () => '', exitCode: () => null, exitConfirmed: () => exited });
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' });
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: false });
+    expect(session.hasExited!()).toBe(false);
+    exited = true;
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: true });
+    expect(session.hasExited!()).toBe(true);
+  });
+
   it('refuses scoped input after command preparation without fencing later local input', async () => {
     const send = vi.fn(async () => 'message-1');
     fake.create.mockResolvedValueOnce({ ...sdkSession(), send });
