@@ -19,7 +19,10 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
 import {
   antigravityAutoQuota,
   antigravityBucketWindowName,
+  antigravityGroupForModel,
   classifyQuota,
+  poolLabel,
+  poolQuota,
   QUOTA_NEAR_LIMIT_PERCENT,
   QUOTA_STALE_MS,
   type HelperStartWarning,
@@ -669,9 +672,12 @@ export async function recheckProviderQuotaCooldown(
 /**
  * A warning for a start that names this provider, from what is already known. An
  * explicit start is never blocked by quota or a cooldown, and this reads nothing
- * from a CLI, so it says nothing until something has. Never throws.
+ * from a CLI, so it says nothing until something has. When `model` is known and
+ * resolves to a single quota pool on a multi-pool provider, only that pool is
+ * judged so another pool's exhaustion never triggers a false warning (#5906).
+ * Never throws.
  */
-export async function providerStartWarning(providerId: string): Promise<HelperStartWarning | undefined> {
+export async function providerStartWarning(providerId: string, model?: string): Promise<HelperStartWarning | undefined> {
   try {
     const entry = entryFor(providerId);
     const now = Date.now();
@@ -684,9 +690,25 @@ export async function providerStartWarning(providerId: string): Promise<HelperSt
       };
     }
     if (entry.windows.length === 0) return undefined;
-    const raw = viewOf(entry, now);
+    const raw = viewOf(entry, now, model);
+    if (!raw.asOf) return undefined;
+    const group = model && raw.buckets?.length ? antigravityGroupForModel(model, raw.buckets) : undefined;
+    if (group) {
+      const scoped = antigravityAutoQuota(providerId, raw, now, { model, group });
+      const asOf = scoped.asOf ?? raw.asOf;
+      if (scoped.state === 'exhausted') {
+        const pool = poolQuota(providerId, raw, group, now);
+        const message = raw.unscopedLimitReached === false && pool.quota.state === 'exhausted'
+          ? `${exhaustedPoolText([pool])} The helper is started on it anyway, as asked, and may stop right away.`
+          : `${providerId} reports its plan limit reached. The helper is started on it anyway, as asked, and may stop right away.`;
+        return { code: 'quota_exhausted', asOf, message };
+      }
+      if (scoped.state === 'near_limit') {
+        return { code: 'quota_near_limit', asOf, message: `${providerId} (${poolLabel(group)}) is close to its plan limit. The helper is started on it anyway, as asked.` };
+      }
+      return undefined;
+    }
     const { state, asOf } = raw;
-    if (!asOf) return undefined;
     const mixed = mixedPoolSummary(providerId, raw, now);
     if (mixed) return {
       code: 'quota_exhausted', asOf,

@@ -660,6 +660,45 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     expect(warning?.message).not.toContain('antigravity-cli reports its plan limit reached');
   });
 
+  it('scopes providerStartWarning to the requested model pool (#5906)', async () => {
+    vi.setSystemTime(AGY_QUOTA_AS_OF);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+
+    // Gemini Neon uses the healthy Gemini Models pool -> no false exhaustion warning.
+    expect(await providerStartWarning('antigravity-cli', 'gemini-4-neon-high')).toBeUndefined();
+    expect(await providerStartWarning('antigravity-cli', 'neon')).toBeUndefined();
+
+    // Claude / GPT models use the exhausted Claude and GPT models pool -> warns.
+    const claudeWarn = await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6');
+    expect(claudeWarn).toMatchObject({ code: 'quota_exhausted' });
+    expect(claudeWarn?.message).toMatch(/Limit reached for Claude and GPT models/);
+
+    const gptWarn = await providerStartWarning('antigravity-cli', 'gpt-5');
+    expect(gptWarn).toMatchObject({ code: 'quota_exhausted' });
+    expect(gptWarn?.message).toMatch(/Limit reached for Claude and GPT models/);
+
+    // Unknown or default model falls back to provider-wide mixed-pool warning.
+    const unknownWarn = await providerStartWarning('antigravity-cli', 'unknown-model');
+    expect(unknownWarn?.message).toMatch(/Limit reached for Claude and GPT models\. Resets .+Other models/);
+
+    // Near-limit on Gemini Models warns for Gemini model, not for healthy Claude/GPT model.
+    const reset = AGY_QUOTA_AS_OF + 86_400_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 96, resetsAt: reset, asOf: AGY_QUOTA_AS_OF },
+        { name: 'agy_bucket', group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: reset, asOf: AGY_QUOTA_AS_OF },
+      ],
+    });
+    await forceProviderQuota('antigravity-cli');
+    expect(await providerStartWarning('antigravity-cli', 'gemini-4-neon-high')).toMatchObject({
+      code: 'quota_near_limit',
+      message: expect.stringContaining('Gemini Models'),
+    });
+    expect(await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6')).toBeUndefined();
+  });
+
   it.each<[unknown, string]>([
     [new Error('RESOURCE_EXHAUSTED: quota exceeded for 5-hour window'), 'quota'],
     [new Error('HTTP 429 Too Many Requests'), 'quota'],
