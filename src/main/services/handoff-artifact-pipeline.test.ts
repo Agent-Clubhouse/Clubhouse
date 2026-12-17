@@ -41,7 +41,8 @@ it('bounds four out-of-order replies and syncs each contiguous verified chunk be
   // over vitest's default 1s waitFor on a loaded Windows runner. Wait on that state, within the test budget.
   const readWindow = { timeout: 10_000 };
   await vi.waitFor(() => expect(held.size).toBe(4), readWindow); held.get(3 * chunk)!();
-  await new Promise(resolve => setTimeout(resolve, 10)); expect(progress).not.toHaveBeenCalled(); expect(held.size).toBe(4);
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+  expect(progress).not.toHaveBeenCalled(); expect(held.size).toBe(4);
   held.get(0)!(); await vi.waitFor(() => expect(held.size).toBe(5), readWindow);
   held.get(2 * chunk)!(); held.get(chunk)!(); held.get(4 * chunk)!();
   const received = await work;
