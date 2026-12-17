@@ -69,6 +69,13 @@ async function waitForReady() {
   await waitFor(() => expect(screen.getByTestId('wake-button')).not.toBeDisabled());
 }
 
+/** Flush pending Promise microtasks and React state updates after async wake/switch paths settle. */
+async function flushMicrotasks(turns = 12): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < turns; i++) await Promise.resolve();
+  });
+}
+
 async function renderComponent(agentOverrides: Partial<Agent> = {}) {
   const agent = { ...baseAgent, ...agentOverrides };
   resetStores(agentOverrides);
@@ -230,7 +237,7 @@ describe('SleepingAgent', () => {
       await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true }); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
-      await new Promise((r) => setTimeout(r, 20));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
       expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1);
     });
@@ -248,7 +255,7 @@ describe('SleepingAgent', () => {
       await act(async () => { fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[1]); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
-      await new Promise((r) => setTimeout(r, 20));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
       expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1);
     });
@@ -709,7 +716,7 @@ describe('SleepingAgent', () => {
       const agent = { ...baseAgent, kind: 'durable' as const, status: 'sleeping' as const };
       await renderSettled(<SleepingAgent agent={agent} />);
       await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
-      await new Promise((r) => setTimeout(r, 50));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.listDurable).not.toHaveBeenCalled();
     });
   });
