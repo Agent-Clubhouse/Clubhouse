@@ -500,11 +500,12 @@ describe('fake-cli and record over TCP (copilot-sdk)', () => {
       received.push(...bodies.map((b: string) => JSON.parse(b)));
     });
     const until = async (count: number) => {
-      const deadline = Date.now() + 10_000;
-      while (received.length < count) {
-        if (Date.now() > deadline) throw new Error(`Saw only ${JSON.stringify(received)}`);
-        await new Promise((r) => setTimeout(r, 5));
-      }
+      await vi.waitFor(
+        () => {
+          if (received.length < count) throw new Error(`Saw only ${JSON.stringify(received)}`);
+        },
+        { timeout: 10_000, interval: 5 },
+      );
     };
     return { socket, received, until, send: (msg: unknown) => socket.write(encodeFrame(msg)) };
   }
@@ -665,7 +666,12 @@ describe('record', () => {
     child.stdout.setEncoding('utf8').on('data', (c: string) => { stdout += c; });
     const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
     child.stdin.write(JSON.stringify({ id: 1, method: 'initialize', params: {} }) + '\n');
-    while (!stdout.includes('"id":1')) await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(
+      () => {
+        if (!stdout.includes('"id":1')) throw new Error(`Expected '"id":1' in stdout, saw: ${stdout}`);
+      },
+      { timeout: 10_000, interval: 10 },
+    );
     child.stdin.end();
     expect(await exited).toBe(0);
 

@@ -744,7 +744,7 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       await spawnAntigravity();
       await vi.waitFor(() => expect(mockPtyKill).toHaveBeenCalledWith('agent-1'));
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, 'agent-1', expect.stringContaining('could not check'));
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', unhandled);
@@ -764,7 +764,7 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       expect(() => emitAgentMcpConnected('agent-1')).not.toThrow();
       await vi.waitFor(() => expect(mockPtyKill).toHaveBeenCalledWith('agent-1'));
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, 'agent-1', expect.stringContaining('could not check'));
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', unhandled);
@@ -776,6 +776,7 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
   it('a check that throws spares a run whose nonce is newer', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       mockMcpWaitReady.mockResolvedValueOnce(23456);
       await spawnAntigravity();
@@ -784,10 +785,11 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       emitAgentMcpConnected('agent-1');
       // A newer run takes over before the failure is handled (same tick).
       agentRegistry.setNonce('agent-1', 'newer-run-nonce');
-      await new Promise((r) => setTimeout(r, 50));
+      await vi.advanceTimersByTimeAsync(50);
       expect(mockPtyKill).not.toHaveBeenCalled();
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       process.off('unhandledRejection', unhandled);
       mockGetCurrentAgentConnection.mockReset();
       mockGetCurrentAgentConnection.mockReturnValue(null);
@@ -795,11 +797,16 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
   });
 
   it('an authenticated bridge for this launch keeps the run', async () => {
-    mockMcpWaitReady.mockResolvedValueOnce(23456);
-    await spawnAntigravity();
-    mockGetCurrentAgentConnection.mockReturnValue({ connectedAt: Date.now() });
-    emitAgentMcpConnected('agent-1');
-    await new Promise((r) => setTimeout(r, 80));
-    expect(mockPtyKill).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      await spawnAntigravity();
+      mockGetCurrentAgentConnection.mockReturnValue({ connectedAt: Date.now() });
+      emitAgentMcpConnected('agent-1');
+      await vi.advanceTimersByTimeAsync(80);
+      expect(mockPtyKill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

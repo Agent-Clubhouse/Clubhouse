@@ -172,7 +172,6 @@ const agent = (id: string, extra: Partial<DurableAgentConfig> = {}): DurableAgen
 
 const pairKey = (b: { agentId: string; targetId: string }) => `${b.agentId}->${b.targetId}`;
 const boundPairs = () => bindingManager.getAllBindings().map(pairKey).sort();
-const ticks = () => new Promise((r) => setTimeout(r, 20));
 
 /** Watch the stores, rebuilding on each change; `rebuilt(n)` resolves once n rebuilds have finished. */
 function watchWithRebuilds() {
@@ -1207,10 +1206,11 @@ describe('connecting and persistence', () => {
     const project = [...groupProjects.values()][0];
     expect(project.metadata[GROUP_PROJECT_CREATOR_KEY]).toBe('durable_lead');
     expect(boundPairs()).toEqual(['durable_h1->gp_1', 'durable_lead->gp_1']);
-    await ticks();
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledWith('system', 'system', expect.stringContaining('joined project "Raid"'));
+    });
     // No member leads by joining: lead and admin are explicit grants (#3360).
     expect(project.metadata.admins).toBeUndefined();
-    expect(postMessage).toHaveBeenCalledWith('system', 'system', expect.stringContaining('joined project "Raid"'));
     // Polling stays off: it starts only from the user's toggle.
     expect(ptyWrite).not.toHaveBeenCalled();
   });
@@ -1279,24 +1279,31 @@ describe('connecting and persistence', () => {
     restart();
     getBoard.mockClear();
     postMessage.mockClear();
-    initGroupProjectLifecycle();
-    await rebuildPersistedBindings();
-    await new Promise((r) => setTimeout(r, 600)); // past the lifecycle's polling-start delay
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      initGroupProjectLifecycle();
+      await rebuildPersistedBindings();
+      await vi.advanceTimersByTimeAsync(600); // past the lifecycle's polling-start delay
 
-    expect(boundPairs()).toEqual(['durable_h1->durable_h2', 'durable_h1->gp_1', 'durable_lead->gp_1']);
-    expect(getBoard).not.toHaveBeenCalled();
-    expect(ptyWrite).not.toHaveBeenCalled();
+      expect(boundPairs()).toEqual(['durable_h1->durable_h2', 'durable_h1->gp_1', 'durable_lead->gp_1']);
+      expect(getBoard).not.toHaveBeenCalled();
+      expect(ptyWrite).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps a connection a concurrent rebuild collected before it was saved', async () => {
+    let markEnteredSlow!: () => void;
+    const enteredSlow = new Promise<void>((r) => { markEnteredSlow = r; });
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    registerPersistedBindingSource({ id: 'slow', collect: async () => { await gate; return []; } });
+    registerPersistedBindingSource({ id: 'slow', collect: async () => { markEnteredSlow(); await gate; return []; } });
     const unbind = vi.spyOn(bindingManager, 'unbind');
     const running = rebuildPersistedBindings(); // orchestrator-connections collects first, sees nothing
-    await ticks();
+    await enteredSlow;
     const connecting = call('connect_agents', { from: 'lead', to: 'h1' });
-    await ticks();
+    await vi.waitFor(() => expect(boundPairs()).toEqual(['durable_lead->durable_h1']));
     release();
     await running;
     await connecting;
