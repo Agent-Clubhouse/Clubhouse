@@ -47,7 +47,7 @@ function composedByteSize(ids: readonly string[], byId: Map<string, string>): nu
   });
   const composed = composeInstructions(blocks);
   expect(composed.ok).toBe(true);
-  if (!composed.ok) throw new Error(`Failed to compose built-in blocks: ${composed.code}`);
+  if (composed.ok === false) throw new Error(`Failed to compose built-in blocks: ${composed.code}`);
   return composed.bytes;
 }
 
