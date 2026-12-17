@@ -53,7 +53,6 @@
     "src/main/services/handoff-artifact-pipeline.test.ts": 1,
     "src/main/services/helper-wire-source.test.ts": 1,
     "src/main/services/managed-template-source.test.ts": 1,
-    "src/main/services/orchestration-policy.test.ts": 8,
     "src/main/services/scribe/scribe-runtime.test.ts": 1,
     "src/main/services/settings-read-service.test.ts": 1,
     "src/main/telemetry/export-graduation.test.ts": 3,

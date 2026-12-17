@@ -183,6 +183,16 @@ function find(id: string, projectPath = PROJECT): DurableAgentConfig {
   return agentsOf(projectPath).find((a) => a.id === id)!;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+async function flushMicrotasks(turns = 25): Promise<void> {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   _resetOrchestrationGateForTesting();
@@ -828,7 +838,7 @@ describe('turnOffOrchestration', () => {
     mocks.resolveHelpersForDelete.mockImplementation(async (projectPath: string, agentId: string) => {
       // The orchestrator respawns mid-turn-off.
       syncDone = syncOrchestrationGate(PROJECT, 'orch');
-      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks();
       expect(isOrchestrationEnabled('orch')).toBe(false);
       releaseHelpers(projectPath, agentId);
       return { ok: true, message: 'Kept', helperIds: ['h1', 'h2'] };
@@ -877,8 +887,14 @@ describe('turnOffOrchestration', () => {
   it('runs after a policy change in flight, not alongside it', async () => {
     const order: string[] = [];
     const realSet = vi.mocked(agentConfig.setOrchestrationConfig).getMockImplementation()!;
+    const firstSetStarted = deferred<void>();
+    const releaseFirstSet = deferred<void>();
+    let setCalls = 0;
     vi.mocked(agentConfig.setOrchestrationConfig).mockImplementation(async (...args) => {
-      await new Promise((r) => setTimeout(r, 5));
+      if (++setCalls === 1) {
+        firstSetStarted.resolve();
+        await releaseFirstSet.promise;
+      }
       order.push(`set:${JSON.stringify(args[2])}`);
       return realSet(...args);
     });
@@ -887,10 +903,21 @@ describe('turnOffOrchestration', () => {
       releaseHelpers(projectPath, agentId);
       return { ok: true, message: 'Kept', helperIds: [] };
     });
-    await Promise.all([
-      setOrchestrationPolicy(PROJECT, 'orch', { control: 'ask-everything' }),
-      turnOffOrchestration(PROJECT, 'orch', 'keep'),
-    ]);
+    try {
+      const policyChange = setOrchestrationPolicy(PROJECT, 'orch', { control: 'ask-everything' });
+      const turnOff = turnOffOrchestration(PROJECT, 'orch', 'keep');
+      try {
+        await Promise.race([firstSetStarted.promise, policyChange]);
+        expect(setCalls).toBe(1);
+        await flushMicrotasks();
+        expect(order).toEqual([]);
+      } finally {
+        releaseFirstSet.resolve();
+      }
+      await Promise.all([policyChange, turnOff]);
+    } finally {
+      vi.mocked(agentConfig.setOrchestrationConfig).mockImplementation(realSet);
+    }
     expect(order[0]).toContain('ask-everything');
     expect(order[1]).toBe('cascade');
     expect(find('orch').orchestration).toEqual({ orchestrate: false, maxHelpers: 3, control: 'ask-everything' });
@@ -1183,12 +1210,6 @@ describe('checkHelperLimitFor', () => {
 });
 
 describe('dispose_helper and turn-off share the orchestrator lock (#2229)', () => {
-  function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((r) => { resolve = r; });
-    return { promise, resolve };
-  }
-
   const clean = { dirty: 0, unpushed: 0, unmerged: 0 };
 
   beforeEach(async () => {
@@ -1218,14 +1239,18 @@ describe('dispose_helper and turn-off share the orchestrator lock (#2229)', () =
     mocks.getDisposeChecks.mockReturnValue(checks.promise);
 
     const dispose = disposeHelperTool('orch', { helper: 'h1' });
-    await vi.waitFor(() => expect(mocks.getDisposeChecks).toHaveBeenCalled());
-    const turnOff = turnOffOrchestration(PROJECT, 'orch', 'keep');
-    await new Promise((r) => setTimeout(r, 10));
-    // The keep can't release h1 while its dispose holds the lock.
-    expect(mocks.resolveHelpersForDelete).not.toHaveBeenCalled();
-    expect(find('h1').parentAgentId).toBe('orch');
+    let turnOff: ReturnType<typeof turnOffOrchestration>;
+    try {
+      await vi.waitFor(() => expect(mocks.getDisposeChecks).toHaveBeenCalled());
+      turnOff = turnOffOrchestration(PROJECT, 'orch', 'keep');
+      await flushMicrotasks();
+      // The keep can't release h1 while its dispose holds the lock.
+      expect(mocks.resolveHelpersForDelete).not.toHaveBeenCalled();
+      expect(find('h1').parentAgentId).toBe('orch');
+    } finally {
+      checks.resolve(clean);
+    }
 
-    checks.resolve(clean);
     const result = await dispose;
     expect(JSON.parse(result.content[0].text!)).toMatchObject({ status: 'disposed' });
     expect(mocks.disposeHelper).toHaveBeenCalledWith(PROJECT, 'h1', { force: false, expectedParentId: 'orch' });
@@ -1243,12 +1268,16 @@ describe('dispose_helper and turn-off share the orchestrator lock (#2229)', () =
     });
 
     const turnOff = turnOffOrchestration(PROJECT, 'orch', 'keep');
-    await vi.waitFor(() => expect(mocks.resolveHelpersForDelete).toHaveBeenCalled());
-    const dispose = disposeHelperTool('orch', { helper: 'h1', force: true });
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mocks.getDisposeChecks).not.toHaveBeenCalled();
+    let dispose: ReturnType<typeof disposeHelperTool>;
+    try {
+      await vi.waitFor(() => expect(mocks.resolveHelpersForDelete).toHaveBeenCalled());
+      dispose = disposeHelperTool('orch', { helper: 'h1', force: true });
+      await flushMicrotasks();
+      expect(mocks.getDisposeChecks).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
 
-    release.resolve();
     await turnOff;
     const result = await dispose;
     expect(result.isError).toBe(true);
@@ -1298,7 +1327,7 @@ describe('an agent whose config couldn\'t be read at start', () => {
       read.mockRejectedValueOnce(new Error('still unreadable'));
       for (const listener of configListeners) listener(PROJECT);
       await vi.waitFor(() => expect(read).toHaveBeenCalled());
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await flushMicrotasks();
       expect(mcpCallAccess(agentId, PROJECT)).toBe('closed');
 
       read.mockResolvedValueOnce({ id: agentId, name: 'found', color: 'indigo', createdAt: 'now' } as never);
@@ -1363,7 +1392,7 @@ it('QA3686 quick refresh: a known quick caller stays quick when no durable stora
   try {
     vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(Object.assign(new Error('ENOENT agents.json'), { code: 'ENOENT' }));
     for (const listener of configListeners) listener(PROJECT);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await flushMicrotasks();
     console.log('QA3686 quick refresh receipt', JSON.stringify({ kind: mcpCallerKind(agentId), access: mcpCallAccess(agentId, PROJECT) }));
     expect(mcpCallerKind(agentId)).toBe('quick');
     expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
@@ -1379,10 +1408,10 @@ it('QA3686 quick recovery: refresh never relabels a quick caller as a durable ow
   try {
     vi.mocked(agentConfig.getDurableConfig).mockRejectedValueOnce(Object.assign(new Error('ENOENT agents.json'), { code: 'ENOENT' }));
     for (const listener of configListeners) listener(PROJECT);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await flushMicrotasks();
     vi.mocked(agentConfig.getDurableConfig).mockResolvedValueOnce(null);
     for (const listener of configListeners) listener(PROJECT);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await flushMicrotasks();
     console.log('QA3686 quick recovery receipt', JSON.stringify({ kind: mcpCallerKind(agentId), access: mcpCallAccess(agentId, PROJECT) }));
     expect(mcpCallAccess(agentId, PROJECT)).toBe('open');
     expect(mcpCallerKind(agentId)).toBe('quick');
