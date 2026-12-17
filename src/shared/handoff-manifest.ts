@@ -53,8 +53,17 @@ export interface HandoffWorktreeManifest {
   manifest_sha256: string;
 }
 
+export type HandoffManifestErrorCode = 'invalid_manifest' | 'manifest_too_large';
+
+export class HandoffManifestError extends Error {
+  constructor(readonly code: HandoffManifestErrorCode, message: string) {
+    super(message);
+    this.name = 'HandoffManifestError';
+  }
+}
+
 function requireValid(condition: unknown): asserts condition {
-  if (!condition) throw new Error('Invalid handoff manifest.');
+  if (!condition) throw new HandoffManifestError('invalid_manifest', 'Invalid handoff manifest.');
 }
 
 /** One portable relative regular-file path; no alternate Windows spellings. */
@@ -161,7 +170,9 @@ export function parseHandoffManifest(raw: unknown, limits: HandoffTransferBounds
     exclude: patterns(raw.exclude), files: files.sort((a, b) => compare(a.path, b.path)), deletions: deletions.sort(compare),
     ...(bundle && { bundle }), total_bytes: total, manifest_sha256: raw.manifest_sha256,
   };
-  if (new TextEncoder().encode(JSON.stringify(parsed)).byteLength > HANDOFF_MANIFEST_MAX_BYTES) throw new Error('Handoff manifest is too large.');
+  if (new TextEncoder().encode(JSON.stringify(parsed)).byteLength > HANDOFF_MANIFEST_MAX_BYTES) {
+    throw new HandoffManifestError('manifest_too_large', 'Handoff manifest is too large.');
+  }
   return parsed;
 }
 
@@ -170,7 +181,9 @@ export function canonicalHandoffManifest(manifest: HandoffWorktreeManifest, boun
   const parsed = parseHandoffManifest(manifest, bounds);
   const { manifest_sha256: _digest, ...body } = parsed;
   const canonical = JSON.stringify(body);
-  if (new TextEncoder().encode(canonical).byteLength > HANDOFF_MANIFEST_MAX_BYTES) throw new Error('Handoff manifest is too large.');
+  if (new TextEncoder().encode(canonical).byteLength > HANDOFF_MANIFEST_MAX_BYTES) {
+    throw new HandoffManifestError('manifest_too_large', 'Handoff manifest is too large.');
+  }
   return canonical;
 }
 
