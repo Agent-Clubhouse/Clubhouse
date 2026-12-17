@@ -19,7 +19,6 @@
     "src/main/services/annex-managed-writes.ts": 2,
     "src/main/services/annex-plugin-agent-config.ts": 2,
     "src/main/services/annex-server.ts": 1,
-    "src/main/services/handoff-snapshot.ts": 2,
     "src/main/services/headless-manager.ts": 1,
     "src/main/services/local-agent-instructions.ts": 1,
     "src/main/services/managed-agents/index.ts": 1,

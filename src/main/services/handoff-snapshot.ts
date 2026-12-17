@@ -8,7 +8,7 @@ import * as path from 'path';
 import { promisify } from 'util';
 import picomatch from 'picomatch';
 import {
-  canonicalHandoffManifest, summarizeHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, isSafeHandoffPath, parseHandoffManifest, validateHandoffBounds,
+  canonicalHandoffManifest, summarizeHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, HandoffManifestError, isSafeHandoffPath, parseHandoffManifest, validateHandoffBounds,
   type HandoffManifestFile, type HandoffTransferBounds, type HandoffWorktreeManifest,
 } from '../../shared/handoff-manifest';
 import {
@@ -99,8 +99,10 @@ interface GitModeAuthority {
 }
 
 function failure(error: unknown): HandoffSnapshotError {
-  if (error instanceof Error && error.message === 'Invalid handoff manifest.') return new HandoffSnapshotError('unsafe_entry');
-  if (error instanceof Error && error.message === 'Handoff manifest is too large.') return new HandoffSnapshotError('bounds_exceeded');
+  if (error instanceof HandoffManifestError) {
+    if (error.code === 'invalid_manifest') return new HandoffSnapshotError('unsafe_entry');
+    if (error.code === 'manifest_too_large') return new HandoffSnapshotError('bounds_exceeded');
+  }
   return error instanceof HandoffSnapshotError ? error : tagHandoffTransferError(new HandoffSnapshotError('filesystem_failed'), handoffTransferDiagnostic(error));
 }
 

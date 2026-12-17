@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import {
   canonicalHandoffManifest, HANDOFF_MANIFEST_MAX_BYTES, HANDOFF_TRANSFER_DEFAULTS, HANDOFF_TRANSFER_MAX_BYTES,
-  isSafeHandoffBranch, isSafeHandoffPath, parseHandoffManifest, summarizeHandoffManifest, validateHandoffBounds,
+  HandoffManifestError, isSafeHandoffBranch, isSafeHandoffPath, parseHandoffManifest, summarizeHandoffManifest, validateHandoffBounds,
   type HandoffWorktreeManifest,
 } from './handoff-manifest';
 
@@ -124,5 +124,22 @@ describe('portable bounded handoff manifest', () => {
   it.each(['.g\u200cit/config', '.git\ufeff/config', '\u200b.git/config', '.\u200c./outside'])('refuses HFS-ignorable internals/traversal aliases without rewriting %s', (path) => {
     expect(isSafeHandoffPath(path)).toBe(false);
     expect(() => parseHandoffManifest({ ...fixture(), files: [{ ...fixture().files[0], path }] })).toThrow('Invalid handoff manifest.');
+  });
+
+  it('throws typed HandoffManifestError codes while preserving human-readable messages', () => {
+    let invalidError: unknown;
+    try { parseHandoffManifest({ ...fixture(), manifest_sha256: 'no' }); } catch (error) { invalidError = error; }
+    expect(invalidError).toBeInstanceOf(HandoffManifestError);
+    expect(invalidError).toMatchObject({ name: 'HandoffManifestError', code: 'invalid_manifest', message: 'Invalid handoff manifest.' });
+
+    const oversized = fixture();
+    oversized.files = Array.from({ length: 3000 }, (_, index) => ({
+      path: `${index}/${'a'.repeat(900)}`, size: 0, sha256: 'a'.repeat(64), mode: '100644',
+    }));
+    oversized.total_bytes = 0;
+    let oversizedError: unknown;
+    try { parseHandoffManifest(oversized); } catch (error) { oversizedError = error; }
+    expect(oversizedError).toBeInstanceOf(HandoffManifestError);
+    expect(oversizedError).toMatchObject({ name: 'HandoffManifestError', code: 'manifest_too_large', message: 'Handoff manifest is too large.' });
   });
 });
