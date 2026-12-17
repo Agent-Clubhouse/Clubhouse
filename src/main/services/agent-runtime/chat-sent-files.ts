@@ -34,12 +34,19 @@ let reading = 0;
 /** One deadline for the whole echo, so up to ten files cannot hold local chat for ten timeouts. */
 export const SENT_FILE_CAPTURE_TIMEOUT_MS = 5_000;
 
+class SentFileReadError extends Error {
+  constructor(readonly code: 'changed' | 'unsupported') {
+    super(code);
+    this.name = 'SentFileReadError';
+  }
+}
+
 /** One handle, bounded bytes and post-read identity: never hash one file and preview a second. */
 async function readVersion(real: string) {
   const handle = await fsp.open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const st = await handle.stat();
-    if (!st.isFile() || st.size > CHAT_FILE_MAX_BYTES) throw new Error('unsupported');
+    if (!st.isFile() || st.size > CHAT_FILE_MAX_BYTES) throw new SentFileReadError('unsupported');
     const bytes = Buffer.alloc(st.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -47,7 +54,7 @@ async function readVersion(real: string) {
       if (!read.bytesRead) break;
       offset += read.bytesRead;
     }
-    if (offset !== st.size || identity(await handle.stat()) !== identity(st)) throw new Error('changed');
+    if (offset !== st.size || identity(await handle.stat()) !== identity(st)) throw new SentFileReadError('changed');
     return { bytes, identity: identity(st), digest: hash(bytes) };
   } finally { await handle.close(); }
 }
@@ -168,7 +175,7 @@ export async function readSentFile(agentId: string, ref: string, sessionId: stri
       read = await readVersion(real);
     } catch (error) {
       // telemetry-exempt: source changes are states, never exported OS messages.
-      return !authorized() ? refused() : { version: 1, status: (error as Error).message === 'changed' || (error as Error).message === 'unsupported' ? 'changed' : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
+      return !authorized() ? refused() : { version: 1, status: error instanceof SentFileReadError ? 'changed' : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
     }
     if (!authorized()) return refused();
     if (read.identity !== storedIdentity(record.identity) || read.digest !== record.digest) return { version: 1, status: 'changed' };
