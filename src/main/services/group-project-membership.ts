@@ -32,6 +32,7 @@ import type {
   AutoJoinPreview, GroupProject, GroupProjectDeliveryMember, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
 } from '../../shared/group-project-types';
 import { GroupProjectHostError, groupProjectHost, requireExactLeavingReview } from './group-project-host';
+import { GroupProjectError } from './group-project-errors';
 import * as projectStore from './project-store';
 import { listDurableChecked, onAgentConfigChanged } from './agent-config';
 import { knownQuickAgents } from './quick-agent-events';
@@ -911,14 +912,14 @@ export async function setAutomaticMembership(
   const gp = await requireGroupProject(groupProjectId);
   if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can change automatic membership.');
   if (gp.scope?.level !== 'project') throw new GroupProjectHostError('invalid', 'Automatic membership controls require a project group.');
-  if (!options || typeof options.autoJoin !== 'boolean' || typeof options.includeLinkedComputers !== 'boolean') throw new Error('Invalid automatic membership options.');
+  if (!options || typeof options.autoJoin !== 'boolean' || typeof options.includeLinkedComputers !== 'boolean') throw new GroupProjectError('invalid_body', 'Invalid automatic membership options.');
   if (!(await isMembershipManaged(gp.id))) {
     if (runOptions.withinExclusive) await adopt(gp, await readInventory(), { withinExclusive: true });
     else await adopt(gp, await readInventory());
   }
   const update = async (draft: GroupProjectMembership) => {
     if (coverageLeaving(gp, draft).length > 0) {
-      throw new Error('Review who leaves the unlinked project copy before changing automatic membership.');
+      throw new GroupProjectError('unlinked_members_pending', 'Review who leaves the unlinked project copy before changing automatic membership.');
     }
     if (draft.membershipPolicy !== 'project-3546') {
       const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
@@ -1038,8 +1039,8 @@ export async function addMember(
   }
   const agent = inventory.agents.get(agentId);
   const run = quick.get(agentId);
-  if (!run && (!agent || agent.disposed)) throw new Error('That agent does not exist here.');
-  if (run && replica) throw new Error('A quick agent joins a group project only on the machine that hosts it.');
+  if (!run && (!agent || agent.disposed)) throw new GroupProjectError('agent_not_found', 'That agent does not exist here.');
+  if (run && replica) throw new GroupProjectError('not_host', 'A quick agent joins a group project only on the machine that hosts it.');
   // Scope decides who can be added (#3355), for a person or an agent alike: an
   // explicit add can't put an outsider in or undo a narrowing. Fails closed.
   // Decided from this inventory's facts: an agent whose project isn't known is refused.

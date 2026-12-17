@@ -34,6 +34,7 @@ import { readJsonFile, writeJsonFile } from './group-project-json-file';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { networkCreateAnswersPath, networkCreateRequestsPath } from './group-project-paths';
 import { groupProjectHost } from './group-project-host';
+import { GroupProjectError } from './group-project-errors';
 import { linkedProjectCopies } from './group-project-linked-agents';
 import * as projectStore from './project-store';
 import {
@@ -630,9 +631,9 @@ class GroupProjectRemoteCreate {
 
   private buildRequest(name: string, options: GroupProjectCreateOptions | undefined, author?: RemoteCreateAuthor): RemoteCreateRequest {
     const scope = options?.scope;
-    if (!scope || scope.reach !== 'network') throw new Error('A group project hosted on another computer must be shared with your network.');
+    if (!scope || scope.reach !== 'network') throw new GroupProjectError('invalid_scope', 'A group project hosted on another computer must be shared with your network.');
     const self = groupProjectHost.selfMachine();
-    if (!self) throw new Error('This computer has no Annex Network identity.');
+    if (!self) throw new GroupProjectError('network_unavailable', 'This computer has no Annex Network identity.');
     // Exclusions travel relative to this computer: a bare id is one of its agents.
     const excluded = (options?.membership?.excluded ?? []).map((reference) => {
       const parsed = parseAgentAddress(reference.trim());
