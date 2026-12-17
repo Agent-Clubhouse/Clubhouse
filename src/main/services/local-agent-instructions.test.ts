@@ -11,7 +11,7 @@ vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
 });
-import { walkLocalInstructions, createLocalInstructionsEditor } from './local-agent-instructions';
+import { walkLocalInstructions, createLocalInstructionsEditor, LocalInstructionsStaleError } from './local-agent-instructions';
 import { replaceInstructionFileIfUnchanged } from '../orchestrators/instruction-file-replace';
 let root: string, file: string;
 let editor: ReturnType<typeof createLocalInstructionsEditor>;
@@ -224,6 +224,19 @@ it('checks synchronous selection ownership again at the final write boundary', a
   vi.mocked(fsp.writeFile).mockImplementationOnce(async (...args) => { await real.writeFile(...args); live = false; });
   expect(await editor.save(owner, view.token, 'NEVER')).toEqual({ status: 'not_applied' });
   expect(fsp.rename).not.toHaveBeenCalled(); expect(fs.readFileSync(file, 'utf8')).toBe('old');
+});
+it('maps LocalInstructionsStaleError to stale without treating plain message-matching errors as stale', async () => {
+  let staleFailure: Error | null = null;
+  const staleView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, async () => {});
+  staleFailure = new LocalInstructionsStaleError();
+  expect(await editor.save(owner, staleView.token, 'NEVER')).toEqual({ status: 'stale' });
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
+
+  staleFailure = null;
+  const plainView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, async () => {});
+  staleFailure = new Error('local_instructions_stale');
+  expect(await editor.save(owner, plainView.token, 'NEVER')).toEqual({ status: 'not_applied' });
+  expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
 });
 
 it('creates a genuine missing primary through a directory link containing dotdot', async () => {

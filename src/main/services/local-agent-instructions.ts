@@ -11,7 +11,14 @@ interface Walk { rows: Row[]; file: string; missing: boolean }
 const identity = (s: fs.BigIntStats) => `${s.dev}:${s.ino}`;
 const version = (s: fs.BigIntStats) => `${identity(s)}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const stale = (): never => { throw new Error('local_instructions_stale'); };
+export class LocalInstructionsStaleError extends Error {
+  constructor() {
+    super('local_instructions_stale');
+    this.name = 'LocalInstructionsStaleError';
+  }
+}
+
+const stale = (): never => { throw new LocalInstructionsStaleError(); };
 
 interface WalkIo { lstat(file: string): fs.BigIntStats; readlink(file: string): string }
 const nativeWalkIo: WalkIo = {
@@ -177,7 +184,7 @@ export function createLocalInstructionsEditor() {
             if (error.directoryCreated) return { status: 'directory_created' };
           }
           if (effectStarted) return { status: 'unknown' };
-          return { status: error instanceof Error && error.message === 'local_instructions_stale' ? 'stale' : 'not_applied' };
+          return { status: error instanceof LocalInstructionsStaleError ? 'stale' : 'not_applied' };
         }
       });
     } catch {

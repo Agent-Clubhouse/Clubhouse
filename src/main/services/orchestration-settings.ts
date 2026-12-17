@@ -6,6 +6,9 @@ import { readDisplaySettings, displayInput, type DisplayReceipt, type DisplayVal
 import { DEFAULT_CONTROLLER_HELPER_CAP, DEFAULT_GLOBAL_HELPER_CAP, MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { autoReserve, AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy, readAutoBudgetSetting, type AutoBudgetPolicy, type AutoBudgetRules, type AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import { AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, BUILTIN_PRESETS, PRESET_PROVIDERS, isAutoBoundLevel, normalizeSavedPresets, type AutoLevel, type PresetCell, type PresetProvider, type SavedPresets } from '../../shared/helper-routing';
+import { GlobalHelperCapChangedError } from './orchestration-settings-errors';
+
+export { GlobalHelperCapChangedError };
 
 type PresetCellGenerations = Partial<Record<PresetProvider, Partial<Record<AutoLevel, string>>>>;
 
@@ -222,7 +225,7 @@ export async function saveSettings(settings: OrchestrationSettings, options: { e
   };
   await updateSettings((current) => {
     options.precondition?.check();
-    if (options.expectedCap !== undefined && current.globalHelperCap !== options.expectedCap) throw new Error('global_helper_cap_changed');
+    if (options.expectedCap !== undefined && current.globalHelperCap !== options.expectedCap) throw new GlobalHelperCapChangedError();
     return {
       ...current,
       globalHelperCap: settings.globalHelperCap,

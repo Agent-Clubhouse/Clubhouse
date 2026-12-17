@@ -9,7 +9,7 @@ import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-t
 import { isAgentRunning } from '../services/agent-system';
 import { auditChanged, projectAuditTarget } from '../services/settings-audit';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
-import { createLocalInstructionsEditor } from '../services/local-agent-instructions';
+import { createLocalInstructionsEditor, LocalInstructionsStaleError } from '../services/local-agent-instructions';
 import { IPC } from '../../shared/ipc-channels';
 import type { ProjectAgentDefaultsPatch } from '../../shared/types';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
@@ -173,7 +173,7 @@ async function selectedInstructions(worktreePath: string, projectPath?: string, 
   if (!file) throw new Error('Instructions are unavailable for this provider.');
   const admitted = instructionsSelectionMetadata(projectPath, agentId);
   return { file, root: worktreePath, current: () => {
-    if (instructionsSelectionMetadata(projectPath, agentId) !== admitted) throw new Error('local_instructions_stale');
+    if (instructionsSelectionMetadata(projectPath, agentId) !== admitted) throw new LocalInstructionsStaleError();
   }, key: JSON.stringify([projectPath, agentId, worktreePath, provider?.id,
     agent?.id, agent?.createdAt, agent?.orchestrator, agent?.worktreePath, agent?.creation, agent?.disposedAt]) };
 }

@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
 }));
 
 import { parseTree, findNodeAtLocation } from 'jsonc-parser';
-import { getHelperAutoRules, saveHelperAutoRules, bumpPresetsRevision, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
+import { GlobalHelperCapChangedError, getHelperAutoRules, saveHelperAutoRules, bumpPresetsRevision, ensurePresetCellGenerations, getCopilotAuto, getGlobalHelperCap, getPresetCellGeneration, getPresets, getPresetsRevision, getSettings, saveAutoHelpers, saveCopilotAuto, savePresets, saveSettings, getAutoBudgetSetting, getAutoBudgetRules, saveAutoBudgetPolicy, stageAutoBudgetRestriction } from './orchestration-settings';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_LEVELS, PRESET_PROVIDERS } from '../../shared/helper-routing';
 import { resetAllSettingsStoresForTests } from './settings-store';
@@ -48,8 +48,14 @@ it('rejects a queued stale helper cap after the earlier guarded cap commits, wit
   const first = saveSettings({ globalHelperCap: 5 }, { expectedCap: 6, precondition: { prepare: () => held ? Promise.resolve() : new Promise<void>(resolve => { held = true; release = resolve; }), check: () => {} } });
   await vi.waitFor(() => expect(release).toBeTypeOf('function'));
   const second = saveSettings({ globalHelperCap: 8 }, { expectedCap: 6, precondition: { prepare: async () => {}, check: () => {} } });
-  const rejected = expect(second).rejects.toThrow('global_helper_cap_changed');
-  expect(getGlobalHelperCap()).toBe(5); release(); await first; await rejected;
+  const rejected = second.then(
+    () => { throw new Error('Expected stale helper cap to reject'); },
+    (err: unknown) => err,
+  );
+  expect(getGlobalHelperCap()).toBe(5); release(); await first;
+  const err = await rejected;
+  expect(err).toBeInstanceOf(GlobalHelperCapChangedError);
+  expect((err as Error).message).toBe('global_helper_cap_changed');
   expect(getGlobalHelperCap()).toBe(5); resetAllSettingsStoresForTests(); expect(getGlobalHelperCap()).toBe(5);
 });
 

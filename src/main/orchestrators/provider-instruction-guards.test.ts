@@ -98,6 +98,16 @@ it('refuses a leaf that appeared during mkdir without overwriting its bytes', as
   await expect(provider.writeInstructions(root, 'never', guard())).rejects.toMatchObject({ code: 'instructions_changed', fileWritten: false });
   expect(fs.writeFile).not.toHaveBeenCalled(); expect(await actual.readFile(path.join(root, '.github', 'copilot-instructions.md'), 'utf8')).toBe('appeared');
 });
+it('does not treat a plain message-matching guard error after mkdir as instructions_changed', async () => {
+  const provider = new CopilotCliProvider(), fence = guard();
+  fence.check.mockImplementation(stage => { if (stage === 'create') throw new Error('instructions_changed'); });
+  await expect(provider.writeInstructions(root, 'never', fence)).rejects.toMatchObject({
+    code: 'instructions_directory_created_file_unwritten',
+    directoryCreated: true,
+    fileWritten: false,
+  });
+  expect(fs.writeFile).not.toHaveBeenCalled(); expect(await actual.readdir(path.join(root, '.github'))).toEqual([]);
+});
 it('uses exclusive creation to preserve a leaf appearing at the write call', async () => {
   vi.mocked(fs.writeFile).mockImplementation(async (file, data, options) => { await actual.writeFile(file, 'appeared'); return actual.writeFile(file, data, options); });
   await expect(provider.writeInstructions(root, 'never', guard())).rejects.toMatchObject({ code: 'instructions_changed', fileWritten: false });
