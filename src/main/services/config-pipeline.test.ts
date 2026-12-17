@@ -863,10 +863,16 @@ describe('config-pipeline', () => {
       vi.mocked(fsp.readFile).mockResolvedValue('{"hooks":{}}');
       vi.mocked(pathExists).mockResolvedValue(true as any);
 
-      // Create a delayed writeFile that tracks call order
+      let signalWriteStarted!: () => void;
+      const writeStarted = new Promise<void>((r) => { signalWriteStarted = r; });
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((r) => { releaseWrite = r; });
+
+      // Create a gated writeFile that tracks call order
       vi.mocked(fsp.writeFile).mockImplementation(async () => {
         callOrder.push('write-start');
-        await new Promise((r) => setTimeout(r, 10));
+        signalWriteStarted();
+        await writeGate;
         callOrder.push('write-end');
       });
 
@@ -877,12 +883,20 @@ describe('config-pipeline', () => {
       // Both agents exit concurrently — mutex should serialize
       const p1 = restoreForAgent('agent-a');
       const p2 = restoreForAgent('agent-b');
+      try {
+        await Promise.race([writeStarted, Promise.all([p1, p2])]);
+        for (let i = 0; i < 16; i++) await Promise.resolve();
+        expect(callOrder).toEqual(['write-start']);
+      } finally {
+        releaseWrite();
+      }
       await Promise.all([p1, p2]);
 
       // With mutex: agent-b's restore runs after agent-a completes.
       // agent-a decrements refCount to 1 (no file write).
       // agent-b decrements refCount to 0 and restores (one write).
       // Without mutex, overlapping writes would interleave.
+      expect(callOrder).toEqual(['write-start', 'write-end']);
       expect(callOrder.filter(c => c === 'write-start').length).toBeLessThanOrEqual(1);
     });
   });

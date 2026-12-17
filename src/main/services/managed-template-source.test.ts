@@ -284,10 +284,15 @@ it('checks the original authority when the accepted consumer write is queued, be
 });
 it('retains the original commit fence for a debounced setup write after an authority-retiring synchronous listener', async () => {
   const source = await open(), before = await fsp.readFile(primary, 'utf8'); let retired = false;
-  const off = onAgentConfigChanged(() => { retired = true; active = false; });
-  try { expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } }); } finally { off(); }
-  expect(retired).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 150));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const off = onAgentConfigChanged(() => { retired = true; active = false; });
+    try { expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } }); } finally { off(); }
+    expect(retired).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(f.rename.mock.calls.filter(([, to]) => String(to) === primary)).toHaveLength(0); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
 });
 

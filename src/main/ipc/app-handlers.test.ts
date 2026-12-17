@@ -1056,7 +1056,7 @@ describe('app-handlers', () => {
     // The double-click: the state left 'ready' when the first apply began.
     vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'idle' } as never);
     const second = handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} });
-    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 16; i++) await Promise.resolve();
     expect(launchesOpen()).toBe(false);
     expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
     expect(captureSessionState).toHaveBeenCalledOnce();
