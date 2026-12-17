@@ -2,7 +2,7 @@ import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES as CHUNK } from '../../shared/
 /** Mocked pinned transport only. No host service, receipt persistence or native effect is claimed. */
 import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { RemoteDeletePatchClient } from './remote-delete-patch-client';
+import { DeletePatchUpdateSelectedHostError, RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../shared/__test-utils__/delete-patch-fixture';
 import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_REVIEW_PATH, DELETE_PATCH_OUTCOME_PATH } from '../../shared/delete-patch-wire';
 import { deletePatchReviewCanonical } from '../../shared/delete-patch-command';
@@ -37,6 +37,15 @@ it.each(['old-host', 'viewer-only', 'missing-command', 'wrong-route'] as const)(
   if (reason === 'wrong-route') value.deleteSavePatch = { ...DELETE_PATCH_CAPABILITY, reviewPath: '/unapproved' };
   request.mockResolvedValueOnce(reply(value)); await expect(client.prepare(preview().selection, 'intent-1')).rejects.toThrow('update_selected_host');
   expect(request).toHaveBeenCalledOnce(); expect(request.mock.calls[0][0]).toBe('GET');
+});
+it('throws DeletePatchUpdateSelectedHostError with preserved message when selected host lacks capability', async () => {
+  const { client, request } = setup(); const value = capabilities() as unknown as Record<string, unknown>;
+  delete value.deleteSavePatch;
+  request.mockResolvedValueOnce(reply(value));
+  const error = await client.support().catch((err: unknown) => err);
+  expect(error).toBeInstanceOf(DeletePatchUpdateSelectedHostError);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toBe('delete_patch_update_selected_host');
 });
 it.each(['epoch', 'expiry', 'retirement'] as const)('rechecks %s before the one mutation dispatch', async reason => {
   const { client, request, retire, advanceReview } = setup(); const original = await client.prepare(preview().selection, 'intent-1'); request.mockClear();

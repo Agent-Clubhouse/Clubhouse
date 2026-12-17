@@ -4,9 +4,6 @@
   "sourceCommit": "20083b2a5fc22ceae441613ee2ea6653d3ca7e9d",
   "files": {
     "src/main/chat/acp/driver.ts": 1,
-    "src/main/ipc/delete-patch-controller-handlers.ts": 1,
-    "src/main/ipc/delete-patch-handlers.ts": 1,
-    "src/main/ipc/group-project-handlers.ts": 1,
     "src/main/orchestrators/instruction-file-create.ts": 1,
     "src/main/services/annex-agent-calls.ts": 1,
     "src/main/services/annex-agent-parity.ts": 4,

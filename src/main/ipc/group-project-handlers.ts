@@ -39,10 +39,16 @@ import { isGroupScopeTarget, isGroupScopeValue } from '../../shared/remote-group
  * #3999: the human main-frame window that read a remote board. Retired when it navigates or closes,
  * so a review or submit can only come from the window that saw the host's view and preview.
  */
+class GroupBoardHumanWindowError extends Error {
+  constructor() {
+    super('group_board_human_window_required');
+    this.name = 'GroupBoardHumanWindowError';
+  }
+}
 const boardWindows = new WeakMap<Electron.WebContents, annexClient.GroupBoardWindowScope>();
 function boardWindow(event: Electron.IpcMainInvokeEvent): annexClient.GroupBoardWindowScope {
   const sender = event.sender, frame = event.senderFrame, window = BrowserWindow.fromWebContents(sender);
-  const refuse = (): never => { throw new Error('group_board_human_window_required'); };
+  const refuse = (): never => { throw new GroupBoardHumanWindowError(); };
   if (!window || window.isDestroyed() || sender.isDestroyed() || !frame || frame !== sender.mainFrame) return refuse();
   const existing = boardWindows.get(sender);
   if (existing) { existing.current(); return existing; }
@@ -386,7 +392,7 @@ export function registerGroupProjectHandlers(): void {
     const human = <T>(step: () => T): T => {
       try { return step(); }
       catch (error) {
-        if (error instanceof Error && error.message === 'group_board_human_window_required') throw new Error('group_scope_human_window_required');
+        if (error instanceof GroupBoardHumanWindowError) throw new Error('group_scope_human_window_required');
         throw error;
       }
     };

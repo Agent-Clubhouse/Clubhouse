@@ -308,6 +308,23 @@ describe('group-project-handlers', () => {
       expect(result).toBe(answer); expect(JSON.stringify(result)).toBe(JSON.stringify(answer));
       expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
     });
+    it('rewrites GroupBoardHumanWindowError from window retirement to group_scope_human_window_required, but not a plain Error with that message', async () => {
+      const handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW);
+
+      const retiredSender = humanWindow();
+      vi.mocked(annexClient.requestGroupScopePreview).mockImplementationOnce(async (_host, _target, _scope, window) => {
+        retiredSender.emit('did-start-navigation');
+        window.current();
+        return { version: 1, leaving: [], returning: [] } as never;
+      });
+      await expect(handler({ sender: retiredSender, senderFrame: retiredSender.mainFrame }, 'aa:bb', 'gp_scope', scope))
+        .rejects.toThrow('group_scope_human_window_required');
+
+      const liveSender = humanWindow();
+      vi.mocked(annexClient.requestGroupScopePreview).mockRejectedValueOnce(new Error('group_board_human_window_required'));
+      await expect(handler({ sender: liveSender, senderFrame: liveSender.mainFrame }, 'aa:bb', 'gp_scope', scope))
+        .rejects.toThrow('group_board_human_window_required');
+    });
   });
 
   it('attributes a person own-grant IPC toggle explicitly at the write boundary', async () => {
