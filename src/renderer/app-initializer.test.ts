@@ -12,7 +12,6 @@ const {
   mockLoadLoggingSettings,
   mockLoadHeadlessSettings,
   mockLoadBadgeSettings,
-  mockLoadSessionSettings,
   mockLoadUpdateSettings,
   mockCheckWhatsNew,
   mockCleanupRemovedOnboarding,
@@ -34,7 +33,6 @@ const {
   mockLoadLoggingSettings: vi.fn().mockResolvedValue(undefined),
   mockLoadHeadlessSettings: vi.fn().mockResolvedValue(undefined),
   mockLoadBadgeSettings: vi.fn().mockResolvedValue(undefined),
-  mockLoadSessionSettings: vi.fn().mockResolvedValue(undefined),
   mockLoadUpdateSettings: vi.fn().mockResolvedValue(undefined),
   mockCheckWhatsNew: vi.fn(),
   mockCleanupRemovedOnboarding: vi.fn(() => false),
@@ -98,12 +96,6 @@ vi.mock('./stores/headlessStore', () => ({
 vi.mock('./stores/badgeSettingsStore', () => ({
   useBadgeSettingsStore: Object.assign(vi.fn(), {
     getState: vi.fn(() => ({ loadSettings: mockLoadBadgeSettings })),
-  }),
-}));
-
-vi.mock('./stores/sessionSettingsStore', () => ({
-  useSessionSettingsStore: Object.assign(vi.fn(), {
-    getState: vi.fn(() => ({ loadSettings: mockLoadSessionSettings })),
   }),
 }));
 
@@ -187,7 +179,6 @@ describe('initApp', () => {
     expect(mockLoadLoggingSettings).toHaveBeenCalled();
     expect(mockLoadHeadlessSettings).toHaveBeenCalled();
     expect(mockLoadBadgeSettings).toHaveBeenCalled();
-    expect(mockLoadSessionSettings).toHaveBeenCalled();
     expect(mockLoadUpdateSettings).toHaveBeenCalled();
   });
 
@@ -271,7 +262,6 @@ describe('initApp – ordering', () => {
         ['logging', mockLoadLoggingSettings],
         ['headless', mockLoadHeadlessSettings],
         ['badge', mockLoadBadgeSettings],
-        ['session', mockLoadSessionSettings],
         ['update', mockLoadUpdateSettings],
       ] as const;
       for (const [name, loader] of settingsLoaders) {
@@ -768,7 +758,6 @@ describe('initApp when a settings read fails (#4464)', () => {
     ['logging settings', mockLoadLoggingSettings],
     ['agent mode settings', mockLoadHeadlessSettings],
     ['badge settings', mockLoadBadgeSettings],
-    ['session settings', mockLoadSessionSettings],
     ['update settings', mockLoadUpdateSettings],
   ])('finishes start-up and names %s in one toast', async (setting, load) => {
     load.mockRejectedValueOnce(new Error(SECRET));

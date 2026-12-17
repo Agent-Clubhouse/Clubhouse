@@ -25,8 +25,6 @@ export interface AgentUISlice {
   activeAgentId: string | null;
   agentSettingsOpenFor: string | null;
   deleteDialogAgent: string | null;
-  /** Agent ID that should be prompted for a session name (set on quit if setting enabled) */
-  sessionNamePromptFor: string | null;
   projectActiveAgent: Record<string, string | null>;
   /**
    * Bumped each time an agent is chosen (setActiveAgent, openAgentSettings),
@@ -40,7 +38,6 @@ export interface AgentUISlice {
   closeAgentSettings: () => void;
   openDeleteDialog: (agentId: string) => void;
   closeDeleteDialog: () => void;
-  setSessionNamePrompt: (agentId: string | null) => void;
 }
 
 export interface AgentBackupInfo {

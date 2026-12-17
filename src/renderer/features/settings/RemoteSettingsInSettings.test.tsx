@@ -1555,6 +1555,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(screen.getByLabelText('Enable Codex CLI')).toBeInTheDocument();
     expect(screen.queryByLabelText('Enable Antigravity')).not.toBeInTheDocument();
     expect(screen.queryByText('Source control provider')).not.toBeInTheDocument();
+    expect(screen.queryByText('Prompt for session name')).not.toBeInTheDocument();
     fireEvent.change(accessSelect, { target: { value: 'auto' } });
     await waitFor(() => expect(window.clubhouse.annexClient.appSetDefaultAccess).toHaveBeenCalledWith('fp-mini', {
       expectedRevision: rev1,

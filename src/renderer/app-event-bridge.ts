@@ -34,7 +34,6 @@ import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
 import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
 import { fileState } from './plugins/builtin/files/state';
-import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
@@ -722,16 +721,6 @@ function initAgentStatusEmitter(): () => void {
           prevStatus: prevStatuses[id],
           name: agent.name,
         });
-
-        if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
-          // Prompt for session name if the setting is enabled for this project
-          if (agent.kind === 'durable') {
-            const project = useProjectStore.getState().projects.find((p) => p.id === agent.projectId);
-            if (project && useSessionSettingsStore.getState().shouldPrompt(project.path)) {
-              useAgentStore.getState().setSessionNamePrompt(id);
-            }
-          }
-        }
       }
 
       // A start (#4505): an agent becomes running, or first appears that way (started by main or a phone).

@@ -42,7 +42,7 @@ beforeEach(() => {
     { id: 'plain', name: 'buddy', color: 'teal', createdAt: '2026-10-18T09:00:00Z' },
   ];
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'proj', path: PROJECT }], activeProjectId: 'p1' } as never);
-  useAgentStore.setState({ agents: { lead, plain }, agentIcons: {}, sessionNamePromptFor: null } as never);
+  useAgentStore.setState({ agents: { lead, plain }, agentIcons: {} } as never);
   useAgentDetailsStore.setState({ open: false, focus: null });
   window.clubhouse.agent.listDurable = vi.fn(async () => configs) as never;
   window.clubhouse.agent.getSessionSummary = vi.fn(async () => null) as never;

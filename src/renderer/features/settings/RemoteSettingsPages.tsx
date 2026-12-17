@@ -17,7 +17,6 @@ import {
   type RemoteLoggingSettingsPatch,
   type RemoteLoggingSettingsResponse,
   type RemoteOrchestratorSettingsResponse,
-  type RemoteSessionSettingsResponse,
   type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
@@ -150,7 +149,6 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
   const [defaultAccess, setDefaultAccess] = useState<RemoteDefaultAccessResponse | null>(null);
   const [headless, setHeadless] = useState<RemoteHeadlessSettingsResponse | null>(null);
-  const [session, setSession] = useState<RemoteSessionSettingsResponse | null>(null);
   const [orchestrators, setOrchestrators] = useState<RemoteOrchestratorSettingsResponse | null>(null);
   const [loadingExtra, setLoadingExtra] = useState(false);
   const [savingExtra, setSavingExtra] = useState(false);
@@ -163,16 +161,14 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
     setLoadingExtra(true);
     setExtraError(null);
     try {
-      const [accessRes, headlessRes, sessionRes, orchRes] = await Promise.all([
+      const [accessRes, headlessRes, orchRes] = await Promise.all([
         window.clubhouse.annexClient.appGetDefaultAccess(fingerprint),
         window.clubhouse.annexClient.appGetHeadlessSettings(fingerprint),
-        window.clubhouse.annexClient.appGetSessionSettings(fingerprint),
         window.clubhouse.annexClient.appGetOrchestratorSettings(fingerprint),
       ]);
       if (attempt !== extraAttemptRef.current) return;
       setDefaultAccess(accessRes);
       setHeadless(headlessRes);
-      setSession(sessionRes);
       setOrchestrators(orchRes);
     } catch {
       if (attempt !== extraAttemptRef.current) return;
@@ -186,7 +182,6 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
     extraAttemptRef.current++;
     setDefaultAccess(null);
     setHeadless(null);
-    setSession(null);
     setOrchestrators(null);
     setExtraError(null);
     if (connected) void loadExtra();
@@ -309,24 +304,6 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
               <option value="headless">Headless</option>
               <option value="interactive">Interactive</option>
             </select>
-          </SettingsField>
-        )}
-
-        {session && (
-          <SettingsField label="Prompt for session name" help={`Ask for a session name when a durable agent stops on ${hostName}.`}>
-            <Toggle
-              aria-label="Prompt for session name"
-              checked={session.promptForName}
-              disabled={!connected || savingExtra}
-              onChange={(promptForName) => {
-                void runSave(async () => {
-                  setSession(await window.clubhouse.annexClient.appSaveSessionSettings(fingerprint, {
-                    expectedRevision: session.revision,
-                    promptForName,
-                  }));
-                }, `Could not update session name prompt on ${hostName}.`);
-              }}
-            />
           </SettingsField>
         )}
       </SettingsSection>

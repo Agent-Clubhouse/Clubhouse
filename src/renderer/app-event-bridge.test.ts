@@ -174,7 +174,6 @@ vi.mock('./stores/agentStore', () => ({
         clearStaleStatuses: vi.fn(),
         setActiveAgent: vi.fn(),
         restoreProjectAgent: vi.fn(),
-        setSessionNamePrompt: vi.fn(),
         noteLaunchFailure: mockNoteLaunchFailure,
       })),
       setState: vi.fn(),
@@ -531,7 +530,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const awokeCallback = vi.mocked(window.clubhouse.agent.onAgentAwoke).mock.calls[0][0];
@@ -615,7 +613,6 @@ describe('initAppEventBridge', () => {
         clearStaleStatuses: vi.fn(),
         setActiveAgent: vi.fn(),
         restoreProjectAgent: vi.fn(),
-        setSessionNamePrompt: vi.fn(),
       } as any);
       vi.mocked(useQuickAgentStore.getState).mockReturnValue({ addCompleted, selectCompleted } as any);
       vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(transcript as any);
@@ -929,7 +926,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const mockAddToast = vi.fn();
@@ -1002,7 +998,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];
@@ -1030,7 +1025,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];
