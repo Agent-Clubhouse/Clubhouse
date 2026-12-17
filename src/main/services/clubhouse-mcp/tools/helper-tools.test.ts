@@ -2980,7 +2980,7 @@ describe('start approvals', () => {
 
   describe('watching', () => {
     const send = vi.fn();
-    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
     const changeConfig = () => { for (const l of configListeners) l(PROJECT); };
 
     beforeEach(() => {
@@ -3264,7 +3264,7 @@ describe('sleep_helper and wake_helper', () => {
     const sleep = callTool('orch', 'sleep_helper', { helper: 'mine' });
     await vi.waitFor(() => expect(mockKillAgent).toHaveBeenCalled());
     const wake = callTool('orch', 'wake_helper', { helper: 'mine', message: 'x' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 16; i++) await Promise.resolve();
     expect(sent.get('mine')).toBeUndefined();
 
     stop.exit();

@@ -357,7 +357,7 @@ describe('AntigravityCliProvider', () => {
       try {
         const ctx = { binary: '/x/agy', cwd: '/tmp', signal: new AbortController().signal, timeoutMs: 1000 };
         await expect(probeAgyModels(ctx)).rejects.toThrow(/agy models output refused: .*more than 500/);
-        await new Promise((r) => setTimeout(r, 0));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(uncaught).not.toHaveBeenCalled();
       } finally {
         process.off('uncaughtException', uncaught);
