@@ -42,6 +42,7 @@ import {
 } from '../../shared/plugin-isolation-runtime-types';
 import type { PluginBrokerRevokeReason } from '../../shared/plugin-broker-protocol';
 import {
+  PluginSandboxAccessDeniedError,
   pluginSandboxAssetResponseHeaders,
   pluginSandboxRuntimeDocumentResponseHeaders,
   pluginSandboxScriptResponseHeaders,
@@ -297,7 +298,7 @@ export async function handleIsolatedSandboxRequest(
     appLog('core:plugins', 'warn', 'clubhouse-plugin-sandbox: request denied', {
       meta: {
         pluginId: registration.pluginId,
-        reason: err instanceof Error && err.message.startsWith('Access denied') ? 'access_denied' : 'not_found',
+        reason: err instanceof PluginSandboxAccessDeniedError ? 'access_denied' : 'not_found',
       },
     });
     return new Response('Not found', { status: 404 });

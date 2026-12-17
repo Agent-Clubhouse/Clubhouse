@@ -130,11 +130,21 @@ function windowsCleanupError(step: CleanupStep, error: unknown, details?: Window
   return new WindowsTreeCleanupError(step, outcome, typeof err?.code === 'number' ? err.code : undefined, details);
 }
 
+/** Typed error for incomplete structured process-tree cleanup with a non-enumerable safe cause. */
+export class StructuredTreeCleanupError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'StructuredTreeCleanupError';
+    Object.defineProperty(this, 'cause', { value: cause });
+  }
+}
+
 /** Preserve the safe cause through public error wording used by both headless callers. */
-export function structuredTreeCleanupError(error: unknown): Error {
-  const failure = new Error(error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.');
-  Object.defineProperty(failure, 'cause', { value: error });
-  return failure;
+export function structuredTreeCleanupError(error: unknown): StructuredTreeCleanupError {
+  return new StructuredTreeCleanupError(
+    error instanceof Error && error.message === BACKGROUND_TREE_CLEANUP_ERROR ? BACKGROUND_TREE_CLEANUP_ERROR : 'Process tree cleanup is incomplete.',
+    error,
+  );
 }
 
 /** Allowlisted log fields; callers must not serialize the child-process error itself. */

@@ -225,10 +225,17 @@ class AcpChatDriver implements ChatDriver {
   }
 }
 
+class AcpProtocolVersionError extends Error {
+  constructor(protocolVersion: unknown) {
+    super(`ACP agent answered protocol version ${protocolVersion ?? 'none'}; Clubhouse speaks ${ACP_PROTOCOL_VERSION}`);
+    this.name = 'AcpProtocolVersionError';
+  }
+}
+
 function checkProtocolVersion(init: InitializeResponse | null | undefined): asserts init is InitializeResponse {
   // The agent answers with the version it chose; the client SHOULD disconnect if it can't speak it.
   if (!init || init.protocolVersion !== ACP_PROTOCOL_VERSION) {
-    throw new Error(`ACP agent answered protocol version ${init?.protocolVersion ?? 'none'}; Clubhouse speaks ${ACP_PROTOCOL_VERSION}`);
+    throw new AcpProtocolVersionError(init?.protocolVersion);
   }
 }
 
@@ -237,7 +244,7 @@ function probeErrorCode(err: unknown): ChatDriverProbe['errorCode'] {
   if (err instanceof AcpDisconnectedError) return err.end.spawn ? 'spawn_failed' : 'process_exited';
   if (err instanceof RpcError) return 'protocol_error';
   if (err instanceof Error && 'code' in err && (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EINVAL')) return 'spawn_failed';
-  if (err instanceof Error && err.message.startsWith('ACP agent answered protocol version')) return 'protocol_error';
+  if (err instanceof AcpProtocolVersionError) return 'protocol_error';
   return 'unknown';
 }
 

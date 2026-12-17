@@ -175,6 +175,27 @@ describe('ACP driver: negotiation', () => {
     });
     expect(await driver.probe('/bin/agent')).toMatchObject({ handshakeOk: false, errorCode: 'process_exited' });
   });
+
+  it('classifies protocol version mismatch as protocol_error by type, not message text', async () => {
+    const mismatchAgent = new ScriptedAcpAgent({ initialize: { protocolVersion: 2 } });
+    const mismatchDriver = createAcpChatDriver(SPEC, { connect: () => mismatchAgent.connector });
+    expect(await mismatchDriver.probe('/bin/agent')).toMatchObject({
+      handshakeOk: false,
+      errorCode: 'protocol_error',
+      error: 'ACP agent answered protocol version 2; Clubhouse speaks 1',
+    });
+
+    const plainErrorDriver = createAcpChatDriver(SPEC, {
+      connect: () => {
+        throw new Error('ACP agent answered protocol version 2; Clubhouse speaks 1');
+      },
+    });
+    expect(await plainErrorDriver.probe('/bin/agent')).toMatchObject({
+      handshakeOk: false,
+      errorCode: 'unknown',
+      error: 'ACP agent answered protocol version 2; Clubhouse speaks 1',
+    });
+  });
 });
 
 describe('ACP driver: prompt turns', () => {

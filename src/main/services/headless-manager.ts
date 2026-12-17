@@ -16,7 +16,7 @@ import * as annexEventBus from './annex-event-bus';
 import { broadcastAgentExit } from './agent-exit-broadcast';
 import { HeadlessOutputKind } from '../orchestrators/types';
 import { StaleSweeper } from './stale-sweeper';
-import { BACKGROUND_TREE_CLEANUP_ERROR, claimTreeCleanupFailureLog, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
+import { claimTreeCleanupFailureLog, killStructuredChild, ownStructuredChildTree, resolveStructuredSpawn, StructuredTreeCleanupError, structuredTreeCleanupError, treeCleanupDiagnostics } from '../orchestrators/adapters/structured-spawn';
 import { validateSpawnCwd } from './pty-manager';
 import { readTranscriptChunk, type TranscriptChunk, type TranscriptOpener } from './transcript-cursor';
 import { agentKillRequested, agentKillStage, agentOutput, agentRunStarted, agentSwept } from '../telemetry/agent-telemetry';
@@ -690,9 +690,9 @@ function setupExitHandlers(
 
     runFinalizationStep(agentId, 'parser flush', () => { session.parser?.flush(); });
     runFinalizationStep(agentId, 'parser detach', detachParser);
-    if (error?.message === 'Process tree cleanup is incomplete.' || error?.message === BACKGROUND_TREE_CLEANUP_ERROR) {
+    if (error instanceof StructuredTreeCleanupError) {
       session.resultOutcome = 'failed';
-      runFinalizationStep(agentId, 'incomplete tree cleanup', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error_cleanup', is_error: true, result: error!.message }, logStream));
+      runFinalizationStep(agentId, 'incomplete tree cleanup', () => appendTranscriptEvent(session, { type: 'result', subtype: 'error_cleanup', is_error: true, result: error.message }, logStream));
     }
     if (session.requireSuccessfulResult && session.resultOutcome === undefined && !session.stopRequested) {
       session.resultOutcome = 'failed';

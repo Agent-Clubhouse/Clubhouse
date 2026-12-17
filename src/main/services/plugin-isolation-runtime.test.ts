@@ -81,7 +81,8 @@ import {
 import { PluginIsolationBudget } from './plugin-isolation-budget';
 import { PluginIsolationWatchdog } from './plugin-isolation-watchdog';
 import { PluginBroker } from './plugin-broker';
-import { PLUGIN_SANDBOX_CSP, resolvePluginSandboxModulePath } from '../plugin-protocol';
+import { PLUGIN_SANDBOX_CSP, PluginSandboxAccessDeniedError, resolvePluginSandboxModulePath } from '../plugin-protocol';
+import { appLog } from './log-service';
 import {
   buildPluginSandboxModuleUrl,
   buildPluginSandboxRuntimeUrl,
@@ -236,12 +237,61 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
     const pluginRoot = path.join(pluginsRoot, 'alpha');
     const url = buildPluginSandboxModuleUrl('p-alpha01', 'dist/main.js', 1);
 
-    await expect(
-      resolvePluginSandboxModulePath(url, pluginRoot, pluginsRoot, async (p) => {
+    const rejection = resolvePluginSandboxModulePath(url, pluginRoot, pluginsRoot, async (p) => {
+      if (path.resolve(p) === pluginRoot || path.resolve(p) === pluginsRoot) return path.resolve(p);
+      return '/etc/passwd';
+    });
+    await expect(rejection).rejects.toThrow(PluginSandboxAccessDeniedError);
+    await expect(rejection).rejects.toThrow(/Access denied/);
+  });
+
+  it('logs access_denied for sandbox root escapes and not_found for unrelated readFile errors', async () => {
+    const pluginsRoot = path.resolve('/tmp/clubhouse-home/.clubhouse/plugins');
+    const pluginRoot = path.join(pluginsRoot, 'my-plugin');
+    const opaqueHost = 'p-aabbccdd1122';
+    const reg = {
+      activationId: 'act-1',
+      pluginId: 'my-plugin',
+      opaqueHost,
+      origin: `clubhouse-plugin-sandbox://${opaqueHost}`,
+      runtimeUrl: buildPluginSandboxRuntimeUrl(opaqueHost),
+      pluginRoot,
+      owner: {} as never,
+      runtimeNavigationCredit: true,
+      revokePort: vi.fn(() => true),
+    };
+    const modUrl = buildPluginSandboxModuleUrl(opaqueHost, 'dist/main.js', 42);
+    const baseDeps = {
+      getRegistration: (host: string) => (host === opaqueHost ? reg : undefined),
+      getPluginsRoot: () => pluginsRoot,
+      realpath: async (p: string) => path.resolve(p),
+      readFile: async (p: string) => `// served: ${path.basename(p)}`,
+    };
+
+    const escapedRes = await handleIsolatedSandboxRequest(modUrl, {
+      ...baseDeps,
+      realpath: async (p: string) => {
         if (path.resolve(p) === pluginRoot || path.resolve(p) === pluginsRoot) return path.resolve(p);
-        return '/etc/passwd';
-      }),
-    ).rejects.toThrow(/Access denied/);
+        return path.join(pluginsRoot, 'other-plugin', 'stolen.js');
+      },
+    });
+    expect(escapedRes.status).toBe(404);
+    expect(appLog).toHaveBeenCalledWith('core:plugins', 'warn', 'clubhouse-plugin-sandbox: request denied', {
+      meta: { pluginId: 'my-plugin', reason: 'access_denied' },
+    });
+
+    vi.mocked(appLog).mockClear();
+
+    const readFailRes = await handleIsolatedSandboxRequest(modUrl, {
+      ...baseDeps,
+      readFile: async () => {
+        throw new Error('Access denied: unrelated');
+      },
+    });
+    expect(readFailRes.status).toBe(404);
+    expect(appLog).toHaveBeenCalledWith('core:plugins', 'warn', 'clubhouse-plugin-sandbox: request denied', {
+      meta: { pluginId: 'my-plugin', reason: 'not_found' },
+    });
   });
 
   it('installs a download guard scoped to clubhouse-plugin-sandbox: and leaves permissions to the app handlers', () => {
