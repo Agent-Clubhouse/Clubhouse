@@ -26,9 +26,19 @@ import { previewManagedProviderTransition, prepareManagedProviderTransition, man
 import { renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
 import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { readProviderSelectionCatalog, resolveProviderSelectionCatalog } from './provider-selection-catalog';
+import { readMoveHandoff } from './provider-move-handoff';
 import { stringifyWithExactIntegers } from '../util/exact-json';
 
-export interface ProviderMoveCommitOptions {
+export interface ProviderMoveHandoffOptions {
+  requireHandoff?: boolean;
+  handoffId?: string;
+}
+
+export type MoveHandoffPreview =
+  | { present: true; handoffId: string; writtenAt: string; helperCount: number; summaryBytes: number }
+  | { present: false };
+
+export interface ProviderMoveCommitOptions extends ProviderMoveHandoffOptions {
   reason?: string;
   resetsAt?: string;
   bootstrap?: boolean;
@@ -49,6 +59,7 @@ export interface ProviderPreviewWitness {
   catalogFingerprint?: string;
   markerStale?: boolean;
   delivery?: ManagedProviderDelivery;
+  handoffDigest?: string | null;
   assertCurrent?: (agent: DurableAgentConfig) => void;
   assertBeforeCreate?: (agent: DurableAgentConfig) => void;
 }
@@ -118,7 +129,7 @@ function assertNotChosenByHand(projectPath: string): void {
   if (isDispatcherPath(projectPath) && modelsChosenByHand()) throw new MobileControlError('dispatcher_models_by_hand', 409, 'rejected', DISPATCHER_MODELS_BY_HAND_MESSAGE);
 }
 
-export async function previewAgentProvider(projectPath: string, agentId: string, providerId: string, actor: ProviderControlActor, tokenGeneration?: number, selection: ProviderSelection = {}, witness?: ProviderPreviewWitness) {
+export async function previewAgentProvider(projectPath: string, agentId: string, providerId: string, actor: ProviderControlActor, tokenGeneration?: number, selection: ProviderSelection = {}, witness?: ProviderPreviewWitness, handoffOptions?: ProviderMoveHandoffOptions) {
   const intent = selectionIntent(selection);
   await actor.assertAuthorized();
   assertNotChosenByHand(projectPath);
@@ -189,6 +200,21 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   const proposed = proposedConfig(config, current.id, providerId, selection, markerWrite, clearMarker);
   const catalog = intent ? await readProviderSelectionCatalog(provider, proposed.model, proposed.effort, !!proposed.model && proposed.model !== 'default') : null;
   if (witness && catalog) witness.catalogFingerprint = catalog.fingerprint;
+  const handoff = await readMoveHandoff(agentId);
+  const requestedHandoffId = handoffOptions?.handoffId;
+  const handoffRequired = handoffOptions?.requireHandoff === true || requestedHandoffId !== undefined;
+  const handoffMatches = !!handoff && (requestedHandoffId === undefined || handoff.handoffId === requestedHandoffId);
+  const handoffBlocked = handoffRequired && !handoffMatches ? 'move_handoff_missing' : null;
+  if (witness) witness.handoffDigest = handoff?.digest ?? null;
+  const moveHandoff: MoveHandoffPreview = handoff
+    ? {
+        present: true,
+        handoffId: handoff.handoffId,
+        writtenAt: handoff.writtenAt,
+        helperCount: handoff.helpers.length,
+        summaryBytes: Buffer.byteLength(handoff.summary, 'utf8'),
+      }
+    : { present: false };
   const blocked = state !== 'sleeping' ? `agent_${state}`
     : hasSessionCaptureFailure(agentId) ? 'session_capture_failed'
     : !availability.available ? 'orchestrator_unavailable'
@@ -198,17 +224,30 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
             : intent && (wrapper || defaults.commandPrefix) ? 'managed_delivery_unsupported'
               : intent && !config.managed && current.id !== providerId ? 'managed_transition_required'
           : intent && current.id === providerId && config.contextWindow && proposed.model !== config.model ? 'context_choice_requires_review'
-            : managedBlocked ?? (instructions !== 'equivalent' ? 'instructions_not_equivalent' : catalog?.blocked ?? null);
+            : handoffBlocked ?? managedBlocked ?? (instructions !== 'equivalent' ? 'instructions_not_equivalent' : catalog?.blocked ?? null);
   await actor.assertAuthorized();
   const fresh = await getDurableConfig(projectPath, agentId, intent ? { forLaunch: true } : undefined);
   actor.assertLegacyCommitAuthorized?.(fresh);
   if (hash(resolveRuntimeMode(providerId, config.runtimeMode)) !== hash(mode)) return fail('stale_state');
   if (hash(fresh) !== hash(config) || agentTransitionGeneration(agentId) !== generation) return fail('stale_state');
+  const freshHandoff = await readMoveHandoff(agentId);
+  if ((freshHandoff?.handoffId ?? null) !== (handoff?.handoffId ?? null) || (freshHandoff?.digest ?? null) !== (handoff?.digest ?? null)) {
+    return fail('stale_state');
+  }
   // Secrets and source text participate only in this opaque precondition; neither is returned/logged.
   const precondition = [actor.key, projectPath, config, tokenGeneration ?? generation, providerId, current.id, state,
     defaults, mode, agentAccess(config, projectPath), instructionFingerprint, blocked];
-  // Keep the v1 token recipe intact. Explicit v2 binds normalized proposal and catalog.
-  const expectedState = hash(intent ? [...precondition, intent, proposed, wrapper, catalog?.fingerprint] : precondition);
+  const handoffBinding = handoff || handoffRequired
+    ? {
+        handoffId: handoff?.handoffId ?? null,
+        digest: handoff?.digest ?? null,
+        requireHandoff: handoffOptions?.requireHandoff === true,
+        requestedHandoffId: requestedHandoffId ?? null,
+      }
+    : undefined;
+  const basePrecondition = handoffBinding ? [...precondition, handoffBinding] : precondition;
+  // Keep the v1 token recipe intact when no handoff is present or required. Explicit v2 binds normalized proposal and catalog.
+  const expectedState = hash(intent ? [...basePrecondition, intent, proposed, wrapper, catalog?.fingerprint] : basePrecondition);
   const contract: ProviderControlReceipt | undefined = intent ? { version: 2, target: { agentId }, selection: intent,
     current: providerNextWake(config, current.id), saved: providerNextWake(config, current.id), proposed: providerNextWake(proposed, providerId),
     running: { provider: activeProvider, evidence: activeProvider ? 'registry_selection' : 'none', model: null, effort: null },
@@ -249,6 +288,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
           : { nativeInstructions: 'prepared_on_apply', skills: 'none_supported', mcp: 'launch_flags', nextWake: blocked ? 'blocked' : 'revalidation_required', loaded: false })
         : null }),
     ...(config.providerMove && { providerMove: config.providerMove }),
+    ...((moveHandoff.present || handoffOptions?.requireHandoff === true || Boolean(handoffOptions?.handoffId)) && { moveHandoff }),
   };
 }
 
@@ -273,8 +313,15 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
   return withAgentTransition(agentId, async () => {
     await persistGuidedSessionCapture(projectPath, agentId);
     const generation = agentTransitionGeneration(agentId);
+    const handoffOptions: ProviderMoveHandoffOptions | undefined =
+      moveOptions && (moveOptions.requireHandoff !== undefined || moveOptions.handoffId !== undefined)
+        ? {
+            ...(moveOptions.requireHandoff !== undefined && { requireHandoff: moveOptions.requireHandoff }),
+            ...(moveOptions.handoffId !== undefined && { handoffId: moveOptions.handoffId }),
+          }
+        : undefined;
     const previewWitness: ProviderPreviewWitness = {};
-    const preview = await previewAgentProvider(projectPath, agentId, provider, actor, undefined, selection, previewWitness);
+    const preview = await previewAgentProvider(projectPath, agentId, provider, actor, undefined, selection, previewWitness, handoffOptions);
     if (preview.expectedState !== expectedState) return fail('stale_state');
     if (preview.blocked) return fail(preview.blocked);
     await actor.assertAuthorized();
@@ -294,16 +341,19 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
     let mutationAdmitted = false;
     const commitReceipt: { received: boolean; saved: Readonly<DurableAgentConfig> | null } = { received: false, saved: null };
     let postCommitIssue = false;
-    const provenance: ProviderMoveProvenance | undefined = moveOptions && provider !== preview.savedProvider ? {
+    const effectiveHandoffId = preview.moveHandoff?.present ? preview.moveHandoff.handoffId : undefined;
+    const shouldRecordProvenance = provider !== preview.savedProvider && (!!moveOptions || !!effectiveHandoffId);
+    const provenance: ProviderMoveProvenance | undefined = shouldRecordProvenance ? {
       previousProvider: preview.savedProvider,
       targetProvider: provider,
-      reason: moveOptions.reason ?? 'dispatcher_move',
+      reason: moveOptions?.reason ?? 'dispatcher_move',
       movedAt: new Date().toISOString(),
-      ...(moveOptions.resetsAt && { resetsAt: moveOptions.resetsAt }),
+      ...(moveOptions?.resetsAt && { resetsAt: moveOptions.resetsAt }),
       ...(existing?.model && existing.model !== 'default' && { previousModel: existing.model }),
       ...(existing?.effort && { previousEffort: existing.effort }),
-      ...(moveOptions.transcriptSessionId && { transcriptSessionId: moveOptions.transcriptSessionId }),
-      ...(moveOptions.bootstrap !== false && { bootstrapPending: true }),
+      ...(moveOptions?.transcriptSessionId && { transcriptSessionId: moveOptions.transcriptSessionId }),
+      ...(effectiveHandoffId && { handoffId: effectiveHandoffId }),
+      ...((effectiveHandoffId || moveOptions?.bootstrap !== false) && { bootstrapPending: true }),
     } : undefined;
     if (reviewed && provenance) reviewed.providerMove = structuredClone(provenance);
     try {
@@ -316,7 +366,7 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
       let target = await resolveOrchestrator(projectPath, provider);
       const beforeCommit = async () => {
         const check = async () => {
-          const final = await previewAgentProvider(projectPath, agentId, provider, actor, generation, selection);
+          const final = await previewAgentProvider(projectPath, agentId, provider, actor, generation, selection, undefined, handoffOptions);
           if (final.expectedState !== expectedState || final.blocked) return fail('stale_state');
           if (hash(await readCurrent()) !== before) return fail('stale_state');
         };
@@ -345,6 +395,17 @@ export async function changeAgentProvider(projectPath: string, agentId: string, 
           assertFilesCurrent = providerSettingsCommitFence(projectPath);
         }
         await actor.assertAuthorized();
+        if (handoffOptions || preview.moveHandoff?.present) {
+          const liveHandoff = await readMoveHandoff(agentId);
+          const expectedId = preview.moveHandoff?.present ? preview.moveHandoff.handoffId : null;
+          const expectedDigest = previewWitness.handoffDigest ?? null;
+          if (!liveHandoff && (handoffOptions?.requireHandoff || handoffOptions?.handoffId !== undefined)) {
+            return fail('move_handoff_missing');
+          }
+          if ((liveHandoff?.handoffId ?? null) !== expectedId || (liveHandoff?.digest ?? null) !== expectedDigest) {
+            return fail('stale_state');
+          }
+        }
         if (hash(await readCurrent()) !== before) return fail('stale_state');
       };
       if (intent) {

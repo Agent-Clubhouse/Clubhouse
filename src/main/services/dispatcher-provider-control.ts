@@ -3,7 +3,7 @@ import * as projectStore from './project-store';
  * hands-off and ask-before-start permit saving; ask-everything requires the
  * manual settings surface. This never starts an agent or grants helper control.
  */
-import { previewAgentProvider, changeAgentProvider, type ProviderMoveCommitOptions } from './agent-provider-control';
+import { previewAgentProvider, changeAgentProvider, type ProviderMoveCommitOptions, type ProviderMoveHandoffOptions } from './agent-provider-control';
 import { chatTranscriptHead } from './agent-runtime/chat-transcript';
 import { agentRegistry } from './agent-registry';
 import { isDispatcherAgent } from './clubhouse-mcp/dispatcher-gate';
@@ -21,7 +21,7 @@ import { hasAsciiControl } from '../../shared/ascii-control';
 import type { DurableAgentConfig } from '../../shared/types';
 import type { ProviderSelection } from '../../shared/mobile-control';
 
-const PROVIDER_CONTROL_FIELDS = ['provider', 'contractVersion', 'model', 'effort'] as const;
+const PROVIDER_CONTROL_FIELDS = ['provider', 'contractVersion', 'model', 'effort', 'requireHandoff', 'handoffId'] as const;
 const CHANGE_PROVIDER_CONTROL_FIELDS = [...PROVIDER_CONTROL_FIELDS, 'expectedState', 'reason', 'resetsAt', 'bootstrap'] as const;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -40,6 +40,9 @@ export function isValidDispatcherProviderArgs(change: boolean, args: Record<stri
     && (typeof args.model !== 'string' || !args.model || args.model.length > 256 || args.model === 'default' || hasAsciiControl(args.model))) return false;
   if (args.effort !== undefined && args.effort !== null
     && (typeof args.effort !== 'string' || !args.effort || args.effort.length > 64 || hasAsciiControl(args.effort))) return false;
+  if (args.requireHandoff !== undefined && typeof args.requireHandoff !== 'boolean') return false;
+  if (args.handoffId !== undefined
+    && (typeof args.handoffId !== 'string' || !args.handoffId || args.handoffId.length > 128 || hasAsciiControl(args.handoffId))) return false;
   if (change) {
     if (args.reason !== undefined && (typeof args.reason !== 'string' || !args.reason || args.reason.length > 128 || hasAsciiControl(args.reason))) return false;
     if (args.resetsAt !== undefined && !isValidIsoTimestamp(args.resetsAt)) return false;
@@ -116,6 +119,13 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
         },
       }),
     };
+    const handoffOptions: ProviderMoveHandoffOptions | undefined =
+      typeof args.requireHandoff === 'boolean' || typeof args.handoffId === 'string'
+        ? {
+            ...(typeof args.requireHandoff === 'boolean' && { requireHandoff: args.requireHandoff }),
+            ...(typeof args.handoffId === 'string' && { handoffId: args.handoffId }),
+          }
+        : undefined;
     let moveOptions: ProviderMoveCommitOptions | undefined;
     if (change) {
       let transcriptSessionId: string | undefined;
@@ -126,16 +136,21 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
         ...(typeof args.resetsAt === 'string' && { resetsAt: args.resetsAt }),
         bootstrap: args.bootstrap !== false,
         ...(transcriptSessionId && { transcriptSessionId }),
+        ...handoffOptions,
       };
     }
     const result = change
       ? await changeAgentProvider(projectPath, targetId, args.provider as string, args.expectedState as string, actor, selection, moveOptions)
-      : await previewAgentProvider(projectPath, targetId, args.provider as string, actor, undefined, selection);
+      : handoffOptions
+        ? await previewAgentProvider(projectPath, targetId, args.provider as string, actor, undefined, selection, undefined, handoffOptions)
+        : await previewAgentProvider(projectPath, targetId, args.provider as string, actor, undefined, selection);
     const requested: Record<string, AuditValue> = {
       provider: auditString(args.provider),
       ...(selection && { contractVersion: 2 }),
       ...(args.model !== undefined && { model: args.model === null ? null : auditString(args.model) }),
       ...(args.effort !== undefined && { effort: args.effort === null ? null : auditString(args.effort) }),
+      ...(typeof args.requireHandoff === 'boolean' && { requireHandoff: args.requireHandoff }),
+      ...(typeof args.handoffId === 'string' && { handoffId: auditString(args.handoffId) }),
       ...(typeof args.reason === 'string' && { reason: auditString(args.reason) }),
       ...(typeof args.resetsAt === 'string' && { resetsAt: auditString(args.resetsAt) }),
       ...(typeof args.bootstrap === 'boolean' && { bootstrap: args.bootstrap }),
@@ -153,7 +168,11 @@ export async function dispatcherProviderControl(callerId: string, targetId: stri
       const project = (await projectStore.list()).find((p) => p.path === projectPath);
       if (project) broadcastToAllWindows(IPC.WINDOW.REQUEST_DURABLE_RELOAD, project.id);
     }
-    return { ...result, ...(!audited && { audit_warning: 'Local telemetry recording is off, so this is not in the audit record.' }) };
+    return {
+      ...result,
+      moveHandoff: result.moveHandoff ?? { present: false as const },
+      ...(!audited && { audit_warning: 'Local telemetry recording is off, so this is not in the audit record.' }),
+    };
   } catch (err) {
     const code = err instanceof MobileControlError ? err.code : 'provider_control_failed';
     const refusedRequested: Record<string, AuditValue> = {

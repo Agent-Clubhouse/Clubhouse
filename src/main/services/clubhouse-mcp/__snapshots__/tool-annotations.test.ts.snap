@@ -211,5 +211,6 @@ global:stop_scribe readOnly=false destructive=false openWorld=false
 global:list_scribes readOnly=true destructive=false openWorld=false
 global:scribe_calibration_summary readOnly=true destructive=false openWorld=false
 global:scribe_run_synthesis readOnly=false destructive=false openWorld=false
-global:scribe_run_shadow readOnly=false destructive=false openWorld=false"
+global:scribe_run_shadow readOnly=false destructive=false openWorld=false
+global:write_move_handoff readOnly=false destructive=false openWorld=false"
 `;

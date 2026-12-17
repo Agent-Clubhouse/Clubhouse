@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void), lastSelection: undefined as unknown, lastActor: undefined as any, lastMoveOptions: undefined as unknown }));
+const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void), lastSelection: undefined as unknown, lastActor: undefined as any, lastMoveOptions: undefined as unknown, lastHandoffOptions: undefined as unknown }));
 vi.mock('./agent-provider-control', () => ({
-  previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any, _g?: number, selection?: unknown) => { w.lastActor = actor; w.lastSelection = selection; await actor.assertAuthorized(); return { canSave: true }; },
+  previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any, _g?: number, selection?: unknown, _w?: unknown, handoffOptions?: unknown) => { w.lastActor = actor; w.lastSelection = selection; w.lastHandoffOptions = handoffOptions; await actor.assertAuthorized(); return { canSave: true }; },
   changeAgentProvider: async (_p: string, _t: string, _v: string, _s: string, actor: any, selection?: unknown, moveOptions?: unknown) => { w.lastActor = actor; w.lastSelection = selection; w.lastMoveOptions = moveOptions; if (w.revoke) w.control = 'ask-everything'; if (w.revokeBinding) w.disabled = ['read_output']; await actor.assertAuthorized(); actor.assertCommitAuthorized?.(); w.commits++; return { status: 'changed', savedProvider: _v }; },
 }));
 vi.mock('./agent-runtime/chat-transcript', () => ({ chatTranscriptHead: async () => ({ sessionId: 'sess-prev', lastSeq: 4 }) }));
@@ -21,7 +21,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 import { dispatcherProviderControl } from './dispatcher-provider-control';
 const run = () => dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'token' });
 beforeEach(() => {
-  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined, lastSelection: undefined, lastActor: undefined, lastMoveOptions: undefined });
+  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined, lastSelection: undefined, lastActor: undefined, lastMoveOptions: undefined, lastHandoffOptions: undefined });
   w.census.mockReset().mockImplementation(async () => {
     await Promise.resolve(); w.afterCensus?.();
     return { registered: new Set(['/project']), unreadable: new Set(), agents: new Map([['target', { projectPath: '/project', agent: { id: 'target' }, policy: { control: w.control, orchestrate: w.orchestrate, connectToDispatcher: w.connected } }]]) };
@@ -114,9 +114,38 @@ it.each([
   { provider: 'codex-cli', expectedState: 'tok', resetsAt: 'not-a-timestamp' },
   { provider: 'codex-cli', expectedState: 'tok', resetsAt: '2026-12-06' },
   { provider: 'codex-cli', expectedState: 'tok', bootstrap: 'yes' },
+  { provider: 'codex-cli', expectedState: 'tok', requireHandoff: 'yes' },
+  { provider: 'codex-cli', expectedState: 'tok', handoffId: '' },
+  { provider: 'codex-cli', expectedState: 'tok', handoffId: 'a'.repeat(129) },
+  { provider: 'codex-cli', expectedState: 'tok', handoffId: 'bad\nid' },
 ])('refuses invalid change provenance arguments %j', async (args) => {
   await expect(dispatcherProviderControl('dispatcher', 'target', true, args)).rejects.toMatchObject({ code: 'invalid_args' });
   expect(w.commits).toBe(0);
+});
+
+it('forwards optional requireHandoff and handoffId on preview and change (#5886)', async () => {
+  const bare = await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli' });
+  expect(bare).toMatchObject({ canSave: true, moveHandoff: { present: false } });
+
+  await dispatcherProviderControl('dispatcher', 'target', false, {
+    provider: 'codex-cli',
+    requireHandoff: true,
+    handoffId: 'handoff-42',
+  });
+  expect(w.lastHandoffOptions).toEqual({ requireHandoff: true, handoffId: 'handoff-42' });
+
+  await dispatcherProviderControl('dispatcher', 'target', true, {
+    provider: 'codex-cli',
+    expectedState: 'tok',
+    requireHandoff: true,
+    handoffId: 'handoff-42',
+  });
+  expect(w.lastMoveOptions).toEqual({
+    bootstrap: true,
+    transcriptSessionId: 'sess-prev',
+    requireHandoff: true,
+    handoffId: 'handoff-42',
+  });
 });
 
 it('rejects a change to this wire at commit', async () => { w.revokeBinding = true; await expect(run()).rejects.toMatchObject({ code: 'permission_revoked' }); expect(w.commits).toBe(0); });

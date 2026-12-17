@@ -319,6 +319,7 @@ export interface ProviderMoveProvenance {
   previousModel?: string;
   previousEffort?: string;
   transcriptSessionId?: string;
+  handoffId?: string;
   bootstrapPending?: boolean;
 }
 export interface DurableAgentConfig extends ExecutionPolicy {

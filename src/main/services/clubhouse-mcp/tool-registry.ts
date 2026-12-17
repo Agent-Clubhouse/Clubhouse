@@ -139,7 +139,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery';
+export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -167,6 +167,10 @@ const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
   agentDelivery: {
     isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
     refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
+  },
+  agentMoveHandoff: {
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && mcpCallerKind(agentId) !== 'quick',
+    refusal: 'Only durable agents can write a provider-move handoff.',
   },
   orchestration: {
     isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId)
@@ -495,6 +499,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     // Scribe Tier 2 opt-in token-spending synthesis judge & shadow comparison (#4758 PR B).
     scribe_run_synthesis: INTERNAL_WRITE,
     scribe_run_shadow: INTERNAL_WRITE,
+    // Self-handoff for handoff-gated provider moves (#5886).
+    write_move_handoff: INTERNAL_WRITE,
   },
 };
 
@@ -792,7 +798,7 @@ export function grantToolMap(): GrantToolMap {
 }
 
 /** The groups whose tools the Dispatcher can call, through its controller or its chat, as toolGroupGates opens them. */
-const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery']);
+const DISPATCHER_TOOL_GROUPS: ReadonlySet<ToolGroup> = new Set(['agentConfiguration', 'dispatcher', 'dispatcherChat', 'orchestration', 'crossProject', 'actions', 'groupProjects', 'connectionReads', 'handoffs', 'annexPeerFetch', 'agentDelivery', 'agentMoveHandoff']);
 
 /**
  * The grant actions a registered tool lets the running Dispatcher use (#3238):

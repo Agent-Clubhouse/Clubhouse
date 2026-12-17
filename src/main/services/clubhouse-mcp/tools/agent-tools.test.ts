@@ -1388,6 +1388,31 @@ describe('AgentTools', () => {
       expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
     });
 
+    it('forwards requireHandoff and handoffId on preview_provider and change_provider (#5886)', async () => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: 'changed', savedProvider: 'codex-cli' } as never);
+
+      const previewArgs = {
+        provider: 'codex-cli',
+        contractVersion: 2,
+        model: 'gpt-5.4',
+        effort: 'high',
+        requireHandoff: true,
+        handoffId: 'handoff-123',
+      };
+      const previewRes = await callTool('dispatcher-1', agentToolName(toTarget, 'preview_provider'), previewArgs);
+      expect(previewRes.isError, JSON.stringify(previewRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', false, previewArgs);
+
+      const changeArgs = { ...previewArgs, expectedState: 'reviewed-token', reason: 'manual_handoff' };
+      const changeRes = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), changeArgs);
+      expect(changeRes.isError, JSON.stringify(changeRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
+    });
+
     it('preserves structured transition diagnostics from v2 provider errors (#4765)', async () => {
       vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
         { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
