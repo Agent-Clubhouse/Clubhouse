@@ -227,13 +227,13 @@ it('checks synchronous selection ownership again at the final write boundary', a
 });
 it('maps LocalInstructionsStaleError to stale without treating plain message-matching errors as stale', async () => {
   let staleFailure: Error | null = null;
-  const staleView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, audit);
+  const staleView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, async () => { await audit(); });
   staleFailure = new LocalInstructionsStaleError();
   expect(await editor.save(owner, staleView.token, 'NEVER')).toEqual({ status: 'stale' });
   expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
 
   staleFailure = null;
-  const plainView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, audit);
+  const plainView = await editor.read(owner, async () => ({ key: 'same', file, root, current: () => { if (staleFailure) throw staleFailure; } }), serialize, async () => { await audit(); });
   staleFailure = new Error('local_instructions_stale');
   expect(await editor.save(owner, plainView.token, 'NEVER')).toEqual({ status: 'not_applied' });
   expect(fsp.writeFile).not.toHaveBeenCalled(); expect(fsp.rename).not.toHaveBeenCalled();
