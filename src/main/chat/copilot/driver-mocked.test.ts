@@ -35,6 +35,10 @@ const sdkSession = () => ({
   disconnect: async () => {},
 });
 
+async function flushMicrotasks(turns = 12): Promise<void> {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+}
+
 beforeEach(() => {
   fake.forceStop.mockReset().mockResolvedValue(undefined);
   fake.kill.mockReset();
@@ -345,7 +349,7 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     const idle = async () => {
       fake.configs[0].events.onEvent({ type: 'session.idle', data: {} });
       await vi.waitFor(() => expect(getCurrentMetadata).toHaveBeenCalled());
-      await new Promise((r) => setTimeout(r, 0));
+      await flushMicrotasks();
       getCurrentMetadata.mockClear();
     };
     const warned = () => log.mock.calls.filter(([level, message]) => level === 'warn' && String(message).includes('ceiling'));
@@ -373,7 +377,7 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     });
     const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'auto_edit' });
     fake.configs[0].events.onEvent({ type: 'session.idle', data: {} });
-    await new Promise((r) => setTimeout(r, 0));
+    await flushMicrotasks();
     expect(getCurrentMetadata).not.toHaveBeenCalled();
     await session.close();
   });
