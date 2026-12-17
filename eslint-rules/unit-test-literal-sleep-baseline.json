@@ -33,17 +33,12 @@
     "src/main/services/group-project-network-write-authority.sim.test.ts": 2,
     "src/main/services/group-project-network.sim.test.ts": 1,
     "src/main/services/group-project-remote-create.sim.test.ts": 1,
-    "src/main/services/helper-wire-source.test.ts": 1,
-    "src/main/services/settings-read-service.test.ts": 1,
-    "src/main/telemetry/export-graduation.test.ts": 3,
     "src/renderer/panels/ProjectRail.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/remote-terminal-target.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-main.test.tsx": 1,
-    "src/renderer/plugins/builtin/terminal/terminal-restart.test.tsx": 2,
     "test/annex-v2/annex-client-against-server.test.ts": 2,
     "test/annex-v2/annex-harness.test.ts": 2,
     "test/annex-v2/annex-session.test.ts": 7,
-    "test/annex-v2/handoff-producer-admission.test.ts": 5,
     "test/e2e-cleanup.test.ts": 2
   }
 }
