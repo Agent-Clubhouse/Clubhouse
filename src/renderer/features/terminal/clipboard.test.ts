@@ -56,7 +56,9 @@ function createContainer(): HTMLDivElement {
 // --- Helpers ---
 
 /** Flush microtasks (await clipboard reads/writes). */
-const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
 
 describe('clipboard — keyboard shortcuts', () => {
   let writeToPty: ReturnType<typeof vi.fn>;
