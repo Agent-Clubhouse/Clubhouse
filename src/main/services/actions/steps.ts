@@ -269,7 +269,10 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         case 'group_post': {
           if (ctx.action.owner.kind !== 'group_project' || !deps.groupPost) return fail(step, 'The group project is unavailable.');
           try { await deps.groupPost(ctx.action.owner.groupProjectId, step.topic, step.text, ctx.chain); return done(step, `Posted to ${step.topic}`); }
-          catch (err) { return fail(step, `Could not post: ${err instanceof Error ? err.message : String(err)}`); }
+          catch (err) {
+            // telemetry-exempt: the reason is the step's result, shown and toasted
+            return fail(step, `Could not post: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
         case 'group_tap': {
           if (ctx.action.owner.kind !== 'group_project' || !deps.groupTap) return fail(step, 'The group project is unavailable.');
@@ -278,7 +281,10 @@ export function createStepRunner(deps: StepDeps): StepRunner {
             if (refused) return { ...fail(step, refused, step.agentId), refusal: 'rights_refused' };
           }
           try { return await deps.groupTap(ctx.action.owner.groupProjectId, step.agentId, step.text) ? done(step, 'Sent the tap', { agentId: step.agentId }) : fail(step, 'Could not deliver the tap.', step.agentId); }
-          catch (err) { return fail(step, `Could not deliver the tap: ${err instanceof Error ? err.message : String(err)}`, step.agentId); }
+          catch (err) {
+            // telemetry-exempt: the reason is the step's result, shown and toasted
+            return fail(step, `Could not deliver the tap: ${err instanceof Error ? err.message : String(err)}`, step.agentId);
+          }
         }
         case 'wake':
           return wakeOrMessage(step, ctx, step.prompt);
