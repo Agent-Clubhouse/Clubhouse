@@ -28,6 +28,8 @@ import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../shared/skills-fol
 import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../shared/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 import {
+  InvalidEntryNameError,
+  InvalidEntryPathError,
   assertSafeExistingEntryTarget,
   resolveSourceEntryRootSegments,
   splitSafeEntrySubdir,
@@ -279,8 +281,8 @@ async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
 }
 
 function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
-  return err instanceof Error
-    && (err.message === `Invalid ${kind} name.` || err.message === `Invalid ${kind} path.`);
+  return (err instanceof InvalidEntryNameError || err instanceof InvalidEntryPathError)
+    && err.kind === kind;
 }
 
 export async function deleteSkillForRemote(
