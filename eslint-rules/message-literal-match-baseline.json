@@ -9,7 +9,6 @@
     "src/main/ipc/group-project-handlers.ts": 1,
     "src/main/orchestrators/instruction-file-create.ts": 1,
     "src/main/services/agent-runtime/chat-sent-files.ts": 2,
-    "src/main/services/agent-settings-service.ts": 9,
     "src/main/services/annex-agent-calls.ts": 1,
     "src/main/services/annex-agent-config-parity.ts": 2,
     "src/main/services/annex-agent-parity.ts": 4,

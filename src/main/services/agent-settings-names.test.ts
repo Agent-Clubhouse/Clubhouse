@@ -7,6 +7,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { appLog } from './log-service';
 import {
+  InvalidEntryPathError,
   deleteSkill,
   deleteSourceAgentTemplate,
   deleteSourceSkill,
@@ -286,12 +287,31 @@ describe('agent-settings-service name validation and containment', () => {
       );
       const beforeOutside = snapshotTree(outsideDir);
 
-      await expect(readSourceSkillContent(project, 'any-skill')).rejects.toThrow(/Invalid skill path/i);
-      await expect(writeSourceSkillContent(project, 'any-skill', 'OVERWRITTEN')).rejects.toThrow(/Invalid skill path/i);
-      await expect(deleteSourceSkill(project, 'any-skill')).rejects.toThrow(/Invalid skill path/i);
-      await expect(readSourceAgentTemplateContent(project, 'any-tmpl')).rejects.toThrow(/Invalid agent template path/i);
-      await expect(writeSourceAgentTemplateContent(project, 'any-tmpl', 'OVERWRITTEN')).rejects.toThrow(/Invalid agent template path/i);
-      await expect(deleteSourceAgentTemplate(project, 'any-tmpl')).rejects.toThrow(/Invalid agent template path/i);
+      const expectInvalidPath = async (
+        promise: Promise<unknown>,
+        kind: 'skill' | 'agent template',
+      ): Promise<void> => {
+        let caught: unknown;
+        try {
+          await promise;
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(InvalidEntryPathError);
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).toMatchObject({
+          name: 'InvalidEntryPathError',
+          kind,
+          message: `Invalid ${kind} path.`,
+        });
+      };
+
+      await expectInvalidPath(readSourceSkillContent(project, 'any-skill'), 'skill');
+      await expectInvalidPath(writeSourceSkillContent(project, 'any-skill', 'OVERWRITTEN'), 'skill');
+      await expectInvalidPath(deleteSourceSkill(project, 'any-skill'), 'skill');
+      await expectInvalidPath(readSourceAgentTemplateContent(project, 'any-tmpl'), 'agent template');
+      await expectInvalidPath(writeSourceAgentTemplateContent(project, 'any-tmpl', 'OVERWRITTEN'), 'agent template');
+      await expectInvalidPath(deleteSourceAgentTemplate(project, 'any-tmpl'), 'agent template');
 
       expect(await listSourceSkills(project)).toEqual([]);
       expect(await listSourceAgentTemplates(project)).toEqual([]);
