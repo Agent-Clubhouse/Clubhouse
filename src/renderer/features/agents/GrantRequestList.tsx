@@ -8,7 +8,7 @@
 import { reviewApprovalView } from '../../../shared/approval-routing';
 import { BrowserEvaluateReview } from './BrowserEvaluateReview';
 import { useMemo, useRef, useState } from 'react';
-import { describeGrantRequest, grantRequestAllowEffect, type GrantRequest } from '../../../shared/grant-requests';
+import { describeGrantRequest, GRANT_MODE_LABELS, grantRequestAllowEffect, type GrantChangeReview, type GrantRequest } from '../../../shared/grant-requests';
 import { Button } from '../../components/Button';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -48,8 +48,9 @@ export function useGrantAnswering(onAnswered?: () => void) {
     setBusy(request.requestId);
     setError(null);
     try {
-      const canonical = request.browserEvaluateReview ? reviewApprovalView(request)?.canonical : undefined;
-      if (request.browserEvaluateReview && !canonical) throw new Error('Browser request cannot be reviewed completely');
+      const needsDigest = Boolean(request.browserEvaluateReview || request.grantChangeReview);
+      const canonical = needsDigest ? reviewApprovalView(request)?.canonical : undefined;
+      if (needsDigest && !canonical) throw new Error('Request cannot be reviewed completely');
       const bytes = canonical ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)) : null;
       const digest = bytes ? Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('') : undefined;
       const result = digest
@@ -98,11 +99,41 @@ export function useGrantAnswering(onAnswered?: () => void) {
   return { answer, saveFileOffer, busy, error };
 }
 
+/** Structured before → after review for a self-permission change request (#5889). */
+export function GrantChangeReviewCard({ review }: { review: GrantChangeReview }) {
+  return (
+    <div className="rounded border border-surface-0 bg-ctp-mantle/60 p-2 text-xs text-ctp-subtext1 flex flex-col gap-1" data-testid="grant-change-review">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-medium text-ctp-text">{review.actionLabel}</span>
+        <span className="text-ctp-overlay1">({review.action})</span>
+        <span>on</span>
+        <span className="font-medium text-ctp-text">{review.targetLabel}</span>
+      </div>
+      <div className="flex items-center gap-1.5" data-testid="grant-change-transition">
+        <span>{GRANT_MODE_LABELS[review.beforeMode]}</span>
+        <span aria-hidden="true">→</span>
+        <span className="font-medium text-ctp-text">{GRANT_MODE_LABELS[review.afterMode]}</span>
+      </div>
+      {review.widerAskLabel && (
+        <p className="text-ctp-overlay1" data-testid="grant-change-wider-ask">
+          Still asks first through {review.widerAskLabel}.
+        </p>
+      )}
+      {review.triggeredByRemote && (
+        <p className="text-ctp-warning" data-testid="grant-change-remote-warning">
+          Requested during a remote or federated turn — requires your approval.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** What a request asks and why, with anything the user should read before answering. */
 export function GrantRequestBody({ r }: { r: GrantRequest }) {
   return (
     <div className="flex flex-col gap-1.5 text-[13px]">
       <p className="text-ctp-text">{describeGrantRequest(r)}</p>
+      {r.grantChangeReview && <GrantChangeReviewCard review={r.grantChangeReview} />}
       {r.reason && <p className="text-ctp-subtext1">Its reason: {r.reason}</p>}
       {r.importReview && <ImportReview plan={r.importReview} />}
       {r.agentReview && <ImportAgentReview review={r.agentReview} />}

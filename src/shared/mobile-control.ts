@@ -326,6 +326,8 @@ export interface MobileGrantRequest {
   fileOfferReview?: import('./grant-requests').FileOfferReview;
   /** Not a request: how an answered file offer ended (#5167). `answers` is empty. Kept one hour; `file-offer-review` viewers only. */
   fileOfferOutcome?: import('./grant-requests').FileOfferOutcome;
+  /** Exact self-permission change review (#5889). Only for viewers declaring `grant-change-review`. */
+  grantChangeReview?: import('./grant-requests').GrantChangeReview;
   requestId: string;
   /** Present only for app.update. Allow once requires an explicit updateMode. */
   update?: import('./app-update').AppUpdateApproval;

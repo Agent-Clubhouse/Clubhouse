@@ -52,7 +52,7 @@ vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: state.ma
 vi.mock('./annex-settings', () => ({ getSettings: () => ({ alias: 'this-computer', enableServer: true, networkEnabled: true, acceptHandoffs: true }), networkEnabled: () => true }));
 vi.mock('./annex-peers', () => ({ listPeers: () => [], trustOf: () => 'paired' }));
 vi.mock('./annex-client', () => ({ getSatellite: () => undefined, isMachineConnected: () => true, getControllerReadObservation: () => ({ ready: false, revision: 0 }), postToMachine: vi.fn(), onSatelliteConnected: () => () => {} }));
-vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true }));
+vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true, currentRemoteCaller: () => undefined }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => undefined, onAuthChange: () => () => {} } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => ({ isRunning: () => false, sendMessage: vi.fn() }) }));
 vi.mock('./agent-config', () => ({

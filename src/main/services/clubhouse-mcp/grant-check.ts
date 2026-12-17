@@ -369,9 +369,11 @@ export function capToHolder(
   const capped = grants.map((g) => {
     if (g.mode === 'off' || g.mode === null) return g;
     const target = targetOf(g);
-    const best = g.action === 'connection.read' ? viewOn(target) : held
+    let best = g.action === 'connection.read' ? viewOn(target) : held
       .filter((h) => h.action === g.action && widerOrSame(h.target, target))
       .reduce<'off' | 'ask' | 'allow'>((m, h) => (rank[h.mode] > rank[m] ? h.mode : m), 'off');
+    // Never propagate self-permission auto-apply (`grant.self.write = allow`) to created or templated agents (#5889).
+    if (g.action === 'grant.self.write' && best === 'allow') best = 'ask';
     return rank[best] >= rank[g.mode] ? g : { ...g, mode: best };
   });
   const views = capped.filter(g => g.action === 'connection.read' && g.mode !== null);

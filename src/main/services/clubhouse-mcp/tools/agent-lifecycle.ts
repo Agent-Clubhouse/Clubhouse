@@ -12,6 +12,8 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
+import { currentRemoteCaller } from '../../annex-agent-calls';
+import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
 import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
 import { BUSY_STATES } from '../../agent-runtime/checkpoint-tracker';
 import * as agentSystem from '../../agent-system';
@@ -507,33 +509,40 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     let outcome: agentSystem.SpawnOutcome | undefined;
-    await agentSystem.spawnAgent({
-      ...(groupWakeRegistration && { groupWakeRegistration }),
-      agentId: targetId,
-      projectPath,
-      cwd: agentConfig.worktreePath || projectPath,
-      kind: 'durable',
-      model: agentConfig.model,
-      mission: effectiveMission,
-      missionRouted: effectiveMissionRouted,
-      causalTaskId: taskId,
-      orchestrator: agentConfig.orchestrator,
-      freeAgentMode: agentConfig.freeAgentMode,
-      resume,
-      sessionId: resume ? agentConfig.lastSessionId : undefined,
-      onOutcome: (o) => { outcome = o; },
-      ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
-        if (!admits('create', durable)) throw new Error(wakeRefusal);
-        // Owned only once creation was admitted; a terminal is created after this fence.
-        if (runtime) createdChat = runtime;
-      }, ...(effectiveMission && { beforeInput: () => {
-        if (!admits('input', durable)) throw new Error(inputRefusal);
-      } }) }),
-    });
+    const remoteTurn = currentRemoteCaller() && effectiveMission ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+    try {
+      await agentSystem.spawnAgent({
+        ...(groupWakeRegistration && { groupWakeRegistration }),
+        agentId: targetId,
+        projectPath,
+        cwd: agentConfig.worktreePath || projectPath,
+        kind: 'durable',
+        model: agentConfig.model,
+        mission: effectiveMission,
+        missionRouted: effectiveMissionRouted,
+        causalTaskId: taskId,
+        orchestrator: agentConfig.orchestrator,
+        freeAgentMode: agentConfig.freeAgentMode,
+        resume,
+        sessionId: resume ? agentConfig.lastSessionId : undefined,
+        onOutcome: (o) => { outcome = o; },
+        ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
+          if (!admits('create', durable)) throw new Error(wakeRefusal);
+          // Owned only once creation was admitted; a terminal is created after this fence.
+          if (runtime) createdChat = runtime;
+        }, ...(effectiveMission && { beforeInput: () => {
+          if (!admits('input', durable)) throw new Error(inputRefusal);
+        } }) }),
+      });
+    } catch (err) {
+      remoteTurn?.notSubmitted();
+      throw err;
+    }
     // A terminal's first input is pasted before its process exists; later chunks go to the process this spawn left.
     if (admission && !createdChat && getAgentRuntime(targetId)?.kind === 'pty') createdTerminal = terminalProcessIdentity(targetId);
     // Returned without a running agent (#4619 review): say so, never "running".
     if (outcome?.runtime === 'not_started' || (!outcome && !isAlive(targetId))) {
+      remoteTurn?.notSubmitted();
       const failed = outcome?.notStarted === 'start_failed';
       appLog('core:mcp', 'warn', 'wake_agent: target did not start', { meta: { callerId, targetId, projectPath, notStarted: outcome?.notStarted ?? 'unknown' } });
       return jsonResult({
@@ -546,6 +555,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             : 'It is not running after the start: it may have exited at once. Check get_status for why.',
       }, failed);
     }
+    remoteTurn?.accepted('woke');
     // Clear one-shot bootstrap flag, consumed move handoff, and preserved queue only after the target actually started.
     const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
     if (moveToClear) {

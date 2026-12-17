@@ -50,6 +50,17 @@ export function agentGrantsResetPath(projectId: string, agentId: string): string
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/grants/reset`;
 }
 
+export function agentGrantsUndoPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/grants/undo`;
+}
+
+const GRANT_HISTORY_ENTRY_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** Strict identifier for a saved permission-change history entry. */
+export function isValidGrantHistoryEntryId(value: unknown): value is string {
+  return typeof value === 'string' && GRANT_HISTORY_ENTRY_ID_PATTERN.test(value);
+}
+
 export function agentBackupRestorePath(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agent-backup/restore`;
 }

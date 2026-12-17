@@ -1233,6 +1233,7 @@ export const ATTR = {
     'POST /api/v1/agents/:id/sessions/:id/name',
     'POST /api/v1/projects/:id/agents/:id/grants',
     'POST /api/v1/projects/:id/agents/:id/grants/reset',
+    'POST /api/v1/projects/:id/agents/:id/grants/undo',
     'POST /api/v1/projects/:id/agent-backup/restore',
     'GET /api/v1/projects/repo-keys',
     'GET /api/v1/projects/:id/check-git',

@@ -39,6 +39,7 @@ vi.mock('../services/annex-client', () => ({
   requestUpdateSessionName: vi.fn(async () => undefined),
   requestSetAgentGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestResetAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+  requestUndoAgentGrantChange: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestRestoreFromBackup: vi.fn(async () => ({ restoredCount: 1, agents: [] })),
   requestAppLoggingSettings: vi.fn(async () => ({ settings: { enabled: true, namespaces: {}, retention: 'medium', minLogLevel: 'info' }, revision: 'a'.repeat(64) })),
   requestSaveAppLoggingSettings: vi.fn(async () => ({ settings: { enabled: false, namespaces: {}, retention: 'medium', minLogLevel: 'info' }, revision: 'b'.repeat(64) })),
@@ -1591,6 +1592,10 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS)!(event, 'host', 'p1', 'a1');
     expect(annexClient.requestResetAgentGrants).toHaveBeenCalledWith('host', 'p1', 'a1');
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS)!(badEvent, 'host', 'p1', 'a1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+
+    await handlers.get(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE)!(event, 'host', 'p1', 'a1', 'gh_1');
+    expect(annexClient.requestUndoAgentGrantChange).toHaveBeenCalledWith('host', 'p1', 'a1', 'gh_1');
+    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE)!(badEvent, 'host', 'p1', 'a1', 'gh_1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP)!(event, 'host', 'p1');
     expect(annexClient.requestRestoreFromBackup).toHaveBeenCalledWith('host', 'p1');

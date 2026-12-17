@@ -52,12 +52,14 @@ import {
   agentDisposeChecksPath,
   agentGrantsPath,
   agentGrantsResetPath,
+  agentGrantsUndoPath,
   agentHelperAccessPath,
   agentHelpersPath,
   agentRemoveDisposedPath,
   agentSessionNamePath,
   agentTurnOffOrchestrationPath,
   isValidFriendlySessionName,
+  isValidGrantHistoryEntryId,
   isValidHelperProvider,
   isValidParityId,
   isValidParitySessionId,
@@ -5242,6 +5244,18 @@ export async function requestResetAgentGrants(
   assertParityId(projectId, 'projectId');
   assertParityId(agentId, 'agentId');
   return await satelliteHttpsRequest(fingerprint, 'POST', agentGrantsResetPath(projectId, agentId), {}) as AgentGrantsView;
+}
+
+export async function requestUndoAgentGrantChange(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  historyEntryId: string,
+): Promise<AgentGrantsView> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  if (!isValidGrantHistoryEntryId(historyEntryId)) throw new Error('Invalid permission change id');
+  return await satelliteHttpsRequest(fingerprint, 'POST', agentGrantsUndoPath(projectId, agentId), { historyEntryId }) as AgentGrantsView;
 }
 
 export async function requestRestoreFromBackup(
