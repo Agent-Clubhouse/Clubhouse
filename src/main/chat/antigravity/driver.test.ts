@@ -67,6 +67,12 @@ function fakeMcp(plan?: ReturnType<AntigravityAcpMcp['planAntigravityAcpMcpServe
   return { mcp, calls };
 }
 
+async function flushMicrotasks(turns = 16): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}, mcp = fakeMcp()) {
   const agent = new ScriptedAcpAgent({ confirmModeChanges: true, modes: MODES, configOptions: OPTIONS, ...agentOpts });
   const commands: StructuredSpawnCommand[] = [];
@@ -297,7 +303,7 @@ describe('levels', () => {
   it('keeps Full access and its restart requirement across native base-mode updates', async () => {
     const { agent, session, drafts } = await open({ modes: { ...MODES, currentModeId: 'auto' } }, { level: 'full_access' });
     agent.update('session-1', { sessionUpdate: 'current_mode_update', currentModeId: 'accept-edits' });
-    await new Promise((r) => setTimeout(r, 0));
+    await flushMicrotasks();
     expect(session.capabilities.liveLevels).toEqual([]);
     expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
     await expect(session.setLevel('ask')).rejects.toThrow(/without a restart/);
@@ -435,7 +441,7 @@ describe('plan quota (#4705)', () => {
     void (async () => { for await (const d of session.events) drafts.push(d); })();
 
     await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
     expect(drafts.filter((d) => d.type === 'usage')).toEqual([]);
     expect(drafts.filter((d) => d.type === 'error')).toEqual([]);
     expect(session.isClosed()).toBe(false);
@@ -488,7 +494,7 @@ describe('plan quota (#4705)', () => {
     await runTurn();
     await vi.waitFor(() => expect(readPlanQuota).toHaveBeenCalledTimes(5));
     await runTurn();
-    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
     expect(readPlanQuota).toHaveBeenCalledTimes(5);
     await session.close();
   });

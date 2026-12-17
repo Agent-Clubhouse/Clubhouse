@@ -109,6 +109,12 @@ import { ClaudeSdkTransport, SDK_INIT_TIMEOUT_MS } from '../../chat/claude/sdk-t
 import { ClaudeStartupTimeoutError } from '../../chat/claude/transport';
 import * as codexFixture from '../../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
 
+async function flushMicrotasks(turns = 16): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 const provider = {
   id: 'claude-code',
   conventions: { mcpConfigFile: '.mcp.json' },
@@ -774,7 +780,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(driver.last.closed).toBe(true);
     expect(registry.setRuntime).toHaveBeenLastCalledWith('agent-1', 'pty');
     expect(getAgentRuntime('agent-1')).toBeUndefined();
-    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
     expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
   });
 
@@ -1691,7 +1697,6 @@ describe('overlapping chat starts (#2087)', () => {
   const resumeParams = { ...params, resume: true, sessionId: '88618d97' };
   const fallbackNotices = () => vi.mocked(broadcastToAllWindows).mock.calls
     .filter(([channel, , notice]) => channel === IPC.CHAT.RUNTIME_NOTICE && (notice as { code: string }).code === 'fallback');
-  const settle = () => new Promise((r) => setTimeout(r, 0));
 
   it('a runtime switch (kill, then respawn) during a start cancels it; its later timeout opens nothing', async () => {
     const driver = new HangingDriver();
@@ -1831,7 +1836,7 @@ describe('overlapping chat starts (#2087)', () => {
     await cancelChatStart('agent-1');
     driver.starts[0].resolve();
     expect(await started).toBe('cancelled');
-    await settle();
+    await flushMicrotasks();
     expect(driver.last.closed).toBe(true);
     expect(getAgentRuntime('agent-1')).toBeUndefined();
   });
