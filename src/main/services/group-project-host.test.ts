@@ -312,7 +312,7 @@ describe('group project host: delete', () => {
       return groupProjectHost.delete(project.id, { expectedSeq: seq, withinExclusive: true });
     });
     const post = groupProjectHost.post(project.id, 'a', 'work', 'waits').then(() => order.push('post'), () => order.push('post refused'));
-    await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 16; i++) await Promise.resolve();
     release();
     expect((await exclusive).deleted).toBe(true);
     await post;

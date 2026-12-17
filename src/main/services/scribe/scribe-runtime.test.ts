@@ -104,7 +104,7 @@ class FakeClock implements ScribeRuntimeClock {
       this.timers.delete(next.id);
       this.currentMs = Math.max(this.currentMs, next.dueAt);
       next.fn();
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
     }
     this.currentMs = target;
   }

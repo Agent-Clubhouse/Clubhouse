@@ -1003,7 +1003,7 @@ describe('agent-system', () => {
         expect(isAgentStarting('agent-1')).toBe(true);
         expect(isAgentStarting('another-agent')).toBe(false);
         closeLaunches('quitting');
-        await new Promise((r) => setTimeout(r, 0));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(settled).toBe(false);
         release();
         await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError);
@@ -1035,7 +1035,7 @@ describe('agent-system', () => {
       const spawn = spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
       void spawn.catch(() => {});
       try {
-        await readEntered; await new Promise((resolve) => setTimeout(resolve, 0));
+        await readEntered; for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(settled).toBe(false); expect(activity).not.toHaveBeenCalled();
         release(); await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError); await drained;
         expect(settled).toBe(true); expect(activity).not.toHaveBeenCalled();
@@ -3814,8 +3814,8 @@ describe('agent-system', () => {
       const onExitCallback = mockPtySpawn.mock.calls[0][5];
       onExitCallback('agent-quick', 0);
 
-      // Give time for any async operations
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Flush microtasks for any async operations
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(mockAddSessionEntry).not.toHaveBeenCalled();
     });
 

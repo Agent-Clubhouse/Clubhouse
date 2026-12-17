@@ -1876,7 +1876,7 @@ describe('annex-server', () => {
         annexServer._testing.wsPeerPins.delete(b as never);
         b.send.mockClear();
         b.emit('message', frame('pty:reattach-shell', { sessionId: 'pinless' }));
-        await new Promise((r) => setTimeout(r, 50));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(sent(b).some((f) => f.type === 'pty:reattach-shell:ack')).toBe(false);
         expect(annexServer._testing.detachedShells.has('pinless')).toBe(true);
         expect(annexServer._testing.shellOwners.has('pinless')).toBe(false);
