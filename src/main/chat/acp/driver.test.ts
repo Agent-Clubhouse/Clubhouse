@@ -79,7 +79,9 @@ async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDri
   return { agent, driver, session, drafts: new Drafts(session) };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function settle(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 // ChatDriverSession.isClosed comes with the #3804 contract; read it structurally until then.
 const closed = (session: ChatDriverSession) => (session as { isClosed?(): boolean }).isClosed?.();
 

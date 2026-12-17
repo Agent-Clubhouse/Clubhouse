@@ -40,7 +40,7 @@ class Sink {
       }
     })();
   }
-  async flush() { await new Promise((resolve) => setTimeout(resolve, 0)); await this.writes; await flushAllTranscripts(); }
+  async flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); await this.writes; await flushAllTranscripts(); }
   info() { return this.drafts.filter((d) => d.type === 'session_info'); }
 }
 async function open(agentOptions: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}, spec = SPEC, persist = false) {

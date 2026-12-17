@@ -4,11 +4,6 @@
   "sourceCommit": "6e12b885df92881a1293c77b13ef8616a6ab3a22",
   "files": {
     "scripts/chat-fixtures/chat-fixtures.test.ts": 2,
-    "src/main/chat/acp/connection.test.ts": 1,
-    "src/main/chat/acp/driver-claims.test.ts": 1,
-    "src/main/chat/acp/driver.test.ts": 1,
-    "src/main/chat/acp/legacy-models.test.ts": 1,
-    "src/main/chat/acp/stdio-connector.test.ts": 1,
     "src/main/chat/acp/stdio-liveness.test.ts": 2,
     "src/main/chat/claude/driver.test.ts": 1,
     "src/main/chat/claude/transports.test.ts": 1,

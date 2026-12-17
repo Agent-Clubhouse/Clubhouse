@@ -63,7 +63,9 @@ class FakeChild extends EventEmitter {
 }
 
 const COMMAND = { binary: 'acp-agent', args: [] as string[] };
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function tick(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 
 function connect() {
   const ends: AcpTransportEnd[] = [];

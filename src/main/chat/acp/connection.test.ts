@@ -14,7 +14,9 @@ function pair() {
   return { conn, sent, onRequest, onNotification, deliver: (m: JsonRpcMessage) => handlers.onMessage(m), end: () => handlers.onEnd({ code: 1, signal: null }) };
 }
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
+async function tick(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 
 describe('AcpConnection', () => {
   it('rolls back a request refused immediately before its native write', async () => {
