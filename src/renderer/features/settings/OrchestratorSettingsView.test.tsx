@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useHeadlessStore } from '../../stores/headlessStore';
-import { useSessionSettingsStore } from '../../stores/sessionSettingsStore';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
 import { OrchestratorSettingsView } from './OrchestratorSettingsView';
 import { loadChatFlag, resetChatFlag } from '../agents/chat/chat-flag';
@@ -40,14 +39,6 @@ function resetStores() {
     setDefaultMode: vi.fn(),
     setProjectMode: vi.fn(),
     clearProjectMode: vi.fn(),
-  });
-  useSessionSettingsStore.setState({
-    promptForName: false,
-    projectOverrides: {},
-    loadSettings: vi.fn().mockResolvedValue(undefined),
-    setPromptForName: vi.fn(),
-    setProjectOverride: vi.fn(),
-    clearProjectOverride: vi.fn(),
   });
 }
 
@@ -717,9 +708,7 @@ describe('OrchestratorSettingsView', () => {
 
       it('each project override select is labelled by its row', async () => {
         await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
-        for (const name of ['Quick agent mode', 'Session name when an agent sleeps']) {
-          expect(screen.getByLabelText(name).tagName).toBe('SELECT');
-        }
+        expect(screen.getByLabelText('Quick agent mode').tagName).toBe('SELECT');
       });
 
       it('has no per-project access override (#2761)', async () => {
@@ -744,7 +733,7 @@ describe('OrchestratorSettingsView', () => {
     });
     it('offers no Clubhouse Mode switch or wildcards app-wide', async () => {
       await renderSettled(<OrchestratorSettingsView />);
-      expect(screen.getByText('Prompt for session name when an agent sleeps')).toBeInTheDocument();
+      expect(screen.getByText('Default quick agent mode')).toBeInTheDocument();
       expect(screen.queryByRole('switch', { name: 'Clubhouse Mode' })).not.toBeInTheDocument();
       expect(screen.queryByText('.clubhouse/clubhouse-mode.md')).not.toBeInTheDocument();
     });
@@ -753,6 +742,16 @@ describe('OrchestratorSettingsView', () => {
       await renderSettled(<OrchestratorSettingsView />);
       expect(screen.queryByLabelText('Source control provider')).not.toBeInTheDocument();
       expect(screen.queryByTestId('app-source-control-provider')).not.toBeInTheDocument();
+    });
+
+    it('does not show session-name-on-sleep prompt rows app-wide or per-project (#4747)', async () => {
+      const appView = await renderSettled(<OrchestratorSettingsView />);
+      expect(screen.queryByText('Prompt for session name when an agent sleeps')).not.toBeInTheDocument();
+      expect(screen.queryByRole('switch', { name: 'Prompt for session name when an agent sleeps' })).not.toBeInTheDocument();
+      appView.unmount();
+
+      await renderSettled(<OrchestratorSettingsView projectId="proj-1" />);
+      expect(screen.queryByLabelText('Session name when an agent sleeps')).not.toBeInTheDocument();
     });
 
     it('offers no Clubhouse Mode choice for a project', async () => {

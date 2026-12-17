@@ -18,7 +18,6 @@ function createMinimalState(overrides: Partial<AgentState> = {}): AgentState {
     activeAgentId: null,
     agentSettingsOpenFor: null,
     deleteDialogAgent: null,
-    sessionNamePromptFor: null,
     projectActiveAgent: {},
     cancelledAgentIds: {},
     resumingAgents: {},

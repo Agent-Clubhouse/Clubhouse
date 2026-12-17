@@ -23,7 +23,6 @@ import { initBadgeSideEffects } from './stores/badgeStore';
 import { useUpdateStore } from './stores/updateStore';
 import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
-import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { cleanupRemovedOnboardingState } from './removed-onboarding-cleanup';
 import { initializePluginSystem } from './plugins/plugin-loader';
 import { rendererLog } from './plugins/renderer-logger';
@@ -102,7 +101,6 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
       ['logging settings', useLoggingStore.getState().loadSettings()],
       ['agent mode settings', useHeadlessStore.getState().loadSettings()],
       ['badge settings', useBadgeSettingsStore.getState().loadSettings()],
-      ['session settings', useSessionSettingsStore.getState().loadSettings()],
       ['update settings', useUpdateStore.getState().loadSettings()],
     ]),
   ]);

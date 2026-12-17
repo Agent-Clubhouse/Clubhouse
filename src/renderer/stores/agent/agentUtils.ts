@@ -61,14 +61,12 @@ export function protectedAgentIds(
     | 'activeAgentId'
     | 'agentSettingsOpenFor'
     | 'deleteDialogAgent'
-    | 'sessionNamePromptFor'
   >,
 ): Set<string> {
   const ids = [
     state.activeAgentId,
     state.agentSettingsOpenFor,
     state.deleteDialogAgent,
-    state.sessionNamePromptFor,
   ].filter((id): id is string => Boolean(id));
 
   return new Set(ids);
@@ -109,8 +107,6 @@ export function removeAgentsFromState(
     state.agentSettingsOpenFor && ids.has(state.agentSettingsOpenFor) ? null : state.agentSettingsOpenFor;
   const deleteDialogAgent =
     state.deleteDialogAgent && ids.has(state.deleteDialogAgent) ? null : state.deleteDialogAgent;
-  const sessionNamePromptFor =
-    state.sessionNamePromptFor && ids.has(state.sessionNamePromptFor) ? null : state.sessionNamePromptFor;
 
   return {
     agents,
@@ -128,6 +124,5 @@ export function removeAgentsFromState(
     resumingAgents,
     resumeAgentNames,
     resumeErrors,
-    sessionNamePromptFor,
   };
 }

@@ -41,7 +41,6 @@ While **Rich chat content** is on, paired phones (Clubhouse Go) can read any fil
 
 - **Default access** is where new agents and quick agents start. A CLI that doesn't have that level starts at the nearest lower one.
 - **Sleep idle chat agents after** puts a chat agent to sleep after that long with no turn. An agent can set its own with the **Auto-sleep** row in its Settings card. Agents in a group project with polling on stay awake.
-- **Prompt for session name when an agent sleeps** asks you to name the session when a durable agent goes to sleep. Each project can override it.
 
 ## Capability matrix
 
