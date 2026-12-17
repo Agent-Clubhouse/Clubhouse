@@ -37,11 +37,14 @@ const BARE_DURATION_RE = /^(?:5h|5-hour|5_hour|five_hour|fivehour|five-hour|week
 const GROUP_DURATION_RE = /^(.+?)\s+(?:5h|5-hour|5_hour|five_hour|fivehour|five-hour|week|weekly|\d+[mhdw]|daily|hourly)(?:\s+\([^)]+\))?$/i;
 const DEDUP_SUFFIX_RE = /^(.+?)\s+\([^)]+\)$/;
 
-type ParsedLimit =
+type ClassifiedLimit =
   | { kind: 'general'; limit: UsageLimit }
   | { kind: 'model'; tag: string; limit: UsageLimit }
   | { kind: 'week_colon'; group: string; limit: UsageLimit }
-  | { kind: 'pool'; group: string; limit: UsageLimit }
+  | { kind: 'pool'; group: string; limit: UsageLimit };
+
+type ParsedLimit =
+  | ClassifiedLimit
   | { kind: 'unknown'; trimmed: string; limit: UsageLimit };
 
 /** First concrete (non-empty, non-'default') model id from session or agent fallback. */
@@ -68,7 +71,7 @@ function matchesModelTag(model: string, tag: string): boolean {
   return new RegExp(`(?:^|[-/:.(])${escaped}(?:$|[-/:.)])`).test(m);
 }
 
-function classifyLimits(limits: readonly UsageLimit[]): ParsedLimit[] {
+function classifyLimits(limits: readonly UsageLimit[]): ClassifiedLimit[] {
   const initial: ParsedLimit[] = limits.map((limit) => {
     const trimmed = limit.window.trim();
     const lower = trimmed.toLowerCase();
@@ -120,7 +123,7 @@ function classifyLimits(limits: readonly UsageLimit[]): ParsedLimit[] {
       .map((item) => item.group),
   )].sort((a, b) => b.length - a.length);
 
-  return normalized.map((item) => {
+  return normalized.map((item): ClassifiedLimit => {
     if (item.kind !== 'unknown') return item;
     const lower = item.trimmed.toLowerCase();
     const prefix = knownGroups.find((g) => lower.startsWith(`${g.toLowerCase()} `));
@@ -148,7 +151,7 @@ export function scopeUsageLimits(
   const hasPoolEntries = parsed.some((item) => item.kind === 'pool');
   const scopedGroups = [...new Set(
     parsed
-      .filter((item): item is Extract<ParsedLimit, { kind: 'pool' | 'week_colon' }> => item.kind === 'pool' || item.kind === 'week_colon')
+      .filter((item): item is Extract<ClassifiedLimit, { kind: 'pool' | 'week_colon' }> => item.kind === 'pool' || item.kind === 'week_colon')
       .map((item) => item.group),
   )];
 
