@@ -171,9 +171,12 @@ vi.mock('../project-store', async (original) => ({
 }));
 
 // Mock agent-config
-vi.mock('../agent-config', () => {
+vi.mock('../agent-config', async (importOriginal) => {
+  const { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } = await importOriginal<typeof import('../agent-config')>();
   const listDurable = vi.fn((_projectPath: string): { id: string; createdAt: string; disposedAt?: string }[] => []);
   return {
+  AgentNotFoundError,
+  ManagedAgentClubhouseFeaturesError,
   listDurable,
   reorderDurable: vi.fn(async () => []),
   updateDurableConfig: vi.fn(),

@@ -17,7 +17,7 @@ import { SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction } fro
 import { GRANT_REQUEST_REASON_MAX } from '../../shared/grant-requests';
 import { isValidGrantHistoryEntryId } from '../../shared/remote-agent-parity';
 import type { DurableAgentConfig } from '../../shared/types';
-import { getDurableConfig } from './agent-config';
+import { AgentNotFoundError, getDurableConfig } from './agent-config';
 import { setOrchestrationPolicy } from './orchestration-policy';
 import * as grantRequests from './grant-requests';
 import * as agentGrantsStore from './agent-grants-store';
@@ -221,7 +221,7 @@ async function setControlRow(projectPath: string, agentId: string, row: 'create'
 
 async function configOf(projectPath: string, agentId: string): Promise<DurableAgentConfig> {
   const config = await getDurableConfig(projectPath, agentId, { forLaunch: true });
-  if (!config) throw new Error('Agent not found');
+  if (!config) throw new AgentNotFoundError();
   return config;
 }
 

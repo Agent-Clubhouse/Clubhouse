@@ -24,7 +24,9 @@ import {
   createAnnexAgentParityHost,
   type AnnexAgentParityDeps,
 } from './annex-agent-parity';
+import { AgentNotFoundError } from './agent-config';
 import { GrantUndoError } from './agent-grants-service';
+import { OrchestratorNotFoundError } from './orchestration-policy';
 
 const PROJECT_A: Project = { id: 'proj_a', name: 'Project A', path: '/workspace/a' };
 const PROJECT_B: Project = { id: 'proj_b', name: 'Project B', path: '/workspace/b' };
@@ -200,8 +202,10 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     expect(reply.status).toBe(200);
     expect(deps.resolveHelperLaunchSettings).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', { helperProvider: 'codex-cli' });
 
-    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new Error('Orchestrator not found'));
+    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new OrchestratorNotFoundError());
     expect(await host.readHelperAccess('proj_a', 'missing', new URLSearchParams(), () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new Error('Orchestrator not found'));
+    await expect(host.readHelperAccess('proj_a', 'missing', new URLSearchParams(), () => true)).rejects.toThrow('Orchestrator not found');
     expect(await host.readHelperAccess('proj_a', 'orch_1', new URLSearchParams('helperProvider=../bad'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
   });
 
@@ -214,8 +218,10 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     expect((await host.readAgentGrants('__dispatcher__', 'dispatcher', () => true)).status).toBe(200);
     expect(deps.readAgentGrants).toHaveBeenCalledWith(DISPATCHER_PROJECT.path, 'dispatcher');
 
-    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new AgentNotFoundError());
     expect(await host.readAgentGrants('proj_a', 'missing', () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(host.readAgentGrants('proj_a', 'missing', () => true)).rejects.toThrow('Agent not found');
 
     expect(await host.readGrantTools(() => true)).toEqual({ status: 200, body: { 'agent.read': ['read_output'] } });
   });
@@ -418,12 +424,30 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
       () => true,
     )).toEqual({ status: 400, body: { error: 'grant_refused', message: 'This permission is always on.' } });
 
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(new AgentNotFoundError());
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'missing',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    )).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(new Error('Agent not found'));
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'missing',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    )).toEqual({ status: 400, body: { error: 'grant_refused', message: 'Grant change was refused.' } });
+
     const resetRes = await host.resetAgentGrants('proj_a', 'orch_1', {}, () => true);
     expect(resetRes.status).toBe(200);
     expect(deps.resetAgentGrants).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1');
 
-    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new AgentNotFoundError());
     expect(await host.resetAgentGrants('proj_a', 'missing', {}, () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(host.resetAgentGrants('proj_a', 'missing', {}, () => true)).rejects.toThrow('Agent not found');
   });
 
   it('restores agent settings from backup, redacts returned DurableAgentConfig records, and maps unsaved/no-backup errors to 409', async () => {

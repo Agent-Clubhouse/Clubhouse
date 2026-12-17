@@ -129,7 +129,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       setManagedSetup: async (pp, id, setup) => {
         if (pp !== projectPath) throw new Error('Unknown project');
         const current = agents.get(id);
-        if (!current) throw new Error('Agent not found');
+        if (!current) throw new agentConfig.AgentNotFoundError();
         if (setup) current.managed = structuredClone(setup);
         else delete current.managed;
       },
@@ -1164,7 +1164,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         setManagedSetup: async (pp, id, setup) => {
           if (pp !== projectPath) throw new Error('Unknown project');
           const current = agents.get(id);
-          if (!current) throw new Error('Agent not found');
+          if (!current) throw new agentConfig.AgentNotFoundError();
           if (setup) current.managed = structuredClone(setup);
           else delete current.managed;
         },
@@ -1338,5 +1338,33 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
     } finally {
       storeSpy.mockRestore();
     }
+  });
+
+  it('classifies AgentNotFoundError and ManagedAgentClubhouseFeaturesError by error class, not plain Error message text (#4524)', async () => {
+    agents.set('agent-1', makeAgent('agent-1', 'Ada', projectPath));
+    const setClubhouseFeaturesMock = vi.fn();
+    const typedErrHost = createAnnexManagedWritesHost({
+      getService: async () => service,
+      listProjects: async () => projects,
+      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      setClubhouseFeatures: setClubhouseFeaturesMock,
+      broadcastManagedChanged: async () => {},
+    });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new agentConfig.AgentNotFoundError());
+    expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .toEqual({ status: 404, body: { error: 'agent_not_found' } });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new agentConfig.ManagedAgentClubhouseFeaturesError());
+    expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .toEqual({ status: 400, body: { error: 'invalid', message: "Clubhouse features are part of a managed agent's setup" } });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .rejects.toThrow('Agent not found');
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new Error("Clubhouse features are part of a managed agent's setup"));
+    await expect(asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .rejects.toThrow("Clubhouse features are part of a managed agent's setup");
   });
 });

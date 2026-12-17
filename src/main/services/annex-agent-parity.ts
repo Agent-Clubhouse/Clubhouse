@@ -32,6 +32,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
+import { AgentNotFoundError } from './agent-config';
 import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
@@ -39,6 +40,7 @@ import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
 import * as orchestrationPolicy from './orchestration-policy';
+import { OrchestratorNotFoundError } from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -332,7 +334,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: resolution };
     } catch (err) {
       if (!authorized()) return revoked();
-      if (err instanceof Error && err.message === 'Orchestrator not found') return refuse(404, 'agent_not_found');
+      if (err instanceof OrchestratorNotFoundError) return refuse(404, 'agent_not_found');
       throw err;
     }
   }
@@ -357,7 +359,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: view };
     } catch (err) {
       if (!authorized()) return revoked();
-      if (err instanceof Error && err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+      if (err instanceof AgentNotFoundError) return refuse(404, 'agent_not_found');
       throw err;
     }
   }
@@ -580,8 +582,8 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: view };
     } catch (err) {
       if (!authorized()) return revoked();
+      if (err instanceof AgentNotFoundError) return refuse(404, 'agent_not_found');
       if (err instanceof Error) {
-        if (err.message === 'Agent not found') return refuse(404, 'agent_not_found');
         const message = KNOWN_GRANT_REFUSAL_MESSAGES.has(err.message) ? err.message : GENERIC_GRANT_REFUSAL;
         return refuse(400, 'grant_refused', message);
       }
@@ -613,7 +615,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       return { status: 200, body: view };
     } catch (err) {
       if (!authorized()) return revoked();
-      if (err instanceof Error && err.message === 'Agent not found') return refuse(404, 'agent_not_found');
+      if (err instanceof AgentNotFoundError) return refuse(404, 'agent_not_found');
       throw err;
     }
   }

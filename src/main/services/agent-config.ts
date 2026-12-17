@@ -80,6 +80,20 @@ import { projectRegistryMutationState } from './project-store';
 import { getBaseDirPath } from './base-dir';
 import { agentRegistry } from './agent-registry';
 
+export class AgentNotFoundError extends Error {
+  constructor() {
+    super('Agent not found');
+    this.name = 'AgentNotFoundError';
+  }
+}
+
+export class ManagedAgentClubhouseFeaturesError extends Error {
+  constructor() {
+    super("Clubhouse features are part of a managed agent's setup");
+    this.name = 'ManagedAgentClubhouseFeaturesError';
+  }
+}
+
 interface DurableCreationGit {
   active?: boolean;
   assertCurrent(): Promise<void>;
@@ -2570,7 +2584,7 @@ async function updateDurableConfigInner(
   let agents = entry.agents;
   let agent = entry.agentsById.get(agentId);
   if (!agent) {
-    if (precondition || orchestration) throw new Error('Agent not found');
+    if (precondition || orchestration) throw new AgentNotFoundError();
     return 'not_written';
   }
   if (!precondition) {
@@ -5511,7 +5525,7 @@ async function setParentAgentGuardedInner(
 ): Promise<void> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   if (isDisposedAgent(agent)) throw new Error('A disposed agent cannot change parent');
   const releasing = parentAgentId === null && !!agent.parentAgentId;
   if (parentAgentId === null) {
@@ -5637,7 +5651,7 @@ async function setOrchestrationConfigInner(
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   precondition?.check(agent);
   scope?.assertConsent();
   scope?.assertFilesystem();
@@ -5670,7 +5684,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   precondition?.check(agent);
   scope?.assertConsent();
   scope?.assertFilesystem();
@@ -5765,8 +5779,8 @@ async function setClubhouseFeaturesInner(projectPath: string, agentId: string, o
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
-  if (agent.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
+  if (!agent) throw new AgentNotFoundError();
+  if (agent.managed) throw new ManagedAgentClubhouseFeaturesError();
   precondition?.check(agent);
   const before = { clubhouseFeatures: agent.clubhouseFeatures };
   if (on) delete agent.clubhouseFeatures;
@@ -6434,7 +6448,7 @@ export async function resolveHelpersForDelete(
     const kept: string[] = [];
     // This is an explicit mutation. Verify first, then load the mutable entry
     // so its merge baseline still includes the helper links being removed.
-    if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new Error('Agent not found');
+    if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new AgentNotFoundError();
     const current = await readAgents(projectPath);
     noteDeleteReviewEffect();
     await writeAgents(projectPath, releaseHelpersOf(current, agentId, kept));

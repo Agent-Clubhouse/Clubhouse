@@ -59,7 +59,12 @@ import {
 } from '../../shared/remote-managed-writes';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { AgentConfigWritePrecondition, ManagedSetupCommitPrecondition } from './agent-config';
+import {
+  AgentNotFoundError,
+  ManagedAgentClubhouseFeaturesError,
+  type AgentConfigWritePrecondition,
+  type ManagedSetupCommitPrecondition,
+} from './agent-config';
 import type { AssetCatalogWritePrecondition } from './asset-catalog/store';
 import type { CreateManagedAgentInput, ManagedAgentCommitHooks, PreparedManagedCreation } from './managed-agents/agents';
 import type { UpdateProjectTemplateCommitPrecondition } from './managed-agents/project-templates';
@@ -1072,8 +1077,8 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
       if (err instanceof ManagedParityRevokedError || !authorized()) {
         return tracker.isCommitted() ? committedRevoked() : revoked();
       }
-      if (err instanceof Error && err.message === 'Agent not found') return refuse(404, 'agent_not_found');
-      if (err instanceof Error && err.message.includes('Clubhouse features are part of a managed agent')) {
+      if (err instanceof AgentNotFoundError) return refuse(404, 'agent_not_found');
+      if (err instanceof ManagedAgentClubhouseFeaturesError) {
         return refuse(400, 'invalid', sanitizeManagedErrorMessage(err.message));
       }
       return handleWriteCatch(err, tracker, authorized);

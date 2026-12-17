@@ -85,6 +85,13 @@ import {
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
 
+export class OrchestratorNotFoundError extends Error {
+  constructor() {
+    super('Orchestrator not found');
+    this.name = 'OrchestratorNotFoundError';
+  }
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -582,7 +589,7 @@ export async function resolveHelperLaunchSettings(
   options: { helperProvider?: string } = {},
 ): Promise<HelperAccessResolution> {
   const agent = await agentConfig.getDurableConfig(projectPath, orchestratorId);
-  if (!agent) throw new Error('Orchestrator not found');
+  if (!agent) throw new OrchestratorNotFoundError();
   const policy = await resolveFor(projectPath, agent, agent.orchestration);
   const registration = isLiveIn(projectPath, orchestratorId) ? agentRegistry.get(orchestratorId) : undefined;
   const helperProvider = options.helperProvider ?? registration?.orchestrator ?? agent.orchestrator;
@@ -637,7 +644,7 @@ export async function checkHelperLimitFor(
     return checkControllerHelperLimitFor(orchestratorId, projectPath);
   }
   const policy = await getOrchestrationPolicy(projectPath, orchestratorId);
-  if (!policy) throw new Error('Orchestrator not found');
+  if (!policy) throw new OrchestratorNotFoundError();
   const globalCap = orchestrationSettings.getGlobalHelperCap();
   const helperCount = (await listHelpersEverywhere(projectPath, orchestratorId)).length;
   if (!policy.orchestrate || !isOrchestrationEnabled(orchestratorId)) {
