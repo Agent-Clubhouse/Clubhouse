@@ -189,7 +189,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function flushMicrotasks(turns = 6): Promise<void> {
+async function flushMicrotasks(turns = 25): Promise<void> {
   for (let i = 0; i < turns; i++) await Promise.resolve();
 }
 
@@ -907,7 +907,8 @@ describe('turnOffOrchestration', () => {
       const policyChange = setOrchestrationPolicy(PROJECT, 'orch', { control: 'ask-everything' });
       const turnOff = turnOffOrchestration(PROJECT, 'orch', 'keep');
       try {
-        await firstSetStarted.promise;
+        await Promise.race([firstSetStarted.promise, policyChange]);
+        expect(setCalls).toBe(1);
         await flushMicrotasks();
         expect(order).toEqual([]);
       } finally {
