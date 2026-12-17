@@ -506,4 +506,102 @@ describe('annex agent config parity host service (#4667 PR 2)', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('maps typed InvalidEntryNameError to 400 and does not misclassify plain Error messages as 400 (#4524)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-typed-entry-err-'));
+    const skillsDir = path.join(root, '.claude', 'skills');
+    const sourceSkillsDir = path.join(root, '.clubhouse', 'skills');
+    const sourceTemplatesDir = path.join(root, '.clubhouse', 'agent-templates');
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.mkdir(sourceSkillsDir, { recursive: true });
+    await fs.mkdir(sourceTemplatesDir, { recursive: true });
+
+    const conventions = { configDir: '.claude', localInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json', mcpConfigFile: '.mcp.json', skillsDir: 'skills', agentTemplatesDir: 'agents' };
+    const deleteMock = vi.fn(async () => undefined);
+    const removeMock = vi.fn(async () => true);
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getDurableConfig: vi.fn(async () => makeAgent({ worktreePath: root })),
+      resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code', conventions })),
+      withAgentTransition: async (_id, fn) => fn(),
+      deleteSkill: deleteMock,
+      getProjectConfigBreakdown: vi.fn(async () => ({
+        userInstructions: '',
+        pluginInstructionBlocks: [],
+        allowRules: [],
+        denyRules: [],
+        skills: [
+          { id: 'skill:CON', label: 'CON', value: path.join(sourceSkillsDir, 'CON'), provenance: { source: 'plugin' as const, pluginId: 'demo' } },
+          { id: 'skill:plugin-demo-lint', label: 'plugin-demo-lint', value: path.join(sourceSkillsDir, 'plugin-demo-lint'), provenance: { source: 'plugin' as const, pluginId: 'demo' } },
+        ],
+        agentTemplates: [
+          { id: 'agent-template:CON', label: 'CON', value: path.join(sourceTemplatesDir, 'CON'), provenance: { source: 'plugin' as const, pluginId: 'demo' } },
+          { id: 'agent-template:plugin-demo-bot', label: 'plugin-demo-bot', value: path.join(sourceTemplatesDir, 'plugin-demo-bot'), provenance: { source: 'plugin' as const, pluginId: 'demo' } },
+        ],
+        mcpServers: [],
+        orphanedPluginIds: [],
+      })),
+      removePluginInjectionItem: removeMock,
+    };
+
+    const lstatMock = vi.mocked(fsp.lstat);
+    try {
+      // Windows-reserved names pass isProviderSkillName and trigger InvalidEntryNameError in assertSafeExistingEntryTarget.
+      await expect(
+        deleteSkillForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-1', 'CON'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+
+      await expect(
+        removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'skill:CON', 'CON'),
+      ).rejects.toMatchObject({ code: 'invalid_item_id', statusCode: 400 });
+
+      await expect(
+        removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-template:CON', 'CON'),
+      ).rejects.toMatchObject({ code: 'invalid_item_id', statusCode: 400 });
+
+      // Plain Error instances whose messages mimic validation errors must not be misclassified as 400.
+      const plainErrorByPath = new Map<string, string>([
+        [path.join(await fs.realpath(skillsDir), 'review'), 'Invalid skill path.'],
+        [path.join(await fs.realpath(sourceSkillsDir), 'plugin-demo-lint'), 'Invalid skill name.'],
+        [path.join(await fs.realpath(sourceTemplatesDir), 'plugin-demo-bot'), 'Invalid agent template path.'],
+      ]);
+      lstatMock.mockImplementation((async (p: Parameters<typeof fsp.lstat>[0], opts?: Parameters<typeof fsp.lstat>[1]) => {
+        const msg = plainErrorByPath.get(String(p));
+        if (msg) {
+          throw new Error(msg);
+        }
+        return lstatState.real(p, opts as never);
+      }) as typeof fsp.lstat);
+
+      const deletePlainErr = await deleteSkillForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-1', 'review').catch((e: unknown) => e);
+      expect(deletePlainErr).not.toBeInstanceOf(AgentConfigParityError);
+      expect(deletePlainErr).toBeInstanceOf(Error);
+      expect((deletePlainErr as Error).message).toBe('Invalid skill path.');
+
+      const removeSkillPlainErr = await removePluginInjectionItemForRemote(
+        deps as AgentConfigParityHostDeps,
+        { id: 'p1', path: root },
+        'skill:plugin-demo-lint',
+        'plugin-demo-lint',
+      ).catch((e: unknown) => e);
+      expect(removeSkillPlainErr).not.toBeInstanceOf(AgentConfigParityError);
+      expect(removeSkillPlainErr).toBeInstanceOf(Error);
+      expect((removeSkillPlainErr as Error).message).toBe('Invalid skill name.');
+
+      const removeTemplatePlainErr = await removePluginInjectionItemForRemote(
+        deps as AgentConfigParityHostDeps,
+        { id: 'p1', path: root },
+        'agent-template:plugin-demo-bot',
+        'plugin-demo-bot',
+      ).catch((e: unknown) => e);
+      expect(removeTemplatePlainErr).not.toBeInstanceOf(AgentConfigParityError);
+      expect(removeTemplatePlainErr).toBeInstanceOf(Error);
+      expect((removeTemplatePlainErr as Error).message).toBe('Invalid agent template path.');
+
+      expect(deleteMock).not.toHaveBeenCalled();
+      expect(removeMock).not.toHaveBeenCalled();
+    } finally {
+      lstatMock.mockImplementation(((...args: Parameters<typeof lstatState.real>) => lstatState.real(...args)) as typeof fsp.lstat);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

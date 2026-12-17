@@ -7,6 +7,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { appLog } from './log-service';
 import {
+  InvalidEntryNameError,
   InvalidEntryPathError,
   deleteSkill,
   deleteSourceAgentTemplate,
@@ -232,19 +233,19 @@ describe('agent-settings-service name validation and containment', () => {
       const beforeOutside = snapshotTree(outsideDir);
       const beforeTmpRoot = snapshotTree(tmpRoot);
 
-      const ops: Array<() => Promise<unknown>> = [
-        () => readSkillContent(worktree, badName),
-        () => writeSkillContent(worktree, badName, 'OVERWRITTEN'),
-        () => deleteSkill(worktree, badName),
-        () => readSourceSkillContent(project, badName),
-        () => writeSourceSkillContent(project, badName, 'OVERWRITTEN'),
-        () => deleteSourceSkill(project, badName),
-        () => readSourceAgentTemplateContent(project, badName),
-        () => writeSourceAgentTemplateContent(project, badName, 'OVERWRITTEN'),
-        () => deleteSourceAgentTemplate(project, badName),
+      const ops: Array<[() => Promise<unknown>, 'skill' | 'agent template']> = [
+        [() => readSkillContent(worktree, badName), 'skill'],
+        [() => writeSkillContent(worktree, badName, 'OVERWRITTEN'), 'skill'],
+        [() => deleteSkill(worktree, badName), 'skill'],
+        [() => readSourceSkillContent(project, badName), 'skill'],
+        [() => writeSourceSkillContent(project, badName, 'OVERWRITTEN'), 'skill'],
+        [() => deleteSourceSkill(project, badName), 'skill'],
+        [() => readSourceAgentTemplateContent(project, badName), 'agent template'],
+        [() => writeSourceAgentTemplateContent(project, badName, 'OVERWRITTEN'), 'agent template'],
+        [() => deleteSourceAgentTemplate(project, badName), 'agent template'],
       ];
 
-      for (const op of ops) {
+      for (const [op, kind] of ops) {
         vi.clearAllMocks();
         let caught: unknown;
         try {
@@ -252,7 +253,13 @@ describe('agent-settings-service name validation and containment', () => {
         } catch (err) {
           caught = err;
         }
+        expect(caught).toBeInstanceOf(InvalidEntryNameError);
         expect(caught).toBeInstanceOf(Error);
+        expect(caught).toMatchObject({
+          name: 'InvalidEntryNameError',
+          kind,
+          message: `Invalid ${kind} name.`,
+        });
         assertNoPathOrContentLeak(caught, forbiddenFragments);
         expect(snapshotTree(outsideDir)).toEqual(beforeOutside);
       }

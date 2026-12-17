@@ -288,4 +288,73 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('maps typed InvalidEntryNameError to 400 and does not misclassify plain Error messages as 400 (#4524)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-plugin-typed-err-'));
+    const skillsDir = path.join(root, '.clubhouse', 'skills');
+    const templatesDir = path.join(root, '.clubhouse', 'agent-templates');
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.mkdir(templatesDir, { recursive: true });
+
+    const writeSkillMock = vi.fn(async () => undefined);
+    const deleteSkillMock = vi.fn(async () => undefined);
+    const writeTemplateMock = vi.fn(async () => undefined);
+    const deleteTemplateMock = vi.fn(async () => undefined);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceSkillContent: writeSkillMock,
+      deleteSourceSkill: deleteSkillMock,
+      writeSourceAgentTemplateContent: writeTemplateMock,
+      deleteSourceAgentTemplate: deleteTemplateMock,
+    };
+
+    const lstatMock = vi.mocked(fsp.lstat);
+    try {
+      // Windows-reserved names pass isProviderSkillName and trigger InvalidEntryNameError in assertSafeSourceEntry.
+      await expect(
+        writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'CON', '# skill'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+      await expect(
+        deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'CON'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+      await expect(
+        writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'CON', '# bot'),
+      ).rejects.toMatchObject({ code: 'invalid_template_name', statusCode: 400 });
+      await expect(
+        deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'CON'),
+      ).rejects.toMatchObject({ code: 'invalid_template_name', statusCode: 400 });
+
+      // Plain Error instances whose messages mimic validation errors must not be misclassified as 400.
+      const plainErrorByPath = new Map<string, string>([
+        [path.join(await fs.realpath(skillsDir), 'plugin-demo-lint'), 'Invalid skill path.'],
+        [path.join(await fs.realpath(templatesDir), 'plugin-demo-bot'), 'Invalid agent template name.'],
+      ]);
+      lstatMock.mockImplementation((async (p: Parameters<typeof fsp.lstat>[0], opts?: Parameters<typeof fsp.lstat>[1]) => {
+        const msg = plainErrorByPath.get(String(p));
+        if (msg) {
+          throw new Error(msg);
+        }
+        return lstatState.real(p, opts as never);
+      }) as typeof fsp.lstat);
+
+      for (const [op, expectedMessage] of [
+        [() => writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint', '# skill'), 'Invalid skill path.'],
+        [() => deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint'), 'Invalid skill path.'],
+        [() => writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot', '# bot'), 'Invalid agent template name.'],
+        [() => deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot'), 'Invalid agent template name.'],
+      ] as const) {
+        const err = await op().catch((e: unknown) => e);
+        expect(err).not.toBeInstanceOf(PluginAgentConfigError);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toBe(expectedMessage);
+      }
+
+      expect(writeSkillMock).not.toHaveBeenCalled();
+      expect(deleteSkillMock).not.toHaveBeenCalled();
+      expect(writeTemplateMock).not.toHaveBeenCalled();
+      expect(deleteTemplateMock).not.toHaveBeenCalled();
+    } finally {
+      lstatMock.mockImplementation(((...args: Parameters<typeof lstatState.real>) => lstatState.real(...args)) as typeof fsp.lstat);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -28,7 +28,12 @@ import {
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import type { ProjectAgentDefaults } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import { assertSafeExistingEntryTarget, resolveSourceEntryRootSegments } from './agent-settings-service';
+import {
+  InvalidEntryNameError,
+  InvalidEntryPathError,
+  assertSafeExistingEntryTarget,
+  resolveSourceEntryRootSegments,
+} from './agent-settings-service';
 import type { PluginManagedParts, PluginManagedPartsResult, PluginManagedPartsUpdate } from './plugin-parts';
 
 export class PluginAgentConfigError extends Error {
@@ -82,8 +87,8 @@ function assertSafeContent(content: unknown): string {
 }
 
 function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
-  return err instanceof Error
-    && (err.message === `Invalid ${kind} name.` || err.message === `Invalid ${kind} path.`);
+  return (err instanceof InvalidEntryNameError || err instanceof InvalidEntryPathError)
+    && err.kind === kind;
 }
 
 async function assertSafeSourceEntry(

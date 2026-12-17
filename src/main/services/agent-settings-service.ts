@@ -189,13 +189,20 @@ export class InvalidEntryPathError extends Error {
   }
 }
 
+export class InvalidEntryNameError extends Error {
+  constructor(readonly kind: SafeEntryKind) {
+    super(`Invalid ${kind} name.`);
+    this.name = 'InvalidEntryNameError';
+  }
+}
+
 function invalidEntryPath(kind: SafeEntryKind): InvalidEntryPathError {
   return new InvalidEntryPathError(kind);
 }
 
 function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name is string {
   if (!isProviderSkillName(name) || WINDOWS_RESERVED_NAME_RE.test(name)) {
-    throw new Error(`Invalid ${kind} name.`);
+    throw new InvalidEntryNameError(kind);
   }
 }
 
