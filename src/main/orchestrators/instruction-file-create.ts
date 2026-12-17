@@ -8,6 +8,13 @@ export class InstructionCreationError extends Error {
   constructor(readonly code: string, readonly directoryCreated: boolean | null, readonly fileWritten: false | null) { super(code); }
 }
 
+class InstructionsChangedError extends Error {
+  constructor() {
+    super('instructions_changed');
+    this.name = 'InstructionsChangedError';
+  }
+}
+
 /** Cleanup must never follow a replacement ancestor into somebody else's directory. */
 export function captureInstructionParents(root: string, selectedFile: string): (() => boolean) & { readonly signature: string } {
   const anchor = fs.realpathSync(root), relative = path.relative(root, selectedFile), parts = relative.split(path.sep);
@@ -57,7 +64,7 @@ export async function createInstructionsExclusively(root: string, selectedFile: 
         if (!stat.isDirectory() || stat.isSymbolicLink() || before && (before.dev !== stat.dev || before.ino !== stat.ino)) throw new Error('instructions_parent_changed');
       } catch (error) { if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') break; throw error; }
     }
-    try { fs.lstatSync(file); throw new Error('instructions_changed'); }
+    try { fs.lstatSync(file); throw new InstructionsChangedError(); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   };
   await guard.prepare(); current(true); guard.check('directory');
@@ -68,7 +75,7 @@ export async function createInstructionsExclusively(root: string, selectedFile: 
     // No await between this authorization check and exclusive native creation.
     current(false); guard.check('create');
   } catch (error) {
-    if (directoryCreated) throw new InstructionCreationError(error instanceof Error && error.message === 'instructions_changed' ? 'instructions_changed' : 'instructions_directory_created_file_unwritten', true, false);
+    if (directoryCreated) throw new InstructionCreationError(error instanceof InstructionsChangedError ? 'instructions_changed' : 'instructions_directory_created_file_unwritten', true, false);
     throw error;
   }
   try { await fsp.writeFile(file, content, { encoding: 'utf8', flag: 'wx' }); }

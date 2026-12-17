@@ -5,6 +5,7 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { managedAgents } from './managed-agents';
 import { ManagedError } from './managed-agents/service';
 import * as orchestration from './orchestration-settings';
+import { GlobalHelperCapChangedError } from './orchestration-settings-errors';
 import { AnnexHelperSettings, HelperSettingsError } from './annex-helper-settings';
 
 export const annexHelperSettings = new AnnexHelperSettings({
@@ -26,7 +27,7 @@ export const annexHelperSettings = new AnnexHelperSettings({
       }
     } catch (err) {
       if (err instanceof ManagedError) throw new HelperSettingsError(`helper_settings_${err.code}`);
-      if (err instanceof Error && err.message === 'global_helper_cap_changed') throw new HelperSettingsError('helper_settings_stale');
+      if (err instanceof GlobalHelperCapChangedError) throw new HelperSettingsError('helper_settings_stale');
       throw err;
     }
   },

@@ -3,12 +3,9 @@
   "issue": "#4524",
   "sourceCommit": "20083b2a5fc22ceae441613ee2ea6653d3ca7e9d",
   "files": {
-    "src/main/orchestrators/instruction-file-create.ts": 1,
     "src/main/services/annex-agent-calls.ts": 1,
     "src/main/services/annex-client.ts": 5,
-    "src/main/services/annex-helper-settings-host.ts": 1,
     "src/main/services/annex-server.ts": 1,
-    "src/main/services/local-agent-instructions.ts": 1,
     "src/main/services/managed-agents/index.ts": 1,
     "src/main/services/plugin-storage.ts": 1,
     "src/main/services/windows-staged-save-metadata.ts": 1,

@@ -89,6 +89,7 @@ import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } fro
 import * as agentSettings from '../services/agent-settings-service';
 import * as agentSystem from '../services/agent-system';
 import * as agentConfig from '../services/agent-config';
+import { LocalInstructionsStaleError } from '../services/local-agent-instructions';
 
 describe('agent-settings-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
@@ -209,7 +210,14 @@ describe('agent-settings-handlers', () => {
         return row;
       });
       const read = handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, folder, row.id);
-      if (changed) await expect(read).rejects.toThrow('local_instructions_stale');
+      if (changed) {
+        const err = await read.then(
+          () => { throw new Error('Expected stale instruction read to reject'); },
+          (error: unknown) => error,
+        );
+        expect(err).toBeInstanceOf(LocalInstructionsStaleError);
+        expect((err as Error).message).toBe('local_instructions_stale');
+      }
       else {
         const view = await read;
         expect(view).toMatchObject({ text: 'original', token: expect.any(String) });
