@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { ChatEventDraft, ChatFileAttachment } from '../../../shared/chat';
-import { SENT_FILE_TTL_MS, SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from '../../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, SENT_FILE_TTL_MS, SENT_FILE_PREVIEW_MAX_BYTES, SENT_FILE_REFERENCE_MAX, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES } from '../../../shared/chat';
 import { readSentFile, SENT_FILE_CAPTURE_TIMEOUT_MS, withSentFileAttachments } from './chat-sent-files';
 import { resolveLocalPath } from './chat-media';
 import { remoteChatEvent } from '../annex-chat-echo';
@@ -179,4 +179,64 @@ it('bounds previews and distinguishes unsupported files, while refusing network/
   const sanitized = await withSentFileAttachments('agent', 'session', forged);
   if (sanitized.type !== 'user_message') throw new Error('No message');
   expect(sanitized.data.content[0]).not.toHaveProperty('attachment');
+});
+
+it('returns changed when readVersion detects an unsupported replacement or mid-read change', async () => {
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'sent');
+  const { attachment } = await capture(file);
+  const real = await fsp.realpath(file);
+  const originalOpen = vi.mocked(fsp.open).getMockImplementation()!;
+  let mode: 'non-file' | 'oversized' | 'short-read' | 'identity-changed' = 'non-file';
+  vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+    const handle = await originalOpen(...args);
+    if (String(args[0]) === real) {
+      if (mode === 'non-file') {
+        const originalStat = handle.stat.bind(handle);
+        vi.spyOn(handle, 'stat').mockImplementation(async (): Promise<any> => {
+          const st = await originalStat();
+          return { ...st, isFile: () => false };
+        });
+      } else if (mode === 'oversized') {
+        const originalStat = handle.stat.bind(handle);
+        vi.spyOn(handle, 'stat').mockImplementation(async (): Promise<any> => {
+          const st = await originalStat();
+          return { ...st, isFile: () => true, size: CHAT_FILE_MAX_BYTES + 1 };
+        });
+      } else if (mode === 'short-read') {
+        vi.spyOn(handle, 'read').mockImplementation(async (...readArgs: any[]): Promise<any> => ({ bytesRead: 0, buffer: readArgs[0] }));
+      } else if (mode === 'identity-changed') {
+        const originalStat = handle.stat.bind(handle);
+        let calls = 0;
+        vi.spyOn(handle, 'stat').mockImplementation(async (): Promise<any> => {
+          const st = await originalStat();
+          return ++calls === 1 ? st : { ...st, isFile: () => true, mtimeMs: st.mtimeMs + 1000 };
+        });
+      }
+    }
+    return handle;
+  });
+  try {
+    for (const nextMode of ['non-file', 'oversized', 'short-read', 'identity-changed'] as const) {
+      mode = nextMode;
+      expect(await readSentFile('agent', attachment.ref, 'session', true, () => true)).toEqual({ version: 1, status: 'changed' });
+    }
+  } finally {
+    vi.mocked(fsp.open).mockImplementation(originalOpen);
+  }
+});
+
+it.each(['changed', 'unsupported'])('returns unreadable when fsp.open rejects with a plain Error(%j)', async message => {
+  const file = path.join(state.root, 'file.txt'); await fsp.writeFile(file, 'sent');
+  const { attachment } = await capture(file);
+  const real = await fsp.realpath(file);
+  const originalOpen = vi.mocked(fsp.open).getMockImplementation()!;
+  vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+    if (String(args[0]) === real) throw new Error(message);
+    return originalOpen(...args);
+  });
+  try {
+    expect(await readSentFile('agent', attachment.ref, 'session', true, () => true)).toEqual({ version: 1, status: 'unreadable' });
+  } finally {
+    vi.mocked(fsp.open).mockImplementation(originalOpen);
+  }
 });
