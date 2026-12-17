@@ -18,11 +18,17 @@ function reference(raw: unknown): DeletePatchArtifactRef {
     || !/^[a-f0-9]{64}$/.test(row.sha256) || !Number.isSafeInteger(row.expiresAt)) throw new Error('invalid_recovered_patch');
   return { id: row.id, bytes: row.bytes, sha256: row.sha256, expiresAt: row.expiresAt };
 }
+class RecoveredPatchHumanWindowError extends Error {
+  constructor() {
+    super('recovered_patch_human_window_required');
+    this.name = 'RecoveredPatchHumanWindowError';
+  }
+}
 function capture(event: IpcMainInvokeEvent) {
   const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender);
   let retired = false;
   const current = () => {
-    if (retired || event.sender.isDestroyed() || !window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window || !frame || frame !== event.sender.mainFrame) throw new Error('recovered_patch_human_window_required');
+    if (retired || event.sender.isDestroyed() || !window || window.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== window || !frame || frame !== event.sender.mainFrame) throw new RecoveredPatchHumanWindowError();
   };
   current();
   const retire = () => { retired = true; };
@@ -32,7 +38,7 @@ function capture(event: IpcMainInvokeEvent) {
 }
 function safeReason(error: unknown) {
   if (error instanceof PatchArtifactError) return error.code;
-  return error instanceof Error && error.message === 'recovered_patch_human_window_required' ? error.message : 'recovered_patch_unavailable';
+  return error instanceof RecoveredPatchHumanWindowError ? 'recovered_patch_human_window_required' : 'recovered_patch_unavailable';
 }
 async function outsideStore(destination: string) {
   let resolved: string;

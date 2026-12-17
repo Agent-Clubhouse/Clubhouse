@@ -13,6 +13,12 @@ interface Transport {
   monotonicNow?(): number;
 }
 const unknown = (): DeletePatchOutcome => ({ state: 'unknown', artifacts: [], reason: 'delete_patch_disposition_unknown' });
+export class DeletePatchUpdateSelectedHostError extends Error {
+  constructor() {
+    super('delete_patch_update_selected_host');
+    this.name = 'DeletePatchUpdateSelectedHostError';
+  }
+}
 export class RemoteDeletePatchClient {
   private readonly prepared = new Set<string>();
   private readonly submitted = new Set<string>();
@@ -64,7 +70,7 @@ export class RemoteDeletePatchClient {
     const capability = value?.deleteSavePatch as Record<string, unknown> | null;
     if (result.status !== 200 || !value || typeof value.epoch !== 'string' || !value.epoch || value.epoch.length > 128 || value.controlAvailable !== true
       || !Array.isArray(value.commands) || !value.commands.includes(DELETE_PATCH_COMMAND) || !capability || Object.entries(DELETE_PATCH_CAPABILITY).some(([key, expected]) => capability[key] !== expected)) {
-      throw new Error('delete_patch_update_selected_host');
+      throw new DeletePatchUpdateSelectedHostError();
     }
     return { epoch: value.epoch };
   }
