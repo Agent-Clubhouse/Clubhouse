@@ -24,7 +24,7 @@ vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: state.ma
 vi.mock('./annex-settings', () => ({ getSettings: () => ({ alias: 'this-computer', enableServer: true, networkEnabled: true, acceptHandoffs: true }), networkEnabled: () => true }));
 vi.mock('./annex-peers', () => ({ listPeers: () => [{ fingerprint: state.peer, alias: 'machine-b', role: 'member', kind: 'desktop' }] }));
 vi.mock('./annex-client', () => ({ getSatellite: (): undefined => undefined, isMachineConnected: () => true, canReachMachine: () => true, postToMachine: vi.fn(), onSatelliteConnected: () => () => {} }));
-vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true }));
+vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => true, currentRemoteCaller: () => undefined }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => ({ isRunning: () => false, sendMessage: vi.fn(async () => ({})) }) }));
 vi.mock('./project-store', () => ({
   peekProjects: async () => [{ id: 'source-project', name: 'example-project', path: state.sender }, { id: 'destination-project', name: 'Destination', path: state.receiver }],

@@ -106,6 +106,7 @@ export function createBridgeMock() {
       getGrantTools: async () => ({}),
       setGrant: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
       resetGrants: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
+      undoGrantChange: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
       onConfigsChanged: () => noop,
       listDurable: async () => [],
       getRunningStatuses: async () => [],
@@ -505,6 +506,7 @@ export function createBridgeMock() {
       agentUpdateSessionName: asyncNoop,
       agentSetGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
       agentResetGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+      agentUndoGrantChange: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
       agentRestoreFromBackup: vi.fn(async () => ({ restoredCount: 0, agents: [] })),
       appGetLoggingSettings: vi.fn(async () => ({
         settings: { enabled: true, namespaces: {}, retention: 'medium' as const, minLogLevel: 'info' as const },

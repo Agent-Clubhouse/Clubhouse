@@ -293,7 +293,7 @@ describe('tool grant declarations (#2967)', () => {
       read_helper_auto_rules: settings.app.read on app
       read_helper_presets: settings.app.read on app
       set_helper_presets: settings.app.write on app
-      request_grant: grant.request on self
+      request_grant: grant.request, grant.self.write on self
       list_pending_approvals: agent.read on app
       update_my_card: agent.display on self
       list_devices: device.read on app
@@ -346,7 +346,8 @@ describe('tool grant declarations (#2967)', () => {
       list_scribes: agent.observe on app
       scribe_calibration_summary: agent.observe on app
       scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
-      scribe_run_shadow: agent.observe on app; agent.create on my_helpers"
+      scribe_run_shadow: agent.observe on app; agent.create on my_helpers
+      write_move_handoff: agent.read on self"
     `);
   });
 });

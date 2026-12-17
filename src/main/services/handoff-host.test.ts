@@ -47,7 +47,7 @@ vi.mock('./annex-client', () => ({
   getControllerReadObservation: () => ({ ready: state.reverseReady, revision: state.revision }),
   postToMachine: (...args: unknown[]) => state.post(...args), onSatelliteConnected: () => () => {},
 }));
-vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => state.member }));
+vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => state.member, currentRemoteCaller: () => undefined }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (): undefined => undefined } }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => ({ isRunning: () => state.running, sendMessage: state.send }) }));
 vi.mock('./agent-config', () => ({ agentConfigGeneration: () => state.generation, peekDurableConfigs: async () => [{ id: 'sender', name: 'Sender' }, { id: 'receiver', name: 'Receiver' }, ...(state.extraAgent ? [state.extraAgent] : [])] }));

@@ -340,5 +340,14 @@ export function localOutputInputs(reader: string, worker: string): FederatedRequ
   return assignedWork(file, worker).filter((r) => r.sender === reader && r.expiresAt > now)
     .flatMap((r) => r.inputs.filter((input) => live(input, now)).map((input) => ({ ...input, targetId: reader })));
 }
+/** Whether an agent currently holds active (unexpired) delegated local causal work from a federated turn (fails closed if unreadable). */
+export function hasActiveLocalCausalInput(target: string): boolean {
+  if (!store().readable()) return true;
+  const now = Date.now();
+  const file = store().get();
+  if ((file.currentInputs?.[target] ?? []).some((input) => live(input, now))) return true;
+  if (assignedWork(file, target).some((r) => r.expiresAt > now && r.inputs.some((input) => live(input, now)))) return true;
+  return false;
+}
 export function _setLocalWorkStoreForTesting(value?: ReturnType<typeof createLocalWorkStore>): void { retained = value; assignments.clear(); saveError = undefined; warnedUnreadable = false; }
 export async function _settleLocalWorkForTesting(): Promise<void> { await retained?.flush(); }

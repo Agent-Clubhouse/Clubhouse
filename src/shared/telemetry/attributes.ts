@@ -605,8 +605,8 @@ export const ATTR = {
     'create_group_project', 'add_to_group_project', 'remove_from_group_project', 'list_group_projects', 'open_group_project_directory', 'connect_agents', 'disconnect_agents', 'list_connections', 'join_group_project', 'leave_group_project',
     // actions (#2952), the permission model's action.* (#2921)
     'create_action', 'list_actions', 'update_action', 'delete_action', 'run_action', 'action_history', 'subscribe',
-    // provider changes (#2845)
-    'preview_provider', 'change_provider', 'set_agent_context_window',
+    // provider changes (#2845, #5886)
+    'preview_provider', 'change_provider', 'set_agent_context_window', 'write_move_handoff',
     // managed agents: parts, setup, templates and restart (#2900)
     'list_agent_parts', 'get_agent_part', 'create_agent_part', 'update_agent_part', 'fork_agent_part', 'delete_agent_part',
     'discover_agent_assets', 'import_agent_asset',
@@ -1233,6 +1233,7 @@ export const ATTR = {
     'POST /api/v1/agents/:id/sessions/:id/name',
     'POST /api/v1/projects/:id/agents/:id/grants',
     'POST /api/v1/projects/:id/agents/:id/grants/reset',
+    'POST /api/v1/projects/:id/agents/:id/grants/undo',
     'POST /api/v1/projects/:id/agent-backup/restore',
     'GET /api/v1/projects/repo-keys',
     'GET /api/v1/projects/:id/check-git',

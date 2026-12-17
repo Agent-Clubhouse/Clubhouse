@@ -648,6 +648,14 @@ export function registerAnnexClientHandlers(): void {
     }, IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS,
   ));
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE, withHostValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ maxLength: 128 })],
+    async (event, satelliteId, projectId, agentId, historyEntryId) => {
+      assertParityHumanWindow(event, 'agent_grants_human_window_required');
+      return annexClient.requestUndoAgentGrantChange(satelliteId, projectId, agentId, historyEntryId);
+    }, IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE,
+  ));
+
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, withHostValidatedArgs(
     [stringArg(), stringArg({ maxLength: 240 })],
     async (event, satelliteId, projectId) => {

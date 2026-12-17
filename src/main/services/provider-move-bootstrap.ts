@@ -18,6 +18,12 @@ import { MESSAGE_SOURCES, type ChatEvent, type MessageSource, type PreservedQueu
 import type { ProviderMoveProvenance } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { chatTranscriptHead, chatTranscriptRoot, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
+import {
+  DEFAULT_MAX_HANDOFF_WAKE_CHARS,
+  formatMoveHandoffForWake,
+  readMoveHandoff,
+  type ProviderMoveHandoff,
+} from './provider-move-handoff';
 
 export const DEFAULT_MAX_BOOTSTRAP_CHARS = 8_000;
 export const DEFAULT_MAX_QUEUE_CHUNK_CHARS = 8_000;
@@ -36,8 +42,10 @@ const ANSI_AND_CONTROL = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[
 export interface ProviderMoveBootstrapOptions {
   maxChars?: number;
   maxQueueChars?: number;
+  maxHandoffChars?: number;
   maxTurns?: number;
   maxEventChars?: number;
+  moveHandoff?: ProviderMoveHandoff | null;
 }
 
 export interface PreservedQueueChunkResult {
@@ -51,6 +59,8 @@ export interface ProviderMoveBootstrapResult {
   text: string;
   routedSummary: string;
   sessionId: string | null;
+  handoffId?: string;
+  handoffIncluded?: boolean;
   itemCount: number;
   preservedQueuedCount: number;
   deliveredQueuedIds: string[];
@@ -523,8 +533,25 @@ export async function buildProviderMoveBootstrap(
 ): Promise<ProviderMoveBootstrapResult> {
   const maxChars = Math.max(512, options.maxChars ?? DEFAULT_MAX_BOOTSTRAP_CHARS);
   const maxQueueChars = Math.max(256, options.maxQueueChars ?? DEFAULT_MAX_QUEUE_CHUNK_CHARS);
+  const maxHandoffChars = Math.max(512, options.maxHandoffChars ?? DEFAULT_MAX_HANDOFF_WAKE_CHARS);
   const maxTurns = Math.max(1, options.maxTurns ?? DEFAULT_MAX_BOOTSTRAP_TURNS);
   const maxEventChars = Math.max(64, options.maxEventChars ?? DEFAULT_MAX_EVENT_CHARS);
+
+  let resolvedHandoff: ProviderMoveHandoff | null = null;
+  if (options.moveHandoff !== undefined) {
+    if (
+      options.moveHandoff
+      && options.moveHandoff.agentId === agentId
+      && (!provenance.handoffId || options.moveHandoff.handoffId === provenance.handoffId)
+    ) {
+      resolvedHandoff = options.moveHandoff;
+    }
+  } else if (provenance.handoffId) {
+    const onDisk = await readMoveHandoff(agentId);
+    if (onDisk && onDisk.handoffId === provenance.handoffId) {
+      resolvedHandoff = onDisk;
+    }
+  }
 
   let sessionId: string | null = provenance.transcriptSessionId ?? null;
   if (!sessionId) {
@@ -563,18 +590,27 @@ export async function buildProviderMoveBootstrap(
   }
 
   const resetsLine = provenance.resetsAt ? `, previous provider quota resets at ${provenance.resetsAt}` : '';
-  const headerLines = [
+  const noticeLines = [
     '[PROVIDER MOVE CONTINUITY BOOTSTRAP]',
     `Notice: Your provider was switched from ${provenance.previousProvider} to ${provenance.targetProvider} (reason: ${sanitizeText(provenance.reason, 128).text}, moved at: ${provenance.movedAt}${resetsLine}).`,
     `Native provider session continuity was reset: you are starting a fresh native session on ${provenance.targetProvider} and prior native context was not transferred automatically.`,
     'Your agent identity, role, managed setup, worktree, branch, and prior session history are preserved intact.',
-    '',
+  ];
+  const pointerLines = [
     'Full saved transcript pointer:',
     `- Session ID: ${sessionId ?? 'none recorded'}`,
     `- Transcript file: ${filePointer ?? 'no saved chat transcript found'}`,
   ];
+  const headerLines = resolvedHandoff
+    ? pointerLines
+    : [...noticeLines, '', ...pointerLines];
 
-  // Bound the transcript excerpt strictly within `maxChars`, completely separate from preserved queue chunks.
+  const handoffText = resolvedHandoff ? formatMoveHandoffForWake(resolvedHandoff, maxHandoffChars) : '';
+  const handoffTruncated = resolvedHandoff
+    ? (handoffText.includes('…[truncated]') || handoffText.includes('omitted for size'))
+    : false;
+
+  // Bound the transcript excerpt strictly within `maxChars`, completely separate from move handoff and preserved queue chunks.
   const buildExcerptText = (slice: readonly FoldedItem[], isTruncated: boolean): string => {
     const excerptHeader = slice.length > 0
       ? ['', `## Recent Transcript Excerpt (${slice.length} recent item${slice.length === 1 ? '' : 's'}, deterministic, bounded, redacted${isTruncated ? ', truncated' : ''})`]
@@ -605,17 +641,23 @@ export async function buildProviderMoveBootstrap(
       )
     : { text: '', deliveredIds: [], remainingCount: 0, truncated: false };
 
-  const text = queueChunk.text ? `${excerptText}\n\n${queueChunk.text}` : excerptText;
-  const routedSummary = `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with a deterministic transcript bootstrap.`;
+  const primaryText = resolvedHandoff
+    ? `${noticeLines.join('\n')}\n\n${handoffText}\n\n${excerptText}`
+    : excerptText;
+  const text = queueChunk.text ? `${primaryText}\n\n${queueChunk.text}` : primaryText;
+  const routedSummary = resolvedHandoff
+    ? `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with your saved move handoff and deterministic transcript bootstrap.`
+    : `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with a deterministic transcript bootstrap.`;
 
   return {
     text,
     routedSummary,
     sessionId,
+    ...(resolvedHandoff && { handoffId: resolvedHandoff.handoffId, handoffIncluded: true }),
     itemCount: kept.length,
     preservedQueuedCount: queueChunk.deliveredIds.length,
     deliveredQueuedIds: queueChunk.deliveredIds,
     remainingQueuedCount: queueChunk.remainingCount,
-    truncated: excerptTruncated || queueChunk.truncated,
+    truncated: excerptTruncated || queueChunk.truncated || handoffTruncated,
   };
 }

@@ -8829,7 +8829,8 @@
           },
           "reviewFeatures": [
             "delete-review-mode",
-            "file-offer-review"
+            "file-offer-review",
+            "grant-change-review"
           ],
           "snapshotField": "grantRequests",
           "version": 1

@@ -237,6 +237,7 @@ vi.mock('../agent-grants-service', async (importOriginal) => {
     readAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
     setAgentGrant: vi.fn(),
     resetAgentGrants: vi.fn(),
+    undoAgentGrantChange: vi.fn(),
   };
 });
 vi.mock('../clubhouse-mcp/tool-registry', async (importOriginal) => {

@@ -1,4 +1,4 @@
-import { GRANT_ACTION_LABELS } from './agent-grant-changes';
+import { GRANT_ACTION_LABELS, type GrantChangeMode } from './agent-grant-changes';
 import type { GrantAction, GrantTarget } from './agent-grants';
 
 /** Host-derived provenance for an exact foreign call; not part of a remote pending reply. */
@@ -62,8 +62,33 @@ export interface GrantRequest {
   browserEvaluateReview?: BrowserEvaluateReview;
   /** Main-owned: another computer offers this computer one file (#5167). Accept saves it; Decline refuses it. */
   fileOfferReview?: FileOfferReview;
+  /** Main-owned: exact permission change review for `request_grant` (#5889). */
+  grantChangeReview?: GrantChangeReview;
   createdAt: string;
   expiresAt: string;
+}
+
+export type GrantChangeDirection = 'raise' | 'lower' | 'pin';
+
+export const GRANT_MODE_LABELS: Readonly<Record<GrantChangeMode, string>> = {
+  off: 'Off',
+  ask: 'Ask first',
+  allow: 'Allow',
+};
+
+/** Exact review of a self-permission change request (#5889), built by main. */
+export interface GrantChangeReview {
+  action: GrantAction;
+  actionLabel: string;
+  target: GrantTarget;
+  targetLabel: string;
+  beforeMode: GrantChangeMode;
+  afterMode: GrantChangeMode;
+  direction: GrantChangeDirection;
+  /** Set when lowering to Off while a wider row still asks first. */
+  widerAskLabel?: string;
+  /** True when remote or federated turn provenance was active, requiring human approval. */
+  triggeredByRemote?: true;
 }
 
 /** Desktop network members may see that a host-only request waits, but none of its contents. */
@@ -172,7 +197,7 @@ export function grantRequestActionLabels(request: Pick<GrantRequest, 'actions'>)
 }
 
 /** The request's line in Needs you, on the desktop and on a phone (#3205). */
-export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'> & { fileOfferReview?: FileOfferReview }): string {
+export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview' | 'grantChangeReview'> & { fileOfferReview?: FileOfferReview }): string {
   if (request.fileOfferReview) {
     const { machineName, sender, file } = request.fileOfferReview;
     const who = sender.actor === 'human' ? machineName : `${sender.actor === 'dispatcher' ? 'The Dispatcher' : `Agent ${sender.name}`} on ${machineName}`;
@@ -186,6 +211,10 @@ export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actio
     const count = request.deleteReview.items.filter((item) => item.status === 'ready').length;
     return `Review deleting ${count} ${count === 1 ? 'agent' : 'agents'} together.`;
   }
+  if (request.grantChangeReview) {
+    const r = request.grantChangeReview;
+    return `Asks to change ${r.actionLabel} on ${r.targetLabel}: ${GRANT_MODE_LABELS[r.beforeMode]} → ${GRANT_MODE_LABELS[r.afterMode]}.`;
+  }
   const needs = grantRequestActionLabels(request).join(', ');
   return request.kind === 'call'
     ? `Wants to run ${request.toolName ?? 'a tool'}, which needs: ${needs} on ${request.where}.`
@@ -193,12 +222,18 @@ export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actio
 }
 
 /** What Allow does, shown under the request. */
-export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'> & { fileOfferReview?: FileOfferReview }): string {
+export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview' | 'grantChangeReview'> & { fileOfferReview?: FileOfferReview }): string {
   if (request.fileOfferReview) return 'Accept receives the file, checks it, and saves it on this computer: in a folder you choose here, or in Downloads when you accept from another device. Decline refuses it.';
   if (request.browserEvaluateReview) return 'Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are.';
   if (request.remoteCreateReview) return 'Allow creates this group project once, hosted on this computer. Decline creates nothing.';
   if (request.remoteProjectManagement) return 'Allow permits these reviewed project changes once when the requesting device retries. Permissions stay as they are.';
   if (request.update) return 'Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent sessions resume, not interrupted turns.';
+  if (request.grantChangeReview) {
+    const r = request.grantChangeReview;
+    const remoteNote = r.triggeredByRemote ? ' Requested during a remote or federated turn.' : '';
+    const widerNote = r.widerAskLabel ? ` ${r.widerAskLabel} still asks first for this action.` : '';
+    return `Allow changes this permission from ${GRANT_MODE_LABELS[r.beforeMode]} to ${GRANT_MODE_LABELS[r.afterMode]}, where you can review or undo it later.${remoteNote}${widerNote}`;
+  }
   return request.kind === 'call'
     ? 'Allow runs this one call when it tries again. Its permissions stay as they are.'
     : 'Allow adds this to its Clubhouse permissions, where you can remove it later.';

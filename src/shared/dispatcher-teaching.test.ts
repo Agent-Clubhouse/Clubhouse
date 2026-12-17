@@ -19,7 +19,7 @@ function actionsShown(groups: CapabilityGroup[]): Set<GrantAction> {
 }
 
 /** Not offered to the reader, on purpose (see ABILITIES). */
-const UNSAID: ReadonlySet<GrantAction> = new Set(['agent.grant', 'memory.write', 'models.read', 'grant.request', 'browser.read', 'browser.act']);
+const UNSAID: ReadonlySet<GrantAction> = new Set(['agent.grant', 'memory.write', 'models.read', 'grant.request', 'grant.self.write', 'browser.read', 'browser.act']);
 
 describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
   it('teaches board grants without a canvas and keeps membership and roles explicit', () => {

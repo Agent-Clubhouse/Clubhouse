@@ -17,6 +17,8 @@ import { bindingManager } from '../binding-manager';
 import { isTrackedDispatcher } from '../dispatcher-gate';
 import { agentRegistry } from '../../agent-registry';
 import { captureControllerPublication, captureRemoteCallAdmission, captureHeldMessageInput, currentRemoteCaller, type AgentToolRunResult } from '../../annex-agent-calls';
+import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
+import { isSubmitUnconfirmedError } from '../../agent-runtime/submit-unconfirmed';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
@@ -176,8 +178,8 @@ export function registerAgentTools(): void {
       label: change ? 'Change Provider' : 'Preview Provider',
       mcp: { targetKind: 'agent', nameSuffix: change ? 'change_provider' : 'preview_provider', group: 'dispatcher', grant: { actions: ['agent.configure'], target: 'bound' } },
       description: change
-        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), supports all managed durable agents (terminal or chat, with or without managed skills) across all supported CLI providers on supported platforms: prepares a missing managed target instruction file for the read-only Codex terminal lane and delivers managed instructions, skills, and MCPs on wake otherwise. Records move provenance (previousProvider, reason, optional resetsAt) and queues a deterministic transcript bootstrap for the next wake by default. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
-        : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings, any existing move provenance, and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed transitions across all supported CLI providers (terminal or chat, with or without managed skills) and catalog-validated model/effort selection. Sleep separately first; unavailable or incompatible targets are blocked.',
+        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), supports all managed durable agents (terminal or chat, with or without managed skills) across all supported CLI providers on supported platforms: prepares a missing managed target instruction file for the read-only Codex terminal lane and delivers managed instructions, skills, and MCPs on wake otherwise. Pass requireHandoff: true (or a specific handoffId) to refuse the switch unless the agent wrote a verified move handoff to disk via write_move_handoff. Records move provenance (previousProvider, reason, optional resetsAt, optional handoffId) and queues the move handoff and deterministic transcript bootstrap for the next wake by default. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
+        : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings, any existing move provenance, moveHandoff status on disk, and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed transitions across all supported CLI providers (terminal or chat, with or without managed skills) and catalog-validated model/effort selection. Pass requireHandoff: true (or a specific handoffId) to block with move_handoff_missing until the agent writes a verified handoff via write_move_handoff. Sleep separately first; unavailable or incompatible targets are blocked.',
       inputSchema: { type: 'object', additionalProperties: false,
         properties: {
           provider: { type: 'string', description: 'Target CLI provider id.' },
@@ -190,6 +192,8 @@ export function registerAgentTools(): void {
           contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
           model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
           effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
+          requireHandoff: { type: 'boolean', description: 'When true, blocks with move_handoff_missing unless the agent has a verified move handoff on disk written via write_move_handoff.' },
+          handoffId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional specific handoffId from write_move_handoff to require and bind into expectedState.' },
         },
         required: change ? ['provider', 'expectedState'] : ['provider'] },
       handler: async (targetId, callerId, args) => {
@@ -300,6 +304,7 @@ export function registerAgentTools(): void {
         // The call as the user would approve it, if waking asks first.
         const binding = bindingManager.getBindingsForAgent(agentId).find(b => b.targetId === targetId);
         const toolName = binding ? buildToolName(binding, 'send_message') : 'send_message';
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'queued') : undefined;
         try {
           const delivery = await deliverToDispatcher({
             senderId: agentId, targetId, targetName: tagged.targetName, text: tagged.text, routed: tagged.routed,
@@ -307,11 +312,15 @@ export function registerAgentTools(): void {
             taskId, submit: forceSubmit, toolName, args,
           });
           if (delivery.delivered === false) {
+            remoteTurn?.notSubmitted();
             const failure = { content: [{ type: 'text' as const, text: delivery.text }], isError: true };
             return receiverWake && !receiverAdmission() ? remoteDelivery(failure, 'refused', 'authorization_revoked') : failure;
           }
+          remoteTurn?.accepted(delivery.delivery ?? 'prompt');
           return remoteInputReceipt({ content: [{ type: 'text', text: sentText(tagged.targetName, tagged.isBidirectional, delivery.woke) }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined, true);
         } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
           // telemetry-exempt: logged, and the error reaches the sender as the tool result
           if (isAgentStoppingError(err)) {
             return { content: [{ type: 'text', text: `${tagged.targetName} is shutting down, so the message was not delivered. Try again in a moment.` }], isError: true };
@@ -346,7 +355,16 @@ export function registerAgentTools(): void {
           meta: { targetAgent: targetId, taskId, runtime: runtime.kind, forceSubmit, messageLength: taggedMessage.length },
         });
         const beforeInput = remote ? captureHeldMessageInput(targetId, args) : undefined;
-        const sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'queued') : undefined;
+        let sent: RuntimeSendResult;
+        try {
+          sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
+          remoteTurn?.accepted(sent?.delivery ?? 'prompt');
+        } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
+          throw err;
+        }
         noteDispatcherReached(agentId, targetId);
 
         return remoteInputReceipt({ content: [{ type: 'text', text: sentText(targetName, isBidirectional) }] }, sent, true);
@@ -670,10 +688,22 @@ export function registerAgentTools(): void {
 
         if (isDispatcherTarget(targetId)) {
           const tagged = buildTaggedMessage(agentId, targetId, `File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`, taskId);
-          const delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
-            taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
-          if (delivery.delivered === false) return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },
-            receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
+          const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+          let delivery: Awaited<ReturnType<typeof deliverToDispatcher>>;
+          try {
+            delivery = await deliverToDispatcher({ senderId: agentId, targetId, targetName, text: tagged.text, routed: tagged.routed,
+              taskId, submit: true, toolName: 'send_file', args, ...(receiverWake && { wakeAsReceiver: true, admission: receiverAdmission }) });
+          } catch (err) {
+            if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+            else remoteTurn?.notSubmitted();
+            throw err;
+          }
+          if (delivery.delivered === false) {
+            remoteTurn?.notSubmitted();
+            return remoteDelivery({ content: [{ type: 'text', text: delivery.text }], isError: true },
+              receiverWake && !receiverAdmission() ? 'refused' : 'retry_later', receiverWake && !receiverAdmission() ? 'authorization_revoked' : 'target_not_ready');
+          }
+          remoteTurn?.accepted(delivery.delivery ?? 'prompt');
           return remoteInputReceipt({ content: [{ type: 'text', text: `File delivered to ${targetName}. task_id=${taskId}, path=${filePath}` }] }, delivery.delivery ? { delivery: delivery.delivery } : undefined);
         }
         if (!reg) return sleepingError(agentId, targetId, 'sending files', true);
@@ -688,15 +718,24 @@ export function registerAgentTools(): void {
         }
         const notice = `[TASK:${taskId}] [FROM:${senderLabel}] File delivered: ${filePath}. Filename hint: ${JSON.stringify(filename)}. Read this file for content from ${senderLabel}.`;
         let sent: RuntimeSendResult | undefined;
-        if (runtime.kind === 'pty') {
-          // Terminals keep the single fixed-delay Enter this tool has always sent.
-          const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
-          await writeLineThenEnter(targetId, notice, timing.initialDelayMs);
-        } else {
-          sent = await runtime.sendMessage(notice, {
-            source: 'mcp', taskId,
-            routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
-          });
+        const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+        try {
+          if (runtime.kind === 'pty') {
+            // Terminals keep the single fixed-delay Enter this tool has always sent.
+            const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? DEFAULT_PASTE_TIMING;
+            await writeLineThenEnter(targetId, notice, timing.initialDelayMs);
+            remoteTurn?.accepted('prompt');
+          } else {
+            sent = await runtime.sendMessage(notice, {
+              source: 'mcp', taskId,
+              routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
+            });
+            remoteTurn?.accepted(sent?.delivery ?? 'prompt');
+          }
+        } catch (err) {
+          if (isSubmitUnconfirmedError(err)) remoteTurn?.accepted('prompt');
+          else remoteTurn?.notSubmitted();
+          throw err;
         }
 
         return remoteInputReceipt({

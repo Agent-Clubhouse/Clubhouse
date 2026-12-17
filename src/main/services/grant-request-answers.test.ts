@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   setAgentGrant: vi.fn(async () => ({ rows: [] })),
+  applySelfGrantChange: vi.fn(async () => ({ view: { rows: [] }, beforeMode: 'off', afterMode: 'allow', historyEntryId: 'gh_1' })),
   deliver: vi.fn(async (_agentId: string, _text: string, _opts?: unknown): Promise<'delivered' | 'not_running' | 'stopping'> => 'delivered'),
   config: { name: 'Ada' } as { name: string } | null,
   saved: undefined as import('../../shared/agent-grant-changes').AgentGrantChanges | undefined,
   grants: [] as Array<{ action: string; target: unknown; mode: string }>,
 }));
-vi.mock('./agent-grants-service', () => ({ setAgentGrant: mocks.setAgentGrant }));
+vi.mock('./agent-grants-service', () => ({ setAgentGrant: mocks.setAgentGrant, applySelfGrantChange: mocks.applySelfGrantChange }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: mocks.deliver }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.config) }));
@@ -21,6 +22,13 @@ import * as answers from './grant-request-answers';
 import { answerGrantRequest } from './grant-request-answers';
 import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
+import { withSettingsSurface } from './settings-audit';
+
+const DEFAULT_SELF_GRANTS = [
+  { action: 'grant.request', target: { kind: 'self' }, mode: 'allow' },
+  { action: 'grant.self.write', target: { kind: 'self' }, mode: 'ask' },
+];
+const asUi = <T,>(fn: () => T): T => withSettingsSurface('ui', undefined, fn);
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }>;
 let requestGrant: Handler;
@@ -31,7 +39,7 @@ beforeEach(() => {
   _resetGrantRequestsForTesting();
   (answers as { _resetKeptAnswerDeliveryForTesting?: () => void })._resetKeptAnswerDeliveryForTesting?.();
   mocks.config = { name: 'Ada' };
-  mocks.grants = [];
+  mocks.grants = [...DEFAULT_SELF_GRANTS];
   mocks.saved = undefined;
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
   agentRegistry.register('a1', { projectPath: '/p', orchestrator: 'claude-code', runtime: 'chat' });
@@ -59,7 +67,7 @@ describe('request_grant (#2970)', () => {
   });
 
   it('says so when the agent already has it', async () => {
-    mocks.grants = [{ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }];
+    mocks.grants = [...DEFAULT_SELF_GRANTS, { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }];
     const r = await requestGrant('a1', { action: 'settings.app.write', target: 'app', reason: 'x' });
     expect(text(r)).toContain('already have');
     expect(listGrantRequests()).toEqual([]);
@@ -71,7 +79,7 @@ describe('request_grant (#2970)', () => {
     { saved: { changes: [], template: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'ask' }] }, held: false },
     { saved: { changes: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'allow' }] }, held: true },
   ] as const)('requests viewing using the shared fallback and explicit rows (held=$held)', async ({ saved, held }) => {
-    mocks.grants = [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }];
+    mocks.grants = [...DEFAULT_SELF_GRANTS, { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }];
     mocks.saved = saved && JSON.parse(JSON.stringify(saved));
     const result = await requestGrant('a1', { action: 'connection.read', target: 'any', reason: 'View saved connections.' });
     expect(text(result).includes('already have')).toBe(held);
@@ -81,7 +89,7 @@ describe('request_grant (#2970)', () => {
   });
 
   it('does not say two literal-project view Allows grant viewing on any project', async () => {
-    mocks.grants = [];
+    mocks.grants = [...DEFAULT_SELF_GRANTS];
     mocks.saved = { changes: ['/p', '/other/'].map(path => ({ action: 'connection.read', target: { kind: 'project', project: { path } }, mode: 'allow' })) };
     const result = await requestGrant('a1', { action: 'connection.read', target: 'any_project', reason: 'View connections in another project.' });
     expect(text(result)).not.toContain('already have');
@@ -122,14 +130,14 @@ describe('answering a request (#2970)', () => {
   };
 
   it('Allow on a permission request saves it as the user\'s change, and tells the agent', async () => {
-    expect(await answerGrantRequest(grantRequest(), true)).toEqual({ ok: true });
+    expect(await asUi(() => answerGrantRequest(grantRequest(), true))).toEqual({ ok: true });
     expect(mocks.setAgentGrant).toHaveBeenCalledWith('/p', 'a1', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' });
     expect(mocks.deliver).toHaveBeenCalledWith('a1', expect.stringContaining('allowed'), expect.objectContaining({ fromClubhouse: true }));
     expect(listGrantRequests()).toEqual([]);
   });
 
   it('Decline changes nothing and tells the agent', async () => {
-    expect(await answerGrantRequest(grantRequest(), false)).toEqual({ ok: true });
+    expect(await asUi(() => answerGrantRequest(grantRequest(), false))).toEqual({ ok: true });
     expect(mocks.setAgentGrant).not.toHaveBeenCalled();
     expect(mocks.deliver).toHaveBeenCalledWith('a1', expect.stringContaining('declined'), expect.anything());
   });
@@ -137,14 +145,17 @@ describe('answering a request (#2970)', () => {
   it('a save that fails keeps the request, so the user can try again or decline', async () => {
     mocks.setAgentGrant.mockRejectedValueOnce(new Error('Agent not found'));
     const id = grantRequest();
-    expect(await answerGrantRequest(id, true)).toEqual({ ok: false, error: 'Agent not found' });
+    expect(await asUi(() => answerGrantRequest(id, true))).toEqual({ ok: false, error: 'Agent not found' });
     expect(listGrantRequests().map((r) => r.requestId)).toEqual([id]);
     expect(mocks.deliver).not.toHaveBeenCalled();
   });
 
   it('two answers at once: the first one counts, and the other is told it was already answered', async () => {
     const id = grantRequest();
-    const [allowed, declined] = await Promise.all([answerGrantRequest(id, true), answerGrantRequest(id, false)]);
+    const [allowed, declined] = await Promise.all([
+      asUi(() => answerGrantRequest(id, true)),
+      asUi(() => answerGrantRequest(id, false)),
+    ]);
     expect(allowed).toEqual({ ok: true });
     expect(declined).toMatchObject({ ok: false });
     expect(mocks.setAgentGrant).toHaveBeenCalledTimes(1);
@@ -153,8 +164,22 @@ describe('answering a request (#2970)', () => {
 
   it('an unknown or answered request says so', async () => {
     const id = grantRequest();
-    await answerGrantRequest(id, false);
-    expect(await answerGrantRequest(id, true)).toMatchObject({ ok: false });
+    await asUi(() => answerGrantRequest(id, false));
+    expect(await asUi(() => answerGrantRequest(id, true))).toMatchObject({ ok: false });
+  });
+
+  it('rejects non-human surfaces on all kind:grant requests (#5889)', async () => {
+    const id = grantRequest();
+    for (const surface of ['mcp', 'dispatcher', 'persona', 'cli', 'system'] as const) {
+      expect(await withSettingsSurface(surface, 'a1', () => answerGrantRequest(id, true))).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('human approval UI'),
+      });
+    }
+    expect(await withSettingsSurface('mobile', 'phone-1', () => answerGrantRequest(id, true))).toMatchObject({ ok: false });
+    expect(await withSettingsSurface('annex_desktop', undefined, () => answerGrantRequest(id, true, undefined, () => {}))).toMatchObject({ ok: false });
+    expect(listGrantRequests()).toHaveLength(1);
+    expect(await withSettingsSurface('mobile', 'phone-1', () => answerGrantRequest(id, true, undefined, () => {}))).toEqual({ ok: true });
   });
 
   it('Allow on a call request tells the agent to call again, and saves nothing', async () => {
@@ -180,7 +205,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
 
   it('is kept, then given once when the agent next connects, saying it came while it was asleep', async () => {
     mocks.deliver.mockResolvedValueOnce('not_running');
-    expect(await answerGrantRequest(ask(), true)).toEqual({ ok: true });
+    expect(await asUi(() => answerGrantRequest(ask(), true))).toEqual({ ok: true });
     await settle();
     expect(mocks.deliver).toHaveBeenCalledTimes(1);
     expect(mocks.setAgentGrant).toHaveBeenCalledTimes(1);
@@ -198,8 +223,8 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
 
   it('keeps a decline and a call answer too, and only for the agent that asked', async () => {
     mocks.deliver.mockResolvedValueOnce('stopping').mockResolvedValueOnce('not_running');
-    await answerGrantRequest(ask('d'), false);
-    await answerGrantRequest(ask('c', 'call'), true);
+    await asUi(() => answerGrantRequest(ask('d'), false));
+    await asUi(() => answerGrantRequest(ask('c', 'call'), true));
     await settle();
     emitAgentMcpConnected('other');
     await settle();
@@ -211,7 +236,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
 
   it('is kept again when it still can\'t be given on connect', async () => {
     mocks.deliver.mockResolvedValueOnce('not_running').mockResolvedValueOnce('not_running');
-    await answerGrantRequest(ask(), false);
+    await asUi(() => answerGrantRequest(ask(), false));
     await settle();
     emitAgentMcpConnected('a1');
     await settle();
@@ -224,7 +249,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
   it('is kept again when the send throws, but not when the agent may have it already', async () => {
     const { SubmitUnconfirmedError } = await import('./agent-runtime/submit-unconfirmed');
     mocks.deliver.mockResolvedValueOnce('not_running').mockRejectedValueOnce(new Error('send failed'));
-    await answerGrantRequest(ask(), false);
+    await asUi(() => answerGrantRequest(ask(), false));
     await settle();
     emitAgentMcpConnected('a1');
     await settle();
@@ -240,7 +265,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
 
   it('is dropped when the agent is deleted, and once its request would have expired', async () => {
     mocks.deliver.mockResolvedValue('not_running');
-    await answerGrantRequest(ask(), false);
+    await asUi(() => answerGrantRequest(ask(), false));
     await settle();
     dropGrantRequestsFor('a1');
     mocks.deliver.mockResolvedValue('delivered');
@@ -249,7 +274,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
     expect(mocks.deliver).toHaveBeenCalledTimes(1);
 
     mocks.deliver.mockResolvedValueOnce('not_running');
-    await answerGrantRequest(ask('late'), false);
+    await asUi(() => answerGrantRequest(ask('late'), false));
     await settle();
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -270,7 +295,7 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
   });
 
   it('a running agent is told at once and nothing is kept', async () => {
-    await answerGrantRequest(ask(), true);
+    await asUi(() => answerGrantRequest(ask(), true));
     await settle();
     emitAgentMcpConnected('a1');
     await settle();

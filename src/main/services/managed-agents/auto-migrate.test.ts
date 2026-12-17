@@ -398,16 +398,40 @@ describe('the startup pass (D59)', () => {
     const order: string[] = [];
     const saveSetup = service.saveSetup.bind(service);
     let inFlight = 0;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((r) => { markFirstEntered = r; });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
     vi.spyOn(service, 'saveSetup').mockImplementation(async (p, id, setup) => {
       inFlight++;
-      expect(inFlight).toBe(1);
-      order.push(id);
-      // Long enough for a second switch, were the pass to run them together, to reach its save.
-      await new Promise((r) => setTimeout(r, 5));
-      try { return await saveSetup(p, id, setup); } finally { inFlight--; }
+      try {
+        expect(inFlight).toBe(1);
+        order.push(id);
+        if (id === 'sleepy') {
+          markFirstEntered();
+          await firstGate;
+        }
+        return await saveSetup(p, id, setup);
+      } finally {
+        inFlight--;
+      }
     });
 
-    const result = await runStartupMigration();
+    const migration = runStartupMigration();
+    let result: Awaited<ReturnType<typeof runStartupMigration>>;
+    try {
+      await Promise.race([firstEntered, migration]);
+      expect(order).toEqual(['sleepy']);
+      expect(inFlight).toBe(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual(['sleepy']);
+      expect(inFlight).toBe(1);
+      releaseFirst();
+      result = await migration;
+    } finally {
+      releaseFirst();
+    }
 
     expect(order).toEqual(['sleepy', 'persona']);
     // plain, plus the legacy agents Clubhouse doesn't switch on its own: stopped (switched once), kept (in the project folder).

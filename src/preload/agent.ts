@@ -26,6 +26,8 @@ export const agent = {
     ipcRenderer.invoke(IPC.AGENT.SET_GRANT, projectPath, agentId, change),
   resetGrants: (projectPath: string, agentId: string): Promise<AgentGrantsView> =>
     ipcRenderer.invoke(IPC.AGENT.RESET_GRANTS, projectPath, agentId),
+  undoGrantChange: (projectPath: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> =>
+    ipcRenderer.invoke(IPC.AGENT.UNDO_GRANT_CHANGE, projectPath, agentId, historyEntryId),
   /** A Clubhouse permission request waiting on the user (#2970). Sent to the main window only. */
   onGrantRequest: (callback: (request: GrantRequest) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, request: GrantRequest) => callback(request);

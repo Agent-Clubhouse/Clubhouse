@@ -483,11 +483,13 @@ async function assertGrantCeiling(
 
     for (const g of helperEffective) {
       const scope = scopeOf(g);
-      const best = g.action === 'connection.read'
+      let best = g.action === 'connection.read'
         ? viewOn(scope)
         : held
           .filter((h) => h.action === g.action && widerOrSame(h.target, scope))
           .reduce<'off' | 'ask' | 'allow'>((m, h) => (GRANT_RANK[h.mode] > GRANT_RANK[m] ? h.mode : m), 'off');
+      // Match capToHolder (#5889): never propagate self-permission auto-apply (`grant.self.write = allow`).
+      if (g.action === 'grant.self.write' && best === 'allow') best = 'ask';
       if (GRANT_RANK[best] < GRANT_RANK[g.mode]) {
         exceeding.add(g.action);
         continue;
