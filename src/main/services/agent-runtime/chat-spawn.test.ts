@@ -1859,7 +1859,7 @@ describe('overlapping chat starts (#2087)', () => {
     const close = driver.last.close.bind(driver.last);
     const stop = vi.fn(async () => { await close(); return { exitConfirmed: true }; });
     Object.assign(driver.last, { close: vi.fn(async () => {}), stopForRestart: stop, hasExited: () => driver.last.closed });
-    await settle();
+    await flushMicrotasks();
     expect(await cancelChatStart('agent-1', { confirmRestartExit: true })).toBe(true);
     expect(await started).toBe('cancelled');
     expect(stop).toHaveBeenCalled();
