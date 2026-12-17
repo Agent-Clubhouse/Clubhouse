@@ -26,6 +26,12 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function flushMicrotasks(turns = 16): Promise<void> {
+  for (let i = 0; i < turns; i++) {
+    await Promise.resolve();
+  }
+}
+
 function resultValue(result: McpToolResult): unknown {
   const content = result.content[0];
   if (!content || content.type !== 'text' || typeof content.text !== 'string') throw new Error('Expected a text tool result.');
@@ -1082,7 +1088,7 @@ describe('isolated real MCP producer domain admission', () => {
         (error: unknown) => { overlapFinished = true; return { ok: false, error }; },
       );
       try {
-        await Promise.race([overlap, new Promise((resolve) => setTimeout(resolve, 25))]);
+        await Promise.race([overlap, flushMicrotasks()]);
         expect.soft(firstFinished).toBe(false);
         expect.soft(overlapFinished).toBe(false);
         expect.soft(stopCalls).toBe(0);
@@ -1165,7 +1171,7 @@ describe('isolated real MCP producer domain admission', () => {
         expect(hookCompletion(owner)).toBe(hook);
         expect(coreCompletion(owner)).toBe(core);
         const observedCore = core.then(() => { coreFinished = true; }, () => {});
-        await Promise.race([observedCore, new Promise((resolve) => setTimeout(resolve, 25))]);
+        await Promise.race([observedCore, flushMicrotasks()]);
         expect.soft({
           ioSettled, nativeCalls, coreFinished,
           originalDirectoryPresent: nativeFs.existsSync(directory),
@@ -1240,7 +1246,7 @@ describe('isolated real MCP producer domain admission', () => {
         (error: unknown) => { overlapFinished = true; return { ok: false, error }; },
       ) : undefined;
       try {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await flushMicrotasks();
         expect.soft(finished).toBe(false);
         expect.soft(nativeFs.existsSync(fx.userData)).toBe(true);
         expect.soft(stop).not.toHaveBeenCalled();
@@ -1373,7 +1379,7 @@ describe('isolated real MCP producer domain admission', () => {
       let settled = false;
       const cleaning = cleanupFixture().then(() => { settled = true; });
       try {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await flushMicrotasks();
         expect.soft(settled).toBe(false);
         expect.soft(nativeFs.existsSync(fx.userData)).toBe(true);
       } finally {
@@ -1766,7 +1772,7 @@ describe('isolated real MCP producer domain admission', () => {
       expect(hookCompletion(owner)).toBe(hook);
       const observed = coreCompletion(owner).then(() => { coreFinished = true; });
       try {
-        await Promise.race([observed, new Promise((resolve) => setTimeout(resolve, 25))]);
+        await Promise.race([observed, flushMicrotasks()]);
         expect.soft(coreFinished).toBe(false);
         expect.soft(nativeFs.existsSync(fixtureDirectory(owner))).toBe(true);
       } finally { gate.resolve(); }

@@ -761,7 +761,7 @@ describe('a saved false always wins', () => {
     writeJson(SETTINGS_FILE, graduated(otlp(false), framebriar({ confirmedHost: FB_HOST, userOff: true })));
     const bytes = readText(SETTINGS_FILE);
     await launch();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await whenStartupWritesSettled();
     expect(readText(SETTINGS_FILE)).toBe(bytes);
   });
 
@@ -899,7 +899,7 @@ describe('an unreadable flag file', () => {
     writeJson(SETTINGS_FILE, graduated(otlp(false), framebriar({ userOff: true })));
     const bytes = readText(SETTINGS_FILE);
     await launch();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await whenStartupWritesSettled();
     expect(getTelemetrySettings().exportSuspended).toBeUndefined();
     expect(readText(SETTINGS_FILE)).toBe(bytes);
     expect(recoveryCopies()).toEqual([`${FLAG_FILE}.unreadable`]);
@@ -1471,7 +1471,7 @@ describe('a failed save of the experimental flags, through the real store', () =
     writeJson(SETTINGS_FILE, file(1, otlp(true), framebriar()));
     failWritesTo(SETTINGS_FILE);
     await launch();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await whenStartupWritesSettled();
     expect(getTelemetrySettings().exportGraduation).toBe(1);
     expect(getTelemetrySettings().destinations.some((d) => d.enabled)).toBe(false);
   });

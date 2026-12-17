@@ -281,15 +281,20 @@ describe('helper wire rebuild', () => {
   });
 
   it('posts no bulletins and starts no polling', async () => {
-    initGroupProjectLifecycle();
-    registerPersistedBindingSource(helperWireBindingSource);
-    await rebuildPersistedBindings();
-    configs.set(projectPath, [agent('durable_lead')]);
-    await rebuildPersistedBindings();
-    await new Promise((r) => setTimeout(r, 50));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      initGroupProjectLifecycle();
+      registerPersistedBindingSource(helperWireBindingSource);
+      await rebuildPersistedBindings();
+      configs.set(projectPath, [agent('durable_lead')]);
+      await rebuildPersistedBindings();
+      await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(getBoard).not.toHaveBeenCalled();
-    expect(ptyWrite).not.toHaveBeenCalled();
+      expect(getBoard).not.toHaveBeenCalled();
+      expect(ptyWrite).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
