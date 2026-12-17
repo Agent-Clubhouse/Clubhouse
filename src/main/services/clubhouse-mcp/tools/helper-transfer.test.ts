@@ -28,6 +28,7 @@ interface FakeRuntime {
 const mocks = vi.hoisted(() => ({
   agents: new Map<string, { projectPath: string; config: DurableAgentConfig }>(),
   grantChanges: new Map<string, AgentGrantChanges | undefined>(),
+  unreadableGrants: new Set<string>(),
   running: new Set<string>(),
   stopping: new Set<string>(),
   runtimes: new Map<string, FakeRuntime>(),
@@ -39,6 +40,8 @@ const mocks = vi.hoisted(() => ({
   spawnAgent: vi.fn(async (opts: { agentId: string }) => {
     mocks.running.add(opts.agentId);
   }),
+  findParentOverride: null as null | ((helperPath: string, helper: DurableAgentConfig) => Promise<{ projectPath: string; config: DurableAgentConfig } | null>),
+  beforeTransferGuard: null as null | ((agent: DurableAgentConfig) => void),
   generation: 1,
 }));
 
@@ -102,6 +105,9 @@ vi.mock('../../agent-config', () => ({
     if (agent.parentAgentId !== params.expectedParentId) {
       throw new Error('Helper ownership changed while preparing the transfer');
     }
+    if (mocks.beforeTransferGuard) {
+      mocks.beforeTransferGuard(agent);
+    }
     if (params.guard) {
       const refusal = params.guard(agent);
       if (refusal) throw new Error(refusal);
@@ -155,6 +161,7 @@ vi.mock('../../helper-index', () => ({
       .map((entry) => ({ projectPath: entry.projectPath, config: entry.config })),
   ),
   findParent: vi.fn(async (helperPath: string, helper: DurableAgentConfig) => {
+    if (mocks.findParentOverride) return mocks.findParentOverride(helperPath, helper);
     if (!helper.parentAgentId) return null;
     const parentPath = helper.parentProjectPath || helperPath;
     const parent = mocks.agents.get(helper.parentAgentId);
@@ -165,11 +172,15 @@ vi.mock('../../helper-index', () => ({
 
 vi.mock('../../agent-grants-store', () => ({
   getAgentGrantChanges: vi.fn((agentId: string) => mocks.grantChanges.get(agentId)),
-  readAgentGrantChangesForDisplay: vi.fn((agentId: string) => ({
-    state: 'ok' as const,
-    value: mocks.grantChanges.get(agentId),
-    inputs: [],
-  })),
+  readAgentGrantChangesForDisplay: vi.fn((agentId: string) => (
+    mocks.unreadableGrants.has(agentId)
+      ? { state: 'unavailable' as const, reason: 'unreadable' as const, inputs: [] }
+      : {
+          state: 'ok' as const,
+          value: mocks.grantChanges.get(agentId),
+          inputs: [],
+        }
+  )),
   getAgentGrantRevision: vi.fn(() => 'rev-1'),
   updateAgentGrantChanges: vi.fn(async (agentId: string, fn: (cur: AgentGrantChanges | undefined) => AgentGrantChanges | undefined) => {
     mocks.grantChanges.set(agentId, fn(mocks.grantChanges.get(agentId)));
@@ -302,9 +313,11 @@ import {
 } from '../../helper-wire-source';
 import {
   _setOwnerInboxDepsForTesting,
+  enqueueForOwner,
   flushOwnerInbox,
   listRoutedQuestions,
   pendingForOwner,
+  putRoutedQuestion,
 } from '../../helper-ownership/owner-inbox';
 import {
   _resetPersistedBindingSourcesForTesting,
@@ -322,6 +335,7 @@ import {
   mcpCallerParent,
   setMcpCaller,
   setMcpCallerQuick,
+  setMcpCallerUnreadable,
 } from '../mcp-call-gate';
 import {
   _resetOrchestrationGateForTesting,
@@ -406,7 +420,10 @@ function startAgent(
   if (opts.launchAccess) agentRegistry.setUserLaunchAccess(id, opts.launchAccess);
   setMcpCaller(id, projectPath, config ?? null);
   if (opts.orchestrate) {
-    setOrchestrationEnabled(id, true, { crossProject: !!opts.crossProject });
+    setOrchestrationEnabled(id, true, {
+      crossProject: !!opts.crossProject,
+      ...(config?.orchestration?.control && { control: config.orchestration.control }),
+    });
   }
   mocks.running.add(id);
   const rt: FakeRuntime = { sent: [], pending: new Set(), answers: [], exitListeners: new Set() };
@@ -439,9 +456,12 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.agents.clear();
   mocks.grantChanges.clear();
+  mocks.unreadableGrants.clear();
   mocks.running.clear();
   mocks.stopping.clear();
   mocks.runtimes.clear();
+  mocks.findParentOverride = null;
+  mocks.beforeTransferGuard = null;
   mocks.generation = 1;
 
   _resetForTesting();
@@ -872,6 +892,126 @@ describe('privilege-escalation prevention (access, execution policy, and grants)
     const ok = await transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' });
     expect(ok.status).toBe('transferred');
   });
+
+  it('refuses saved helper control row agent.create on project:any, sub-orchestrator default grants, sleeping targets with connection.read off, and unreadable saved grants', async () => {
+    // (a) Saved agent.create on project:any in own changes (not dropped by isHelperControlRow).
+    mocks.grantChanges.set('helper_1', {
+      changes: [{ action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'allow' }],
+    });
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/Clubhouse permission\(s\).*agent\.create.*that exceed/);
+    mocks.grantChanges.delete('helper_1');
+
+    // (b1) Sub-orchestrator helper with crossProjectHelpers:true / hands-off refused by crossProjectHelpers:false target.
+    mocks.agents.get('helper_1')!.config.orchestration = {
+      orchestrate: true,
+      crossProjectHelpers: true,
+      control: 'hands-off',
+    };
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/Clubhouse permission\(s\).*agent\.create.*that exceed/);
+
+    // (b2) Sub-orchestrator helper with hands-off refused by crossProjectHelpers:true target whose control is ask-everything.
+    addAgent(PROJECT_A, makeAgent('orch_strict', {
+      name: 'Strict Lead',
+      access: 'auto',
+      orchestration: { orchestrate: true, maxHelpers: 3, crossProjectHelpers: true, control: 'ask-everything' },
+    }));
+    startAgent('orch_strict', PROJECT_A, {
+      orchestrate: true,
+      crossProject: true,
+      launchAccess: { freeAgentMode: true, permissionMode: 'auto', access: 'auto' },
+    });
+    connectManagers('orch_a', 'orch_strict');
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_strict' }))
+      .rejects.toThrow(/Clubhouse permission\(s\).*agent\.create.*agent\.dispose.*that exceed/);
+    delete mocks.agents.get('helper_1')!.config.orchestration;
+
+    // (c) Sleeping target with connection.read: off refuses even a plain ask-level helper.
+    mocks.agents.get('helper_1')!.config.access = 'ask';
+    addAgent(PROJECT_A, makeAgent('orch_sleep', {
+      name: 'Sleeping Lead',
+      access: 'ask',
+      orchestration: { orchestrate: true, maxHelpers: 3 },
+    }));
+    connectManagers('orch_a', 'orch_sleep');
+    mocks.grantChanges.set('orch_sleep', {
+      changes: [{ action: 'connection.read', target: { kind: 'any' }, mode: 'off' }],
+    });
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_sleep' }))
+      .rejects.toThrow(/Clubhouse permission\(s\).*connection\.manage.*that exceed/);
+    mocks.grantChanges.delete('orch_sleep');
+
+    // (d) Unreadable saved grants fail closed.
+    mocks.unreadableGrants.add('helper_1');
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/Saved Clubhouse permissions.*unreadable/);
+    mocks.unreadableGrants.delete('helper_1');
+  });
+
+  it('validates live running helper launchCap access and execution policy even when saved config was lowered', async () => {
+    // Helper saved config was lowered to auto + read-only/untrusted, but running process still has full_access launchCap.
+    mocks.agents.get('helper_1')!.config.orchestrator = 'codex-cli';
+    mocks.agents.get('helper_1')!.config.access = 'auto';
+    mocks.agents.get('helper_1')!.config.sandbox = 'read-only';
+    mocks.agents.get('helper_1')!.config.approvalPolicy = 'untrusted';
+    startAgent('helper_1', PROJECT_A, {
+      launchCap: { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access', sandbox: 'workspace-write', approvalPolicy: 'never' },
+      launchAccess: { freeAgentMode: true, permissionMode: 'auto', access: 'auto' },
+    });
+
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/Full access.*exceeds.*Beta Lead/);
+
+    // Now test live sandbox bound exceeding target's read-only launchCap when access matches.
+    agentRegistry.untrack('helper_1');
+    startAgent('helper_1', PROJECT_A, {
+      launchCap: { freeAgentMode: true, permissionMode: 'auto', access: 'auto', sandbox: 'workspace-write', approvalPolicy: 'never' },
+    });
+    agentRegistry.untrack('orch_b');
+    startAgent('orch_b', PROJECT_A, {
+      orchestrate: true,
+      launchCap: { freeAgentMode: true, permissionMode: 'auto', access: 'auto', sandbox: 'read-only', approvalPolicy: 'untrusted' },
+    });
+
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/running sandbox policy exceeds/);
+    expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_a');
+  });
+
+  it('aborts transfer via TOCTOU guard if helper security fields mutate right before commit', async () => {
+    mocks.beforeTransferGuard = (agent) => {
+      agent.access = 'full_access';
+    };
+
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' }))
+      .rejects.toThrow(/settings or ownership changed while preparing the transfer/);
+    expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_a');
+  });
+
+  it('fails closed on cycle detection when intermediate ancestry is unreadable or unresolved', async () => {
+    addAgent(PROJECT_A, makeAgent('sub_target', {
+      name: 'Sub Target',
+      parentAgentId: 'missing_parent',
+      access: 'auto',
+      orchestration: { orchestrate: true, maxHelpers: 3 },
+    }));
+    startAgent('sub_target', PROJECT_A, {
+      orchestrate: true,
+      launchAccess: { freeAgentMode: true, permissionMode: 'auto', access: 'auto' },
+    });
+    connectManagers('orch_a', 'sub_target');
+
+    // Unresolved parent fails closed.
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'sub_target' }))
+      .rejects.toThrow(/parent cycle/);
+
+    // Throwing findParent (unreadable intermediate project) fails closed.
+    mocks.findParentOverride = async () => { throw new Error('EACCES project unreadable'); };
+    await expect(transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'sub_target' }))
+      .rejects.toThrow(/Could not verify parent ancestry.*EACCES/);
+    expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_a');
+  });
 });
 
 describe('pending helper question re-routing on transfer', () => {
@@ -913,5 +1053,45 @@ describe('pending helper question re-routing on transfer', () => {
     const newAnswer = await call('answer_helper_question', { requestId: updatedRecord.id, answer: 'Yes' }, 'orch_b');
     expect(newAnswer.result.isError).toBeFalsy();
     expect(helperRt.answers).toEqual([{ requestId: 'req-1', answers: { q1: 'yes' } }]);
+  });
+
+  it('clears stale inbox items on previously escalated prior owners and queues instead of delivering directly when new owner cannot answer yet', async () => {
+    const helperRt = startAgent('helper_1', PROJECT_A, {
+      launchAccess: { freeAgentMode: true, permissionMode: 'auto', access: 'auto' },
+    });
+    helperRt.pending.add('req-2');
+
+    // Simulate a question that had previously been escalated to a grandparent owner with a queued inbox item.
+    putRoutedQuestion({
+      id: 'hq_escalated_1',
+      helperId: 'helper_1',
+      helperName: 'Fixer',
+      ownerId: 'grandparent_1',
+      requestId: 'req-2',
+      questions: [QUESTION],
+      at: 1_700_000_000_000,
+    });
+    enqueueForOwner({
+      id: 'oi_stale_1',
+      ownerId: 'grandparent_1',
+      kind: 'question',
+      helperId: 'helper_1',
+      helperName: 'Fixer',
+      questionId: 'hq_escalated_1',
+      text: 'stale question copy',
+    });
+
+    // Mark orch_b's MCP call access unreadable so it cannot answer directly yet.
+    setMcpCallerUnreadable('orch_b', PROJECT_A);
+    mocks.runtimes.get('orch_b')!.sent.length = 0;
+
+    const res = await transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' });
+    expect(res.questionsRerouted).toBe(1);
+
+    // Grandparent's stale inbox entry is gone, question owner moved to orch_b, and queued (not sent directly).
+    expect(pendingForOwner('grandparent_1')).toEqual([]);
+    expect(listRoutedQuestions().find((q) => q.id === 'hq_escalated_1')?.ownerId).toBe('orch_b');
+    expect(mocks.runtimes.get('orch_b')!.sent.some((m) => m.includes('hq_escalated_1'))).toBe(false);
+    expect(pendingForOwner('orch_b').some((i) => i.questionId === 'hq_escalated_1')).toBe(true);
   });
 });

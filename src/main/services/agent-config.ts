@@ -5559,6 +5559,8 @@ async function transferHelperParentGuardedInner(
   if (!agent) throw new Error('Helper not found');
   if (isDisposedAgent(agent)) throw new Error('A disposed helper cannot be transferred');
   if (!agent.parentAgentId) throw new Error('Only helper agents can be transferred');
+  if (agent.scribe === true) throw new Error('A Scribe helper cannot be transferred');
+  if (agent.controllerHelper === true) throw new Error('A Dispatcher controller helper cannot be transferred');
   if (agent.parentAgentId !== expectedParentId) {
     throw new Error('Helper ownership changed while preparing the transfer');
   }

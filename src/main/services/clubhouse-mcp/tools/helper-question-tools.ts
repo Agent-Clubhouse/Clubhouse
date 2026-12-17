@@ -28,6 +28,7 @@ import { PendingChatRequestError } from '../../../../shared/chat';
 
 import { randomUUID } from 'crypto';
 import { registerGlobalTool } from '../tool-registry';
+import { holdsGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { onOrchestrationGateChange } from '../orchestration-gate';
 import type { McpToolResult } from '../types';
@@ -219,10 +220,10 @@ function onParentAccessChanged(parentId: string): void {
 /**
  * Re-route any open routed questions for a transferred helper from its old
  * managing orchestrator to its new managing orchestrator (#5888). The old
- * manager immediately loses answer authority (ownerId moves to the new manager)
- * and any queued inbox copy on the old manager is removed; the new manager gets
- * the question immediately if running, or queued in its owner inbox if asleep.
- * Returns the number of open questions re-routed.
+ * manager (and any prior escalated owner) immediately loses answer authority
+ * and stale queued inbox copies are removed; the new manager gets the question
+ * directly only when running and currently able to answer, otherwise it is
+ * queued in its owner inbox. Returns the number of open questions re-routed.
  */
 export async function rerouteHelperQuestionsOnTransfer(
   helperId: string,
@@ -231,6 +232,29 @@ export async function rerouteHelperQuestionsOnTransfer(
 ): Promise<number> {
   pruneRouted();
   let rerouted = 0;
+  const queueForNewOwner = (moved: RoutedQuestionRecord): void => {
+    const text = formatHelperQuestion({ id: moved.helperId, name: moved.helperName }, moved.id, moved.questions);
+    const routed = [{
+      sender: { agentId: moved.helperId, name: moved.helperName },
+      text: formatQuestionLines(moved.questions).join('\n'),
+    }];
+    keepForOwner(newOwner.ownerId, {
+      kind: 'question',
+      text,
+      routed,
+      helperId: moved.helperId,
+      helperName: moved.helperName,
+      questionId: moved.id,
+    });
+  };
+  const canDeliverDirectlyToNewOwner = (): boolean => {
+    if (isDispatcherAgentId(newOwner.ownerId)) return true;
+    const ownerRuntime = getAgentRuntime(newOwner.ownerId);
+    if (!ownerRuntime?.isRunning()) return false;
+    const ownerProject = agentRegistry.get(newOwner.ownerId)?.projectPath;
+    if (mcpCallAccess(newOwner.ownerId, ownerProject) !== 'open') return false;
+    return holdsGrant(newOwner.ownerId, 'agent.message', { kind: 'agent', relations: ['my_helper'] });
+  };
   for (const entry of listRoutedQuestions()) {
     if (entry.helperId !== helperId) continue;
     const helperRuntime = getAgentRuntime(entry.helperId);
@@ -238,49 +262,33 @@ export async function rerouteHelperQuestionsOnTransfer(
       deleteRoutedQuestion(entry.id);
       continue;
     }
-    const staleInboxIds = pendingForOwner(oldOwnerId)
-      .filter((item) => item.questionId === entry.id)
-      .map((item) => item.id);
-    if (staleInboxIds.length > 0) removePending(staleInboxIds);
+    for (const priorOwnerId of new Set([oldOwnerId, entry.ownerId])) {
+      const staleInboxIds = pendingForOwner(priorOwnerId)
+        .filter((item) => item.questionId === entry.id)
+        .map((item) => item.id);
+      if (staleInboxIds.length > 0) removePending(staleInboxIds);
+    }
 
     const moved: RoutedQuestionRecord = { ...entry, ownerId: newOwner.ownerId };
     putRoutedQuestion(moved);
+    if (!canDeliverDirectlyToNewOwner()) {
+      queueForNewOwner(moved);
+      rerouted++;
+      appLog('core:mcp', 'info', 'Helper question queued for new manager on transfer', {
+        meta: { helperId, from: entry.ownerId, to: newOwner.ownerId, questionId: entry.id },
+      });
+      continue;
+    }
     try {
       const outcome = await sendQuestion(moved, newOwner);
-      if (outcome === 'stopping') {
-        const text = formatHelperQuestion({ id: moved.helperId, name: moved.helperName }, moved.id, moved.questions);
-        const routed = [{
-          sender: { agentId: moved.helperId, name: moved.helperName },
-          text: formatQuestionLines(moved.questions).join('\n'),
-        }];
-        keepForOwner(newOwner.ownerId, {
-          kind: 'question',
-          text,
-          routed,
-          helperId: moved.helperId,
-          helperName: moved.helperName,
-          questionId: moved.id,
-        });
-      }
+      if (outcome === 'stopping') queueForNewOwner(moved);
       rerouted++;
       appLog('core:mcp', 'info', 'Helper question re-routed on transfer', {
-        meta: { helperId, from: oldOwnerId, to: newOwner.ownerId, questionId: entry.id, outcome },
+        meta: { helperId, from: entry.ownerId, to: newOwner.ownerId, questionId: entry.id, outcome },
       });
     } catch (err) {
       // telemetry-exempt: logged; ownerId is already moved and queued for the new manager
-      const text = formatHelperQuestion({ id: moved.helperId, name: moved.helperName }, moved.id, moved.questions);
-      const routed = [{
-        sender: { agentId: moved.helperId, name: moved.helperName },
-        text: formatQuestionLines(moved.questions).join('\n'),
-      }];
-      keepForOwner(newOwner.ownerId, {
-        kind: 'question',
-        text,
-        routed,
-        helperId: moved.helperId,
-        helperName: moved.helperName,
-        questionId: moved.id,
-      });
+      queueForNewOwner(moved);
       rerouted++;
       appLog('core:mcp', 'warn', 'Could not immediately deliver transferred helper question; queued for new manager', {
         meta: { helperId, to: newOwner.ownerId, questionId: entry.id, error: errorText(err) },
