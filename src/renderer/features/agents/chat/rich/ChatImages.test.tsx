@@ -143,7 +143,7 @@ describe('rich chat content on', () => {
     render(withMedia(<ToolCallView tool={tool({ media: [{ type: 'image', mimeType: 'image/png', uri: 'https://example.com/a.png' }] })} />));
     const button = screen.getByRole('button', { name: /Load image/ });
     expect(button.textContent).toContain('example.com');
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
     expect(fetchRemoteImage).not.toHaveBeenCalled();
     fireEvent.click(button);
     await waitFor(() => expect(fetchRemoteImage).toHaveBeenCalledWith('https://example.com/a.png'));

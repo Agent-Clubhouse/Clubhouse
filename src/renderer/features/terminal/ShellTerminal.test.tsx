@@ -544,7 +544,7 @@ describe('ShellTerminal', () => {
       (window.clubhouse.pty.getBufferSnapshot as ReturnType<typeof vi.fn>).mockResolvedValue({ data: '', seq: 0 });
       render(<ShellTerminal sessionId="shell-1" />);
       // Wait a tick for the promise
-      await new Promise((r) => setTimeout(r, 0));
+      await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
       // write should not have been called with empty string
       const writeCalls = term().write.mock.calls.filter((c: string[]) => c[0] === '');
       expect(writeCalls).toHaveLength(0);

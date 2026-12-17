@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MainPanel, describeStartupPhase, deslugPhase, formatElapsedSince, formatBytes, describeIdleStatus } from './main';
@@ -997,7 +997,7 @@ describe('Goobers MainPanel', () => {
       render(<MainPanel api={api} />);
       await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(1));
       invalidate?.({ models: ['instance'] });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
       expect(listRuns).toHaveBeenCalledTimes(1);
     });
   });

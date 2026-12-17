@@ -1886,7 +1886,7 @@ describe('compound actions stop when their first step fails (#2057)', () => {
     // Let the failed level change settle and the handler finish before checking it didn't send.
     await act(async () => {
       await actions.setLevel.mock.results[0].value;
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 12; i++) await Promise.resolve();
     });
     expect(actions.send).not.toHaveBeenCalled();
   });

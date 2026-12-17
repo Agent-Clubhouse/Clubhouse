@@ -646,7 +646,7 @@ describe('/clear swapping the chat session (#2218)', () => {
     emit('session_ended', { reason: 'stopped', exitCode: 0 });
     rerender(<AgentRuntimePane agent={{ ...agent, status: 'sleeping' }} terminal={terminal} />);
     await screen.findByTestId('fake-terminal');
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
     expect(api.chat.getAgentRuntime).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('chat-view')).not.toBeInTheDocument();
   });
