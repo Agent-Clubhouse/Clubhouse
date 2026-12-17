@@ -810,7 +810,7 @@ describe('preconditions and fail-closed authorization', () => {
     addAgent(DISPATCHER_HELPERS_PATH, makeAgent('ctrl_h', { parentAgentId: 'orch_a', controllerHelper: true }));
     addAgent(PROJECT_A, makeAgent('creating_h', {
       parentAgentId: 'orch_a',
-      creation: { state: 'creating', ownerId: 'win-1', startedAt: '2026-12-16T00:00:00.000Z', heartbeatAt: '2026-12-16T00:00:00.000Z' },
+      creation: { state: 'creating', owner: { pid: 1234, instanceId: 'inst-1' }, startedAt: '2026-12-16T00:00:00.000Z', heartbeatAt: '2026-12-16T00:00:00.000Z' },
     }));
 
     await expect(transferHelper({ callerId: 'orch_a', helper: 'top_level', to: 'orch_b' })).rejects.toThrow(/not a helper/);
@@ -1022,6 +1022,7 @@ describe('pending helper question re-routing on transfer', () => {
       { id: 'yes', label: 'Yes' },
       { id: 'no', label: 'No' },
     ],
+    allowFreeText: false,
   };
 
   it('re-routes open helper questions from old manager to new manager and transfers answer authority immediately', async () => {
