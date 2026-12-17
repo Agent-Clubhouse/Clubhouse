@@ -32,7 +32,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import * as agentConfig from './agent-config';
-import { AgentNotFoundError } from './agent-config';
+import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import { GrantUndoError, readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from './agent-grants-service';
 import { grantToolMap } from './clubhouse-mcp/tool-registry';
 import { isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
@@ -40,7 +40,6 @@ import { removeDisposedHelpersOf } from './disposed-helper-cleanup';
 import { listHelpersEverywhere, type HelperEntry } from './helper-index';
 import { dispatcherFolderProject } from './mobile-dispatcher';
 import * as orchestrationPolicy from './orchestration-policy';
-import { OrchestratorNotFoundError } from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';

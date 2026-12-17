@@ -50,6 +50,7 @@ vi.mock('./managed-agents/state-store', async (importOriginal) => ({
 }));
 
 import * as agentConfig from './agent-config';
+import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
 import { carriedAgentGrants, templateLayerGrants } from './agent-grants-service';
 import { createAssetCatalogStore } from './asset-catalog/store';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation } from './managed-agents/agents';
@@ -129,7 +130,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       setManagedSetup: async (pp, id, setup) => {
         if (pp !== projectPath) throw new Error('Unknown project');
         const current = agents.get(id);
-        if (!current) throw new agentConfig.AgentNotFoundError();
+        if (!current) throw new AgentNotFoundError();
         if (setup) current.managed = structuredClone(setup);
         else delete current.managed;
       },
@@ -1164,7 +1165,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         setManagedSetup: async (pp, id, setup) => {
           if (pp !== projectPath) throw new Error('Unknown project');
           const current = agents.get(id);
-          if (!current) throw new agentConfig.AgentNotFoundError();
+          if (!current) throw new AgentNotFoundError();
           if (setup) current.managed = structuredClone(setup);
           else delete current.managed;
         },
@@ -1351,11 +1352,11 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       broadcastManagedChanged: async () => {},
     });
 
-    setClubhouseFeaturesMock.mockRejectedValueOnce(new agentConfig.AgentNotFoundError());
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new AgentNotFoundError());
     expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
       .toEqual({ status: 404, body: { error: 'agent_not_found' } });
 
-    setClubhouseFeaturesMock.mockRejectedValueOnce(new agentConfig.ManagedAgentClubhouseFeaturesError());
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new ManagedAgentClubhouseFeaturesError());
     expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
       .toEqual({ status: 400, body: { error: 'invalid', message: "Clubhouse features are part of a managed agent's setup" } });
 

@@ -24,9 +24,8 @@ import {
   createAnnexAgentParityHost,
   type AnnexAgentParityDeps,
 } from './annex-agent-parity';
-import { AgentNotFoundError } from './agent-config';
+import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
 import { GrantUndoError } from './agent-grants-service';
-import { OrchestratorNotFoundError } from './orchestration-policy';
 
 const PROJECT_A: Project = { id: 'proj_a', name: 'Project A', path: '/workspace/a' };
 const PROJECT_B: Project = { id: 'proj_b', name: 'Project B', path: '/workspace/b' };

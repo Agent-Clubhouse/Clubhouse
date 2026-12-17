@@ -59,12 +59,8 @@ import {
 } from '../../shared/remote-managed-writes';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import {
-  AgentNotFoundError,
-  ManagedAgentClubhouseFeaturesError,
-  type AgentConfigWritePrecondition,
-  type ManagedSetupCommitPrecondition,
-} from './agent-config';
+import type { AgentConfigWritePrecondition, ManagedSetupCommitPrecondition } from './agent-config';
+import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
 import type { AssetCatalogWritePrecondition } from './asset-catalog/store';
 import type { CreateManagedAgentInput, ManagedAgentCommitHooks, PreparedManagedCreation } from './managed-agents/agents';
 import type { UpdateProjectTemplateCommitPrecondition } from './managed-agents/project-templates';

@@ -41,6 +41,8 @@ import * as agentConfig from './agent-config';
 import { noteDeleteReviewEffect } from './delete-review-guard';
 import { isAgentRunning, killAgent } from './agent-system';
 import { agentRegistry } from './agent-registry';
+import { OrchestratorNotFoundError } from './agent-errors';
+export { OrchestratorNotFoundError };
 import * as orchestrationSettings from './orchestration-settings';
 import * as projectStore from './project-store';
 import { readProjectAgentDefaults } from './agent-settings-service';
@@ -84,13 +86,6 @@ import {
   type SetOrchestrationPolicyResult,
   type TurnOffOrchestrationResult,
 } from '../../shared/orchestration-policy';
-
-export class OrchestratorNotFoundError extends Error {
-  constructor() {
-    super('Orchestrator not found');
-    this.name = 'OrchestratorNotFoundError';
-  }
-}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

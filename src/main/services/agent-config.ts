@@ -79,20 +79,8 @@ import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './rea
 import { projectRegistryMutationState } from './project-store';
 import { getBaseDirPath } from './base-dir';
 import { agentRegistry } from './agent-registry';
-
-export class AgentNotFoundError extends Error {
-  constructor() {
-    super('Agent not found');
-    this.name = 'AgentNotFoundError';
-  }
-}
-
-export class ManagedAgentClubhouseFeaturesError extends Error {
-  constructor() {
-    super("Clubhouse features are part of a managed agent's setup");
-    this.name = 'ManagedAgentClubhouseFeaturesError';
-  }
-}
+import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
+export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 interface DurableCreationGit {
   active?: boolean;
