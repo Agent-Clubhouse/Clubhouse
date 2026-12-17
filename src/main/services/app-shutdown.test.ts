@@ -44,7 +44,10 @@ beforeEach(() => {
   // Ending a chat session starts its native-id write, as chat-spawn's cleanup does.
   mocks.stopAllChat.mockImplementation(async () => {
     events.push('chat-stopped');
-    trackSessionCapture('chat-agent', new Promise<void>((r) => setTimeout(r, 20)).then(() => { events.push('chat-session-saved'); }));
+    trackSessionCapture('chat-agent', (async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      events.push('chat-session-saved');
+    })());
   });
   mocks.flushTranscripts.mockImplementation(step('transcripts-flushed'));
   mocks.checkpointsIdle.mockImplementation(step('checkpoints-idle'));

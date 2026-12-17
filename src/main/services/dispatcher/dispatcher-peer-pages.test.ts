@@ -141,7 +141,7 @@ describe('memory pages for other computers\' Dispatchers (#3349)', () => {
       stop = watchPeerPages({ remotes: peers, enabled: isEnabled, onChanged: (l) => { changed = l; return detach; }, root });
       expect(isEnabled).toHaveBeenCalled();
       expect(peers).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       signal.throwIfAborted();
       const disabledFailures = await drain();
       signal.throwIfAborted();

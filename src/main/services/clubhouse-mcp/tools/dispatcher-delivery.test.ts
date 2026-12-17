@@ -122,7 +122,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); });
       const { hold, release } = held(order, 'resolve');
       const delivery = deliverToDispatcher(request());
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(mocks.sendMessage).not.toHaveBeenCalled();
       release();
       await expect(hold).resolves.toBe('stopped');
