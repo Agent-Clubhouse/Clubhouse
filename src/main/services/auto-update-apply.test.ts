@@ -1,5 +1,5 @@
 import { removeTestTempDir } from '../../../test/temp-dir';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -18,16 +18,15 @@ const SCRIPT_TIMEOUT_MS = 15_000;
 
 /** Poll until a file is removed from disk (indicates script self-deleted). */
 async function waitForFileRemoval(filePath: string, timeoutMs = SCRIPT_TIMEOUT_MS): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      await fsp.access(filePath);
-      await new Promise((r) => setTimeout(r, 100));
-    } catch {
-      return; // File gone — script finished
-    }
-  }
-  throw new Error(`Timed out waiting for ${filePath} to be removed (${timeoutMs}ms)`);
+  await vi.waitFor(
+    async () => {
+      const gone = await fsp.access(filePath).then(() => false, () => true);
+      if (!gone) {
+        throw new Error(`Timed out waiting for ${filePath} to be removed (${timeoutMs}ms)`);
+      }
+    },
+    { timeout: timeoutMs, interval: 100 },
+  );
 }
 
 /** Run a script attached and resolve with its exit code. */

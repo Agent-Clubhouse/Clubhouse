@@ -1015,11 +1015,12 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
   }
 
   async function until(check: () => boolean, ms = 4000): Promise<void> {
-    const end = Date.now() + ms;
-    while (!check()) {
-      if (Date.now() > end) throw new Error('Timed out');
-      await new Promise((r) => setTimeout(r, 20));
-    }
+    await vi.waitFor(
+      () => {
+        if (!check()) throw new Error('Timed out');
+      },
+      { timeout: ms, interval: 20 },
+    );
   }
 
   /**
