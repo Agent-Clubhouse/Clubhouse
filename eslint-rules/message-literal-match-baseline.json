@@ -5,11 +5,9 @@
   "files": {
     "src/main/orchestrators/instruction-file-create.ts": 1,
     "src/main/services/annex-agent-calls.ts": 1,
-    "src/main/services/annex-agent-parity.ts": 4,
     "src/main/services/annex-client.ts": 5,
     "src/main/services/annex-group-parity.ts": 6,
     "src/main/services/annex-helper-settings-host.ts": 1,
-    "src/main/services/annex-managed-writes.ts": 2,
     "src/main/services/annex-server.ts": 1,
     "src/main/services/local-agent-instructions.ts": 1,
     "src/main/services/managed-agents/index.ts": 1,
