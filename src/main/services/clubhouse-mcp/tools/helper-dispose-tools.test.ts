@@ -473,11 +473,14 @@ describe('hand_off', () => {
     expect(json).toMatchObject({ status: 'handed-off', handoff: { how: 'merged', landingCommit: sha.toLowerCase() } });
 
     mocks.setHelperHandoff.mockClear();
-    for (const bad of ['--exec=whoami', 'origin/main', 'HEAD~1', 'abc123', 'dead beef', 12345]) {
+    for (const bad of ['--exec=whoami', 'origin/main', 'HEAD~1', 'abc123', 'dead beef']) {
       const res = await call('hand_off', { helper: 'helper', how: 'merged', landingCommit: bad });
       expect(res.result.isError).toBe(true);
       expect(res.text).toMatch(/landingCommit must be a hex commit SHA/);
     }
+    const nonString = await call('hand_off', { helper: 'helper', how: 'merged', landingCommit: 12345 });
+    expect(nonString.result.isError).toBe(true);
+    expect(nonString.text).toMatch(/Invalid type for argument "landingCommit"/);
     expect(mocks.setHelperHandoff).not.toHaveBeenCalled();
   });
 

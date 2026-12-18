@@ -194,11 +194,14 @@ describe('Cause 1: git-proven landed content on remote default branch (#5883)', 
     const wt = worktreePathFor('helper');
     const c1 = writeAndCommit(wt, 'picked.txt', 'picked content\n', 'cherry-pickable fix');
 
+    // Advance main first so cherry-pick has a different parent and distinct commit SHA.
+    writeAndCommit(otherClone, 'unrelated.txt', 'advance\n', 'advance main');
     // Fetch helper commit into remote via temporary push, cherry-pick onto main, then delete temp ref.
     git(['push', '-q', 'origin', `${c1}:refs/heads/tmp-pick`], wt);
     git(['fetch', '-q', 'origin'], otherClone);
     git(['cherry-pick', 'origin/tmp-pick'], otherClone);
     const pickedSha = git(['rev-parse', 'HEAD'], otherClone);
+    expect(pickedSha).not.toBe(c1);
     git(['push', '-q', 'origin', 'main'], otherClone);
     git(['push', '-q', 'origin', '--delete', 'tmp-pick'], otherClone);
     git(['fetch', '-q', '--prune', 'origin'], project);
@@ -255,9 +258,13 @@ describe('Cause 1: git-proven landed content on remote default branch (#5883)', 
     const c1 = writeAndCommit(wt, 'one.txt', 'one\n', 'first landed commit');
     writeAndCommit(wt, 'two.txt', 'two\n', 'second unlanded commit');
 
+    // Advance main first so cherry-pick produces a distinct commit SHA.
+    writeAndCommit(otherClone, 'unrelated.txt', 'advance\n', 'advance main');
     git(['push', '-q', 'origin', `${c1}:refs/heads/tmp-one`], wt);
     git(['fetch', '-q', 'origin'], otherClone);
     git(['cherry-pick', 'origin/tmp-one'], otherClone);
+    const pickedSha = git(['rev-parse', 'HEAD'], otherClone);
+    expect(pickedSha).not.toBe(c1);
     git(['push', '-q', 'origin', 'main'], otherClone);
     git(['push', '-q', 'origin', '--delete', 'tmp-one'], otherClone);
     git(['fetch', '-q', '--prune', 'origin'], project);
