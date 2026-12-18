@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GroupOperationSection, GroupProjectOperation } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
-import { rendererLog } from '../../plugins/renderer-logger';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { time } from './useGroupRoster';
 
@@ -56,10 +56,7 @@ export function GroupOperationStatus({ groupProjectId, sections, label }: {
     setPending(operationId); setError(null);
     try { await dismissUnknown(group, operationId); }
     catch (err) {
-      // telemetry-exempt: raw error details stay in local diag log; visible alert tells the user status remains Unknown.
-      rendererLog('core:group-project', 'warn', 'Could not dismiss unknown group project operation', {
-        meta: { error: err instanceof Error ? err.name : 'unknown' },
-      });
+      reportChromeActionFailed('group_operation_dismiss', err);
       if (currentGroup.current === group) setError('Could not dismiss this status. It remains Unknown.');
     }
     finally { if (currentGroup.current === group) setPending(null); }
