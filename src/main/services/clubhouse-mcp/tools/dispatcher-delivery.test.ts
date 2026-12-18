@@ -26,10 +26,13 @@ const mocks = vi.hoisted(() => ({
   decideGrant: vi.fn(),
   askFirst: vi.fn(),
   dispatcherEnabled: true,
+  budgetBlocked: false,
   chatMode: true,
   bindings: [] as Array<{ targetId: string; disabledTools?: string[] }>,
   senderRegistration: { projectPath: '/synthetic-sender', runtime: 'chat' },
 }));
+vi.mock('../../dispatcher/dispatcher-idle-conversation', () => ({ prepareWorkAfterInactivity: vi.fn(async () => false) }));
+vi.mock('../../dispatcher/dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blocked: () => mocks.budgetBlocked } }));
 vi.mock('../../chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: mocks.chatMode ? 'chat' : 'terminal' }) }));
 vi.mock('../../agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet, setUserLaunchAccess: vi.fn(), reportLaunchAccess: vi.fn() } }));
@@ -54,6 +57,7 @@ vi.mock('../../dispatcher/dispatcher-service', () => ({
   isDispatcherEnabled: () => mocks.dispatcherEnabled,
 }));
 
+import { prepareWorkAfterInactivity } from '../../dispatcher/dispatcher-idle-conversation';
 import { freezeDispatcherAdmissions, holdDispatcherUntilRestart, noteDispatcherProcessStopped } from './dispatcher-delivery-hold';
 import { IPC } from '../../../../shared/ipc-channels';
 import { registerAgentTools } from './agent-tools';
@@ -93,6 +97,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     _resetDispatcherDeliveryForTesting();
     clearAgentMessages();
     mocks.dispatcherEnabled = true;
+    mocks.budgetBlocked = false;
     mocks.chatMode = true;
     mocks.bindings = [{ targetId: 'disp' }];
     running = false;
@@ -300,6 +305,56 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(dispatcherInboxId('disp')).toBe('disp');
   });
 
+  it('refuses deliveries and wakes while the saved automatic recovery budget is blocked', async () => {
+    mocks.budgetBlocked = true;
+    await expect(deliverToDispatcher(request({ text: 'blocked message' }))).resolves.toEqual({ delivered: false, text: 'The Dispatcher needs Restart. This message was not delivered.' });
+    await expect(wakeDispatcher({ callerId: 'disp', targetId: 'disp', targetName: 'Dispatcher' })).resolves.toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('needs Restart') }] });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('handles quiet-day rollover admission revocation cleanly and continues delivery after non-fatal rollover errors', async () => {
+    running = true;
+    let allowed = true;
+    vi.mocked(prepareWorkAfterInactivity).mockImplementationOnce(async (_id, _task, _queued, deps) => {
+      allowed = false;
+      deps?.assertAdmission?.();
+      return false;
+    });
+    await expect(deliverToDispatcher(request({ text: 'revoked during rollover', admission: () => allowed }))).resolves.toEqual({
+      delivered: false,
+      text: 'The connection was revoked before delivery.',
+    });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+
+    vi.mocked(prepareWorkAfterInactivity).mockRejectedValueOnce(new Error('Transient rollover error'));
+    await expect(deliverToDispatcher(request({ text: 'still delivered after skipped rollover' }))).resolves.toEqual({ delivered: true, woke: false });
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+
+    vi.mocked(prepareWorkAfterInactivity).mockImplementationOnce(async () => {
+      holdDispatcherUntilRestart('disp');
+      throw new Error('Rollover failed and latched hold');
+    });
+    await expect(deliverToDispatcher(request({ text: 'refused when rollover latched restart hold' }))).resolves.toEqual({
+      delivered: false,
+      text: 'The Dispatcher needs Restart. This message was not delivered.',
+    });
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+
+    // Even if prepareWorkAfterInactivity returns cleanly after a post-stop hold latched, deliver() must refuse.
+    _resetDispatcherDeliveryForTesting();
+    running = true;
+    vi.mocked(prepareWorkAfterInactivity).mockImplementationOnce(async () => {
+      holdDispatcherUntilRestart('disp');
+      return false;
+    });
+    await expect(deliverToDispatcher(request({ text: 'refused after non-throwing rollover hold' }))).resolves.toEqual({
+      delivered: false,
+      text: 'The Dispatcher needs Restart. This message was not delivered.',
+    });
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('delivers to a running Dispatcher without waking it', async () => {
     running = true;
     const req = request({ submit: false });
@@ -307,6 +362,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith(req.text, { source: 'mcp', taskId: 't1', submit: false, routed: req.routed, beforeInput: expect.any(Function) });
     expect(system.spawnAgent).not.toHaveBeenCalled();
     expect(mocks.decideGrant).toHaveBeenCalledWith('sender', 'agent.message', expect.anything());
+    expect(prepareWorkAfterInactivity).toHaveBeenCalledWith('disp', 't1', false, expect.objectContaining({ assertAdmission: expect.any(Function) }));
   });
 
   it.each(['connection', 'permission'].flatMap(withdrawal => [false, true].map(asleep => ({ withdrawal, asleep }))))('refuses a local admission withdrawn during Restart and lets the next delivery continue (%o)', async ({ withdrawal, asleep }) => {

@@ -11,10 +11,11 @@ import * as path from 'path';
 const h = vi.hoisted(() => ({ base: '' }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../helper-activity', () => ({ hasActiveHelpers: () => false }));
+vi.mock('./dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { reserve: async () => true, release: async () => {}, blocked: () => false } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
 vi.mock('./dispatcher-clear-chat', () => ({ startDispatcherFresh: vi.fn(async () => ({ work: 'now' })) }));
-vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'coordinator' }));
+vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'coordinator', isDispatcherEnabled: () => true }));
 
 import type { ChatEvent, ChatEventDataMap } from '../../../shared/chat';
 import { REPEATED_TURN_FAILURES } from '../agent-runtime/stale-session';
