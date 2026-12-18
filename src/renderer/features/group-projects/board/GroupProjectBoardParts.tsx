@@ -337,6 +337,7 @@ export function formatTime(iso: string): string {
     if (isNaN(d.getTime())) return iso;
     return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   } catch {
+    // telemetry-exempt: pure display-formatting fallback returning raw iso on locale/ICU throw; no I/O or state mutation
     return iso;
   }
 }

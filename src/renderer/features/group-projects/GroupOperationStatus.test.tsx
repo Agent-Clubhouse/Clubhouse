@@ -2,7 +2,10 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupProjectOperation, GroupProjectOperations } from '../../../shared/group-project-types';
 import { initGroupProjectListener, useGroupProjectStore } from '../../stores/groupProjectStore';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { GroupOperationStatus, operationStatusText } from './GroupOperationStatus';
+
+vi.mock('../../chrome/telemetry', () => ({ reportChromeActionFailed: vi.fn() }));
 
 const GP = 'gp_ops';
 const api = () => window.clubhouse.groupProject;
@@ -14,6 +17,7 @@ const read = (...operations: GroupProjectOperation[]): GroupProjectOperations =>
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(reportChromeActionFailed).mockClear();
   useGroupProjectStore.setState({ operations: {} });
 });
 
@@ -55,6 +59,7 @@ describe('GroupOperationStatus', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('It remains Unknown.');
     expect(screen.getByRole('button', { name: /Dismiss unknown/ })).toBeEnabled();
     expect(screen.queryByText(/Refused:/)).toBeNull();
+    expect(reportChromeActionFailed).toHaveBeenCalledWith('group_operation_dismiss', expect.any(Error));
   });
 
   it('shows a refusal with its reason, in the error style', async () => {
