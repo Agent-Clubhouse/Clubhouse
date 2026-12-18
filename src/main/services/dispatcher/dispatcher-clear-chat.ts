@@ -205,7 +205,7 @@ const CHAT_NOTICE: Record<StartFreshReason, string> = {
     + 'Your chat and its context are kept.',
   stalled: 'Dispatcher stopped responding to its work, so it restarted. Your chat and its context are kept.',
   process_lost: 'Dispatcher lost its work process, so it restarted. Your chat and its context are kept.',
-  inactive: 'Dispatcher started a fresh work conversation after a quiet day. Your chat and its context are kept.',
+  inactive: 'Dispatcher refreshed after a quiet day. Your chat and its context are kept.',
 };
 
 async function currentWorkSession(dir: string, agentId: string): Promise<string | null> {
