@@ -1690,4 +1690,59 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
     await bridge.stop();
     expect(voiceChannel.unregistered).toEqual([['vc_secret']]);
   });
+
+  it('keeps an unmatched tell_user delivery in unspokenDeliveries when speaking the waiting placeholder, and flushes it on stop()', async () => {
+    const bridge = startBridge({ supportsAnnounce: false });
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
+    voiceChannel.sink!({
+      deliveryId: 'vc_wait_unmatched',
+      text: 'Choose Allow always for secret deployment script',
+      kind: 'needs_user',
+      requestId: 'req_other',
+    });
+
+    // Clear waiting state and open a later delegation so the queued placeholder news is spoken.
+    coordinator.pending.pendingPermissionIds = [];
+    live.hear('what else is going on');
+    live.delegate('item_next');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(live.linesFor('item_next')[0]).toContain('A reply about the waiting request is in Clubhouse. Review its full details on screen.');
+    expect(JSON.stringify(live.answers)).not.toContain('secret deployment script');
+
+    // Placeholder did not consume deliveryId: real content is still flushed to Chat and preserved in handoffContext.
+    await bridge.stop();
+    expect(voiceChannel.unregistered).toEqual([['vc_wait_unmatched']]);
+    expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual(['Choose Allow always for secret deployment script']);
+  });
+
+  it('keeps code-block-only or URL-only unmatched tell_user updates unspoken and flushes them to Chat on stop()', async () => {
+    const bridge = startBridge({ supportsAnnounce: true });
+    voiceChannel.sink!({
+      deliveryId: 'vc_code_only',
+      text: '```ts\nconsole.log("result");\n```',
+      kind: 'answer',
+      requestId: 'req_code',
+    });
+    voiceChannel.sink!({
+      deliveryId: 'vc_url_only',
+      text: 'https://example.com/build/42',
+      kind: 'update',
+      requestId: 'req_url',
+    });
+    // Empty text still drops cleanly and is never flushed.
+    voiceChannel.sink!({
+      deliveryId: 'vc_empty',
+      text: '   ',
+      kind: 'update',
+    });
+
+    expect(live.announced).toEqual([]);
+    expect(bridge.pendingUpdates).toBe(2);
+    await bridge.stop();
+    expect(voiceChannel.unregistered).toEqual([['vc_code_only', 'vc_url_only']]);
+    expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual([
+      '```ts\nconsole.log("result");\n```',
+      'https://example.com/build/42',
+    ]);
+  });
 });

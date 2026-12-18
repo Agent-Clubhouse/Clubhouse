@@ -26,11 +26,20 @@ export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_wo
 export const DISPATCHER_PREAPPROVED_VISIBLE_TOOLS: ReadonlySet<string> = new Set(['voice_offer_floor']);
 
 /**
+ * Dispatcher controller tools that skip the CLI's own permission check (#5929).
+ * voice_call_context writes only one pending call's background under a tight
+ * call-start budget, with no permission or consent operation; Clubhouse's
+ * group (`dispatcher`) and grant (`agent.message` on `self`) checks still run.
+ */
+export const DISPATCHER_CONTROLLER_PREAPPROVED_TOOLS: ReadonlySet<string> = new Set(['voice_call_context']);
+
+/**
  * The Clubhouse MCP tools the CLI runs without its own permission check, by
- * bare name (#3578): the Dispatcher's internal tools for the chat, nothing for
- * anything else. `isDispatcherChat` is the gate's answer (dispatcher-gate
- * syncDispatcherGate): the chat's own agent id in the chat's own folder, so
- * another agent placed in that folder gets nothing.
+ * bare name (#3578, #5929): the Dispatcher's internal tools for the chat,
+ * voice_call_context for the controller, and nothing for anything else.
+ * `isDispatcherChat` / `isDispatcherController` are the gate's answers
+ * (dispatcher-gate syncDispatcherGate): each agent's own id in its own folder,
+ * so another agent placed in either folder gets nothing.
  *
  * At Auto, Claude Code's classifier read start_work's request text and
  * refused relayed merge or release go-aheads it couldn't verify, leaving the
@@ -39,13 +48,20 @@ export const DISPATCHER_PREAPPROVED_VISIBLE_TOOLS: ReadonlySet<string> = new Set
  * user's approval (dispatcher-channel handOffToDispatcher). Clubhouse's own
  * voice_call_context writes only one pending call's background, with no
  * permission or consent operation. It is concealed with the internal handoffs.
- * DISPATCHER_PREAPPROVED_VISIBLE_TOOLS are added after them.
+ * DISPATCHER_PREAPPROVED_VISIBLE_TOOLS are added after them for the chat.
  * Clubhouse's group and grant check still runs on every call (tool-registry callTool),
  * and whatever the request leads to is done by agents under their own
  * access, grants and asks.
  */
-export function preapprovedClubhouseToolsFor(kind: string, isDispatcherChat: boolean): string[] | undefined {
-  return kind === 'durable' && isDispatcherChat ? [...DISPATCHER_INTERNAL_TOOLS, ...DISPATCHER_PREAPPROVED_VISIBLE_TOOLS] : undefined;
+export function preapprovedClubhouseToolsFor(
+  kind: string,
+  isDispatcherChat: boolean,
+  isDispatcherController = false,
+): string[] | undefined {
+  if (kind !== 'durable') return undefined;
+  if (isDispatcherChat) return [...DISPATCHER_INTERNAL_TOOLS, ...DISPATCHER_PREAPPROVED_VISIBLE_TOOLS];
+  if (isDispatcherController) return [...DISPATCHER_CONTROLLER_PREAPPROVED_TOOLS];
+  return undefined;
 }
 
 /**

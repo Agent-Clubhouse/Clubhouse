@@ -737,4 +737,18 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith('Check build status', expect.objectContaining({ source: 'voice', delivery: 'auto' }));
     expect(result).toEqual({ delivered: true, woke: true, delivery: 'prompt', messageId: 'msg-voice-wake' });
   });
+
+  it('refuses an idle wake on wakeBeforeSend when messageOptions.stillAllowed throws (revoked paired device) (#5929)', async () => {
+    const revoked = vi.fn(() => { throw new Error('Device was revoked'); });
+    const result = await deliverToDispatcher(request({
+      senderId: 'disp',
+      text: 'Check build status',
+      wakeBeforeSend: true,
+      messageOptions: { source: 'voice', delivery: 'auto', stillAllowed: revoked },
+    }));
+    expect(revoked).toHaveBeenCalledTimes(1);
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ delivered: false });
+  });
 });

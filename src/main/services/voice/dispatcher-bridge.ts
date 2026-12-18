@@ -658,13 +658,21 @@ export class VoiceDispatcherBridge {
     this.unspokenDeliveries.set(update.deliveryId, update);
     if (waiting) {
       this.leftInChat++;
-      this.news.push({ text: 'A reply about the waiting request is in Clubhouse. Review its full details on screen.', deliveryId: update.deliveryId });
+      // Omit deliveryId from the placeholder so the real update stays in unspokenDeliveries
+      // and flushes cleanly to Dispatcher Chat at hang-up.
+      this.news.push({ text: 'A reply about the waiting request is in Clubhouse. Review its full details on screen.' });
       if (!this.announceNeedsYou()) this.newsNeedsYou = true;
+      return;
+    }
+    if (!raw.trim()) {
+      this.unspokenDeliveries.delete(update.deliveryId);
       return;
     }
     const item = newsItem(raw);
     if (!item) {
-      this.unspokenDeliveries.delete(update.deliveryId);
+      // Non-empty content with nothing speakable (e.g. code-block-only or URL-only):
+      // keep deliveryId in unspokenDeliveries so it flushes to Chat at hang-up.
+      this.leftInChat++;
       return;
     }
     if (this.consentDelivery?.pendingCount()) {

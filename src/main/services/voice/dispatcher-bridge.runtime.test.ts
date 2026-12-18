@@ -134,7 +134,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await bridge?.stop();
   await runtime?.stop?.();
-  agentRegistry.unregister(AGENT);
+  agentRegistry.untrack(AGENT);
   removeAllChatEventListeners();
 });
 

@@ -182,6 +182,7 @@ function deliverToActiveVoiceSink(
     entry.sink({ deliveryId, ...payload });
     return true;
   } catch (err) {
+    // telemetry-exempt: logged by kind; caller falls back to notDelivered.
     entry.pending.delete(deliveryId);
     appLog(NS, 'warn', 'Active voice call sink failed to accept update', {
       meta: { kind: err instanceof Error ? err.name : typeof err },

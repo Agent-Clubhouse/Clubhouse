@@ -369,8 +369,18 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
   }
 
   appLog('core:mcp', 'info', 'send_message: waking the Dispatcher to deliver', { meta });
-  const wakeAdmission = (heldForRestart || req.admission)
-    ? () => { try { if (heldForRestart) releaseAdmission(); else if (req.admission && !req.admission()) return false; return true; } catch { return false; } }
+  const stillAllowed = req.wakeBeforeSend ? req.messageOptions?.stillAllowed : undefined;
+  const wakeAdmission = (heldForRestart || req.admission || stillAllowed)
+    ? () => {
+      try {
+        if (heldForRestart) releaseAdmission();
+        else if (req.admission && !req.admission()) return false;
+        stillAllowed?.();
+        return true;
+      } catch {
+        return false;
+      }
+    }
     : undefined;
   if (req.wakeBeforeSend) {
     const result = await wakeController({
