@@ -137,7 +137,7 @@ describe('Dispatcher Chat inline Composer lock during active voice calls (#5929)
     useVoiceCallStore.setState({
       hosted: true,
       flag: true,
-      call: { ...IDLE_CALL, phase: 'connected', micLive: true },
+      call: { ...IDLE_CALL, phase: 'live', micLive: true },
       screen: 'hidden',
     });
     const approval: GrantRequest = {

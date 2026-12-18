@@ -29,7 +29,7 @@ import { createDispatcherPort } from '../dispatcher-port';
 import { VoiceDispatcherBridge } from '../dispatcher-bridge';
 import { isVoiceDisclosureAccepted } from '../disclosure';
 import { availableVoiceBackends, disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from '../voice-backends';
-import { isOtherVoiceBusy } from '../voice-busy';
+import { isOtherVoiceBusy, notifyVoiceBusyChanged, setGroupVoiceBusy } from '../voice-busy';
 import { voiceInstructions } from '../voice-instructions';
 import { stopVoiceSample } from '../voice-preview';
 import { appLog } from '../../log-service';
@@ -207,6 +207,10 @@ function localSources(): GroupLegSource[] {
   })];
 }
 
+let localBridgeCount = 0;
+let adoptingLocalBridge = false;
+setGroupVoiceBusy(() => localBridgeCount > 0 || adoptingLocalBridge);
+
 function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScreen): GroupLegBridge {
   const backend = selectedVoiceBackend();
   // No consent, endCall or call options: a group leg never answers an approval and keeps no call log.
@@ -216,8 +220,25 @@ function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScree
     supportsCancelSpeech: backend.info.supportsCancelSpeech,
     ...(screen ? { screen } : {}),
   });
+  localBridgeCount++;
+  adoptingLocalBridge = false;
+  notifyVoiceBusyChanged();
+  let stopped = false;
   // #5640 D2 hand-off: voice_offer_floor binds through this bridge to the Dispatcher's one open turn.
-  return { stop: () => bridge.stop(), offerFloor: () => bridge.offerFloor() };
+  return {
+    stop: async () => {
+      try {
+        await bridge.stop();
+      } finally {
+        if (!stopped) {
+          stopped = true;
+          localBridgeCount = Math.max(0, localBridgeCount - 1);
+          notifyVoiceBusyChanged();
+        }
+      }
+    },
+    offerFloor: () => bridge.offerFloor(),
+  };
 }
 
 /** The backend a leg runs on, by its provider id (the selected one when the id is unknown here). */
@@ -264,8 +285,35 @@ export function productionGroupCallDeps(): GroupCallDeps {
       };
     },
     adopt: async (sessionId) => {
-      const handed = await handOverVoiceSession(sessionId);
-      return handed ? { session: handed.session, turns: handed.turns, background: handed.background, release: handed.release } : null;
+      adoptingLocalBridge = true;
+      notifyVoiceBusyChanged();
+      try {
+        const handed = await handOverVoiceSession(sessionId);
+        if (!handed) {
+          adoptingLocalBridge = false;
+          notifyVoiceBusyChanged();
+          return null;
+        }
+        let releasedAdoption = false;
+        return {
+          session: handed.session,
+          turns: handed.turns,
+          background: handed.background,
+          release: (reason) => {
+            if (!releasedAdoption && adoptingLocalBridge) {
+              releasedAdoption = true;
+              adoptingLocalBridge = false;
+              notifyVoiceBusyChanged();
+            }
+            handed.release(reason);
+          },
+        };
+      } catch (err) {
+        // telemetry-exempt: GroupCallCoordinator logs handover failures; clear the adoption guard before rethrowing.
+        adoptingLocalBridge = false;
+        notifyVoiceBusyChanged();
+        throw err;
+      }
     },
     redact: (text) => redactLiveText(text),
     reserve: () => (isOtherVoiceBusy() ? null : reserveVoiceCall()),
@@ -313,4 +361,7 @@ export function _setGroupCallDepsForTesting(deps?: GroupCallDeps): void {
   coordinator = null;
   remoteSources = [];
   remotePortMade = null;
+  localBridgeCount = 0;
+  adoptingLocalBridge = false;
+  notifyVoiceBusyChanged();
 }

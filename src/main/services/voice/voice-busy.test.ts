@@ -3,12 +3,14 @@ import {
   _resetVoiceBusyForTesting,
   isAnyVoiceCallActive,
   isDispatcherChatLockedByVoice,
+  isGroupVoiceBusy,
   isOtherVoiceBusy,
   isVoiceSessionBusy,
   notifyVoiceBusyChanged,
   onVoiceBusyChanged,
   setDesktopVoiceBusy,
   setDispatcherChatIdCheck,
+  setGroupVoiceBusy,
   setOtherVoiceBusy,
 } from './voice-busy';
 
@@ -21,14 +23,17 @@ afterEach(() => {
 });
 
 describe('voice-busy transitions and notifications (#5929)', () => {
-  it('combines desktop and other (Annex) voice state in isAnyVoiceCallActive', () => {
+  it('combines desktop, other (Annex), and group voice state in isAnyVoiceCallActive', () => {
     let desktop = false;
     let other = false;
+    let group = false;
     setDesktopVoiceBusy(() => desktop);
     setOtherVoiceBusy(() => other);
+    setGroupVoiceBusy(() => group);
 
     expect(isVoiceSessionBusy()).toBe(false);
     expect(isOtherVoiceBusy()).toBe(false);
+    expect(isGroupVoiceBusy()).toBe(false);
     expect(isAnyVoiceCallActive()).toBe(false);
 
     desktop = true;
@@ -39,7 +44,26 @@ describe('voice-busy transitions and notifications (#5929)', () => {
     expect(isAnyVoiceCallActive()).toBe(true);
 
     other = false;
+    group = true;
+    expect(isGroupVoiceBusy()).toBe(true);
+    expect(isAnyVoiceCallActive()).toBe(true);
+
+    group = false;
     expect(isAnyVoiceCallActive()).toBe(false);
+  });
+
+  it('notifies false when setGroupVoiceBusy(null) clears an active group-call leg', () => {
+    const events: boolean[] = [];
+    onVoiceBusyChanged((active) => { events.push(active); });
+
+    setGroupVoiceBusy(() => true);
+    expect(isAnyVoiceCallActive()).toBe(true);
+    expect(events).toEqual([true]);
+
+    setGroupVoiceBusy(null);
+    expect(isGroupVoiceBusy()).toBe(false);
+    expect(isAnyVoiceCallActive()).toBe(false);
+    expect(events).toEqual([true, false]);
   });
 
   it('fires listeners only when the boolean active state transitions (deduplicated)', () => {

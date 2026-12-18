@@ -348,4 +348,13 @@ describe('Composer call button slot (#5161)', () => {
     expect(onCall).toHaveBeenCalledOnce();
     expect(onSend).not.toHaveBeenCalled();
   });
+
+  it('dismisses an open slash menu when the composer becomes disabled mid-typing (#5929)', () => {
+    const { rerender } = render(<Harness />);
+    typePrompt(box(), '/co');
+    expect(screen.getByTestId('chat-slash-menu')).toBeInTheDocument();
+
+    rerender(<Harness disabled disabledReason="Voice call in progress — end the call to send messages here." />);
+    expect(screen.queryByTestId('chat-slash-menu')).not.toBeInTheDocument();
+  });
 });

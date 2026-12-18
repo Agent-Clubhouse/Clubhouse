@@ -11,6 +11,7 @@ export const VOICE_CALL_ACTIVE_MESSAGE =
 
 let desktopBusy: () => boolean = () => false;
 let otherVoiceBusy: () => boolean = () => false;
+let groupVoiceBusy: () => boolean = () => false;
 let dispatcherChatIdCheck: (agentId: string | undefined | null) => boolean = () => false;
 let lastNotifiedActive = false;
 const busyListeners = new Set<(active: boolean) => void>();
@@ -42,9 +43,24 @@ export function isOtherVoiceBusy(): boolean {
   return otherVoiceBusy();
 }
 
-/** True while either desktop voice or a paired-device (Annex) voice call is on or starting. */
+/**
+ * The group call service says whether a desktop-hosted group call currently
+ * holds (or is adopting) a local Dispatcher leg. Remote-only group calls do
+ * not set this. Null forgets it.
+ */
+export function setGroupVoiceBusy(check: (() => boolean) | null): void {
+  groupVoiceBusy = check ?? (() => false);
+  notifyVoiceBusyChanged();
+}
+
+/** A desktop-hosted group call has (or is adopting) a local Dispatcher leg. */
+export function isGroupVoiceBusy(): boolean {
+  return groupVoiceBusy();
+}
+
+/** True while desktop voice, paired-device (Annex) voice, or a local group-call leg is active or starting. */
 export function isAnyVoiceCallActive(): boolean {
-  return isVoiceSessionBusy() || isOtherVoiceBusy();
+  return isVoiceSessionBusy() || isOtherVoiceBusy() || isGroupVoiceBusy();
 }
 
 /**
@@ -84,10 +100,16 @@ export function isDispatcherChatLockedByVoice(agentId: string | undefined | null
   return !!agentId && dispatcherChatIdCheck(agentId) && isAnyVoiceCallActive();
 }
 
-/** For tests: restore default busy/id checks, clear listeners, and reset transition state. */
+/**
+ * For isolated unit tests only: restore default busy/id checks, clear listeners,
+ * and reset transition state. Warning: this clears module-level registrations
+ * installed by `voice-session-service.ts`, `dispatcher-service.ts`, and
+ * `group-call-service.ts`, so tests importing those modules should not call it blindly.
+ */
 export function _resetVoiceBusyForTesting(): void {
   desktopBusy = () => false;
   otherVoiceBusy = () => false;
+  groupVoiceBusy = () => false;
   dispatcherChatIdCheck = () => false;
   lastNotifiedActive = false;
   busyListeners.clear();

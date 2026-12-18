@@ -4,8 +4,8 @@
  * the real host bridge runs with no consent arbiter, end-call handler or call
  * log, and a settings change ends a call once its flag is off.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeVoiceBackend, fakeInfo, fakeOffer } from '../../../../../test/fake-voice-backend';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeVoiceBackend, FakeVoiceSession, fakeInfo, fakeOffer } from '../../../../../test/fake-voice-backend';
 
 const h = vi.hoisted(() => ({
   enabled: true,
@@ -40,7 +40,6 @@ vi.mock('../voice-backends', () => ({
   selectedVoice: () => 'gpt-live-voice-b',
   disclosureContextForBackend: () => ({ intendedHost: h.intendedHost }),
 }));
-vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
 vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
 vi.mock('../usage', () => ({
   VoiceUsageMeter: class {
@@ -65,13 +64,15 @@ vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import {
   LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, groupCallHosts, localMeter, onGroupCallSettingsChanged,
-  setGroupRemoteTransport, type GroupRemoteTransport,
+  productionGroupCallDeps, setGroupRemoteTransport, type GroupRemoteTransport,
 } from './group-call-service';
 import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
 import { groupAvailabilityFromCatalog } from '../../../../shared/voice-remote';
 import { checkGroupDispatcher } from './group-call-lifecycle';
 import { installGroupRemoteTransport } from './group-remote-transport';
 import { groupPhonePort } from './group-phone';
+import { isAnyVoiceCallActive, notifyVoiceBusyChanged, onVoiceBusyChanged, setDesktopVoiceBusy, setOtherVoiceBusy } from '../voice-busy';
+import { registerVoiceHandover } from '../voice-handover';
 
 let backend: FakeVoiceBackend;
 
@@ -80,6 +81,16 @@ beforeEach(() => {
   h.stopSample.mockClear();
   backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
   h.backend = backend;
+  setDesktopVoiceBusy(() => false);
+  setOtherVoiceBusy(() => h.otherBusy);
+  _setGroupCallDepsForTesting();
+});
+
+afterEach(() => {
+  registerVoiceHandover(null, 'desktop');
+  setGroupRemoteTransport(null);
+  setDesktopVoiceBusy(() => false);
+  setOtherVoiceBusy(null);
   _setGroupCallDepsForTesting();
 });
 
@@ -522,6 +533,132 @@ describe('review of #5420, B1: the phone\'s way in sees paired computers with no
       expect((await phone.hosts()).eligible.map((c) => c.hostId)).toContain('peer:laptop');
     } finally {
       installGroupRemoteTransport(null);
+    }
+  });
+});
+
+describe('voice-busy tracking for desktop-hosted group calls (#5929)', () => {
+  function remoteTransport(): GroupRemoteTransport {
+    return {
+      owner: 9,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_remote_1', answerSdp: 'v=0 remote', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false,
+        },
+      })),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+  }
+
+  it('locks isAnyVoiceCallActive while a local group-call leg is active, unlocks on stop, and ignores idempotent double-stop', async () => {
+    const events: boolean[] = [];
+    const off = onVoiceBusyChanged((active) => { events.push(active); });
+    try {
+      expect(isAnyVoiceCallActive()).toBe(false);
+      await start();
+      expect(isAnyVoiceCallActive()).toBe(true);
+      expect(events).toEqual([true]);
+
+      await groupCallCoordinator().endAll();
+      expect(isAnyVoiceCallActive()).toBe(false);
+      expect(events).toEqual([true, false]);
+
+      // Idempotent double stop on one local bridge must never underflow another active local bridge.
+      const deps = productionGroupCallDeps();
+      const s1 = new FakeVoiceSession('s1', { instructions: '', idleTimeoutS: 60, voice: 'v' }, fakeOffer('1'));
+      const s2 = new FakeVoiceSession('s2', { instructions: '', idleTimeoutS: 60, voice: 'v' }, fakeOffer('2'));
+      const b1 = deps.bridge({ legId: 'l1', hostId: LOCAL_GROUP_HOST_ID, epoch: 1, key: 'l1#1' }, s1);
+      const b2 = deps.bridge({ legId: 'l2', hostId: LOCAL_GROUP_HOST_ID, epoch: 1, key: 'l2#1' }, s2);
+      expect(isAnyVoiceCallActive()).toBe(true);
+      await b1.stop();
+      await b1.stop();
+      expect(isAnyVoiceCallActive()).toBe(true);
+      await b2.stop();
+      expect(isAnyVoiceCallActive()).toBe(false);
+    } finally {
+      off();
+    }
+  });
+
+  it('keeps isAnyVoiceCallActive continuously true without false flicker across 1:1-to-group handover (adopt)', async () => {
+    let desktopActive = true;
+    setDesktopVoiceBusy(() => desktopActive);
+    const events: boolean[] = [];
+    const off = onVoiceBusyChanged((active) => { events.push(active); });
+    const adoptedSession = new FakeVoiceSession('s_1to1', { instructions: '', idleTimeoutS: 60, voice: 'v' }, fakeOffer('1to1'));
+    adoptedSession.attached = true;
+    const releaseSlot = vi.fn();
+    registerVoiceHandover({
+      handoverableId: () => 's_1to1',
+      turns: () => [],
+      providerId: () => 'gpt-live',
+      handOver: async (sessionId) => {
+        if (sessionId !== 's_1to1') return null;
+        // Mirrors voice-session-service.ts ending the 1:1 call before returning the adopted session.
+        desktopActive = false;
+        notifyVoiceBusyChanged();
+        return { session: adoptedSession, providerId: 'gpt-live', turns: [], background: '', release: releaseSlot };
+      },
+    }, 'desktop');
+    setGroupRemoteTransport(async () => remoteTransport());
+
+    try {
+      expect(isAnyVoiceCallActive()).toBe(true);
+      await groupCallHosts();
+      const c = groupCallCoordinator();
+      const consent = c.prepareAdd('peer:laptop');
+      await c.add(consent.id, fakeOffer('remote'));
+
+      // Never flickered false during handover, and remains locked while the group call runs.
+      expect(isAnyVoiceCallActive()).toBe(true);
+      expect(events).toEqual([]);
+
+      await c.endAll();
+      expect(isAnyVoiceCallActive()).toBe(false);
+      expect(events).toEqual([false]);
+      expect(releaseSlot).toHaveBeenCalledOnce();
+    } finally {
+      off();
+    }
+  });
+
+  it('clears the adoption guard if handover returns null so voiceCallActive never sticks true', async () => {
+    registerVoiceHandover({
+      handoverableId: () => 's_gone',
+      turns: () => [],
+      providerId: () => 'gpt-live',
+      handOver: async () => null,
+    }, 'desktop');
+
+    const deps = productionGroupCallDeps();
+    expect(isAnyVoiceCallActive()).toBe(false);
+    expect(await deps.adopt!('s_gone')).toBeNull();
+    expect(isAnyVoiceCallActive()).toBe(false);
+  });
+
+  it('does not lock local Dispatcher Chat for a remote-only group call with no local leg', async () => {
+    const events: boolean[] = [];
+    const off = onVoiceBusyChanged((active) => { events.push(active); });
+    setGroupRemoteTransport(async () => remoteTransport());
+    try {
+      await groupCallHosts();
+      const c = groupCallCoordinator();
+      const consent = c.prepare(['peer:laptop']);
+      await c.start(consent.id, { 'peer:laptop': fakeOffer('remote-only') });
+      expect(isAnyVoiceCallActive()).toBe(false);
+      expect(events).toEqual([]);
+      await c.endAll();
+      expect(isAnyVoiceCallActive()).toBe(false);
+      expect(events).toEqual([]);
+    } finally {
+      off();
     }
   });
 });
