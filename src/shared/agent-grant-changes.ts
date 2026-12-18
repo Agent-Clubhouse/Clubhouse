@@ -336,44 +336,85 @@ export function connectionReadTarget(scope: GrantTarget, caller: GrantCaller): G
   }
 }
 
+type ConnectionRelation = NonNullable<GrantCallTarget['relations']>[number];
+
+const CONNECTION_WITNESS_PATH = '\0another-project';
+
+/**
+ * Concrete agents a view call can reach, one per case saved rows can tell
+ * apart (#5869): every row checks only relations, Dispatcher, Wake it on,
+ * remote Dispatcher and project folder, so these stand in for every agent.
+ * A Dispatcher is never a helper nor made in this call; Wake it on needs a connection.
+ */
+function connectionReadWitnesses(caller: GrantCaller, rows: readonly { target: GrantTarget }[]): GrantCallTarget[] {
+  const paths = new Set<string>([...(caller.projectPath ? [caller.projectPath] : []), CONNECTION_WITNESS_PATH]);
+  for (const g of rows) if (g.target.kind === 'project' && typeof g.target.project !== 'string') paths.add(g.target.project.path);
+  const relationSets: ConnectionRelation[][] = [['created_by_me']];
+  const related = ['parent', 'my_helper', 'connected', 'group_member'] as const;
+  for (let bits = 0; bits < 1 << related.length; bits++) {
+    const set: ConnectionRelation[] = related.filter((_, i) => bits & (1 << i));
+    if (!(set.includes('parent') && set.includes('my_helper'))) relationSets.push(set);
+  }
+  const out: GrantCallTarget[] = [
+    { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: caller.projectPath },
+    { kind: 'agent', remoteDispatcher: true, isDispatcher: true },
+  ];
+  for (const relations of relationSets) {
+    for (const projectPath of paths) {
+      for (const isDispatcher of [false, true]) {
+        if (isDispatcher && (relations.includes('my_helper') || relations.includes('created_by_me'))) continue;
+        for (const wakeOn of relations.includes('connected') ? [false, true] : [false]) {
+          out.push({ kind: 'agent', relations, projectPath, isDispatcher, wakeOn });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** The narrower connected groups named when a typical connected agent is refused but some are not. */
+const CONNECTED_PARTS: readonly GrantTarget[] = [{ kind: 'connected', onlyDispatcher: true }, { kind: 'connected', wakeOn: true }];
+
 /** A passive description, never input to an authorization check. */
 export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath = '/own'): Array<Grant & { varies?: true }> {
   const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
+  const rows = [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])];
   const targets = new Map<string, GrantTarget>();
-  for (const g of [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
+  for (const g of rows) {
     if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
   }
   if (targets.size) targets.set('self', { kind: 'self' });
   const dispatcher = grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
   const out: Array<Grant & { varies?: true }> = grants.filter(g => g.action !== 'connection.read');
   const evidence = { caller, grants, saved, verified: true, dispatcher };
-  const explicit = explicitConnectionReads(evidence);
+  const outcomeOf = (call: GrantCallTarget) => connectionReadDecision(evidence, call, {}).decision.outcome;
+  // Without a saved view choice, each line is its typical agent alone, as before (#5868).
+  const witnesses = explicitConnectionReads(evidence).length ? connectionReadWitnesses(caller, rows) : [];
+  const outcomes = new Map(witnesses.map(w => [w, outcomeOf(w)] as const));
+  const within = (target: GrantTarget) => witnesses.filter(w => targetCovers(target, caller, w, 'connection.read'));
+  // A line says what its typical agent gets, only if some agent it names is not refused,
+  // and is marked when any agent it names gets something else.
+  const line = (target: GrantTarget): (Grant & { varies?: true }) | undefined => {
+    const typical = outcomeOf(connectionReadTarget(target, caller));
+    const named = within(target);
+    if (typical === 'refuse' || (named.length && named.every(w => outcomes.get(w) === 'refuse'))) return undefined;
+    const varies = named.some(w => outcomes.get(w) !== typical);
+    return { action: 'connection.read', target, mode: typical, ...(varies && { varies: true as const }) };
+  };
   for (const target of targets.values()) {
-    // Lines describe typical agents; overlapping choices can change a specific call.
-    // A simple Itself choice does not annotate every relation line.
-    const call = connectionReadTarget(target, caller);
-    const decision = connectionReadDecision(evidence, call, {}).decision;
-    if (decision.outcome === 'refuse') continue;
-    const mode = decision.outcome;
-    const overlapping = target.kind === 'self' ? [] : explicit.filter(row => connectionTargetsOverlap(row.target, target)
-      && !(row.target.kind === 'self' && target.kind !== 'any' && target.kind !== 'project'));
-    let whole: GrantChangeMode = mode;
-    if (target.kind !== 'self') {
-      const covering = explicit.filter(row => widerOrSame(row.target, target));
-      const following = evaluateGrant({ caller, action: 'connection.manage', target: call }, grants);
-      whole = covering.length
-        ? covering.reduce<GrantChangeMode>((best, row) => CONNECTION_MODE_RANK[row.mode] > CONNECTION_MODE_RANK[best] ? row.mode : best, 'off')
-        : following.outcome === 'refuse' ? 'off' : following.outcome;
+    const shown = line(target);
+    if (shown) {
+      out.push(shown);
+      continue;
     }
-    const scopeVaries = overlapping.length > 0 && whole !== mode;
-    const varies = scopeVaries || overlapping.some(row => {
-      if (targetKey(row.target) === targetKey(target)) return false;
-      // Only choices covering both scopes can override this exception throughout the overlap.
-      const overlapMode = explicit.filter(other => widerOrSame(other.target, row.target) && widerOrSame(other.target, target))
-        .reduce<GrantChangeMode>((best, other) => CONNECTION_MODE_RANK[other.mode] > CONNECTION_MODE_RANK[best] ? other.mode : best, row.mode);
-      return overlapMode !== mode;
-    });
-    out.push({ action: 'connection.read', target, mode, ...(varies && { varies: true as const }) });
+    // A refused typical connected agent: name only the narrower groups that still have access,
+    // never the whole group again (#5868).
+    if (target.kind !== 'connected') continue;
+    for (const part of CONNECTED_PARTS) {
+      if (!widerOrSame(target, part) || targets.has(targetKey(part))) continue;
+      const partLine = line(part);
+      if (partLine) out.push(partLine);
+    }
   }
   return out;
 }
