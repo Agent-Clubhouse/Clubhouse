@@ -2170,7 +2170,12 @@ describe('annex-server', () => {
         await onStopped1b;
         // Pipeline an OPTIONS request on the grace-deferred socket AFTER stop() while save() is still held.
         sock1b.write('OPTIONS /api/v1/app/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        // The server's request listener fires for a pipelined request as soon as it is parsed, even while the
+        // first response is pending, and a stale server (tlsServer is null after stop()) destroys that socket
+        // there instead of dispatching. The socket closing while save() is still held therefore proves the
+        // server received the OPTIONS bytes and refused them, with no timing guess. If that guard regressed,
+        // the socket would stay open until save() is released and this await would time out.
+        await sock1bClosed;
         releaseSave1b();
         await sock1bClosed;
         expect(received1b).not.toContain('HTTP/1.1 204');
@@ -2226,7 +2231,11 @@ describe('annex-server', () => {
           await onRestarted2;
           // Send an authenticated request on the OLD server's socket after the NEW server has started.
           sock2.write('GET /api/v1/app/feedback/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
-          await new Promise((resolve) => setTimeout(resolve, 30));
+          // The old server is no longer the current one, so its request listener destroys the socket the moment
+          // it parses the pipelined GET (even with save() still held) instead of dispatching it. The close
+          // while save() is held proves the old server received and refused the request. If that guard
+          // regressed, the socket would stay open until save() is released and this await would time out.
+          await sock2Closed;
           releaseSave2();
           await sock2Closed;
           expect(received2).not.toContain('HTTP/1.1 200');
@@ -2242,8 +2251,6 @@ describe('annex-server', () => {
         resetAllSettingsStoresForTests();
         let enterSave3!: () => void;
         const onEnterSave3 = new Promise<void>((resolve) => { enterSave3 = resolve; });
-        let allowStop3!: () => void;
-        const waitAllowStop3 = new Promise<void>((resolve) => { allowStop3 = resolve; });
         let stop3Finished!: () => void;
         const onStop3Finished = new Promise<void>((resolve) => { stop3Finished = resolve; });
         let graceTimersArmed = 0;
@@ -2255,7 +2262,10 @@ describe('annex-server', () => {
             const next = change(current);
             fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
             enterSave3();
-            await waitAllowStop3;
+            // The fence is false once this request's TLS socket is destroyed, which follows the underlying TCP
+            // socket closing (and being dropped from the server's tracked set), so the stop() below finds
+            // nothing to defer. Wait for the server to see that rather than guess how long it takes.
+            await vi.waitFor(() => { expect(() => precondition?.check()).toThrow(); }, { timeout: 5_000 });
             const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
             try {
               annexServer.stop();
@@ -2277,10 +2287,8 @@ describe('annex-server', () => {
         await new Promise<void>((resolve) => sock3.once('secureConnect', resolve));
         sock3.write(rawPatchReq({ version: 1, expectedRevision: onRow3.revision, key: 'annex.on', value: false }));
         await onEnterSave3;
+        // save() waits for the server to observe this close before it calls stop().
         sock3.destroy();
-        // Let server observe TCP close so its tracked socket is destroyed before stop() runs
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        allowStop3();
         await onStop3Finished;
         expect(graceTimersArmed).toBe(0);
       } finally {

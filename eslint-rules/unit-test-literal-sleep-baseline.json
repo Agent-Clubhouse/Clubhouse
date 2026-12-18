@@ -4,14 +4,12 @@
   "sourceCommit": "6e12b885df92881a1293c77b13ef8616a6ab3a22",
   "files": {
     "src/main/chat/acp/stdio-liveness.test.ts": 2,
-    "src/main/chat/claude/transports.test.ts": 1,
     "src/main/chat/copilot/record-fixtures.test.ts": 3,
     "src/main/chat/fake-model-smoke.test.ts": 2,
     "src/main/services/annex-agent-calls.test.ts": 3,
     "src/main/services/annex-client.test.ts": 14,
     "src/main/services/annex-control.test.ts": 2,
     "src/main/services/annex-mobile-contract.test.ts": 1,
-    "src/main/services/annex-server-management-parity-routes.test.ts": 3,
     "src/main/services/annex-server.test.ts": 13,
     "src/main/services/annex-tls.test.ts": 2,
     "src/main/services/clubhouse-mcp/bridge-server.test.ts": 1,
@@ -20,7 +18,6 @@
     "src/renderer/panels/ProjectRail.test.tsx": 1,
     "test/annex-v2/annex-client-against-server.test.ts": 2,
     "test/annex-v2/annex-harness.test.ts": 2,
-    "test/annex-v2/annex-session.test.ts": 7,
-    "test/e2e-cleanup.test.ts": 2
+    "test/annex-v2/annex-session.test.ts": 7
   }
 }
