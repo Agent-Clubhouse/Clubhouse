@@ -364,6 +364,56 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     expect(await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'invalid' }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
   });
 
+  it('redacts secret values in unpushedCommits[].subject across readDisposeChecks, readDeleteHelpersPreview, and turnOffOrchestration (#5883)', async () => {
+    const checksWithSecret = {
+      dirty: 0,
+      unpushed: 1,
+      unmerged: 1,
+      unmergedBase: 'origin/main',
+      unpushedCommits: [
+        { sha: 'abcdef1', subject: 'deploy with Authorization: Bearer secret_bearer_999 and password=hunter2', ref: 'helper/standby' },
+      ],
+    };
+    const deps = makeDeps({
+      getDisposeChecks: vi.fn(async () => checksWithSecret),
+      resolveHelpersForDelete: vi.fn(async () => ({
+        ok: false,
+        message: 'helper has work that deleting would lose',
+        blocked: [{ agentId: 'h1', name: 'helper', checks: checksWithSecret }],
+      })),
+      turnOffOrchestration: vi.fn(async () => ({
+        ok: false,
+        message: 'helper has work that deleting would lose',
+        blocked: [{ agentId: 'h1', name: 'helper', checks: checksWithSecret }],
+      })),
+    });
+    const host = createAnnexAgentParityHost(deps);
+
+    const disposeReply = await host.readDisposeChecks('proj_a', 'h1', () => true);
+    expect(disposeReply.status).toBe(200);
+    const disposeJson = JSON.stringify(disposeReply.body);
+    expect(disposeJson).not.toContain('secret_bearer_999');
+    expect(disposeJson).not.toContain('hunter2');
+    expect(disposeJson).toContain('<redacted>');
+
+    const previewReply = await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=dispose'), () => true);
+    expect(previewReply.status).toBe(200);
+    const previewJson = JSON.stringify(previewReply.body);
+    expect(previewJson).not.toContain('secret_bearer_999');
+    expect(previewJson).not.toContain('hunter2');
+    expect(previewJson).toContain('<redacted>');
+
+    const turnOffReply = await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'dispose' }, () => true);
+    expect(turnOffReply.status).toBe(200);
+    const turnOffJson = JSON.stringify(turnOffReply.body);
+    expect(turnOffJson).not.toContain('secret_bearer_999');
+    expect(turnOffJson).not.toContain('hunter2');
+    expect(turnOffJson).toContain('<redacted>');
+
+    // Original object in memory must not be mutated.
+    expect(checksWithSecret.unpushedCommits[0].subject).toContain('secret_bearer_999');
+  });
+
   it('updates or clears a session friendly name and refuses invalid ids/names', async () => {
     const deps = makeDeps();
     const host = createAnnexAgentParityHost(deps);

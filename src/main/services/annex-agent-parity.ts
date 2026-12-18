@@ -518,7 +518,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       ...(result.blocked && {
         blocked: result.blocked.map((b) => ({
           ...b,
-          checks: b.checks.error !== undefined ? { ...b.checks, error: redactSecretValues(b.checks.error) } : b.checks,
+          checks: sanitizeDisposeChecks(b.checks),
         })),
       }),
       ...(result.failed && {

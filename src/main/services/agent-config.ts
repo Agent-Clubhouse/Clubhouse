@@ -6244,9 +6244,8 @@ async function listRemainingUnpushedCommits(
   const exclusions = [...new Set(excluded)].map((r) => `--exclude=${r}`);
 
   const appendFrom = async (ref: string, label: string, notArgs: string[]): Promise<void> => {
-    const remaining = limit - result.length;
-    if (remaining <= 0) return;
-    const out = await execGitFileAsync(['log', `--max-count=${remaining}`, '--format=%H%x1f%h%x1f%s', ref, '--not', ...notArgs], cwd);
+    if (result.length >= limit) return;
+    const out = await execGitFileAsync(['log', `--max-count=${limit}`, '--format=%H%x1f%h%x1f%s', ref, '--not', ...notArgs, '--'], cwd);
     for (const line of out.split(/\r?\n/)) {
       if (!line) continue;
       const parts = line.split('\x1f');
