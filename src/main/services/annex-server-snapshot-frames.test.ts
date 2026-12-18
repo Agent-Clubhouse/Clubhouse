@@ -793,7 +793,15 @@ describe('annex-server', () => {
           fs.mkdirSync(path.join(dir, 'a0.png'));
           serveAgentsWithIcons(['a0.png']);
           vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-          const timers = vi.spyOn(globalThis, 'setTimeout');
+          // Count retry timers without vi.spyOn(globalThis, 'setTimeout'): Vitest's afterEach
+          // vi.restoreAllMocks() re-runs spy restore closures even after mockRestore(), which
+          // would overwrite globalThis.setTimeout back to the uninstalled fake timer.
+          const fakeSetTimeout = globalThis.setTimeout;
+          let retryTimers = 0;
+          globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+            if (delay === ICON_RETRY_REFRESH_DELAY_MS) retryTimers++;
+            return fakeSetTimeout(fn, delay);
+          }) as unknown as typeof setTimeout;
           try {
             const refs = await connectWithRefs(true);
             for (let i = 0; i < ICON_RETRY_REFRESH_MAX; i++) {
@@ -802,10 +810,10 @@ describe('annex-server', () => {
             }
             await vi.advanceTimersByTimeAsync(ICON_RETRY_REFRESH_DELAY_MS * 2);
             expect(snapshots(refs)).toHaveLength(1 + ICON_RETRY_REFRESH_MAX);
-            expect(retryRefreshes(timers)).toBe(ICON_RETRY_REFRESH_MAX);
+            expect(retryTimers).toBe(ICON_RETRY_REFRESH_MAX);
             for (const snapshot of snapshots(refs)) expect(snapshot).not.toHaveProperty('iconRefs');
           } finally {
-            timers.mockRestore();
+            globalThis.setTimeout = fakeSetTimeout;
             vi.useRealTimers();
           }
         }, 30_000);
