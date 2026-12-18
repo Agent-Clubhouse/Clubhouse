@@ -328,11 +328,13 @@ function reopen(r: DispatcherRequest, now: number): BeginResult {
 }
 
 /**
- * The chat hands a request off. With an id, that request is handed off again.
- * Without one, the same words as a request under way are that request, and
- * the same words as one that ended without an answer retry it.
+ * The chat or voice front end hands a request off. With an id, that request is
+ * handed off again. Without one, the same words as a request under way are that
+ * request, and the same words as one that ended without an answer retry it.
+ * With `allowRepeat`, live spoken requests still honor any `recoveryHeld` entry
+ * but otherwise start a fresh request even if identical words were asked earlier.
  */
-export function beginRequest(text: string, now = Date.now(), id?: string): BeginResult {
+export function beginRequest(text: string, now = Date.now(), id?: string, options: { allowRepeat?: boolean } = {}): BeginResult {
   const all = load(now);
   if (id) {
     const named = all.find((r) => r.id === id);
@@ -343,10 +345,12 @@ export function beginRequest(text: string, now = Date.now(), id?: string): Begin
   const same = all.filter((r) => sameRequestKey(r.text) === key);
   const held = same.find(request => request.recoveryHeld);
   if (held) return { kind: 'already', request: copy(held) };
-  const underWay = same.find((r) => r.status === 'under_way');
-  if (underWay) return { kind: 'already', request: copy(underWay) };
-  const ended = same.filter((r) => r.status === 'failed' || r.status === 'cancelled' || r.status === 'timed_out').pop();
-  if (ended) return reopen(ended, now);
+  if (!options.allowRepeat) {
+    const underWay = same.find((r) => r.status === 'under_way');
+    if (underWay) return { kind: 'already', request: copy(underWay) };
+    const ended = same.filter((r) => r.status === 'failed' || r.status === 'cancelled' || r.status === 'timed_out').pop();
+    if (ended) return reopen(ended, now);
+  }
   const request: DispatcherRequest = {
     ...(localCallInputs().length && { federationInputs: structuredClone(localCallInputs()) }),
     id: newId(now), text: text.slice(0, TEXT_MAX), at: now, handedOffAt: now, status: 'under_way', turn: 'sending', agents: [],

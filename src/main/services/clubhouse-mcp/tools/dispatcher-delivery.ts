@@ -101,12 +101,14 @@ export interface DispatcherDeliveryRequest {
   queueRemoteNews?: boolean;
   /** Trusted receiver admission, checked after queue waits and before a wake side effect. */
   admission?: () => boolean;
-  messageOptions?: Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed'>;
+  /** Wake an asleep controller idle first, then deliver through runtime.sendMessage so messageOptions (such as source: 'voice') and messageId are preserved. */
+  wakeBeforeSend?: true;
+  messageOptions?: Partial<Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'source'>>;
 }
 
 export type DispatcherDelivery =
   /** `delivery`: how a running Dispatcher took it, when its runtime says. */
-  | { delivered: true; woke: boolean; delivery?: MessageDelivery }
+  | { delivered: true; woke: boolean; delivery?: MessageDelivery; messageId?: string }
   | { delivered: false; text: string };
 
 /** One delivery at a time per Dispatcher session. */
@@ -322,13 +324,19 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     let queued = false;
     const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
     const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
-      source: req.messageOptions ? 'action' : 'mcp', taskId: req.taskId, submit: req.submit, routed: req.routed,
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
       ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
       ...(req.queueRemoteNews && runtime.kind === 'chat' && { delivery: 'queued' }),
       ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
     });
     queued = true;
-    return { delivered: true, woke: false, ...(sent?.delivery && { delivery: sent.delivery }) };
+    return {
+      delivered: true,
+      woke: false,
+      ...(sent?.delivery && { delivery: sent.delivery }),
+      ...(sent?.messageId && { messageId: sent.messageId }),
+    };
   }
 
   if (!isDispatcherEnabled()) {
@@ -362,9 +370,66 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
   }
 
   appLog('core:mcp', 'info', 'send_message: waking the Dispatcher to deliver', { meta });
+  const stillAllowed = req.wakeBeforeSend ? req.messageOptions?.stillAllowed : undefined;
+  const wakeAdmission = (heldForRestart || req.admission || stillAllowed)
+    ? () => {
+      try {
+        if (heldForRestart) releaseAdmission();
+        else if (req.admission && !req.admission()) return false;
+        stillAllowed?.();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    : undefined;
+  if (req.wakeBeforeSend) {
+    const result = await wakeController({
+      callerId: req.wakeAsReceiver ? inboxId : senderId, targetId: inboxId, targetName, taskId: req.taskId,
+      ...(wakeAdmission && { admission: wakeAdmission }),
+    });
+    const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
+    if (result.isError) {
+      appLog('core:mcp', 'warn', 'send_message: the Dispatcher could not be woken', { meta: { ...meta, error: new LogRedactor([], [req.text]).text(text) } });
+      return { delivered: false, text: `${targetName} is asleep and could not be started, so the message was not delivered. ${text}` };
+    }
+    let status: unknown;
+    try {
+      ({ status } = JSON.parse(text) as { status?: unknown });
+    } catch (err) {
+      // telemetry-exempt: wakeWiredAgent always answers JSON when it succeeds; reported to the sender as undelivered
+      appLog('core:mcp', 'warn', 'send_message: unreadable wake result', { meta: { ...meta, error: errorText(err) } });
+    }
+    if (status !== 'running' && status !== 'already_running') {
+      return {
+        delivered: false,
+        text: `${targetName} is ${status === 'stopping' ? 'shutting down' : 'starting'} right now, so the message was not delivered. Try again in a moment.`,
+      };
+    }
+    const runtime = getAgentRuntime(inboxId);
+    if (!runtime || agentSystem.isAgentStopping(inboxId)) {
+      return { delivered: false, text: `${targetName}'s runtime does not support input.` };
+    }
+    idleStarts.delete(inboxId);
+    let queued = false;
+    const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
+    const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
+      ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
+      ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+    });
+    queued = true;
+    return {
+      delivered: true,
+      woke: status === 'running',
+      ...(sent?.delivery && { delivery: sent.delivery }),
+      ...(sent?.messageId && { messageId: sent.messageId }),
+    };
+  }
   const result = await wakeController({
     callerId: req.wakeAsReceiver ? inboxId : senderId, targetId: inboxId, targetName, mission: req.text, missionRouted: req.routed, taskId: req.taskId,
-    ...((heldForRestart || req.admission) && { admission: () => { try { if (heldForRestart) releaseAdmission(); else if (req.admission && !req.admission()) return false; return true; } catch { return false; } } }),
+    ...(wakeAdmission && { admission: wakeAdmission }),
   });
   const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
   if (result.isError) {

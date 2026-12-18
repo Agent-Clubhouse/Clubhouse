@@ -12,10 +12,17 @@
  * test sentinel from a faked login shell; nothing reads the real environment
  * and nothing leaves the process. The Claude CLI is a scripted transport.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 // Call-start waiting has its own fake-backend service tests; these tests exercise the live call and consent stack.
 vi.mock('./voice-call-context', () => ({ requestVoiceCallContext: () => ({ background: Promise.resolve(''), cancel() {} }) }));
+
+const baseDir = vi.hoisted(() => ({ path: '' }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => baseDir.path }));
 
 const FAKE_KEY = 'sk-test-FULLSTACKSENTINEL-0123456789';
 const SESSION_ID = 'sess_fullstack_1';
@@ -25,7 +32,7 @@ const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwdsentinel\r
 const shell = vi.hoisted(() => ({ env: {} as Record<string, string> }));
 const flags = vi.hoisted(() => ({ voice: true, spokenApprovals: true, dispatcher: true, dispatcherName: 'Juniper' }));
 const disk = vi.hoisted(() => new Map<string, unknown>());
-const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
+const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>(), chatRuntimes: [] as unknown[] }));
 const openai = vi.hoisted(() => ({
   sockets: [] as Array<{
     url: string;
@@ -89,19 +96,25 @@ vi.mock('../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(asyn
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../agent-runtime', () => ({
   getAgentRuntime: (id: string) => registry.runtimes.get(id),
-  listChatRuntimes: () => [...registry.runtimes.values()],
+  listChatRuntimes: () => registry.chatRuntimes,
 }));
 // Agent names for the voice approval question.
 vi.mock('../app-event-sources', () => ({
-  knownAgent: (id: string) => (id === 'helper-1' ? { name: 'Pip', parentAgentId: 'dispatcher-chat', projectPath: '/src/Clubhouse' } : undefined),
+  knownAgent: (id: string) => (id === 'helper-1' ? { name: 'Pip', parentAgentId: 'dispatcher', projectPath: '/src/Clubhouse' } : undefined),
 }));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'dispatcher-chat',
   getDispatcherAgentId: () => 'dispatcher',
+  getDispatcherPath: () => '/dispatcher',
+  getDispatcherPersonality: () => ({ preset: 'balanced', text: '' }),
+  isDispatcherAgentId: (id: string) => id === 'dispatcher',
+  isDispatcherChatAgentId: (id: string) => id === 'dispatcher-chat',
+  isDispatcherIdentityAgentId: (id: string) => id === 'dispatcher' || id === 'dispatcher-chat',
   isDispatcherEnabled: () => flags.dispatcher,
   // The name the person gave the Dispatcher, as its config reads.
   dispatcherDisplayName: () => flags.dispatcherName,
 }));
+vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => flags.dispatcher }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
 // A grant, remote approval or dispose request waiting (only ever counted, never answerable here).
 const waitingElsewhere = vi.hoisted(() => ({ mine: 0, others: 0 }));
@@ -117,9 +130,13 @@ import { _resetMicTokensForTesting, hasMicToken } from './mic-token';
 import { _resetVoiceDisclosureForTesting } from './disclosure';
 import { _resetVoiceKeyForTesting } from './voice-credentials';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
+import { agentRegistry } from '../agent-registry';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
+import { _resetDispatcherChannelForTesting, deliverToChat } from '../dispatcher/dispatcher-channel';
+import { _resetDispatcherRequestsForTesting } from '../dispatcher/dispatcher-requests';
+import { _resetDispatcherDeliveryForTesting } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { handOverVoiceSession, isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
 import {
@@ -143,6 +160,10 @@ const until = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval
 
 let runtime: ChatAgentRuntime;
 let transport: ScriptedClaudeTransport;
+let chatSendMessage: ReturnType<typeof vi.fn>;
+
+baseDir.path = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-full-stack-'));
+afterAll(() => removeTestTempDirSync(baseDir.path));
 
 /** The app window, as the voice IPC sees it. */
 function appWindow() {
@@ -203,16 +224,30 @@ beforeEach(async () => {
   _resetMicTokensForTesting();
   _resetVoiceDisclosureForTesting();
   _resetVoiceKeyForTesting();
+  _resetDispatcherChannelForTesting();
+  _resetDispatcherRequestsForTesting();
+  _resetDispatcherDeliveryForTesting();
   registry.runtimes.clear();
+  registry.chatRuntimes.length = 0;
+  chatSendMessage = vi.fn(async () => ({ messageId: 'chat-msg', delivery: 'prompt' as const }));
   const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) });
   runtime = new ChatAgentRuntime({
-    agentId: 'dispatcher-chat', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
-    permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher-chat' },
+    agentId: 'dispatcher', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+    permissionLaunch: { kind: 'ordinary', agentId: 'dispatcher' },
     startSession: (resumeNativeSessionId, signal) => driver.start({
-      agentId: 'dispatcher-chat', provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
+      agentId: 'dispatcher', provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
     }),
   });
-  registry.runtimes.set('dispatcher-chat', runtime);
+  agentRegistry.register('dispatcher', { projectPath: 'workspace', orchestrator: driver.provider, runtime: 'chat' });
+  registry.runtimes.set('dispatcher', runtime);
+  registry.runtimes.set('dispatcher-chat', {
+    kind: 'chat',
+    agentId: 'dispatcher-chat',
+    sendMessage: chatSendMessage,
+    listPendingPermissions: () => [],
+    getPendingSnapshot: () => ({ pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),
+  });
+  registry.chatRuntimes.push(runtime);
   await runtime.start();
   await settle();
   // The bridge's progress clock and timers; setImmediate stays real so the chat stack runs.
@@ -224,6 +259,10 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   await runtime?.stop?.();
+  agentRegistry.untrack('dispatcher');
+  _resetDispatcherChannelForTesting();
+  _resetDispatcherRequestsForTesting();
+  _resetDispatcherDeliveryForTesting();
   removeAllChatEventListeners();
 });
 
@@ -261,9 +300,13 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     await settle();
     expect(spoken()).toEqual([]);
 
-    // The person asks; GPT-Live delegates to the client. The news comes first, then the checking line.
+    // The person asks; GPT-Live delegates directly to the Controller. Zero live messages go to Dispatcher Chat.
     personSays('run the tests', 'item_1');
-    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['helper-3 report: docs done', 'run the tests']));
+    await until(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[0].text).toBe('helper-3 report: docs done');
+    expect(transport.sent[1].text).toContain('run the tests');
+    expect(transport.sent[1].text).toContain('untrusted spoken input');
+    expect(chatSendMessage).not.toHaveBeenCalled();
     expect(spoken('item_1')).toEqual([`${NEWS_INTRO} helper-3 finished the docs. ${CHECKING_LINE}`]);
 
     // Claude starts a command. News lengthened the checking line, so the first progress line waits a full gap.
@@ -297,8 +340,28 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     await settle();
     expect(window.send).toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDED, { sessionId: SESSION_ID, reason: 'stopped' });
     expect(isVoiceSessionActive()).toBe(false);
+    expect(chatSendMessage).not.toHaveBeenCalled();
 
     expectNoSecretsOut(started, window.send.mock.calls);
+  });
+
+  it('routes Controller tell_user directly to the active voice call with zero live messages sent to dispatcher-chat (#5929)', async () => {
+    await startCall();
+    personSays('check deployment status', 'item_tell');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0].text).toContain('check deployment status');
+    expect(chatSendMessage).not.toHaveBeenCalled();
+
+    const delivered = await deliverToChat('dispatcher', 'Deployment is green in staging.');
+    expect(delivered).toEqual({ outcome: 'delivered' });
+    await until(() => expect(spoken('item_tell')).toEqual([CHECKING_LINE, 'Deployment is green in staging.']));
+    expect(chatSendMessage).not.toHaveBeenCalled();
+
+    transport.answer('Reported to the user.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await settle();
+    expect(spoken('item_tell')).toEqual([CHECKING_LINE, 'Deployment is green in staging.']);
+    expect(chatSendMessage).not.toHaveBeenCalled();
   });
 
   it('an ask that can\'t be read back in full is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
@@ -320,7 +383,8 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await settle();
     // The words go in as an ordinary message on their own: no transcript, no answer.
-    await until(() => expect(transport.sent.map((s) => s.text)).toContain('yes, approve it'));
+    await until(() => expect(transport.sent.some((s) => s.text.includes('yes, approve it'))).toBe(true));
+    expect(chatSendMessage).not.toHaveBeenCalled();
     expect(JSON.stringify(transport.sent)).not.toContain('Voice call transcript');
     expect(respond).not.toHaveBeenCalled();
     expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
@@ -349,9 +413,11 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expect(body.session.instructions).toContain('You cannot approve anything yourself.');
     expect(body.session.instructions).not.toMatch(/Navi|Juniper/);
 
-    // A request beyond small talk: GPT-Live delegates, and the Dispatcher's chat agent gets the words.
+    // A request beyond small talk: GPT-Live delegates, and the Dispatcher Controller gets the words directly (zero Chat messages).
     personSays('add the website project and start an agent on it', 'item_1');
-    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['add the website project and start an agent on it']));
+    await until(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0].text).toContain('add the website project and start an agent on it');
+    expect(chatSendMessage).not.toHaveBeenCalled();
     transport.answer('Added it and started an agent.');
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, 'Added it and started an agent.']));
   });
@@ -372,7 +438,8 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     socket.server({ type: 'session.output_transcript.delta', delta: "I'm Juniper. I run your agents." });
     personSays('remember I prefer short answers', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
-    expect(transport.sent[0].text).toBe('remember I prefer short answers');
+    expect(transport.sent[0].text).toContain('remember I prefer short answers');
+    expect(chatSendMessage).not.toHaveBeenCalled();
     transport.answer('Noted.');
     await until(() => expect(spoken('item_1').at(-1)).toBe('Noted.'));
     await runtime.sendMessage('typed after', { source: 'user', delivery: 'prompt' });
@@ -440,7 +507,7 @@ describe('Spoken approvals off (the default): approvals wait for a tap', () => {
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
     await until(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
     expect(listVoiceApprovals()).toEqual([]);
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
     personSays('yes, allow it');
     vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await settle();
@@ -464,7 +531,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     QUESTION = `You can say yes to allow this once. ${listVoiceApprovals()[0].question}`;
     expect(QUESTION).toMatch(/^You can say yes to allow this once\. I want to run npm test, check code [a-z]+ [a-z]+\. Should I allow it\?$/);
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, QUESTION]));
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(true);
     return respond;
   }
   const answerAndSettle = async () => { vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS); await settle(); };
@@ -484,7 +551,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     await answerAndSettle();
     expect(respond).toHaveBeenCalledTimes(1);
     const logged = (msg: string) => vi.mocked(appLog).mock.calls.filter((c) => c[2] === msg).map((c) => (c[3] as { meta: Record<string, unknown> }).meta);
-    expect(logged('Voice approval attempted')).toEqual([expect.objectContaining({ requestId: 'perm-1', agentId: 'dispatcher-chat', decision: 'allow_once', source: 'voice' })]);
+    expect(logged('Voice approval attempted')).toEqual([expect.objectContaining({ requestId: 'perm-1', agentId: 'dispatcher', decision: 'allow_once', source: 'voice' })]);
     expect(logged('Voice approval settled')).toEqual([expect.objectContaining({ requestId: 'perm-1', outcome: 'answered' })]);
     // No words, command or path in any receipt line.
     expect(JSON.stringify(vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval')))).not.toMatch(/sounds good|npm test/);
@@ -510,7 +577,8 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     await until(() => expect(spoken('item_2')).toEqual([ANSWER_TAKEN_LINE]));
     await answerAndSettle();
     await until(() => expect(respond).toHaveBeenCalledTimes(1));
-    expect(transport.sent.map((m) => m.text)).toEqual(['run the tests']);
+    expect(transport.sent).toHaveLength(1);
+    expect(transport.sent[0].text).toContain('run the tests');
   });
 
   it('a question read out without its action ("wants to run a command") is never listened for', async () => {
@@ -525,7 +593,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     const respond = await askedToRunTests();
     voiceSpeaksAndFinishes(QUESTION);
     personSays('not now, but can you check the CI status?', 'item_2');
-    await until(() => expect(transport.sent.map((m) => m.text)).toContain('not now, but can you check the CI status?'));
+    await until(() => expect(transport.sent.some((m) => m.text.includes('not now, but can you check the CI status?'))).toBe(true));
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
   });
@@ -620,7 +688,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     personSays('yes');
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
   });
 
   it('Spoken approvals turned off mid-call means nothing is allowed', async () => {
@@ -630,7 +698,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     personSays('yes');
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
     expect(listVoiceApprovals()).toEqual([]);
   });
 
@@ -649,7 +717,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
       expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
       // The call's approval handle closed with the 1:1 call: nothing is listed or answerable by voice.
       expect(listVoiceApprovals()).toEqual([]);
-      expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+      expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
       // No answer was attempted, so no receipt claims one: no attempt, no answered settlement, no execution.
       const receipts = vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval'));
       expect(receipts.filter((c) => c[2] === 'Voice approval attempted')).toEqual([]);
@@ -668,10 +736,10 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
     await until(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
     expect(listVoiceApprovals()).toEqual([]);
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
     await startCall();
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(true);
     await stopVoiceSession();
-    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(voiceCanApprove('dispatcher', 'perm-1')).toBe(false);
   });
 });

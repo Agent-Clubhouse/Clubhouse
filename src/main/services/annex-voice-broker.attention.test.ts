@@ -3,11 +3,17 @@
  * stores (#5206, #5207): what waits on the person reaches the caller as
  * voice.attention and is described aloud, and nothing said can answer it.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { PendingPermissionRequest } from './agent-runtime/chat-runtime';
 
 const COMPUTER = 'Studio-Mac.corp.example.com';
 
+const baseDir = vi.hoisted(() => ({ path: '' }));
+vi.mock('./base-dir', () => ({ getBaseDirPath: () => baseDir.path }));
 const state = vi.hoisted(() => ({
   runtimes: [] as Array<{ agentId: string; requests: unknown[]; questions: string[]; respond: unknown; answer: unknown; send: unknown }>,
   listeners: new Set<(event: unknown) => void>(),
@@ -42,9 +48,17 @@ vi.mock('./app-event-sources', () => ({ knownAgent: (id: string) => ({
   piper: { name: 'Piper', projectPath: '/projects/Workshop' },
 } as Record<string, { name: string; projectPath: string }>)[id] }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
-  dispatcherDisplayName: () => 'Juniper', getDispatcherPersonality: () => ({ preset: 'default', text: '' }),
-  getDispatcherAgentId: () => 'controller', getDispatcherChatAgentId: () => 'chat', isDispatcherEnabled: () => true,
+  dispatcherDisplayName: () => 'Juniper',
+  getDispatcherPersonality: () => ({ preset: 'default', text: '' }),
+  getDispatcherAgentId: () => 'controller',
+  getDispatcherChatAgentId: () => 'chat',
+  getDispatcherPath: () => '/dispatcher',
+  isDispatcherAgentId: (id: string) => id === 'controller',
+  isDispatcherChatAgentId: (id: string) => id === 'chat',
+  isDispatcherIdentityAgentId: (id: string) => id === 'controller' || id === 'chat',
+  isDispatcherEnabled: () => true,
 }));
+vi.mock('./dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
 vi.mock('os', async (original) => {
   const real = await original<typeof import('os')>();
   return { ...real, hostname: () => 'Studio-Mac.corp.example.com', default: { ...real, hostname: () => 'Studio-Mac.corp.example.com' } };
@@ -52,9 +66,13 @@ vi.mock('os', async (original) => {
 
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import type { VoiceBrokerEvent } from '../../shared/voice-broker';
+import { agentRegistry } from './agent-registry';
 import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
 import { createAnnexVoiceBroker, type AnnexVoiceBroker } from './annex-voice-broker';
 import { createPermission, listPending, reset as resetPermissions } from './annex-permission-queue';
+import { _resetDispatcherChannelForTesting } from './dispatcher/dispatcher-channel';
+import { _resetDispatcherRequestsForTesting } from './dispatcher/dispatcher-requests';
+import { _resetDispatcherDeliveryForTesting } from './clubhouse-mcp/tools/dispatcher-delivery';
 import { _resetGrantRequestsForTesting, listGrantRequests, recordGrantRequest, withdrawGrantRequest } from './grant-requests';
 import { _resetDisposeRequestsForTesting, listDisposeRequests, recordDisposeRequest } from './helper-dispose-requests';
 import { _resetStartRequestsForTesting, listStartRequests, recordStartRequest } from './helper-start-requests';
@@ -75,7 +93,8 @@ function runtime(agentId: string): Runtime {
 
 async function call(announce = true) {
   const session = new FakeVoiceSession();
-  // The Dispatcher is on only while its chat agent runs.
+  // Ensure the Controller runtime is registered for direct voice delegations (#5929).
+  if (!state.runtimes.some((r) => r.agentId === 'controller')) runtime('controller');
   if (!state.runtimes.some((r) => r.agentId === 'chat')) runtime('chat');
   const events: VoiceBrokerEvent[] = [];
   broker = createAnnexVoiceBroker({
@@ -123,12 +142,21 @@ function grant(agentId: string): string {
 
 const clean = () => {
   state.runtimes.length = 0;
+  agentRegistry.untrack('controller');
+  _resetDispatcherChannelForTesting();
+  _resetDispatcherRequestsForTesting();
+  _resetDispatcherDeliveryForTesting();
   _resetGrantRequestsForTesting({ keepListeners: true });
   _resetDisposeRequestsForTesting();
   _resetStartRequestsForTesting();
   resetPermissions();
 };
-beforeEach(clean);
+baseDir.path = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-voice-attention-'));
+afterAll(() => removeTestTempDirSync(baseDir.path));
+beforeEach(() => {
+  clean();
+  agentRegistry.register('controller', { projectPath: '/dispatcher', orchestrator: 'claude-code', runtime: 'chat' });
+});
 afterEach(async () => { await broker?.dispose(); broker = null; clean(); });
 
 const TAP = "This one needs a tap on the call screen's approval card, or in Needs you. A spoken yes cannot approve it.";

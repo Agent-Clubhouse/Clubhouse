@@ -54,6 +54,7 @@ const ALLOWED_APP_IMPORTS = new Set([
   // The Dispatcher, reached only through dispatcher-port.ts (checked below).
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
+  'src/main/services/dispatcher/dispatcher-channel',
   'src/main/services/dispatcher/dispatcher-service',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
@@ -63,6 +64,7 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/dispatcher/dispatcher-memory-calls',
 ]);
 const PORT_ONLY = new Set([
+  'src/main/services/dispatcher/dispatcher-channel',
   'src/main/services/dispatcher/dispatcher-memory-calls',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
@@ -202,7 +204,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceChannelUpdate', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
@@ -228,7 +230,7 @@ const BROKER_MEMBERS = [
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

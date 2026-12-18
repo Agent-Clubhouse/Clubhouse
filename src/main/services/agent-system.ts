@@ -46,9 +46,9 @@ import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { ANTIGRAVITY_BRIDGE_AUTH_DEADLINE_MS, AntigravityMcpConfigError, awaitAuthenticatedBridge, checkClubhouseCollisions, FENCE_REASONS } from '../orchestrators/antigravity/mcp-config';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { injectClubhouseMcp } from './clubhouse-mcp/injection';
-import { isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
+import { isDispatcherAgent, isTrackedDispatcherChat, syncDispatcherGate } from './clubhouse-mcp/dispatcher-gate';
 import { setMcpCaller, setMcpCallerQuick } from './clubhouse-mcp/mcp-call-gate';
-import { isDispatcherChatPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
+import { isDispatcherChatPath, isDispatcherCoordinatorPath, isDispatcherPath } from './dispatcher/dispatcher-paths';
 import { loadsAllToolsUpFront, preapprovedClubhouseToolsFor } from './dispatcher/dispatcher-internal-tools';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
@@ -1177,9 +1177,13 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     // sub-agents would reach no one in Clubhouse, or run outside its grants (#3781).
     const nativeSubagentsOff = isDispatcherPath(params.projectPath) || !!(params.parentAgentId || durableConfig?.parentAgentId);
     const launchExtraArgs = [...desktopControlOff, ...(nativeSubagentsOff ? provider.nativeSubagentsOffArgs?.() ?? [] : [])];
-    // The Dispatcher chat's own tools skip the CLI's check; Clubhouse's grants still apply (#3578).
-    // Its folder and its agent id both, as the gate checked above: no other agent in that folder gets them.
-    const preapprovedClubhouseTools = preapprovedClubhouseToolsFor(params.kind, isDispatcherChatPath(params.projectPath) && isTrackedDispatcherChat(params.agentId));
+    // The Dispatcher's own internal tools skip the CLI's check; Clubhouse's grants still apply (#3578, #5929).
+    // Each role checks its folder and its agent id both, as the gate checked above: no other agent in either folder gets them.
+    const preapprovedClubhouseTools = preapprovedClubhouseToolsFor(
+      params.kind,
+      isDispatcherChatPath(params.projectPath) && isTrackedDispatcherChat(params.agentId),
+      isDispatcherCoordinatorPath(params.projectPath) && isDispatcherAgent(params.agentId),
+    );
     if (preapprovedClubhouseTools && provider.id === 'claude-code') {
       allowedTools = [...(allowedTools ?? []), ...preapprovedClubhouseTools.map((tool) => `${claudeMcpToolPrefix('clubhouse')}${tool}`)];
     }

@@ -128,11 +128,13 @@ const mockUpdateDurableConfig = vi.fn(async () => {});
 vi.mock('./dispatcher/dispatcher-paths', async (importOriginal) => ({
   ...await importOriginal<typeof import('./dispatcher/dispatcher-paths')>(),
   isDispatcherPath: (p: string | undefined | null) => p === '/dispatcher-folder' || p === '/dispatcher-chat-folder',
+  isDispatcherCoordinatorPath: (p: string | undefined | null) => p === '/dispatcher-folder',
   isDispatcherChatPath: (p: string | undefined | null) => p === '/dispatcher-chat-folder',
 }));
-// 'dispatcher-chat-id' is the chat's agent id (#3578); the gate asks the service.
+// 'dispatcher-id' is the controller's id and 'dispatcher-chat-id' is the chat's id (#3578, #5929); the gate asks the service.
 vi.mock('./dispatcher/dispatcher-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('./dispatcher/dispatcher-service')>(),
+  isDispatcherAgentId: (id: string | undefined | null) => id === 'dispatcher-id',
   isDispatcherChatAgentId: (id: string | undefined | null) => id === 'dispatcher-chat-id',
 }));
 // The Dispatcher is off as saved unless a test turns it on, so its durable starts are refused.
@@ -1464,6 +1466,13 @@ describe('agent-system', () => {
         await dispatcherStart('/dispatcher-chat-folder');
         expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
         expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
+      });
+
+      it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {
+        await spawnAgent({ agentId: 'dispatcher-id', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'durable' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['voice_call_context']);
+        const lastSpawn = mockProvider.buildSpawnCommand.mock.calls[mockProvider.buildSpawnCommand.mock.calls.length - 1] as unknown as [{ allowedTools?: string[] }];
+        expect(lastSpawn[0].allowedTools).toEqual(['mcp__clubhouse__voice_call_context']);
       });
 
       it.each([

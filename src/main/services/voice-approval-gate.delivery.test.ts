@@ -60,7 +60,7 @@ function start(announce = false) {
     listAsks: () => [], onAsksChanged: () => () => {},
     turnCarries: () => false, turnIsNews: () => true,
     sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} }),
-    onDispatcherEvent: (listener) => { dispatch = (event) => listener(event, 'chat'); return () => {}; },
+    onDispatcherEvent: (listener) => { dispatch = (event) => listener(event, 'controller'); return () => {}; },
   };
   const counts: number[] = [];
   const bridge = new VoiceDispatcherBridge(session, port, { consent, consentDelivery: consent, supportsAnnounce: announce, onPendingUpdates: (n) => counts.push(n) });

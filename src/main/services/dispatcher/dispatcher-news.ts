@@ -78,6 +78,14 @@ export interface ChatMessage extends ChannelMessage {
   notDelivered?: () => void;
   /** A word for the Dispatcher in its tool result, such as who the news was credited to. */
   note?: string;
+  /** Triaged plain text (without CHAT_UPDATE_TAG wrapper), for a live voice call sink. */
+  voiceText?: string;
+  /** The matched request id settled or updated by this report, if any. */
+  requestId?: string;
+  /** Credited agent name when this news came from another agent. */
+  fromName?: string;
+  /** Triage kind of the delivered report. */
+  voiceKind?: 'answer' | 'needs_user' | 'check_in';
 }
 
 /** A report that isn't shown now: held for the next check-in, or never shown. */
@@ -187,13 +195,16 @@ function ownWords(text: string, reason: 'needs_user' | 'answer', request?: strin
   return {
     text: `${CHAT_UPDATE_TAG} News for the user${about}. Tell them in your own words, briefly.${then}\n\n${text}`,
     routed: [{ fromClubhouse: true, text }],
+    voiceText: text,
+    voiceKind: reason,
+    ...(request && { requestId: request }),
   };
 }
 
 function checkInMessage(summary: string, held: readonly HeldNews[]): ChatMessage {
   const text = `${CHAT_UPDATE_TAG} Check-in. Since the last one:\n${held.map(heldLine).join('\n')}\n\n`
     + `${summary}\n\nGive the user a short summary in your own words: what changed and anything that needs them.`;
-  return { text, routed: [{ fromClubhouse: true, text: summary }] };
+  return { text, routed: [{ fromClubhouse: true, text: summary }], voiceText: summary, voiceKind: 'check_in' };
 }
 
 /**
@@ -210,6 +221,10 @@ export function agentNews(sender: MessageSender, text: string, reason: 'needs_us
   return {
     text: `${CHAT_UPDATE_TAG} ${what} Your reply is the whole message: no acknowledgment before or after it.\n\n${text}`,
     routed: [{ fromClubhouse: true, text }],
+    voiceText: text,
+    fromName: sender.name,
+    voiceKind: reason,
+    ...(request && { requestId: request }),
   };
 }
 
