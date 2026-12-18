@@ -1,4 +1,5 @@
 import type { Terminal } from '@xterm/xterm';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 
 function platformIsMac(): boolean {
   return window.clubhouse.platform === 'darwin';
@@ -15,12 +16,13 @@ export async function readClipboard(): Promise<string> {
     const text = await navigator.clipboard.readText();
     if (text) return text;
   } catch {
-    // Try the native Electron clipboard fallback below.
+    // telemetry-exempt: primary web Clipboard API falls through to Electron clipboard IPC fallback
   }
 
   try {
     return await window.clubhouse.app.readClipboardText();
-  } catch {
+  } catch (err) {
+    reportChromeActionFailed('terminal_clipboard_read', err);
     return '';
   }
 }
@@ -43,7 +45,7 @@ export async function readClipboardImage(): Promise<ClipboardImageData | null> {
     const result = await window.clubhouse.app.readClipboardImage();
     if (result) return result;
   } catch {
-    // IPC bridge unavailable — fall through to web API
+    // telemetry-exempt: primary Electron clipboard image IPC falls through to web Clipboard API fallback
   }
 
   // Fallback: web Clipboard API
@@ -64,6 +66,7 @@ export async function readClipboardImage(): Promise<ClipboardImageData | null> {
     }
     return null;
   } catch {
+    // telemetry-exempt: web Clipboard API image fallback returns null on empty/unpermitted clipboard
     return null;
   }
 }
@@ -74,8 +77,8 @@ export async function readClipboardImage(): Promise<ClipboardImageData | null> {
 export async function writeClipboard(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-  } catch {
-    // silently ignore clipboard write failures
+  } catch (err) {
+    reportChromeActionFailed('terminal_clipboard_write', err);
   }
 }
 
