@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as http from 'http';
 import { startEventStream, type EventStreamCallbacks, type EventStreamHandle, type StreamTerminalReason } from './goobers-event-stream';
 import type { ModelInvalidation } from '../../shared/goobers-api-types';
@@ -52,12 +52,9 @@ function collectCallbacks(): EventStreamCallbacks & {
 }
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  if (!predicate()) throw new Error(`waitUntil: condition not met within ${timeoutMs}ms`);
+  await vi.waitFor(() => {
+    if (!predicate()) throw new Error(`waitUntil: condition not met within ${timeoutMs}ms`);
+  }, { timeout: timeoutMs, interval: 5 });
 }
 
 let activeServer: http.Server | null = null;
@@ -118,15 +115,17 @@ describe('startEventStream — connection and invalidation frames', () => {
     const { port, server } = await listen((req, res) => {
       sseHeaders(res);
       writeSSEFrame(res, 'heartbeat', { cursor: 'c1' });
+      // End the response behind the heartbeat: the client's 'end' (onDisconnected) is emitted only after
+      // every earlier 'data' chunk was parsed and dispatched, so it proves the frame was fully handled.
+      res.end();
     });
     activeServer = server;
 
     const cb = collectCallbacks();
     activeHandle = startEventStream('127.0.0.1', port, cb, FAST_TIMING);
 
-    await waitUntil(() => cb.connected === 1);
-    // Give it a moment to prove no invalidation arrives from a heartbeat.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitUntil(() => cb.disconnected >= 1);
+    expect(cb.connected).toBeGreaterThanOrEqual(1);
     expect(cb.invalidations).toEqual([]);
   });
 

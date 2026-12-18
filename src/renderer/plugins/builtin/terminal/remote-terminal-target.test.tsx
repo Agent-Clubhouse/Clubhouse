@@ -6,6 +6,7 @@ import { makeSessionId, terminalState } from './state';
 import { createPluginAPI } from '../../plugin-api-factory';
 import { manifest } from './manifest';
 import { usePluginStore } from '../../plugin-store';
+import { _resetEnforcedViolations } from '../../plugin-api-shared';
 import { createMockAPI } from '../../testing';
 import * as logger from '../../renderer-logger';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -198,6 +199,8 @@ it('uses the same host-resolved agent selection from the classic terminal sideba
 });
 
 it('keeps the live shell and reports a refused close instead of starting a replacement', async () => {
+  // The one-shot violation guard is module-global; clear it so a violation in this test cannot be masked.
+  _resetEnforcedViolations();
   const previousStore = usePluginStore.getState();
   previousStore.registerPlugin(manifest, 'builtin', '', 'activated');
   previousStore.enableApp(manifest.id);
@@ -217,8 +220,10 @@ it('keeps the live shell and reports a refused close instead of starting a repla
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not restart terminal: Host refused close');
     expect(log).toHaveBeenCalledWith('ui:terminal:failure', 'warn', 'Terminal restart failed', { meta: { action: 'restart', remote: true, failure: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('Host refused');
-    // Permission violations schedule disablement on the next timer turn.
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    // A permission violation records and logs synchronously, in the same call that schedules its
+    // deferred disablement; neither may have happened, so no disablement timer exists to fire.
+    await act(async () => {});
+    expect(log).not.toHaveBeenCalledWith('core:plugins', 'error', expect.stringContaining('Permission violation'));
     const state = usePluginStore.getState();
     expect(state.permissionViolations).toEqual(previousStore.permissionViolations);
     expect(state.appEnabled).toContain(manifest.id);

@@ -6,6 +6,7 @@ import { createMockAPI, createMockContext } from '../../testing';
 import { manifest } from './manifest';
 import { createPluginAPI } from '../../plugin-api-factory';
 import { usePluginStore } from '../../plugin-store';
+import { _resetEnforcedViolations } from '../../plugin-api-shared';
 import * as logger from '../../renderer-logger';
 import type { AgentInfo } from '../../../../shared/plugin-types';
 
@@ -242,6 +243,8 @@ describe('Terminal MainPanel', () => {
 
   it('never closes a shell that is running a command, and says when every one is busy', async () => {
     const projectId = 'busy-project';
+    // The one-shot violation guard is module-global; clear it so a violation in this test cannot be masked.
+    _resetEnforcedViolations();
     const previousStore = usePluginStore.getState();
     previousStore.registerPlugin(manifest, 'builtin', '', 'activated');
     previousStore.enableApp(manifest.id);
@@ -261,7 +264,10 @@ describe('Terminal MainPanel', () => {
       render(<MainPanel api={api} />);
       expect(await screen.findByRole('status')).toHaveTextContent('9 terminals are open in this project and all are running commands, so none were closed.');
       expect(log).toHaveBeenCalledWith('ui:terminal:failure', 'warn', 'Terminal sessions over the cap', { meta: { action: 'cap', remote: false, failure: 'all_busy' } });
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      // A permission violation records and logs synchronously, in the same call that schedules its
+      // deferred disablement; neither may have happened, so no disablement timer exists to fire.
+      await act(async () => {});
+      expect(log).not.toHaveBeenCalledWith('core:plugins', 'error', expect.stringContaining('Permission violation'));
       const state = usePluginStore.getState();
       expect(state.permissionViolations).toEqual(previousStore.permissionViolations);
       expect(state.appEnabled).toContain(manifest.id);
