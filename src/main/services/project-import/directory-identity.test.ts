@@ -519,7 +519,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
         failedAt: 'initializing',
         reason: 'git_failed',
         updatedAt: 2_000,
-        directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: DISTINCT_INO_C }),
+        directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
         cloneCompleted: false,
         agentCreated: false,
         agentStarted: false,
