@@ -132,15 +132,22 @@ describe('network group projects across two desktops (#3363)', () => {
 
   it('unread counts match on both computers for the same read markers (#1559)', async () => {
     const id = await sharedProject();
-    await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'one'));
-    const marker = (await as(A, (h) => h.groupProjectHost.readTopic(id, 'work')))[0].timestamp;
-    await new Promise((r) => setTimeout(r, 5));
-    await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'two'));
-    await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
-    const since = { work: marker };
-    const counts = async (m: Machine) => Object.fromEntries((await as(m, (h) => h.groupProjectHost.readDigest(id, since))).map((d) => [d.topic, d.newMessageCount]));
-    expect(await counts(B)).toEqual(await counts(A));
-    expect((await counts(B)).work).toBe(1);
+    const base = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(base);
+      await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'one'));
+      const marker = (await as(A, (h) => h.groupProjectHost.readTopic(id, 'work')))[0].timestamp;
+      vi.setSystemTime(base + 10);
+      await as(A, (h) => h.groupProjectHost.post(id, 'a', 'work', 'two'));
+      await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
+      const since = { work: marker };
+      const counts = async (m: Machine) => Object.fromEntries((await as(m, (h) => h.groupProjectHost.readDigest(id, since))).map((d) => [d.topic, d.newMessageCount]));
+      expect(await counts(B)).toEqual(await counts(A));
+      expect((await counts(B)).work).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('membership changes on a copy are applied by the host to its own record', async () => {
