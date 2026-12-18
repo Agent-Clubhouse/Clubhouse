@@ -14,7 +14,6 @@
     "src/main/services/annex-tls.test.ts": 2,
     "src/main/services/clubhouse-mcp/bridge-server.test.ts": 1,
     "src/main/services/dispatcher/dispatcher-service.test.ts": 1,
-    "src/main/services/goobers-service.test.ts": 1,
     "src/renderer/panels/ProjectRail.test.tsx": 1,
     "test/annex-v2/annex-session.test.ts": 7
   }

@@ -125,12 +125,33 @@ function makeFakeSettings(initial: GoobersSettings): ManagedSettings<GoobersSett
 
 const reconciliations: Promise<void>[] = [];
 const activeServices = new Set<GoobersService>();
+/** Every tracked fire-and-forget operation still in flight (see `beforeEach`):
+ * `reconcile`, `refreshConnectionOnce` (poll ticks, resume, SSE refetch, the
+ * instance-refresh debounce) and `onAddressFileChanged` (watcher/backstop). */
+const inFlight = new Set<Promise<unknown>>();
 
-/** Await real filesystem reconciliation before allowing follow-up callbacks to
- * settle. A fixed delay alone races stat/readFile on busy CI workers. */
+function track(completion: Promise<void>): Promise<void> {
+  inFlight.add(completion);
+  const settled = (): void => { inFlight.delete(completion); };
+  void completion.then(settled, settled);
+  return completion;
+}
+
+/** One macrotask turn: every microtask queued so far (promise continuations
+ * such as `.then(() => this.startPolling(...))`) runs before it resolves. */
+async function settleTurn(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Drain tracked async work to quiescence. A settled operation can start a
+ * follow-up one in its continuation (resume -> poll, reconcile -> refresh), so
+ * repeat until a full turn passes with nothing tracked still in flight. */
 async function flush(): Promise<void> {
-  await Promise.all(reconciliations);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settleTurn();
+  while (inFlight.size > 0) {
+    await Promise.all(inFlight);
+    await settleTurn();
+  }
 }
 
 function defaultSettings(overrides: Partial<GoobersSettings> = {}): GoobersSettings {
@@ -162,17 +183,32 @@ const realPlatform = process.platform;
 beforeEach(() => {
   reconciliations.length = 0;
   activeServices.clear();
-  // Observe the real operation without replacing any validation or liveness
-  // behavior. subscribe() intentionally does not return its completion promise.
+  inFlight.clear();
+  // Observe the real operations without replacing any validation or liveness
+  // behavior. subscribe(), poll ticks, resume, SSE callbacks and the address
+  // watcher all start these without returning their completion promises.
   const prototype = GoobersService.prototype as unknown as {
     reconcile(settings: GoobersSettings): Promise<void>;
+    refreshConnectionOnce(
+      settings: GoobersSettings,
+      fallbackError?: { code: string; message: string } | null,
+    ): Promise<void>;
+    onAddressFileChanged(): Promise<void>;
   };
   const reconcile = prototype.reconcile;
   vi.spyOn(prototype, 'reconcile').mockImplementation(function (this: GoobersService, settings) {
     activeServices.add(this);
-    const completion = reconcile.call(this, settings);
+    const completion = track(reconcile.call(this, settings));
     reconciliations.push(completion);
     return completion;
+  });
+  const refreshConnectionOnce = prototype.refreshConnectionOnce;
+  vi.spyOn(prototype, 'refreshConnectionOnce').mockImplementation(function (this: GoobersService, settings, fallbackError) {
+    return track(refreshConnectionOnce.call(this, settings, fallbackError));
+  });
+  const onAddressFileChanged = prototype.onAddressFileChanged;
+  vi.spyOn(prototype, 'onAddressFileChanged').mockImplementation(function (this: GoobersService) {
+    return track(onAddressFileChanged.call(this));
   });
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'goobers-service-test-'));
   Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -584,9 +620,11 @@ describe('GoobersService — binaryPath re-resolution clears stale errors and br
     const next = defaultSettings({ instanceRoot: tmpRoot, binaryPath: goodBin });
     settings.set(next);
     (service as unknown as { onSettingsChanged: (s: GoobersSettings) => void }).onSettingsChanged(next);
-    await flush();
-
-    expect(service.getState().lastError).toBeNull();
+    // A binaryPath-only change re-resolves through the module-internal
+    // resolveBinaryPath(), not a tracked operation — wait for its result.
+    await vi.waitFor(() => {
+      expect(service.getState().lastError).toBeNull();
+    }, { timeout: 2_000 });
   });
 
   it('broadcasts the corrected state to all windows once binaryPath resolves', async () => {
@@ -611,9 +649,10 @@ describe('GoobersService — binaryPath re-resolution clears stale errors and br
     const next = defaultSettings({ instanceRoot: tmpRoot, binaryPath: goodBin });
     settings.set(next);
     (service as unknown as { onSettingsChanged: (s: GoobersSettings) => void }).onSettingsChanged(next);
-    await flush();
-
-    expect(send).toHaveBeenCalledWith(IPC.GOOBERS.STATE_CHANGED, expect.objectContaining({ lastError: null }));
+    // Untracked resolveBinaryPath() re-resolution — wait for its broadcast.
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledWith(IPC.GOOBERS.STATE_CHANGED, expect.objectContaining({ lastError: null }));
+    }, { timeout: 2_000 });
   });
 
   it('tells every window when an instance root is saved for a paired computer, so none writes the old root back', async () => {
@@ -628,6 +667,10 @@ describe('GoobersService — binaryPath re-resolution clears stale errors and br
   });
 
   it('leaves an unrelated lastError (e.g. an invalid root) untouched when only binaryPath changes', async () => {
+    // A hidden window observes broadcasts without enabling polling/watching
+    // (canPollNow() stays false, exactly as with no window at all).
+    const send = vi.fn();
+    mockGetAllWindows.mockReturnValue([{ ...visibleWindow(), isVisible: () => false, webContents: { send } }]);
     // instanceRoot never contains instance.yaml — stays invalid the whole test.
     const settings = makeFakeSettings(defaultSettings({ instanceRoot: tmpRoot, binaryPath: 'goobers' }));
     const service = new GoobersService(settings);
@@ -635,14 +678,24 @@ describe('GoobersService — binaryPath re-resolution clears stale errors and br
     await flush();
 
     expect(service.getState().lastError?.code).toBe('not-a-goobers-instance-root');
+    send.mockClear();
 
     const next = defaultSettings({ instanceRoot: tmpRoot, binaryPath: 'still-not-goobers' });
     settings.set(next);
     (service as unknown as { onSettingsChanged: (s: GoobersSettings) => void }).onSettingsChanged(next);
-    await flush();
+    // Only binaryPath changed, so the untracked re-resolution's broadcast is
+    // the sole STATE_CHANGED that can follow — wait for it to have applied.
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledWith(IPC.GOOBERS.STATE_CHANGED, expect.anything());
+    }, { timeout: 2_000 });
 
     // The binaryPath re-resolution branch must not clobber a root error that
     // has nothing to do with it.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenLastCalledWith(
+      IPC.GOOBERS.STATE_CHANGED,
+      expect.objectContaining({ lastError: expect.objectContaining({ code: 'not-a-goobers-instance-root' }) }),
+    );
     expect(service.getState().lastError?.code).toBe('not-a-goobers-instance-root');
   });
 });
@@ -2161,8 +2214,8 @@ describe('GoobersService — live stream state (M32, #1888)', () => {
     // poll timer, so ticks fire exclusively when this test advances them.
     // With a real interval, a tick could land during the final flush() and
     // start a fresh poll — `probeLiveness`'s default implementation is the
-    // real probe — leaving pollInFlight true (#1888 flake). setTimeout stays
-    // real so flush() still waits out the real fs.promises chain.
+    // real probe — leaving pollInFlight true (#1888 flake). setImmediate stays
+    // real so flush() still drains the real fs.promises chain.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const priorProbeImpl = vi.mocked(probeLiveness).getMockImplementation();
     try {
@@ -2198,7 +2251,9 @@ describe('GoobersService — live stream state (M32, #1888)', () => {
       vi.advanceTimersByTime(intervalMs);
       expect(service.pollInFlightForTests).toBe(true);
       vi.advanceTimersByTime(intervalMs * 5);
-      await flush();
+      // The slow probe is deliberately pending (a tracked refresh), so flush()
+      // would wait on it; let a scheduler turn pass instead.
+      await settleTurn();
       expect(service.pollInFlightForTests).toBe(true);
       expect(probesForRoot()).toBe(callCountAfterFirst + 1);
 
