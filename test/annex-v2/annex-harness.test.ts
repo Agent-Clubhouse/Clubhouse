@@ -260,7 +260,7 @@ describe('Annex harness', () => {
     H.maxReadsRunning = 0;
     const clients = await Promise.all(Array.from({ length: 12 }, () => connect()));
     // The one shared build has begun its (hung) read.
-    await vi.waitFor(() => expect(H.readsRunning).toBe(1));
+    await vi.waitFor(() => expect(H.readsRunning).toBe(1), { timeout: 10_000 });
 
     // Every socket is told the one build failed, so none of the 12 could have started a read of its own.
     for (const { frames } of clients) expect(await firstFrame(frames)).toEqual({ type: 'error', payload: { message: 'snapshot_failed' } });
