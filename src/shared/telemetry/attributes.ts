@@ -422,6 +422,8 @@ export const ATTR = {
     'managed_setup_save', 'managed_part_fork', 'managed_part_back_to_shared',
     // Group project UI action failures (§12.4, #4729).
     'group_operation_dismiss',
+    // Terminal UI action failures (§12.4, #4729).
+    'terminal_drop_upload', 'terminal_drop_status', 'terminal_clipboard_read', 'terminal_clipboard_write',
   ]),
   // App lifecycle (§4.1)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [

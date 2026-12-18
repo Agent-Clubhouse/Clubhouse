@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalDropReceipt } from '../../../shared/terminal-file-drop';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { uploadTerminalDrop } from './remoteTerminalDrop';
 interface Pending { operation: string }
 const pending = new Map<string, Pending>();
@@ -33,6 +34,7 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
       });
       if (current() && original) report(receipt, original);
     } catch (error) {
+      reportChromeActionFailed('terminal_drop_upload', error);
       const unsupported = error instanceof Error && /annex_stream_scope_unavailable|terminal_drop_not_supported_or_outcome_unknown/.test(error.message);
       if (current() && original && outcomeUnavailable(error) && pending.get(key) === original) {
         pending.delete(key); setOutcome(undefined);
@@ -47,6 +49,7 @@ export function useRemoteTerminalDrop(host: string | undefined, terminal: string
     const current = () => live() && pending.get(key) === original;
     try { const receipt = await window.clubhouse.annexClient.terminalDropStatus(host, original.operation); if (current()) report(receipt, original); }
     catch (error) {
+      reportChromeActionFailed('terminal_drop_status', error);
       if (current()) {
         if (outcomeUnavailable(error)) {
           pending.delete(key); setOutcome(undefined);
