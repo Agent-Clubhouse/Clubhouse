@@ -413,10 +413,21 @@ export interface AgentRuntime {
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**
-   * Queue or update a bounded call-end summary and saved transcript pointer.
+   * Queue or update a bounded call-end summary, redacted full transcript,
+   * open Controller request IDs, unspoken updates, and saved transcript pointer.
    * Sends nothing; context accompanies the next eligible person's message.
    */
-  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }, updateOnly?: boolean): void;
+  addVoiceCallContext?(
+    call: {
+      callId: string;
+      summary?: string;
+      page?: string;
+      transcript?: string;
+      openRequestIds?: string[];
+      unspokenUpdates?: string[];
+    },
+    updateOnly?: boolean,
+  ): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 

@@ -50,6 +50,10 @@ export interface VoiceCallLog {
   turns: VoiceCallTurn[];
   /** Delivery metadata, never attributed to either speaker. Items remain in chat/Needs you. */
   unspokenUpdates?: number;
+  /** Open Controller request IDs started during this call that were still open at hang-up. */
+  openRequestIds?: string[];
+  /** Plain text of Controller tell_user / request updates left unspoken at hang-up. */
+  unspokenTellUserUpdates?: string[];
 }
 
 export interface VoiceCallLogDeps {
@@ -78,6 +82,37 @@ function currentVoiceKey(): VoiceApiKey | null {
 /** Redact one piece of transcript text with the voice's own scrubber and the voice key. */
 export function redactTranscriptText(text: string, key: VoiceApiKey | null = currentVoiceKey()): string {
   return redactLiveText(text, key);
+}
+
+const SAFE_REQUEST_ID = /^req_[A-Za-z0-9_-]{1,64}$/;
+const MAX_HANDOFF_OPEN_REQUESTS = 20;
+const MAX_HANDOFF_UNSPOKEN_ITEMS = 10;
+const MAX_HANDOFF_UNSPOKEN_ITEM_CHARS = 400;
+
+function sanitizeRequestIds(ids: readonly string[] | undefined): string[] {
+  if (!Array.isArray(ids) || !ids.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (!id || !SAFE_REQUEST_ID.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_HANDOFF_OPEN_REQUESTS) break;
+  }
+  return out;
+}
+
+function redactUnspokenItems(items: readonly string[] | undefined, red: (text: string) => string): string[] {
+  if (!Array.isArray(items) || !items.length) return [];
+  const out: string[] = [];
+  for (const raw of items) {
+    const cleaned = red(String(raw)).replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    out.push(cleaned.length > MAX_HANDOFF_UNSPOKEN_ITEM_CHARS ? `${cleaned.slice(0, MAX_HANDOFF_UNSPOKEN_ITEM_CHARS - 1).trimEnd()}…` : cleaned);
+    if (out.length >= MAX_HANDOFF_UNSPOKEN_ITEMS) break;
+  }
+  return out;
 }
 
 /**
@@ -111,6 +146,8 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     }
     turns = merged;
   }
+  const openRequestIds = sanitizeRequestIds(log.openRequestIds);
+  const unspokenTellUserUpdates = redactUnspokenItems(log.unspokenTellUserUpdates, red);
   return {
     callId: String(log.callId),
     startedAt: String(log.startedAt),
@@ -118,6 +155,8 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     endReason: String(log.endReason),
     turns,
     ...(log.unspokenUpdates && Number.isSafeInteger(log.unspokenUpdates) && log.unspokenUpdates > 0 ? { unspokenUpdates: log.unspokenUpdates } : {}),
+    ...(openRequestIds.length > 0 ? { openRequestIds } : {}),
+    ...(unspokenTellUserUpdates.length > 0 ? { unspokenTellUserUpdates } : {}),
   };
 }
 
@@ -216,11 +255,19 @@ export class CallTranscriptRecorder {
   private readonly watchers = new Set<LiveTranscriptWatcher>();
   private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private unspokenUpdates = 0;
+  private openRequestIds: string[] = [];
+  private unspokenTellUserUpdates: string[] = [];
 
   setUnspokenUpdates(count: number): void {
     if (this.done) return;
     this.unspokenUpdates = Number.isSafeInteger(count) && count > 0 ? count : 0;
     this.journalIfDue();
+  }
+
+  setHandoffContext(context: { openRequestIds?: readonly string[]; unspokenTellUserUpdates?: readonly string[] } | undefined): void {
+    if (this.done || !context) return;
+    if (Array.isArray(context.openRequestIds)) this.openRequestIds = [...context.openRequestIds];
+    if (Array.isArray(context.unspokenTellUserUpdates)) this.unspokenTellUserUpdates = [...context.unspokenTellUserUpdates];
   }
 
   constructor(private readonly callId: string, now: Date = deps.now()) {
@@ -299,8 +346,16 @@ export class CallTranscriptRecorder {
   }
 
   private snapshot(reason: string, now: Date, turns: VoiceCallTurn[] = this.turns): VoiceCallLog {
-    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: turns.map((t) => ({ ...t })),
-      ...(this.unspokenUpdates ? { unspokenUpdates: this.unspokenUpdates } : {}) };
+    return {
+      callId: this.callId,
+      startedAt: this.startedAt,
+      endedAt: now.toISOString(),
+      endReason: reason,
+      turns: turns.map((t) => ({ ...t })),
+      ...(this.unspokenUpdates ? { unspokenUpdates: this.unspokenUpdates } : {}),
+      ...(this.openRequestIds.length > 0 ? { openRequestIds: [...this.openRequestIds] } : {}),
+      ...(this.unspokenTellUserUpdates.length > 0 ? { unspokenTellUserUpdates: [...this.unspokenTellUserUpdates] } : {}),
+    };
   }
 
   private add(speaker: VoiceCallTurn['speaker'], delta: string, utterance?: string): void {
@@ -376,7 +431,13 @@ export class CallTranscriptRecorder {
  * start the log will carry, so the call's memory page can be named before it
  * ends.
  */
-export function followCall(callId: string): { startedAt: string; onEvent: (event: VoiceEvent) => void; onEnded: (reason: string) => void; setUnspokenUpdates: (count: number) => void } {
+export function followCall(callId: string): {
+  startedAt: string;
+  onEvent: (event: VoiceEvent) => void;
+  onEnded: (reason: string) => void;
+  setUnspokenUpdates: (count: number) => void;
+  setHandoffContext: (context: { openRequestIds?: readonly string[]; unspokenTellUserUpdates?: readonly string[] } | undefined) => void;
+} {
   const now = deps.now();
   const recorder = deps.enabled() ? new CallTranscriptRecorder(callId, now) : null;
   if (recorder) live.set(callId, recorder);
@@ -384,12 +445,13 @@ export function followCall(callId: string): { startedAt: string; onEvent: (event
     startedAt: now.toISOString(),
     onEvent: (event) => { recorder?.onEvent(event); },
     setUnspokenUpdates: (count) => { recorder?.setUnspokenUpdates(count); },
+    setHandoffContext: (context) => { recorder?.setHandoffContext(context); },
     onEnded: (reason) => {
       const log = recorder?.end(reason);
       if (!log) return;
       live.delete(callId);
       // Checked again at the end: the flag may have gone off during the call. Nothing to keep: its journal goes.
-      if (!deps.enabled() || (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates)) {
+      if (!deps.enabled() || (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates && !log.openRequestIds?.length && !log.unspokenTellUserUpdates?.length)) {
         journalSafely((j) => j.done(callId));
         return;
       }

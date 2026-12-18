@@ -35,12 +35,12 @@ beforeEach(async () => {
 });
 afterEach(() => { cancel(); vi.useRealTimers(); });
 
-const write = (id: string, text = 'Topic: a review', caller = 'chat') => callTool(caller, 'voice_call_context', { callId: id, text });
+const write = (id: string, text = 'Topic: a review', caller = 'controller') => callTool(caller, 'voice_call_context', { callId: id, text });
 
 describe('voice_call_context tool', () => {
-  it('is offered and callable only by the Dispatcher chat, even with stale lists', async () => {
-    expect(getScopedToolList('chat').map((tool) => tool.name)).toContain('voice_call_context');
-    for (const caller of ['ordinary', 'controller']) {
+  it('is offered and callable only by the Dispatcher controller, even with stale lists', async () => {
+    expect(getScopedToolList('controller').map((tool) => tool.name)).toContain('voice_call_context');
+    for (const caller of ['ordinary', 'chat']) {
       expect(getScopedToolList(caller).map((tool) => tool.name)).not.toContain('voice_call_context');
       expect((await write(callId, 'unauthorized', caller)).isError).toBe(true);
     }
@@ -51,7 +51,7 @@ describe('voice_call_context tool', () => {
 
   it('refuses invalid arguments and wrong ids without consuming the matching slot', async () => {
     for (const args of [{}, { callId, text: '' }, { callId, text: 1 }, { callId, text: 'x', approval: true }]) {
-      expect((await callTool('chat', 'voice_call_context', args)).isError).toBe(true);
+      expect((await callTool('controller', 'voice_call_context', args)).isError).toBe(true);
     }
     expect((await write('different-call')).isError).toBe(true);
     expect((await write(callId)).isError).toBeFalsy();
@@ -63,8 +63,8 @@ describe('voice_call_context tool', () => {
     expect((await write(callId)).isError).toBe(true);
   });
 
-  it('refuses once chat loses its Dispatcher identity', async () => {
-    setDispatcherChatAgent('chat', false);
+  it('refuses once controller loses its Dispatcher identity', async () => {
+    setDispatcherAgent('controller', false);
     expect((await write(callId)).isError).toBe(true);
   });
 });

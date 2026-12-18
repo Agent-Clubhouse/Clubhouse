@@ -25,19 +25,18 @@ import {
   saveCallJournal,
   type CallSummarizer,
 } from './dispatcher-voice-call-log';
-import { CallTranscriptRecorder, _setVoiceCallLogDepsForTesting, followCall } from '../voice/voice-call-log';
+import { CallTranscriptRecorder, _setVoiceCallLogDepsForTesting, followCall, type VoiceCallLog } from '../voice/voice-call-log';
 import {
   CALL_SUMMARY_MAX_ATTEMPTS,
   CALL_SUMMARY_MAX_CHARS,
   CALL_TIMELINE_PENDING,
   parseCallLogPage,
-  type CallLog,
 } from './dispatcher-memory-calls';
 import { readCallTranscript, retiredCallLogs } from './dispatcher-memory-calls';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
 import type { VoiceEvent } from '../voice/backend';
-import { VoiceCallContextQueue, voiceCallBlocks } from '../agent-runtime/voice-call-transcript';
+import { VOICE_CALL_TRANSCRIPT_MAX_CHARS, VoiceCallContextQueue, voiceCallBlocks } from '../agent-runtime/voice-call-transcript';
 import type { VoiceCallCard } from '../../../shared/chat/events';
 
 // Shapes the voice redaction removes (live-redaction.ts / diag-redaction.ts).
@@ -50,7 +49,7 @@ let root: string;
 let summarize: ReturnType<typeof vi.fn<CallSummarizer>>;
 let postCard: ReturnType<typeof vi.fn<(card: VoiceCallCard) => Promise<void>>>;
 
-function call(overrides: Partial<CallLog> = {}): CallLog {
+function call(overrides: Partial<VoiceCallLog> = {}): VoiceCallLog {
   return {
     callId: 'voice_session_1',
     startedAt: '2026-12-07T14:00:00.000Z',
@@ -95,7 +94,7 @@ beforeEach(() => {
   summarize = vi.fn<CallSummarizer>(async () => ({ ok: true, text: 'Asked about checkout; the cart page is done and payment is next.' }));
   context = new VoiceCallContextQueue();
   postCard = vi.fn(async (_card: VoiceCallCard) => {});
-  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
+  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); }, openRequestIds: () => [] });
   _setVoiceCallLogDepsForTesting({ enabled: () => true });
 });
 
@@ -117,16 +116,48 @@ describe('storing a call log', () => {
     expect(postCard).toHaveBeenLastCalledWith(expect.objectContaining({ page: stored!.page, state: 'written' }));
   });
 
-  it('queues one bounded redacted reference pointing to the actual saved page', async () => {
+  it('queues one bounded redacted handoff with rich summary, inline transcript, open requests, unspoken updates, and saved page pointer', async () => {
     summarize.mockResolvedValueOnce({ ok: true, text: `${BEARER} ${'topic '.repeat(500)}` });
-    const stored = await storeCallLog(call({ turns: [{ speaker: 'person', at: '2026-12-07', text: 'long '.repeat(100_000) }] }));
+    const stored = await storeCallLog(call({
+      turns: [
+        { speaker: 'person', at: '2026-12-07T14:00:01.000Z', text: `FIRST_LINE ${'long '.repeat(50_000)}` },
+        { speaker: 'voice', at: '2026-12-07T14:00:05.000Z', text: `${FAKE_KEY} LAST_LINE` },
+      ],
+      openRequestIds: ['req_open_99'],
+      unspokenTellUserUpdates: [`api-lead: Finished check with ${BEARER}`],
+    }));
     await stored!.summary;
     const blocks = voiceCallBlocks(context.take());
     expect(blocks).toHaveLength(1);
-    expect(blocks[0].text.length).toBeLessThan(2200);
+    expect(blocks[0].text.length).toBeLessThan(VOICE_CALL_TRANSCRIPT_MAX_CHARS + 4_000);
+    expect(blocks[0].text).toContain('FIRST_LINE');
+    expect(blocks[0].text).toContain('LAST_LINE');
+    expect(blocks[0].text).toContain('middle of transcript truncated');
+    expect(blocks[0].text).toContain('Open Controller requests from this call: req_open_99.');
+    expect(blocks[0].text).toContain('api-lead: Finished check');
     expect(blocks[0].text).toContain(stored!.page);
     expect(blocks[0].text).not.toContain('abc123secretvalue456');
+    expect(blocks[0].text).not.toContain(FAKE_KEY);
     expect(context.take()).toEqual([]);
+  });
+
+  it('preserves inline redacted transcript including split-secret redaction when summary updates asynchronously', async () => {
+    const splitA = FAKE_KEY.slice(0, 20);
+    const splitB = FAKE_KEY.slice(20);
+    const stored = await storeCallLog(call({
+      turns: [
+        { speaker: 'person', at: '2026-12-07T14:00:05.000Z', text: `Key part 1 ${splitA}` },
+        { speaker: 'person', at: '2026-12-07T14:00:06.000Z', text: `${splitB} and please check checkout.` },
+        { speaker: 'voice', at: '2026-12-07T14:00:09.000Z', text: 'The webapp lead finished the cart page.' },
+      ],
+    }));
+    await stored!.summary;
+    const blocks = voiceCallBlocks(context.take());
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].text).toContain('Asked about checkout; the cart page is done and payment is next.');
+    expect(blocks[0].text).toContain('The webapp lead finished the cart page.');
+    expect(blocks[0].text).not.toContain(splitB);
+    expect(blocks[0].text).not.toContain(FAKE_KEY);
   });
 
   it('delivers the pointer fallback once when the helper finishes after consumption', async () => {

@@ -70,7 +70,7 @@ async function call() {
     for (const t of timers.filter((x) => x.live && x.at <= now)) { t.live = false; t.fn(); }
   };
   const spoken = () => sent.map((e) => e.response?.pre_generated_assistant_message.content[0].text).filter(Boolean);
-  return { session, sent, control, data, emit: (e: unknown) => emit(e as ChatEvent, 'chat'), port, advance, spoken, log };
+  return { session, sent, control, data, emit: (e: unknown) => emit(e as ChatEvent, 'controller'), port, advance, spoken, log };
 }
 
 describe('a delegated question on Azure Voice Live', () => {

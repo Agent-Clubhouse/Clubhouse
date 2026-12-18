@@ -156,6 +156,8 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
+  current.callLog.setHandoffContext?.(current.bridge.handoffContext);
+  current.bridge.detachVoiceSink?.();
   current.endCall.stop();
   current.consent?.stop();
   current.meter.stop();

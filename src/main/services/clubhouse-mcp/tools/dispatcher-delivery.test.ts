@@ -722,4 +722,19 @@ describe('messages to the Dispatcher (#3037)', () => {
     mocks.decideGrant.mockReturnValue({ outcome: 'refuse' });
     expect(sleepingDispatcherHint('sender')).toContain('don\'t have the Clubhouse permission to wake it');
   });
+
+  it('wakes an asleep controller idle before sending when wakeBeforeSend is set, preserving source voice and returning messageId (#5929)', async () => {
+    system.spawnAgent.mockImplementationOnce(async () => { running = true; });
+    mocks.sendMessage.mockResolvedValueOnce({ delivery: 'prompt', messageId: 'msg-voice-wake' });
+    const result = await deliverToDispatcher(request({
+      senderId: 'disp',
+      text: 'Check build status',
+      wakeBeforeSend: true,
+      messageOptions: { source: 'voice', delivery: 'auto' },
+    }));
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'disp', mission: undefined }));
+    expect(mocks.sendMessage).toHaveBeenCalledWith('Check build status', expect.objectContaining({ source: 'voice', delivery: 'auto' }));
+    expect(result).toEqual({ delivered: true, woke: true, delivery: 'prompt', messageId: 'msg-voice-wake' });
+  });
 });

@@ -90,7 +90,7 @@ describe('voice attention truthfulness (#5270)', () => {
   });
 
   function emitChat(event: ChatEvent): void {
-    for (const l of listeners) l(event, 'chat');
+    for (const l of listeners) l(event, 'controller');
   }
 
   function startBridge(extra: { neutralHostLabel?: string } = {}): VoiceDispatcherBridge {
