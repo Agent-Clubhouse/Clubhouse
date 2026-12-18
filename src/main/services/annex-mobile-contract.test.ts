@@ -2346,7 +2346,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const ws = await connect();
     ws.send.mockClear();
     const on = await command('accepted', { type: 'dispatcher.setEnabled', enabled: true });
-    expect(on.body.result).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, agentId: 'durable_dispatcher' });
+    expect(on.body.result).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: 'durable_dispatcher' });
     await eventually(() => expect(frames(ws).some((f) => f.type === 'snapshot')).toBe(true));
     const changedOn = frames(ws).find((f) => f.type === 'dispatcher:changed');
     const snapshot = frames(ws).find((f) => f.type === 'snapshot').payload;
@@ -2411,7 +2411,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(changes).toEqual([]);
       } else {
         expect(changes).toHaveLength(1);
-        expect(changes[0].payload).toEqual({ enabled: true, flagOn: true, agentId: 'durable_dispatcher', requestsUnderWay });
+        expect(changes[0].payload).toEqual({ enabled: true, flagOn: true, agentId: 'durable_dispatcher', requestsUnderWay, voiceCallActive: false });
       }
       const snapshot = frames(ws).filter((f) => f.type === 'snapshot').at(-1).payload.dispatcher;
       const capabilities = (await send('GET', '/api/v1/mobile/capabilities')).body.dispatcher;

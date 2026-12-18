@@ -6,6 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AgentConfigWritePrecondition } from '../agent-config';
 import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
+import { notifyVoiceBusyChanged, setDesktopVoiceBusy, setOtherVoiceBusy } from '../voice/voice-busy';
 
 const chatStarting = vi.hoisted(() => new Set<string>());
 const h = vi.hoisted(() => ({
@@ -2112,5 +2113,49 @@ describe('mirror mutation acceptance', () => {
     notify(dispatcherDir()); await settle();
     expect(h.agents.get(chatDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
     expect(h.agents.get(dispatcherDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
+  });
+});
+
+describe('voiceCallActive state and broadcasts (#5929)', () => {
+  afterEach(() => {
+    setDesktopVoiceBusy(() => false);
+    setOtherVoiceBusy(null);
+  });
+
+  it('reflects desktop and Annex voice busy state in getDispatcherState and broadcasts dispatcher:changed on transitions', async () => {
+    await svc.initDispatcher(); await settle();
+    expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+
+    const seen: Array<boolean | undefined> = [];
+    const off = svc.onDispatcherChanged((state) => { seen.push(state.voiceCallActive); });
+    try {
+      let desktop = false;
+      setDesktopVoiceBusy(() => desktop);
+      desktop = true;
+      notifyVoiceBusyChanged();
+      expect(svc.getDispatcherState().voiceCallActive).toBe(true);
+      expect(seen).toEqual([true]);
+
+      // Repeated notification while still active does not re-broadcast.
+      notifyVoiceBusyChanged();
+      expect(seen).toEqual([true]);
+
+      // Ending desktop call returns voiceCallActive to false and broadcasts once.
+      desktop = false;
+      notifyVoiceBusyChanged();
+      expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+      expect(seen).toEqual([true, false]);
+
+      // Paired-device (Annex) voice call transitions also broadcast.
+      setOtherVoiceBusy(() => true);
+      expect(svc.getDispatcherState().voiceCallActive).toBe(true);
+      expect(seen).toEqual([true, false, true]);
+
+      setOtherVoiceBusy(null);
+      expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+      expect(seen).toEqual([true, false, true, false]);
+    } finally {
+      off();
+    }
   });
 });

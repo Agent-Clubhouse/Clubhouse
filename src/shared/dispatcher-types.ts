@@ -118,6 +118,8 @@ export interface DispatcherState {
    * running session, so it applies when that job restarts. Missing means none.
    */
   providerPending?: DispatcherProviderPending;
+  /** A live voice call with the Dispatcher is currently active or starting; Dispatcher Chat input is locked until the call ends. */
+  voiceCallActive?: boolean;
 }
 
 /** The provider each job's running session is still on, while its saved provider differs. */

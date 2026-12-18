@@ -16,6 +16,7 @@ import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileChatControls, ty
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
 import { boundPendingPermissions, hasSupportedDeny, isIncompletePermission } from './annex-chat-bounds';
 import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
+import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
 
 const DENY_OPTION_KINDS: ReadonlySet<string> = new Set(['reject_once', 'reject_always', 'cancel_turn']);
 const INCOMPLETE_APPROVE_REFUSED = 'This request is too large to review here. Review it on the desktop to approve it, or deny it here.';
@@ -345,14 +346,21 @@ export type MobileAttachmentResolver = (ids: string[], caps: ChatCapabilities | 
 /** Did the device sending this approval fetch this whole request and quote its digest back (#2731)? */
 export type ReviewedCheck = (request: Extract<ChatEvent, { type: 'permission_request' }>, quotedDigest: string | undefined) => boolean;
 
-export async function executeChatCommand(command: Extract<MobileCommand, { sessionId: string }>, runtime: AgentRuntime | undefined, canSend: () => Promise<boolean>, assertCurrent: () => void = () => {}, resolveAttachments?: MobileAttachmentResolver, wasReviewed: ReviewedCheck = () => false, stillAllowed?: () => void): Promise<unknown> {
+export async function executeChatCommand(command: Extract<MobileCommand, { sessionId: string }>, runtime: AgentRuntime | undefined, canSend: () => Promise<boolean>, assertCurrent: () => void = () => {}, resolveAttachments?: MobileAttachmentResolver, wasReviewed: ReviewedCheck = () => false, stillAllowed?: () => void, isVoiceLocked?: () => boolean): Promise<unknown> {
   assertCurrent();
   if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) throw new MobileControlError('not_chat');
   if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
   if (command.type === 'chat.send') {
+    const assertNotVoiceLocked = () => {
+      if (isVoiceLocked?.() || isDispatcherChatLockedByVoice(command.agentId)) {
+        throw new MobileControlError('voice_call_active', 409, 'rejected', VOICE_CALL_ACTIVE_MESSAGE);
+      }
+    };
+    assertNotVoiceLocked();
     if (!await canSend()) throw new MobileControlError('revert_in_progress');
     assertCurrent();
-    // A session can change while waiting for a revert check.
+    // A session can change or a voice call can start while waiting for a revert check.
+    assertNotVoiceLocked();
     if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
     // Match local chat SEND: clear starts a fresh context; compact remains an ordinary guarded slash send.
     if (!command.attachmentIds?.length && command.text.trim() === '/clear') {
@@ -376,6 +384,7 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       }
       blocks.push(...resolved);
       assertCurrent();
+      assertNotVoiceLocked();
       if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
     }
     return runtime.sendMessage(blocks, { source: 'annex', delivery: command.delivery ?? 'auto', clientCommandId: command.commandId, ...(stillAllowed && { stillAllowed }) });

@@ -585,12 +585,12 @@ export function Composer(props: ComposerProps) {
     [capabilities?.slashCommands, caret, caretAt],
   );
   const slashMatches = useMemo(() => {
-    if (!slash || slash.start === dismissedAt) return [];
+    if (disabled || !slash || slash.start === dismissedAt) return [];
     const q = slash.query.toLowerCase();
     // The CLI's own commands only run when the message starts with them (#2135).
     const atStart = text.slice(0, slash.start).trim() === '';
     return props.commands.filter((c) => (atStart || !c.startOnly) && c.name.toLowerCase().startsWith(q)).slice(0, 8);
-  }, [slash, dismissedAt, props.commands, text]);
+  }, [disabled, slash, dismissedAt, props.commands, text]);
 
   useEffect(() => {
     if (dismissedAt !== null && slash?.start !== dismissedAt) setDismissedAt(null);
@@ -632,7 +632,7 @@ export function Composer(props: ComposerProps) {
 
   const onPaste = (e: ClipboardEvent): boolean => {
     const files = Array.from(e.clipboardData?.files ?? []);
-    if (!canAttach || !files.length) return false;
+    if (!canAttach || disabled || !files.length) return false;
     e.preventDefault();
     void addFiles(files);
     return true;

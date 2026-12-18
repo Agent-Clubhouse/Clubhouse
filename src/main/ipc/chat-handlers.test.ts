@@ -76,6 +76,7 @@ import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/m
 import { listChatSessions, readChatTranscript } from '../services/agent-runtime';
 import { clearStagedAttachments } from '../services/agent-runtime/chat-attachments';
 import { getAgentRuntimeInfo } from '../services/agent-runtime/runtime-info';
+import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setDispatcherChatIdCheck, setOtherVoiceBusy, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -569,4 +570,43 @@ it.each(['permission', 'question'] as const)('refuses an obsolete %s witness bef
     runtime.getRequestRunId.mockReturnValue('original-run');
     runtime.getPendingAsks.mockReturnValue({ runId: 'original-run', sessionId: 'original-session', permissions: [], questions: [] });
   }
+});
+
+describe('Dispatcher Chat mid-call voice lock (#5929)', () => {
+  afterEach(() => {
+    _resetVoiceBusyForTesting();
+  });
+
+  it('refuses Dispatcher Chat sends and /clear while desktop or Annex voice is active, allows other agents, and resumes after call ends', async () => {
+    setDispatcherChatIdCheck((id) => id === 'dispatcher-chat');
+    setDesktopVoiceBusy(() => true);
+
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', 'hello', 'auto')).rejects.toThrow(VOICE_CALL_ACTIVE_MESSAGE);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', '/clear', 'auto')).rejects.toThrow(VOICE_CALL_ACTIVE_MESSAGE);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', 'with file', 'auto', ['not-staged'])).rejects.toThrow(VOICE_CALL_ACTIVE_MESSAGE);
+    expect(runtime.sendMessage).not.toHaveBeenCalled();
+    expect(runtime.clearContext).not.toHaveBeenCalled();
+
+    // Non-Dispatcher agents (and even the hidden controller id) are never blocked.
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hello', 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'm1' });
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-controller', 'hello', 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'm1' });
+    expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
+
+    // Permissions and questions on Dispatcher Chat remain interactive during a call.
+    await expect(call(IPC.CHAT.RESPOND_PERMISSION, 'dispatcher-chat', 'p1', 'allow')).resolves.toBeUndefined();
+    await expect(call(IPC.CHAT.ANSWER_QUESTION, 'dispatcher-chat', 'q1', { k: 'v' })).resolves.toBeUndefined();
+    expect(runtime.respondPermission).toHaveBeenCalledOnce();
+    expect(runtime.answerQuestion).toHaveBeenCalledOnce();
+
+    // Ending desktop call while an Annex call is active keeps the lock engaged.
+    setOtherVoiceBusy(() => true);
+    setDesktopVoiceBusy(() => false);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', 'still locked', 'auto')).rejects.toThrow(VOICE_CALL_ACTIVE_MESSAGE);
+
+    // Once all voice calls end, Dispatcher Chat sends and /clear work again.
+    setOtherVoiceBusy(null);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', 'back online', 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'm1' });
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', '/clear', 'auto')).resolves.toEqual({ delivery: 'prompt' });
+    expect(runtime.clearContext).toHaveBeenCalledOnce();
+  });
 });

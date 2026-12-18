@@ -25,7 +25,8 @@
           "version": 1
         },
         "snapshotField": "dispatcher",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "changes": [],
       "requestsUnderWay": 0,
@@ -54,7 +55,8 @@
         "enabled": true,
         "flagOn": true,
         "projectId": "__dispatcher__",
-        "requestsUnderWay": 0
+        "requestsUnderWay": 0,
+        "voiceCallActive": false
       }
     },
     {
@@ -82,7 +84,8 @@
           "version": 1
         },
         "snapshotField": "dispatcher",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "changes": [
         {
@@ -90,7 +93,8 @@
             "agentId": "durable_dispatcher",
             "enabled": true,
             "flagOn": true,
-            "requestsUnderWay": 2
+            "requestsUnderWay": 2,
+            "voiceCallActive": false
           },
           "seq": 1000,
           "type": "dispatcher:changed"
@@ -122,7 +126,8 @@
         "enabled": true,
         "flagOn": true,
         "projectId": "__dispatcher__",
-        "requestsUnderWay": 2
+        "requestsUnderWay": 2,
+        "voiceCallActive": false
       }
     },
     {
@@ -150,7 +155,8 @@
           "version": 1
         },
         "snapshotField": "dispatcher",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "changes": [
         {
@@ -158,7 +164,8 @@
             "agentId": "durable_dispatcher",
             "enabled": true,
             "flagOn": true,
-            "requestsUnderWay": 1
+            "requestsUnderWay": 1,
+            "voiceCallActive": false
           },
           "seq": 1000,
           "type": "dispatcher:changed"
@@ -190,7 +197,8 @@
         "enabled": true,
         "flagOn": true,
         "projectId": "__dispatcher__",
-        "requestsUnderWay": 1
+        "requestsUnderWay": 1,
+        "voiceCallActive": false
       }
     },
     {
@@ -218,7 +226,8 @@
           "version": 1
         },
         "snapshotField": "dispatcher",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "changes": [
         {
@@ -226,7 +235,8 @@
             "agentId": "durable_dispatcher",
             "enabled": true,
             "flagOn": true,
-            "requestsUnderWay": 0
+            "requestsUnderWay": 0,
+            "voiceCallActive": false
           },
           "seq": 1000,
           "type": "dispatcher:changed"
@@ -258,7 +268,8 @@
         "enabled": true,
         "flagOn": true,
         "projectId": "__dispatcher__",
-        "requestsUnderWay": 0
+        "requestsUnderWay": 0,
+        "voiceCallActive": false
       }
     }
   ],

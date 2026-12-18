@@ -87,7 +87,7 @@ A 404 means unsupported: do not send mobile commands. `agent.deleteWithPatch` is
 
 For `chat.send`, `result` is `{delivery:"prompt"|"steer"|"queued",messageId:"authoritative runtime ID"}`. The matching `user_message.data` additionally echoes `clientCommandId` equal to the request commandId, including queued/steered sends. The event may arrive before the receipt: reconcile by clientCommandId immediately, then by messageId; never guess by text or timestamps. Local/legacy sends omit the optional field.
 
-Receipt on success: `{version:1,commandId,epoch,status:"completed",result:{...}}`. Completion means command dispatch completed, not agent turn completion. Errors: `{version:1,commandId?,epoch,status:"rejected"|"failed",error:{code,message}}`. `message` is the code, or for some refusals (`invalid_name`, `create_refused`, `agent_running`) a sentence the desktop would show; branch on `code` only. HTTP 400 invalid_command/unsupported_version; 403 client_certificate_required; 404 agent_not_found/project_not_found; 409 epoch_mismatch/command_conflict/session_mismatch/wrong_machine (the agent's address names another machine, which `machine` gives; see `docs/annex-network-phone.md`)/not_chat/pending_request_not_found/images_not_supported/attachment_unavailable, and the [chat controls](#chat-controls) refusals; 413 too_large; 429 command_capacity; 500 command_failed. A failed command can have partial effects; retain its receipt and reconcile.
+Receipt on success: `{version:1,commandId,epoch,status:"completed",result:{...}}`. Completion means command dispatch completed, not agent turn completion. Errors: `{version:1,commandId?,epoch,status:"rejected"|"failed",error:{code,message}}`. `message` is the code, or for some refusals (`invalid_name`, `create_refused`, `agent_running`, `voice_call_active`) a sentence the desktop would show; branch on `code` only. HTTP 400 invalid_command/unsupported_version; 403 client_certificate_required; 404 agent_not_found/project_not_found; 409 epoch_mismatch/command_conflict/session_mismatch/wrong_machine (the agent's address names another machine, which `machine` gives; see `docs/annex-network-phone.md`)/not_chat/pending_request_not_found/images_not_supported/attachment_unavailable/voice_call_active, and the [chat controls](#chat-controls) refusals; 413 too_large; 429 command_capacity; 500 command_failed. A failed command can have partial effects; retain its receipt and reconcile.
 
 ## Desktop updates
 
@@ -1484,7 +1484,7 @@ A held start's helper request has `requestedRouting:{provider,model,effort,diffi
 The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestrators in every project. It lives in its own folder under the Clubhouse base dir, which is no git repo, and is in no project, so it never appears in `projects`, `agents{}`, `GET /api/v1/projects` or `GET /api/v1/projects/:id/agents`. It is on by default in the new layout, unless the switch in Settings > Dispatcher is saved off. In the classic layout it is on only if that switch was saved on. The Clubhouse MCP always runs, so it never turns the Dispatcher off. Gated on `dispatcher.version >= 1` in capabilities:
 
 ```json
-"dispatcher":{"version":1,"enabled":false,"flagOn":true,"requestsUnderWay":0,"newLayout":true,"projectId":"__dispatcher__",
+"dispatcher":{"version":1,"enabled":false,"flagOn":true,"requestsUnderWay":0,"voiceCallActive":false,"newLayout":true,"projectId":"__dispatcher__",
  "snapshotField":"dispatcher","event":"dispatcher:changed","commands":["dispatcher.setEnabled","dispatcher.update","dispatcher.setModels","dispatcher.clearChat","dispatcher.forgetEverything"],
  "settings":{"version":1,"path":"/api/v1/mobile/dispatcher/settings"}}
 ```
@@ -1492,6 +1492,7 @@ The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestr
 - **enabled**: it is on now.
 - **flagOn**: always `true`. It was `false` while Clubhouse MCP was off at app level, which can no longer happen. The experimental flag it once reported is gone.
 - **requestsUnderWay**: optional non-negative count of user requests handed off from the chat with no outcome back yet (#3261). Present on capabilities, the snapshot's `dispatcher` (when non-null), `dispatcher:changed` and the `dispatcher.setEnabled` result, whether enabled or off. Older desktops omit it; treat absence as zero. Older phones can ignore it.
+- **voiceCallActive**: optional boolean indicating whether a live voice call with the Dispatcher (desktop or paired device) is currently starting or active (#5929). Present on capabilities, the snapshot's `dispatcher` (when non-null), `dispatcher:changed` and the `dispatcher.setEnabled` result. While `true`, Dispatcher Chat text input is locked until the call ends (`chat.send` for the Dispatcher Chat agent returns HTTP 409 `voice_call_active`; approvals, questions, and non-Dispatcher agents are unaffected). Older desktops omit it; treat absence as `false`. Older phones can ignore it.
 - **newLayout**: the desktop runs the New layout this session. The Dispatcher's view is in the new layout only, so turning it on needs it; one that is still on can always be turned off.
 - **settings**: present when the desktop has the [Dispatcher settings](#dispatcher-settings) route and its four commands, which `commands` also lists. Gate them on `settings.version >= 1`.
 
@@ -1500,7 +1501,7 @@ The app-wide Dispatcher (#2533): one durable agent that coordinates the orchestr
 The snapshot's `dispatcher` is `null` only until the Dispatcher is first created. After that it is always present: while it is off it has `enabled: false`, keeps `agent`, and adds the fields in [While it is off](#while-it-is-off). While it is on:
 
 ```json
-"dispatcher":{"enabled":true,"flagOn":true,"requestsUnderWay":0,"projectId":"__dispatcher__",
+"dispatcher":{"enabled":true,"flagOn":true,"requestsUnderWay":0,"voiceCallActive":false,"projectId":"__dispatcher__",
  "agent":{"id":"durable_dispatcher","projectId":"__dispatcher__","name":"Dispatcher","kind":"durable","isDispatcher":true,"color":"indigo",
   "emoji":null,"branch":null,"model":null,"orchestrator":"claude-code","freeAgentMode":true,"access":"full_access","icon":null,"status":"sleeping",
   "detailedStatus":null,"executionMode":null,"hasSession":true,"lastActivityAt":1800000000000}}
@@ -1512,7 +1513,7 @@ For the Dispatcher's display status, **Needs you**, **Error** and **Starting** t
 
 ### Live changes
 
-`dispatcher:changed` is broadcast and buffered for `mobile:replay` whenever `enabled`, `flagOn`, the agent id or `requestsUnderWay` change, from the desktop or a phone: `{"enabled":bool,"flagOn":bool,"agentId":"id"|null,"requestsUnderWay":number}` (`agentId` is null while it is off). The count is additive and optional for compatibility; no protocol version bump is needed. A fresh `snapshot` follows it, and also follows any change to its config (its CLI or model changed on the desktop). Add or drop the Dispatcher from that snapshot. See `dispatcher-requests.json` for request-only transitions with a sleeping chat.
+`dispatcher:changed` is broadcast and buffered for `mobile:replay` whenever `enabled`, `flagOn`, the agent id, `requestsUnderWay` or `voiceCallActive` change, from the desktop or a phone: `{"enabled":bool,"flagOn":bool,"agentId":"id"|null,"requestsUnderWay":number,"voiceCallActive":bool}` (`agentId` is null while it is off). Both `requestsUnderWay` and `voiceCallActive` are additive and optional for compatibility; no protocol version bump is needed. A fresh `snapshot` follows it, and also follows any change to its config (its CLI or model changed on the desktop). Add or drop the Dispatcher from that snapshot. See `dispatcher-requests.json` for request-only transitions with a sleeping chat.
 
 ### While it is off
 
@@ -1540,11 +1541,11 @@ Fixtures: `dispatcher-off-states.json` and `dispatcher-off-routes.json` for ever
 
 ### dispatcher.setEnabled
 
-`{type:"dispatcher.setEnabled", enabled:bool}` is Settings > Dispatcher's switch. Result `{enabled, flagOn, agentId, requestsUnderWay}`, as `dispatcher:changed` (`requestsUnderWay` is optional on older desktops). Turning it off stops the agent and keeps its folder, notes and config, so turning it on again carries on. Refusals (409): `dispatcher_layout_off` (turning it on while the desktop runs the classic layout, unless its switch is already saved on). Turning on one that is on, or off one that is off, succeeds with the current state.
+`{type:"dispatcher.setEnabled", enabled:bool}` is Settings > Dispatcher's switch. Result `{enabled, flagOn, agentId, requestsUnderWay, voiceCallActive}`, as `dispatcher:changed` (`requestsUnderWay` and `voiceCallActive` are optional on older desktops). Turning it off stops the agent and keeps its folder, notes and config, so turning it on again carries on. Refusals (409): `dispatcher_layout_off` (turning it on while the desktop runs the classic layout, unless its switch is already saved on). Turning on one that is on, or off one that is off, succeeds with the current state.
 
 ### Its agent
 
-While it is on, its id works wherever an agent id does: the chat snapshot, chat history pages, `/chat/sessions`, `/content`, attachments, `/settings`, every `chat.*` command, `agent.start`, `agent.stop`, `agent.update`, `pty:attach`, and `GET /api/v1/agents/:id/sessions…` with `projectId=__dispatcher__`. While it is off and stopped, GET routes answer 404 `agent_not_found` and commands 409 `dispatcher_off`.
+While it is on, its id works wherever an agent id does: the chat snapshot, chat history pages, `/chat/sessions`, `/content`, attachments, `/settings`, every `chat.*` command, `agent.start`, `agent.stop`, `agent.update`, `pty:attach`, and `GET /api/v1/agents/:id/sessions…` with `projectId=__dispatcher__`. While it is off and stopped, GET routes answer 404 `agent_not_found` and commands 409 `dispatcher_off`. While `voiceCallActive` is `true`, `chat.send` (including `/clear`) for the Dispatcher Chat agent returns 409 `voice_call_active` until the voice call ends; `chat.permission`, `chat.question`, and other agents' `chat.send` continue unaffected (#5929).
 
 See [While it is off](#while-it-is-off) for what changes while it is off.
 

@@ -8778,7 +8778,8 @@
             "version": 1
           },
           "snapshotField": "dispatcher",
-          "version": 1
+          "version": 1,
+          "voiceCallActive": false
         },
         "epoch": "00000000-0000-4000-8000-000000000001",
         "events": {

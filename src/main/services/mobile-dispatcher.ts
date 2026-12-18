@@ -22,6 +22,7 @@ import { groupChatEvent, groupChatEvents, type GroupChatContext } from '../../sh
 import * as dispatcher from './dispatcher/dispatcher-service';
 import { newChromeEnabled } from '../window-chrome';
 import { MobileControlError } from './mobile-control';
+import { isAnyVoiceCallActive } from './voice/voice-busy';
 
 export { DISPATCHER_PROJECT_ID };
 
@@ -39,6 +40,11 @@ export function dispatcherProject(): Project {
 /** The id a phone knows the Dispatcher by: its chat's. */
 function isPhoneDispatcherId(agentId: string | undefined): boolean {
   return dispatcher.isDispatcherChatAgentId(agentId);
+}
+
+/** True when `agentId` is the Dispatcher's chat agent and a live voice call is active or starting (#5929). */
+export function isDispatcherChatLockedByVoice(agentId: string | undefined): boolean {
+  return isPhoneDispatcherId(agentId) && isAnyVoiceCallActive();
 }
 
 type DurableConfig = NonNullable<DispatcherState['config']>;
@@ -139,7 +145,7 @@ export function dispatcherOffFields(state: DispatcherState, view: AgentView) {
 /** State shared by snapshots, change events and capabilities. `flagOn` is always true: the Clubhouse MCP always runs. */
 export function dispatcherSnapshotFlags(state: DispatcherState = dispatcher.getDispatcherState()) {
   const { enabled, flagOn, requestsUnderWay } = state;
-  return { enabled, flagOn, requestsUnderWay };
+  return { enabled, flagOn, requestsUnderWay, voiceCallActive: state.voiceCallActive === true };
 }
 
 /** Settings > Dispatcher from a phone (#3206): its read route and commands, beside dispatcher.setEnabled. */

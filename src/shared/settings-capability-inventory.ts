@@ -359,7 +359,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},
     {"file":"src/shared/plugin-types.ts","sha256":"1fabb31f7f61318fc39e79d9dabf0201486f6c0f9bfa99b00ebfcbb6ae994498"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
-    {"file":"src/shared/types.ts","sha256":"4e36af1bde16f7c2832f1662d855731bca0813a53f86dc3d472b7b96cd6124b0"},
+    {"file":"src/shared/types.ts","sha256":"4a115e2763fea3421bae3fd2c1595e46d7872fb7c9e00b24c9d2b76c5c81a947"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6db909bc2ecb8b46426a0bf4ffaf55e0b722164fa9d0c8097bafa80af50ed957"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"7336cf8a2a2963ebceb5154ad9dc6fc58d12b0f142007ddcff6b18dbfbef8249"},
@@ -403,7 +403,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher/dispatcher-settings.ts","sha256":"a36fe8b2d308013c0fd75a9813821af2435b682bd875dadbd851743b0db8dd52"},
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
-    {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"d989fbd3f66c525503f1104817ea597adbc4fb79564953ca86048daca530dea1"},
+    {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"173ffd4cc1e98ec6478de2fd5b19eafee8eb5163c9f9d181103b1e081f7e4c70"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"9db2ac9e0d5a362790da517327c73eda540326e5159a136bb2f067eb90faf34d"},
     {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"6b4ab897d4f19e6e43be3d57e286abce756e8f0ea99dcf16cfc8f29eddba2c6c"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"a5c53f7f970d68ae05804f48f29f5f7ac7fafb8e5642a8319970b2341930d7d9"}

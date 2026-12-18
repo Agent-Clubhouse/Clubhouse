@@ -159,6 +159,7 @@ const REFUSALS: Record<string, string> = {
   command_capacity: 'The other computer is busy. Try again in a moment.',
   epoch_mismatch: 'The other computer restarted. Try again.',
   authorization_revoked: 'This computer is no longer paired with that one.',
+  voice_call_active: 'Dispatcher Chat is paused while a voice call is active. End the voice call to send messages here.',
 };
 
 function refusalMessage(error: { code?: string; message?: string } | undefined): string {

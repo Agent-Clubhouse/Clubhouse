@@ -40,6 +40,7 @@
     "enabled": true,
     "flagOn": true,
     "projectId": "__dispatcher__",
-    "requestsUnderWay": 0
+    "requestsUnderWay": 0,
+    "voiceCallActive": false
   }
 }

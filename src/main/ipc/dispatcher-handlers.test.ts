@@ -112,6 +112,15 @@ describe('dispatcher handlers', () => {
     expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
   });
 
+  it('a voiceCallActive transition broadcasts to windows without rebuilding wires (#5929)', () => {
+    h.listener!({ ...ON, voiceCallActive: false });
+    h.listener!({ ...ON, voiceCallActive: true });
+    h.listener!({ ...ON, voiceCallActive: false });
+    expect(broadcastToAllWindows).toHaveBeenCalledTimes(3);
+    expect(broadcastToAllWindows).toHaveBeenNthCalledWith(2, IPC.DISPATCHER.CHANGED, expect.objectContaining({ voiceCallActive: true }));
+    expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
+  });
+
   it('broadcasts changes and rebuilds its wires only while enabled', () => {
     h.listener!(ON);
     expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.DISPATCHER.CHANGED, ON);
