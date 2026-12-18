@@ -62,9 +62,11 @@ it('observes each accepted primary once and keeps observer mutation or failure s
   expect((await store.read()).assets[created.id].name).toBe('Renamed'); expect(await store.readRevision(created.id, 2)).toEqual({ content: 'Next custom text' });
 });
 it('checks a queued operation only after its predecessor releases and never revives its retired authority', async () => {
-  let release!: () => void, waiting = false, current = true;
-  const first = store.createAsset(input, async () => { waiting = true; await new Promise<void>(resolve => { release = resolve; }); });
-  await vi.waitFor(() => expect(waiting).toBe(true));
+  let markEntered!: () => void, release!: () => void, current = true;
+  const entered = new Promise<void>(resolve => { markEntered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const first = store.createAsset(input, async () => { markEntered(); await gate; });
+  await Promise.race([entered, first]);
   const second = store.createAsset({ ...input, name: 'Queued' }, undefined, { check: () => { if (!current) throw new Error('retired queued owner'); } });
   const refused = expect(second).rejects.toThrow('retired queued owner'); current = false; release(); await first; await refused;
   expect(Object.values((await store.read()).assets).map(entry => entry.name)).toEqual(['Original']);

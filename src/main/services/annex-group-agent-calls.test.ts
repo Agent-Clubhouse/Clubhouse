@@ -309,7 +309,17 @@ it('releases the group queue before the native stop, so a board or membership wr
   let written = false;
   fx.prepare = async () => {
     const write = (async () => { await groupProjectHostForTest.exclusive('gp', async () => { written = true; }); })();
-    await Promise.race([write, new Promise(resolve => setTimeout(resolve, 500))]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        write,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('group queue still held during native prepare')), 500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
   expect(await admission.run(() => {})).toMatchObject({ kind: 'completed' });
   expect(fx.heldAtEffect).toBe(0); expect(written).toBe(true); expect(fx.effects).toBe(1);

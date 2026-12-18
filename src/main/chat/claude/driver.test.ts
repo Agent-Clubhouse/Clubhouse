@@ -85,8 +85,18 @@ class Drafts {
     for (;;) {
       const hit = this.all.find((d): d is DraftOf<T> => d.type === type && pred(d as DraftOf<T>));
       if (hit) return hit;
-      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${type}; saw ${this.types().join(', ')}`);
-      await new Promise<void>((r) => { const t = setTimeout(r, 200); this.wake.push(() => { clearTimeout(t); r(); }); });
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`Timed out waiting for ${type}; saw ${this.types().join(', ')}`);
+      await new Promise<void>((resolve, reject) => {
+        let t: ReturnType<typeof setTimeout>;
+        const onWake = () => { clearTimeout(t); resolve(); };
+        t = setTimeout(() => {
+          const i = this.wake.indexOf(onWake);
+          if (i >= 0) this.wake.splice(i, 1);
+          reject(new Error(`Timed out waiting for ${type}; saw ${this.types().join(', ')}`));
+        }, left);
+        this.wake.push(onWake);
+      });
     }
   }
 
