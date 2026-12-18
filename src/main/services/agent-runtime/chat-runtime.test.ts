@@ -6459,6 +6459,9 @@ describe('ChatAgentRuntime', () => {
     const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', { ...STEERLESS, systemPrompt: false });
     const { runtime } = makeRuntime(driver, { systemPrompt: 'You are the release agent.' });
     await runtime.start('Cut 0.43');
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+    await flush();
     await runtime.sendMessage('and tag it', { source: 'user' });
     expect(driver.last.sent[0].content).toEqual([
       { type: 'text', text: 'You are the release agent.' },
@@ -8880,6 +8883,85 @@ describe('receiptless ACP client-queue ancestry races (#5940)', () => {
       expect(() => requireKnownFederationTurnInputs(secondRun.runtime.agentId)).toThrow('Causal input ancestry is unknown');
     } finally {
       await secondRun.cleanup();
+    }
+  });
+
+  it.each([false, true])('fails closed while Turn 2 is still running if turn_ended and turn_started drain before a steer-turned-prompt resolves (foreign: %s)', async (foreign) => {
+    const { driver, runtime, cleanup } = await setupAcp();
+    try {
+      await runtime.sendMessage('synthetic base turn', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-late-start-1', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getState()).toBe('running');
+
+      const origSend = driver.last.send.bind(driver.last);
+      const sendSpy = vi.spyOn(driver.last, 'send').mockImplementationOnce(async (content, _delivery) => {
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-late-start-1', data: { stopReason: 'end_turn' } });
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-late-start-2', data: { trigger: 'prompt' } });
+        // Drain both events before send resolves so observedTurnStarts !== atGeneration.
+        await flush();
+        return origSend(content, 'prompt');
+      });
+      try {
+        const dispatch = () => runtime.sendMessage('synthetic late-resolving steer', { source: 'mcp' });
+        const result = await (foreign ? withFederationInput(parent('synthetic-late-race-parent'), dispatch) : dispatch());
+        expect(result.delivery).toBe('prompt');
+
+        // Turn 2 is still running and must already fail closed rather than exposing empty ancestry.
+        expect(runtime.getState()).toBe('running');
+        expect(runtime.getTurnInputs('synthetic-late-start-2')).toEqual([]);
+        expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+        expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow(UnknownFederationInputAncestryError);
+        expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      } finally {
+        sendSpy.mockRestore();
+      }
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('drains a queued non-restart message when an ahead-of-it prompt fails during preparation', async () => {
+    const { driver, runtime, activation, cleanup } = await setupAcp();
+    let settleActivation!: (fn: () => Promise<void>) => void;
+    let rejectActivation!: (err: Error) => void;
+    let enteredActivation!: () => void;
+    const atActivation = new Promise<void>((resolve) => { enteredActivation = resolve; });
+    const holdActivation = new Promise<() => Promise<void>>((resolve, reject) => {
+      settleActivation = resolve;
+      rejectActivation = reject;
+    });
+    try {
+      activation.mockImplementationOnce(async () => {
+        enteredActivation();
+        return holdActivation;
+      });
+      const failingPrompt = runtime.sendMessage('synthetic failing prompt', { source: 'mcp' });
+      await atActivation;
+
+      // Normal client-queued message (no restartQueue) waits behind the preparing prompt.
+      const waiting = await runtime.sendMessage('synthetic waiting normal message', { source: 'mcp' });
+      expect(waiting.delivery).toBe('queued');
+      expect(driver.last.sent).toEqual([]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([waiting.messageId]);
+
+      const failure = new Error('synthetic preparation failure');
+      rejectActivation(failure);
+      await expect(failingPrompt).rejects.toBe(failure);
+      await flush();
+
+      // The waiting message must drain cleanly instead of stranding in the client queue.
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic waiting normal message' }], delivery: 'prompt' },
+      ]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-prep-recovered', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-prep-recovered').map((input) => input.messageId)).toEqual([waiting.messageId]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+    } finally {
+      settleActivation?.(async () => {});
+      await cleanup();
     }
   });
 });

@@ -184,7 +184,10 @@ export function createFederationTurnContext(now = () => Date.now()) {
           if (epoch !== atEpoch) return;
           if (inputOwnershipUnknown && !contribution.identified && delivered !== 'steer') uncertain(key, contribution.request);
           if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); contribution.at = now(); pending.set(key, contribution); }
-          else if (delivered === 'prompt' && delivery === 'steer' && started === atStart) { active.delete(key); systemActive.delete(key); contribution.at = now(); pending.set(key, contribution); }
+          else if (delivered === 'prompt' && delivery === 'steer') {
+            if (started === atStart) { active.delete(key); systemActive.delete(key); contribution.at = now(); pending.set(key, contribution); }
+            else if (!contribution.identified) { uncertain(key, contribution.request); if (open) turnOwnershipUnknown = true; }
+          }
           else if (delivered === 'steer') {
             if (providerInputs.has(key) && !system && !contribution.receipted) provisionalSteers.set(key, contribution.request);
             // Delivery is confirmed as steer, so it can never be a future

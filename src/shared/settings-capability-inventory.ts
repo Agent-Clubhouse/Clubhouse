@@ -330,7 +330,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/telemetry/settings.ts","sha256":"ff43beac0b443546ee71f432a0ba6f934350f1bc65d1c33759da0f8f512d9728"},
     {"file":"src/main/telemetry/bootstrap.ts","sha256":"198bd0a291183b6d75f4493db28a1ee357b109d30eec0b72379f03980561b2bb"},
     {"file":"src/main/telemetry/mutation-lock.ts","sha256":"026f350ab78d818cc3f8e6b607feff813e737d8af23e9d47e7af87fc9c299286"},
-    {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"3e98cdaca2e319f2cb681084ecfb7a03ed94f1eef928924ce819c7bfe95d47f2"},
+    {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"3b04e44491fc7b3f393df5ef88aadf80dfc153d615457a7a3512059b04319e8b"},
     {"file":"src/main/services/clubhouse-mcp/ask-first.ts","sha256":"e93352079aaa794e9332a3494adc01e38a6213d83b1c16a09fd6c3a02fec44c8"},
     {"file":"src/main/services/telemetry-export-settings.ts","sha256":"35d2b056f499562af7db84baa72fcf2f8216b59179d790910e6e450014344f5e"},
     {"file":"src/main/services/clubhouse-mcp/tools/telemetry-export-tools.ts","sha256":"22ff3e00e5992d225e544b6f5dbf4db3db8e7273a62a62f453f64c55b33a2a48"},

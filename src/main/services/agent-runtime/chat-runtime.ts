@@ -2192,11 +2192,11 @@ export class ChatAgentRuntime implements AgentRuntime {
       try {
         rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
       } catch (error) {
-        this.voiceTranscript.restore(voiceContext);
+        if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
         if (pending) this.pendingTurns.delete(pending);
         this.forgetReserved(pending);
         if (pending && this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-        if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+        this.resumeSubmissionQueue(session);
         throw error;
       }
       try {
@@ -2210,7 +2210,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
           if (pending && this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
         }
-        if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+        this.resumeSubmissionQueue(session);
         throw error;
       }
       const canPromoteStaleSteer = () => !this.turnId
@@ -2235,7 +2235,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
         } catch (error) {
           if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
-          if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+          this.resumeSubmissionQueue(session);
           throw error;
         }
         if (canPromoteStaleSteer()) {
@@ -2248,11 +2248,11 @@ export class ChatAgentRuntime implements AgentRuntime {
           try {
             rollbackAssignment = await activateLocalCausalInput(this.agentId, federationInputs);
           } catch (error) {
-            this.voiceTranscript.restore(voiceContext);
+            if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
             this.pendingTurns.delete(pending);
             this.forgetReserved(pending);
             if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
-            if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+            this.resumeSubmissionQueue(session);
             throw error;
           }
           try {
@@ -2266,7 +2266,7 @@ export class ChatAgentRuntime implements AgentRuntime {
               if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
               if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
             }
-            if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+            this.resumeSubmissionQueue(session);
             throw error;
           }
         } else if (caps.queue === 'client') {
@@ -2283,8 +2283,8 @@ export class ChatAgentRuntime implements AgentRuntime {
           try {
             rollbackAssignment = await activateLocalCausalInput(this.agentId, [...federationTurnInputs(this.agentId), ...federationInputs]);
           } catch (error) {
-            this.voiceTranscript.restore(voiceContext);
-            if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+            if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
+            this.resumeSubmissionQueue(session);
             throw error;
           }
           try {
@@ -2295,7 +2295,7 @@ export class ChatAgentRuntime implements AgentRuntime {
             finally {
               if (owner === this.submissionOwner && this.session === session) this.voiceTranscript.restore(voiceContext);
             }
-            if (this.queued.some(item => item.restartQueue)) this.resumeSubmissionQueue(session);
+            this.resumeSubmissionQueue(session);
             throw error;
           }
         }
@@ -2345,6 +2345,12 @@ export class ChatAgentRuntime implements AgentRuntime {
             } else {
               this.receiptlessOwnershipUnknown = true;
               markFederationInputOwnershipUnknown(this.agentId);
+              if (this.turnId) {
+                this.turnInputs.delete(this.turnId);
+                this.unknownInputTurns.add(this.turnId);
+                while (this.unknownInputTurns.size > TURN_INPUT_HISTORY) this.unknownInputTurns.delete(this.unknownInputTurns.values().next().value!);
+                rejectFederationTurnInputReceipt(this.agentId, this.sessionId, this.turnId);
+              }
             }
           }
           // Move steer-prepared federation inputs onto pending before turn_ended

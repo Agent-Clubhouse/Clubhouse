@@ -144,7 +144,7 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
     await controller.runtime.start(); await child.runtime.start();
     await bindLocalCausalInputs('controller', 'synthetic-history-worker', 'synthetic-past-task', 'synthetic-past-payload', [remote(2, 'synthetic-preserved-history')], true);
     await controller.runtime.sendMessage('synthetic first local input', { source: 'user' });
-    await controller.runtime.sendMessage('synthetic second local input', { source: 'user' });
+    await controller.runtime.sendMessage('synthetic second local input', { source: 'user', delivery: 'prompt' });
     await controller.turn(); await controller.end();
     expect(federationAncestryKnown('controller')).toBe(true);
     expect(withLocalCausalCall('controller', {}, () => localCallInputs())).toEqual([]);
