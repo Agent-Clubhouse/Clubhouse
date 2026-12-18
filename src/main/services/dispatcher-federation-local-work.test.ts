@@ -144,12 +144,13 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
     await controller.runtime.start(); await child.runtime.start();
     await bindLocalCausalInputs('controller', 'synthetic-history-worker', 'synthetic-past-task', 'synthetic-past-payload', [remote(2, 'synthetic-preserved-history')], true);
     await controller.runtime.sendMessage('synthetic first local input', { source: 'user' });
-    await controller.runtime.sendMessage('synthetic second local input', { source: 'user' });
+    await controller.runtime.sendMessage('synthetic second local input', { source: 'user', delivery: 'prompt' });
     await controller.turn(); await controller.end();
     expect(federationAncestryKnown('controller')).toBe(true);
     expect(withLocalCausalCall('controller', {}, () => localCallInputs())).toEqual([]);
     await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic known-empty ordinary work', { source: 'mcp' }));
     expect(child.driver.last.sent).toHaveLength(1);
+    await child.turn(); await child.end();
     await withFederationInput(remote(3, 'synthetic-uncertain-foreign'), () => controller.runtime.sendMessage('synthetic foreign work', { source: 'mcp' }));
     expect(federationAncestryKnown('controller')).toBe(false);
     // A store instance caches its first read, and the runtime writes through its own retained store.
