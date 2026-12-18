@@ -228,6 +228,29 @@ describe('plugin-storage', () => {
         readKey({ pluginId: 'my-plugin', scope: 'global', key: '../../etc/passwd' }),
       ).rejects.toThrow('Path traversal');
     });
+
+    it('rethrows symlink traversal via PluginStoragePathTraversalError without misclassifying plain realpath errors', async () => {
+      const targetFile = path.join(GLOBAL_BASE, 'my-plugin', 'kv', 'config.json');
+      const outsidePath = path.join(path.sep, 'etc', 'passwd');
+
+      vi.mocked(fsp.realpath).mockImplementation(async (p) => (
+        String(p) === targetFile ? outsidePath : String(p)
+      ));
+      await expect(
+        readKey({ pluginId: 'my-plugin', scope: 'global', key: 'config' }),
+      ).rejects.toThrow('Path traversal detected: config.json');
+
+      vi.mocked(fsp.realpath).mockImplementation(async (p) => {
+        if (String(p) === targetFile) {
+          throw new Error('Path traversal in filesystem driver');
+        }
+        return String(p);
+      });
+      vi.mocked(fsp.readFile).mockRejectedValue(enoent());
+      await expect(
+        readKey({ pluginId: 'my-plugin', scope: 'global', key: 'config' }),
+      ).resolves.toBeUndefined();
+    });
   });
 
   describe('writeKey', () => {

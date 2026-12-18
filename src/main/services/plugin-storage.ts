@@ -81,6 +81,13 @@ async function ensureDir(dirPath: string): Promise<void> {
   await fs.mkdir(dirPath, { recursive: true });
 }
 
+class PluginStoragePathTraversalError extends Error {
+  constructor(target: string) {
+    super(`Path traversal detected: ${target}`);
+    this.name = 'PluginStoragePathTraversalError';
+  }
+}
+
 async function assertSafePath(base: string, target: string): Promise<void> {
   const resolvedBase = path.resolve(base);
   const resolved = path.resolve(base, target);
@@ -88,7 +95,7 @@ async function assertSafePath(base: string, target: string): Promise<void> {
     appLog('core:plugin-storage', 'error', 'Path traversal attempt blocked', {
       meta: { base, target, resolved },
     });
-    throw new Error(`Path traversal detected: ${target}`);
+    throw new PluginStoragePathTraversalError(target);
   }
   // Follow symlinks to verify the canonical path stays within bounds
   try {
@@ -98,10 +105,10 @@ async function assertSafePath(base: string, target: string): Promise<void> {
       appLog('core:plugin-storage', 'error', 'Symlink path traversal attempt blocked', {
         meta: { base, target, resolved, realTarget },
       });
-      throw new Error(`Path traversal detected: ${target}`);
+      throw new PluginStoragePathTraversalError(target);
     }
   } catch (err: unknown) {
-    if (err instanceof Error && err.message.startsWith('Path traversal')) throw err;
+    if (err instanceof PluginStoragePathTraversalError) throw err;
     // Path doesn't exist yet — the logical check above is sufficient
   }
 }
