@@ -1,7 +1,7 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
 import { buildChatPage } from '../annex-chat-pages';
-import { federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput, withFederationInputs } from '../dispatcher-federation-context';
+import { UnknownFederationInputAncestryError, federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput, withFederationInputs } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
@@ -8623,5 +8623,263 @@ describe('live pending ask snapshot', () => {
       expect(runtime.getPendingAsks()?.questions ?? []).toEqual([]);
       if (path === 'session_end' || path === 'process_exit') expect(runtime.getPendingAsks()).toBeUndefined();
     } finally { await runtime.stop(); }
+  });
+});
+
+describe('receiptless ACP client-queue ancestry races (#5940)', () => {
+  const acpCaps: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'client', interrupt: true };
+  const parent = (id: string) => ({ id, cause: { rootId: `root-${id}`, depth: 1 } } as FederatedRequest);
+
+  async function setupAcp() {
+    const driver = new FakeChatDriver('antigravity_acp', 'antigravity', acpCaps);
+    const { runtime } = makeRuntime(driver, { provider: 'antigravity' });
+    const stopTracking = startFederationTurnTracking(runtime.agentId);
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+    await runtime.start();
+    return {
+      driver,
+      runtime,
+      activation,
+      cleanup: async () => {
+        await runtime.stop();
+        stopTracking();
+        activation.mockRestore();
+      },
+    };
+  }
+
+  it('promotes a steer cleanly when turn_ended fires during preparation and preserves subsequent causal ancestry', async () => {
+    const { driver, runtime, activation, cleanup } = await setupAcp();
+    let releaseActivation!: () => void;
+    let enteredActivation!: () => void;
+    const atActivation = new Promise<void>((resolve) => { enteredActivation = resolve; });
+    const holdActivation = new Promise<void>((resolve) => { releaseActivation = resolve; });
+    const rollback = vi.fn(async () => {});
+    try {
+      await runtime.sendMessage('synthetic initial prompt', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-turn-1', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getState()).toBe('running');
+
+      activation.mockImplementationOnce(async () => {
+        enteredActivation();
+        await holdActivation;
+        return rollback;
+      });
+      const steerPromise = runtime.sendMessage('synthetic helper report', { source: 'mcp' });
+      await atActivation;
+
+      // Turn 1 ends while the steer is still awaiting causal activation.
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+
+      releaseActivation();
+      const promoted = await steerPromise;
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(promoted.delivery).toBe('prompt');
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic initial prompt' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic helper report' }], delivery: 'prompt' },
+      ]);
+
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-turn-2', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-acp-turn-2').map((input) => input.messageId)).toEqual([promoted.messageId]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-turn-2', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // Subsequent turn carrying local causal work retains exact ancestry.
+      const causal = await withFederationInput(parent('synthetic-acp-causal-parent'), () => runtime.sendMessage('synthetic causal follow-up', { source: 'mcp' }));
+      expect(causal.delivery).toBe('prompt');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-turn-3', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-acp-causal-parent']);
+      expect(runtime.getTurnInputs('synthetic-acp-turn-3').map((input) => input.messageId)).toEqual([causal.messageId]);
+    } finally {
+      releaseActivation?.();
+      await cleanup();
+    }
+  });
+
+  it('queues a steer client-side when turn_ended starts draining queued work during preparation', async () => {
+    const { driver, runtime, activation, cleanup } = await setupAcp();
+    let releaseSteer!: () => void;
+    let enteredSteer!: () => void;
+    const atSteer = new Promise<void>((resolve) => { enteredSteer = resolve; });
+    const holdSteer = new Promise<void>((resolve) => { releaseSteer = resolve; });
+    const rollback = vi.fn(async () => {});
+    try {
+      await runtime.sendMessage('synthetic turn one', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-drain-1', data: { trigger: 'prompt' } });
+      await flush();
+
+      const queued = await withFederationInput(parent('synthetic-queued-parent'), () => runtime.sendMessage('synthetic queued causal', { source: 'mcp', delivery: 'queued' }));
+      expect(queued.delivery).toBe('queued');
+
+      activation.mockImplementationOnce(async () => {
+        enteredSteer();
+        await holdSteer;
+        return rollback;
+      });
+      const steerPromise = runtime.sendMessage('synthetic racing steer', { source: 'mcp' });
+      await atSteer;
+
+      // Turn 1 ends and drainAfterTurn dispatches the queued item while steer is still preparing.
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-drain-1', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(2);
+
+      releaseSteer();
+      const redirected = await steerPromise;
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(redirected.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(2);
+
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-drain-2', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-queued-parent']);
+      expect(runtime.getTurnInputs('synthetic-acp-drain-2').map((input) => input.messageId)).toEqual([queued.messageId]);
+
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-drain-2', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(3);
+
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-drain-3', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-acp-drain-3').map((input) => input.messageId)).toEqual([redirected.messageId]);
+    } finally {
+      releaseSteer?.();
+      await cleanup();
+    }
+  });
+
+  it('preserves turn ownership and causal ancestry when a steer hits a driver whose turn already ended before turn_ended drains', async () => {
+    const { driver, runtime, cleanup } = await setupAcp();
+    try {
+      await runtime.sendMessage('synthetic first turn', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-race-1', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getState()).toBe('running');
+
+      // Model AcpChatSession.send(content, 'steer') running 1ms after endTurn():
+      // turn_ended is queued ahead of the new turn_started, and send returns 'prompt'.
+      const origSend = driver.last.send.bind(driver.last);
+      const sendSpy = vi.spyOn(driver.last, 'send').mockImplementationOnce(async (content, _delivery) => {
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-race-1', data: { stopReason: 'end_turn' } });
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-race-2', data: { trigger: 'prompt' } });
+        return origSend(content, 'prompt');
+      });
+      try {
+        const result = await withFederationInput(parent('synthetic-race-parent'), () => runtime.sendMessage('synthetic late helper steer', { source: 'mcp' }));
+        expect(result.delivery).toBe('prompt');
+        await flush();
+
+        expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+        expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-race-parent']);
+        expect(runtime.getTurnInputs('synthetic-acp-race-2').map((input) => input.messageId)).toEqual([result.messageId]);
+
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-acp-race-2', data: { stopReason: 'end_turn' } });
+        await flush();
+
+        const followup = await withFederationInput(parent('synthetic-followup-parent'), () => runtime.sendMessage('synthetic followup causal', { source: 'mcp' }));
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-acp-race-3', data: { trigger: 'prompt' } });
+        await flush();
+        expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+        expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-followup-parent']);
+        expect(runtime.getTurnInputs('synthetic-acp-race-3').map((input) => input.messageId)).toEqual([followup.messageId]);
+      } finally {
+        sendSpy.mockRestore();
+      }
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('queues back-to-back idle sends before turn_started drains without poisoning causal ancestry', async () => {
+    const { driver, runtime, cleanup } = await setupAcp();
+    try {
+      const first = await runtime.sendMessage('synthetic first idle prompt', { source: 'mcp' });
+      expect(first.delivery).toBe('prompt');
+      // turn_started has not drained yet: state is still idle and turnId is undefined.
+      expect(runtime.getState()).toBe('idle');
+
+      const second = await runtime.sendMessage('synthetic second idle prompt', { source: 'mcp' });
+      expect(second.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-idle-turn-1', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-idle-turn-1').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-idle-turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(2);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-idle-turn-2', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-idle-turn-2').map((input) => input.messageId)).toEqual([second.messageId]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-idle-turn-2', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      const causal = await withFederationInput(parent('synthetic-after-idle-race'), () => runtime.sendMessage('synthetic causal after idle race', { source: 'mcp' }));
+      expect(causal.delivery).toBe('prompt');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-idle-turn-3', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-after-idle-race']);
+      expect(runtime.getTurnInputs('synthetic-idle-turn-3').map((input) => input.messageId)).toEqual([causal.messageId]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('still fails closed on genuine ambiguity and uncertain dispatch', async () => {
+    const firstRun = await setupAcp();
+    try {
+      await firstRun.runtime.sendMessage('synthetic base prompt', { source: 'user' });
+      firstRun.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-uncertain-base', data: { trigger: 'prompt' } });
+      await flush();
+
+      await withFederationInput(parent('synthetic-uncertain-parent'), () => firstRun.runtime.sendMessage('synthetic uncertain queued', { source: 'mcp', delivery: 'queued' }));
+      vi.spyOn(firstRun.driver.last, 'send').mockRejectedValueOnce(new Error('synthetic unclassified transport failure'));
+
+      firstRun.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-uncertain-base', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      expect(federationAncestryKnown(firstRun.runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(firstRun.runtime.agentId)).toThrow(UnknownFederationInputAncestryError);
+      expect(() => requireKnownFederationTurnInputs(firstRun.runtime.agentId)).toThrow('Causal input ancestry is unknown');
+    } finally {
+      await firstRun.cleanup();
+    }
+
+    const secondRun = await setupAcp();
+    try {
+      await Promise.all([
+        withFederationInput(parent('synthetic-ambiguous-parent'), () => secondRun.runtime.sendMessage('synthetic concurrent one', { source: 'mcp' })),
+        secondRun.runtime.sendMessage('synthetic concurrent two', { source: 'mcp' }),
+      ]);
+      secondRun.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-ambiguous-turn', data: { trigger: 'prompt' } });
+      await flush();
+
+      expect(federationAncestryKnown(secondRun.runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(secondRun.runtime.agentId)).toThrow(UnknownFederationInputAncestryError);
+      expect(() => requireKnownFederationTurnInputs(secondRun.runtime.agentId)).toThrow('Causal input ancestry is unknown');
+    } finally {
+      await secondRun.cleanup();
+    }
   });
 });
