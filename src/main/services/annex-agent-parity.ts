@@ -251,6 +251,17 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     return { status: 200, body };
   }
 
+  function sanitizeDisposeChecks(checks: HelperDisposeChecks): HelperDisposeChecks {
+    const hasError = checks.error !== undefined;
+    const hasCommits = !!checks.unpushedCommits && checks.unpushedCommits.length > 0;
+    if (!hasError && !hasCommits) return checks;
+    return {
+      ...checks,
+      ...(hasError ? { error: redactSecretValues(checks.error!) } : {}),
+      ...(hasCommits ? { unpushedCommits: checks.unpushedCommits!.map((c) => ({ ...c, subject: redactSecretValues(c.subject) })) } : {}),
+    };
+  }
+
   async function readDisposeChecks(
     projectIdRaw: string,
     agentIdRaw: string,
@@ -267,10 +278,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
 
     const checks = await deps.getDisposeChecks(project.path, agentId);
     if (!authorized()) return revoked();
-    const body: HelperDisposeChecks = checks.error !== undefined
-      ? { ...checks, error: redactSecretValues(checks.error) }
-      : checks;
-    return { status: 200, body };
+    return { status: 200, body: sanitizeDisposeChecks(checks) };
   }
 
   async function readDeleteHelpersPreview(
@@ -300,7 +308,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       ...(preview.blocked && {
         blocked: preview.blocked.map((b) => ({
           ...b,
-          checks: b.checks.error !== undefined ? { ...b.checks, error: redactSecretValues(b.checks.error) } : b.checks,
+          checks: sanitizeDisposeChecks(b.checks),
         })),
       }),
     };
@@ -510,7 +518,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       ...(result.blocked && {
         blocked: result.blocked.map((b) => ({
           ...b,
-          checks: b.checks.error !== undefined ? { ...b.checks, error: redactSecretValues(b.checks.error) } : b.checks,
+          checks: sanitizeDisposeChecks(b.checks),
         })),
       }),
       ...(result.failed && {

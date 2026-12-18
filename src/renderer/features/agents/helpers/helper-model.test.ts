@@ -83,6 +83,28 @@ describe('dispose checks', () => {
       '1 file not committed',
       'Every commit is pushed or on another branch',
     ]);
+    const landed = checkLines({
+      dirty: 0,
+      unpushed: 0,
+      unmerged: 2,
+      unmergedBase: 'origin/main',
+      landedProof: { commitCount: 2, commit: 'a'.repeat(40), shortCommit: 'aaaaaaa', remoteDefaultBranch: 'origin/main' },
+    });
+    expect(landed.map((l) => [l.kind, l.text])).toEqual([
+      ['info', '2 commits not merged into origin/main'],
+      ['ok', 'No uncommitted files'],
+      ['ok', '2 commits not pushed, but final content is in aaaaaaa'],
+    ]);
+    expect(landed[2].detail).toMatch(/intermediate commits whose changes were later undone/);
+    const withCommits = checkLines({
+      dirty: 0,
+      unpushed: 1,
+      unmerged: 0,
+      unmergedBase: 'origin/main',
+      unpushedCommits: [{ sha: '1234567', subject: 'wip change', ref: 'fix/x' }],
+    });
+    expect(withCommits[0]).toEqual({ kind: 'risk', text: '1 commit not pushed', detail: '1234567 wip change (fix/x)' });
+    expect(withCommits.some((l) => l.kind === 'ok' && l.text === 'Merged into origin/main')).toBe(true);
   });
 });
 
