@@ -1,6 +1,19 @@
-/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
-import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { getBuiltinPlugins, getDefaultEnabledIds, CANVAS_SUB_PLUGIN_IDS } from '../index';
+import { PluginListSettings } from '../../../features/settings/PluginListSettings';
+import { usePluginStore } from '../../plugin-store';
+import { useUIStore } from '../../../stores/uiStore';
+import { useProjectStore } from '../../../stores/projectStore';
+import { activatePlugin } from '../../plugin-loader';
+import type { PluginRegistryEntry } from '../../../../shared/plugin-types';
+
+vi.mock('../../plugin-loader', () => ({
+  activatePlugin: vi.fn(async () => {}),
+  deactivatePlugin: vi.fn(async () => {}),
+  refreshCommunityPlugins: vi.fn(async () => ({ discovered: [], refreshed: [], activated: [], incompatible: [] })),
+}));
 
 describe('canvas feature gating', () => {
   it('canvas IS always included in getBuiltinPlugins() (no experimental flag needed)', () => {
@@ -68,21 +81,70 @@ describe('canvas feature gating', () => {
     expect(getDefaultEnabledIds({}).has('hub')).toBe(false);
   });
 
-  it('PluginListSettings cascade-enables sub-plugins when canvas is enabled (structural)', () => {
-    // Verify that when enabling canvas, sub-plugins are also enabled
-    // (symmetric with cascade-disable on canvas off).
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, '../../../features/settings/PluginListSettings.tsx'), 'utf-8');
+  describe('PluginListSettings cascade-enable', () => {
+    const initialPluginState = usePluginStore.getState();
+    const initialUiState = useUIStore.getState();
+    const initialProjectState = useProjectStore.getState();
 
-    // The handleToggle function should cascade-enable canvas sub-plugins
-    const enableBlock = source.slice(
-      source.indexOf("pluginId === 'canvas'", source.indexOf('enableApp(pluginId)')),
-      source.indexOf("pluginId === 'canvas'", source.indexOf('enableApp(pluginId)')) + 600,
-    );
-    expect(enableBlock).toContain('CANVAS_SUB_PLUGIN_IDS');
-    expect(enableBlock).toContain('enableApp(subId)');
-    expect(enableBlock).toContain('activatePlugin(subId)');
+    const disabledBuiltin = (id: string, name: string): PluginRegistryEntry => ({
+      manifest: { id, name, version: '1.0.0', engine: { api: 0.8 }, scope: 'app' },
+      status: 'disabled',
+      source: 'builtin',
+      pluginPath: `/builtin/${id}`,
+    });
+
+    beforeEach(() => {
+      vi.mocked(activatePlugin).mockClear();
+      usePluginStore.setState({
+        plugins: {
+          canvas: disabledBuiltin('canvas', 'Canvas'),
+          'group-project': disabledBuiltin('group-project', 'Group Project'),
+          'sticky-note': disabledBuiltin('sticky-note', 'Sticky Note'),
+        },
+        appEnabled: [],
+        projectEnabled: {},
+        externalPluginsEnabled: false,
+      });
+      useUIStore.setState({ settingsContext: 'app' });
+      useProjectStore.setState({ activeProjectId: null, projects: [] });
+    });
+
+    afterEach(() => {
+      cleanup();
+      usePluginStore.setState(initialPluginState, true);
+      useUIStore.setState(initialUiState, true);
+      useProjectStore.setState(initialProjectState, true);
+    });
+
+    it('enabling canvas also enables and activates every canvas sub-plugin (symmetric with cascade-disable)', async () => {
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+      try {
+        render(React.createElement(PluginListSettings));
+
+        // Sub-plugins stay hidden until canvas is on; toggle canvas itself.
+        fireEvent.click(screen.getByRole('switch', { name: 'Canvas' }));
+
+        await waitFor(() => {
+          expect(storageWrite).toHaveBeenCalled();
+        });
+
+        const { appEnabled } = usePluginStore.getState();
+        expect(appEnabled).toContain('canvas');
+        expect(CANVAS_SUB_PLUGIN_IDS.size).toBeGreaterThan(0);
+        for (const subId of CANVAS_SUB_PLUGIN_IDS) {
+          expect(appEnabled).toContain(subId);
+          expect(activatePlugin).toHaveBeenCalledWith(subId);
+          expect(usePluginStore.getState().plugins[subId].status).toBe('registered');
+        }
+
+        // The persisted app-enabled list captures the cascade, not just canvas.
+        const persisted = storageWrite.mock.calls.at(-1)?.[0];
+        expect(persisted).toMatchObject({ pluginId: '_system', scope: 'global', key: 'app-enabled' });
+        expect(persisted?.value).toEqual(expect.arrayContaining(['canvas', ...CANVAS_SUB_PLUGIN_IDS]));
+      } finally {
+        storageWrite.mockRestore();
+      }
+    });
   });
 
   it('browser and git are loaded and in default enabled IDs', () => {

@@ -1,4 +1,3 @@
-/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 /**
  * Tests for canvas-over-annex state synchronization.
  *
@@ -8,7 +7,9 @@
  * - Group project member resolution works for remote contexts
  * - Plugin annex compatibility is correctly determined
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import React from 'react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, cleanup } from '@testing-library/react';
 import {
   useRemoteProjectStore,
   namespacedAgentId,
@@ -16,6 +17,17 @@ import {
 } from './remoteProjectStore';
 import type { SatelliteSnapshot } from '../../shared/types';
 import { CachedDomain } from './snapshot-delta';
+import { useAnnexClientStore } from './annexClientStore';
+import { useProjectStore } from './projectStore';
+import { CanvasWorkspace } from '../plugins/builtin/canvas/CanvasWorkspace';
+import { CanvasViewComponent } from '../plugins/builtin/canvas/CanvasView';
+import type { AgentCanvasView, CanvasView, Viewport } from '../plugins/builtin/canvas/canvas-types';
+import type { PluginAPI } from '../../shared/plugin-types';
+
+// The card body is irrelevant here; keep the real workspace/card chrome only.
+vi.mock('../plugins/builtin/canvas/AgentCanvasView', () => ({
+  AgentCanvasView: () => React.createElement('div', { 'data-testid': 'agent-canvas-view-stub' }),
+}));
 
 // Mock plugin store
 const mockPluginStoreState = {
@@ -461,33 +473,144 @@ describe('canvas-over-annex state sync', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────
-  // Canvas paused overlay: structural verification that the workspace
-  // (not individual card views) checks satellite paused state.
+  // Canvas paused overlay: the workspace (not individual card views) shows
+  // the satellite-paused state for the active remote project.
   // ─────────────────────────────────────────────────────────────────────
 
-  describe('canvas satellite paused overlay (structural)', () => {
-    it('CanvasWorkspace.tsx imports annexClientStore for full-canvas satellite paused overlay', () => {
-      const fs = require('fs');
-      const path = require('path');
-      const source = fs.readFileSync(
-        path.resolve(__dirname, '../plugins/builtin/canvas/CanvasWorkspace.tsx'),
-        'utf-8',
-      );
-      expect(source).toContain('useAnnexClientStore');
-      expect(source).toContain('satellitePaused');
-      expect(source).toContain('isAnySatellitePaused');
-      expect(source).toContain('canvas-satellite-paused-overlay');
+  describe('canvas satellite paused overlay', () => {
+    const OVERLAY_ID = 'canvas-satellite-paused-overlay';
+    const viewport: Viewport = { panX: 0, panY: 0, zoom: 1 };
+    const initialAnnexClientState = useAnnexClientStore.getState();
+    const initialProjectState = useProjectStore.getState();
+
+    const makeView = (id: string, x: number): AgentCanvasView => ({
+      id,
+      type: 'agent',
+      title: 'Agent',
+      displayName: `Agent ${id}`,
+      position: { x, y: 100 },
+      size: { width: 480, height: 480 },
+      zIndex: 1,
+      metadata: {},
+      agentId: `agent_${id}`,
     });
 
-    it('CanvasView.tsx no longer renders per-card paused overlay', () => {
-      const fs = require('fs');
-      const path = require('path');
-      const source = fs.readFileSync(
-        path.resolve(__dirname, '../plugins/builtin/canvas/CanvasView.tsx'),
-        'utf-8',
+    const stubApi = (): PluginAPI => ({
+      agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
+      projects: { list: () => [] },
+      context: { mode: 'project', projectId: 'p1' },
+      widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
+      settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
+    } as unknown as PluginAPI);
+
+    const setActiveRemoteProject = (satelliteId: string) => {
+      useProjectStore.setState({ activeProjectId: namespacedProjectId(satelliteId, 'proj-1') });
+    };
+
+    const renderWorkspace = (views: CanvasView[]) => {
+      const noopFn = vi.fn();
+      return render(
+        React.createElement(CanvasWorkspace, {
+          views,
+          viewport,
+          zoomedViewId: null,
+          selectedViewId: null,
+          selectedViewIds: [],
+          wireDefinitions: [],
+          onAddWireDefinition: noopFn,
+          onRemoveWireDefinition: noopFn,
+          onUpdateWireDefinition: noopFn,
+          api: stubApi(),
+          onViewportChange: noopFn,
+          onAddView: noopFn,
+          onAddPluginView: noopFn,
+          onRemoveView: noopFn,
+          onMoveView: noopFn,
+          onMoveViews: noopFn,
+          onResizeView: noopFn,
+          onFocusView: noopFn,
+          onUpdateView: noopFn,
+          onZoomView: noopFn,
+          onSelectView: noopFn,
+          onToggleSelectView: noopFn,
+          onSetSelectedViewIds: noopFn,
+          onClearSelection: noopFn,
+          onRemoveZone: noopFn,
+          onUpdateZoneTheme: noopFn,
+          minimapAutoHide: false,
+          onMinimapAutoHideChange: noopFn,
+          elkAlgorithm: 'layered',
+          elkDirection: 'RIGHT',
+          layoutCenterId: null,
+          onElkAlgorithmChange: noopFn,
+          onElkDirectionChange: noopFn,
+          onSetLayoutCenterId: noopFn,
+        }),
       );
-      expect(source).not.toContain('canvas-satellite-paused-overlay');
-      expect(source).not.toContain('useAnnexClientStore');
+    };
+
+    afterEach(() => {
+      cleanup();
+      useAnnexClientStore.setState(initialAnnexClientState, true);
+      useProjectStore.setState(initialProjectState, true);
+    });
+
+    it('CanvasWorkspace shows one full-canvas overlay when the active remote project\'s satellite is paused', () => {
+      useAnnexClientStore.setState({ satellitePaused: { [SAT_ID]: true } });
+      setActiveRemoteProject(SAT_ID);
+
+      renderWorkspace([makeView('cv_1', 100), makeView('cv_2', 700)]);
+
+      // Both cards rendered, yet there is exactly one overlay (the workspace's).
+      expect(screen.getByTestId('canvas-view-cv_1')).toBeInTheDocument();
+      expect(screen.getByTestId('canvas-view-cv_2')).toBeInTheDocument();
+      expect(screen.getAllByTestId(OVERLAY_ID)).toHaveLength(1);
+      expect(screen.getByText('Remote control paused')).toBeInTheDocument();
+    });
+
+    it('CanvasWorkspace hides the overlay when the active remote satellite is not paused', () => {
+      useAnnexClientStore.setState({ satellitePaused: { [SAT_ID]: false } });
+      setActiveRemoteProject(SAT_ID);
+
+      renderWorkspace([makeView('cv_1', 100)]);
+
+      expect(screen.getByTestId('canvas-view-cv_1')).toBeInTheDocument();
+      expect(screen.queryByTestId(OVERLAY_ID)).not.toBeInTheDocument();
+    });
+
+    it('CanvasWorkspace ignores a different satellite being paused', () => {
+      useAnnexClientStore.setState({ satellitePaused: { 'other-sat': true } });
+      setActiveRemoteProject(SAT_ID);
+
+      renderWorkspace([makeView('cv_1', 100)]);
+
+      expect(screen.queryByTestId(OVERLAY_ID)).not.toBeInTheDocument();
+    });
+
+    it('CanvasView cards render no per-card paused overlay even when the satellite is paused', () => {
+      useAnnexClientStore.setState({ satellitePaused: { [SAT_ID]: true } });
+      setActiveRemoteProject(SAT_ID);
+      const noopFn = vi.fn();
+
+      render(
+        React.createElement(CanvasViewComponent, {
+          view: makeView('cv_1', 100),
+          api: stubApi(),
+          onClose: noopFn,
+          onFocus: noopFn,
+          onSelect: noopFn,
+          onToggleSelect: noopFn,
+          onCenterView: noopFn,
+          onZoomView: noopFn,
+          onDragStart: noopFn,
+          onDragEnd: noopFn,
+          onResizeEnd: noopFn,
+          onUpdate: noopFn,
+        }),
+      );
+
+      expect(screen.getByTestId('canvas-view-cv_1')).toBeInTheDocument();
+      expect(screen.queryByTestId(OVERLAY_ID)).not.toBeInTheDocument();
     });
   });
 
