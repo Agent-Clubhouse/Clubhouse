@@ -611,11 +611,15 @@ export class VoiceDispatcherBridge {
     } finally {
       this.sending = null;
     }
+    if (this.stopped || !this.queue.includes(d)) return;
     if (outcome.kind !== 'sent') { this.finish(d, outcomeLine(outcome.kind)); return; }
     if (!d.messageId && outcome.messageId) d.messageId = outcome.messageId;
     if (!d.requestId && outcome.requestId) {
       d.requestId = outcome.requestId;
       this.callRequestIds.add(outcome.requestId);
+    }
+    if (d.messageId && d.turnId === null) {
+      for (const turnId of this.openTurns) this.bind(turnId);
     }
     // The Dispatcher is already asking a person something: say so now. The
     // words wait in the queue as a message; they answer nothing.
@@ -703,7 +707,9 @@ export class VoiceDispatcherBridge {
       if (openBound) return openBound;
       if (this.queue.length === 1) {
         const only = this.queue[0];
-        if (only && only.turnId !== null) return only;
+        if (only && (only.turnId !== null || only.messageId !== null || only.requestId !== null || this.sending === only)) {
+          return only;
+        }
       }
     }
     return undefined;

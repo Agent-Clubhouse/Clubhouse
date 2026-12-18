@@ -1741,6 +1741,9 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
     });
 
     expect(live.announced).toEqual(['(code in Clubhouse)']);
+    // 2 leftInChat (vc_unspeakable + vc_code_only) + 1 unconfirmed announced line until voice transcript confirms it.
+    expect(bridge.pendingUpdates).toBe(3);
+    live.say('(code in Clubhouse)');
     expect(bridge.pendingUpdates).toBe(2);
     await bridge.stop();
     expect(voiceChannel.unregistered).toEqual([['vc_unspeakable', 'vc_code_only']]);
