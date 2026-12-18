@@ -259,10 +259,12 @@ describe('Annex harness', () => {
     const readsBefore = H.reads;
     H.maxReadsRunning = 0;
     const clients = await Promise.all(Array.from({ length: 12 }, () => connect()));
-    await new Promise((r) => setTimeout(r, 500));
-    expect(H.reads).toBe(readsBefore + 1);
+    // The one shared build has begun its (hung) read.
+    await vi.waitFor(() => expect(H.readsRunning).toBe(1), { timeout: 10_000 });
 
+    // Every socket is told the one build failed, so none of the 12 could have started a read of its own.
     for (const { frames } of clients) expect(await firstFrame(frames)).toEqual({ type: 'error', payload: { message: 'snapshot_failed' } });
+    expect(H.reads).toBe(readsBefore + 1);
     expect(H.maxReadsRunning).toBe(1);
     for (const { ws } of clients) expect(ws.readyState).toBe(WebSocket.OPEN);
 
@@ -633,9 +635,9 @@ describe('Annex harness', () => {
       expect((await client.pair(annexServer.getStatus().pin)).status).toBe(200);
       await client.connect();
       annexServer.regeneratePin();
-      await new Promise((r) => setTimeout(r, 200));
-      expect(client.isConnected).toBe(true);
+      // regeneratePin is synchronous and has no close path, so there is nothing to wait out: a real round trip, then the socket still open.
       expect((await client.get('/api/v1/identity')).status).toBe(200);
+      expect(client.isConnected).toBe(true);
     }, 60_000);
   });
 
