@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import { validateBuiltinPlugin } from '../builtin-plugin-testing';
 import { manifest } from './manifest';
 import * as canvasModule from './main';
@@ -10,12 +10,34 @@ import * as logger from '../../renderer-logger';
 import * as agentCardQueue from './agent-card-queue';
 import { queueAgentCard } from './agent-card-queue';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
+import { useMcpBindingStore, type McpBindingEntry } from '../../../stores/mcpBindingStore';
+import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP } from '../../../../shared/mcp-unbind';
+import type { PluginAPI } from '../../../../shared/plugin-types';
+import { registerCanvasWidgetType, isWidgetPending, _resetRegistryForTesting } from '../../canvas-widget-registry';
+import { createCanvasStore } from './canvas-store';
+import { CanvasViewComponent } from './CanvasView';
+import type { PluginCanvasView } from './canvas-types';
 
 // The New agent page can't open in these tests unless a test turns it on.
 const openNewAgentPage = vi.fn((..._args: unknown[]) => false);
 vi.mock('../../../chrome/startPage', () => ({
   openNewAgentPage: (...args: unknown[]) => openNewAgentPage(...args),
 }));
+
+// Records the props MainPanel hands CanvasWorkspace, then renders the real one,
+// so a test can call the callbacks the workspace would call.
+const workspaceSpy = vi.hoisted(() => ({ props: null as Record<string, any> | null }));
+vi.mock('./CanvasWorkspace', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./CanvasWorkspace')>();
+  const { createElement } = await import('react');
+  return {
+    ...actual,
+    CanvasWorkspace: (props: Record<string, any>) => {
+      workspaceSpy.props = props;
+      return createElement(actual.CanvasWorkspace, props as never);
+    },
+  };
+});
 
 describe('canvas main', () => {
   it('passes validateBuiltinPlugin', () => {
@@ -139,137 +161,235 @@ describe('canvas main', () => {
     expect(storeB.getState().canvases.length).toBe(initialCount + 1);
   });
 
-  it('loadCanvas is awaited before loadWires in MainPanel (structural)', () => {
-    // The loadCanvas/loadWires race condition caused auto-save to overwrite
-    // persisted wire data with incomplete bindings. Verify the fix:
-    // loadCanvas must be awaited before loadWires is called.
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+  // The structural source reads that used to sit here (#4524) are behavioral
+  // now: each drives the real MainPanel through its storage, the bridge and the
+  // props it hands to CanvasWorkspace, and checks what happens.
+  describe('MainPanel wiring (behavioral)', () => {
+    function behaviorStorage(gate?: Promise<void>) {
+      const files = new Map<string, unknown>();
+      const reads: string[] = [];
+      return {
+        files,
+        reads,
+        read: vi.fn(async (key: string) => {
+          reads.push(key);
+          if (gate && key.startsWith('canvas-instances')) await gate;
+          return files.get(key);
+        }),
+        write: vi.fn(async (key: string, value: unknown) => { files.set(key, value); }),
+        delete: vi.fn(async (key: string) => { files.delete(key); }),
+        list: vi.fn(async () => [...files.keys()]),
+      };
+    }
 
-    // Find the async IIFE that wraps the load calls
-    const asyncBlock = source.slice(
-      source.indexOf('(async () =>'),
-      source.lastIndexOf('return () => { cancelled = true; }'),
-    );
-    // Both loadCanvas and loadWires must be awaited inside the IIFE
-    expect(asyncBlock).toContain('await store.getState().loadCanvas(storage)');
-    expect(asyncBlock).toContain('await store.getState().loadWires(storage)');
-    // loadCanvas must come before loadWires
-    const canvasIdx = asyncBlock.indexOf('loadCanvas');
-    const wiresIdx = asyncBlock.indexOf('loadWires');
-    expect(canvasIdx).toBeLessThan(wiresIdx);
-  });
+    function projectApi(projectId: string, storage: ReturnType<typeof behaviorStorage>) {
+      return createMockAPI({
+        context: { mode: 'project', projectId, projectPath: `/tmp/${projectId}` },
+        storage: { project: storage, projectLocal: storage, global: storage },
+      });
+    }
 
-  it('selectView is forwarded via remoteForward (structural)', () => {
-    // Verify that handleSelectView calls remoteForward with selectView mutation.
-    // Previously selectView was local-only, causing the satellite to stay in
-    // empty state when the controller selected an agent.
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+    /** Mount MainPanel for a local project and wait until its canvas and wires have loaded. */
+    async function mountLoaded(projectId: string, storage = behaviorStorage()) {
+      const store = canvasModule.getProjectCanvasStore(projectId);
+      const view = render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, storage) }));
+      await waitFor(() => expect(store.getState().wiresLoaded).toBe(true));
+      await waitFor(() => expect(workspaceSpy.props).not.toBeNull());
+      return { store, storage, view };
+    }
 
-    // handleSelectView should call remoteForward
-    const selectViewBlock = source.slice(
-      source.indexOf('handleSelectView'),
-      source.indexOf('handleSelectView') + 300,
-    );
-    expect(selectViewBlock).toContain('remoteForward');
-    expect(selectViewBlock).toContain("'selectView'");
+    const agentWire = (agentId: string, targetId: string, extra: Partial<McpBindingEntry> = {}): McpBindingEntry =>
+      ({ agentId, targetId, targetKind: 'agent', label: targetId, ...extra });
 
-    // It should NOT have the old "Selection is purely local" comment
-    expect(source).not.toContain('Selection is purely local');
-  });
+    beforeEach(() => {
+      workspaceSpy.props = null;
+      useMcpBindingStore.setState({ bindings: [] });
+    });
 
-  it('CanvasView guards against null plugin component (structural)', () => {
-    // React error #130 occurs when a pre-registered widget placeholder has
-    // component: null but gets past the isWidgetPending check. The CanvasView
-    // must guard against null components before rendering.
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'CanvasView.tsx'), 'utf-8');
+    afterEach(() => {
+      cleanup();
+      workspaceSpy.props = null;
+      useMcpBindingStore.setState({ bindings: [] });
+      useRemoteProjectStore.setState({ remoteCanvasState: {} });
+      _resetRegistryForTesting();
+    });
 
-    // After getting the Component, there should be a null check before rendering
-    const componentBlock = source.slice(
-      source.indexOf('const Component = registered.descriptor.component'),
-      source.indexOf('const Component = registered.descriptor.component') + 400,
-    );
-    expect(componentBlock).toContain('if (!Component)');
-    expect(componentBlock).toContain('not available');
-  });
+    it('does not read wires until the canvas has loaded, then reads them', async () => {
+      // A wire load that overlaps the canvas load let auto-save overwrite
+      // persisted wires with incomplete bindings.
+      let releaseCanvas!: () => void;
+      const canvasGate = new Promise<void>((resolve) => { releaseCanvas = resolve; });
+      const storage = behaviorStorage(canvasGate);
+      const store = canvasModule.getProjectCanvasStore('mp-load-order');
+      render(React.createElement(canvasModule.MainPanel, { api: projectApi('mp-load-order', storage) }));
 
-  it('auto-save uses wireDefinitions instead of live MCP bindings (structural)', () => {
-    // Wire definitions must survive agent sleep cycles. The auto-save should
-    // persist wireDefinitions (canvas-owned) rather than live MCP bindings
-    // (which get cleared when agents exit).
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+      await waitFor(() => expect(storage.reads).toContain('canvas-instances'));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(storage.reads).not.toContain('canvas-wires');
+      expect(store.getState().wiresLoaded).toBe(false);
 
-    // scheduleSave should call saveWires without passing bindings
-    const saveBlock = source.slice(
-      source.indexOf('scheduleSave'),
-      source.indexOf('const previous = pendingSaveRef.current'),
-    );
-    expect(saveBlock).toMatch(/saveWires\(storage(?:, token)?\)/);
-    // Should NOT pass bindingsRef.current to saveWires
-    expect(saveBlock).not.toContain('saveWires(storage, bindingsRef');
+      await act(async () => { releaseCanvas(); });
+      await waitFor(() => expect(store.getState().wiresLoaded).toBe(true));
+      expect(storage.reads).toContain('canvas-wires');
+      expect(storage.reads.indexOf('canvas-wires')).toBeGreaterThan(storage.reads.indexOf('canvas-instances'));
+    });
 
-    // Auto-save effect should react to wireDefinitions, not bindings
-    const autoSaveEffect = source.slice(
-      source.indexOf('wireDefinitions, zoneWireDefinitions, minimapAutoHide, elkAlgorithm, elkDirection, layoutCenterId, loaded, wiresLoaded, originMatchesContext, scheduleSave'),
-      source.indexOf('wireDefinitions, zoneWireDefinitions, minimapAutoHide, elkAlgorithm, elkDirection, layoutCenterId, loaded, wiresLoaded, originMatchesContext, scheduleSave') + 160,
-    );
-    expect(autoSaveEffect).toBeTruthy();
-  });
+    describe('selecting a view', () => {
+      it('forwards selectView to the satellite for a remote project', async () => {
+        const projectId = 'remote||sat-select||proj-orig';
+        // A canvas with one card, as the satellite would send it.
+        const seed = createCanvasStore();
+        const viewId = seed.getState().addView('anchor', { x: 10, y: 10 });
+        const canvas = seed.getState().canvases[0];
+        useRemoteProjectStore.setState({ remoteCanvasState: { [projectId]: { canvases: [canvas], activeCanvasId: canvas.id, wireDefinitions: [] } } });
+        const forwarded = vi.spyOn(window.clubhouse.annexClient, 'canvasMutation');
+        const store = canvasModule.getProjectCanvasStore(projectId);
+        render(React.createElement(canvasModule.MainPanel, { api: projectApi(projectId, behaviorStorage()) }));
+        await waitFor(() => expect(store.getState().dataOrigin).toBe('remote'));
+        await waitFor(() => expect(workspaceSpy.props).not.toBeNull());
 
-  it('CanvasWorkspace receives wireDefinitions prop (structural)', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+        act(() => { workspaceSpy.props!.onSelectView(viewId); });
 
-    // wireDefinitions should be passed to CanvasWorkspace
-    expect(source).toContain('wireDefinitions,');
-    expect(source).toContain('onAddWireDefinition');
-    expect(source).toContain('onRemoveWireDefinition');
-    expect(source).toContain('onUpdateWireDefinition');
-  });
+        expect(forwarded).toHaveBeenCalledWith('sat-select', 'proj-orig', canvas.id, 'project', { type: 'selectView', viewId });
+        // The controller still shows the selection straight away.
+        expect(store.getState().selectedViewId).toBe(viewId);
+      });
 
-  it('agent wake reconciliation re-creates MCP bindings from wire definitions (structural)', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+      it('keeps selection local for a project on this computer', async () => {
+        const forwarded = vi.spyOn(window.clubhouse.annexClient, 'canvasMutation');
+        const { store } = await mountLoaded('mp-select-local');
+        let viewId = '';
+        act(() => { viewId = store.getState().addView('anchor', { x: 10, y: 10 }); });
 
-    // Should have wake reconciliation logic
-    expect(source).toContain('Agent wake reconciliation');
-    expect(source).toContain('wireDefinitions');
-    // Binding goes through the shared helper (instructions and disabled tools
-    // included); the loop itself is unit-tested in wire-reconcile.test.ts.
-    expect(source).toContain('createWireReconciler');
-    expect(source).toContain('bindWireDefinition(def,');
-  });
+        act(() => { workspaceSpy.props!.onSelectView(viewId); });
 
-  it('group-project privileged access is governed by admin role, not a per-wire default (structural)', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+        expect(store.getState().selectedViewId).toBe(viewId);
+        expect(forwarded).not.toHaveBeenCalled();
+      });
+    });
 
-    // New group-project wires no longer pre-disable privileged tools — the
-    // project's admin role sets the baseline (see shared/group-project-admin.ts).
-    expect(source).not.toContain('getDefaultGroupProjectDisabledToolsFromMetadata');
-    expect(source).not.toContain("const allAdvanced = ['shoulder_tap'");
-  });
+    it('CanvasView shows a "not available" fallback for a plugin widget whose component is null', () => {
+      // React error #130: a registered widget with component: null that is not a
+      // pending placeholder gets past isWidgetPending, so CanvasView must guard.
+      registerCanvasWidgetType(
+        'null-plugin',
+        { id: 'ghost', label: 'Ghost Widget', icon: '<svg/>' },
+        { id: 'ghost', component: null as unknown as React.ComponentType<any> },
+      );
+      expect(isWidgetPending('plugin:null-plugin:ghost')).toBe(false);
+      const view: PluginCanvasView = {
+        id: 'cv_ghost',
+        type: 'plugin',
+        title: 'Ghost',
+        displayName: 'Ghost',
+        position: { x: 0, y: 0 },
+        size: { width: 480, height: 480 },
+        zIndex: 1,
+        metadata: {},
+        pluginWidgetType: 'plugin:null-plugin:ghost',
+        pluginId: 'null-plugin',
+      };
+      const noop = () => {};
+      const api = {
+        agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
+        projects: { list: () => [] },
+        context: { mode: 'project', projectId: 'p1' },
+        widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
+        settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
+      } as unknown as PluginAPI;
 
-  it('handleRemoveView cleans up wire definitions (structural)', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf-8');
+      render(React.createElement(CanvasViewComponent, {
+        view, api, onClose: noop, onFocus: noop, onSelect: noop, onToggleSelect: noop, onCenterView: noop,
+        onZoomView: noop, onDragStart: noop, onDragEnd: noop, onResizeEnd: noop, onUpdate: noop,
+      }));
 
-    const removeViewBlock = source.slice(
-      source.indexOf('handleRemoveView'),
-      source.indexOf('handleRemoveView') + 500,
-    );
-    expect(removeViewBlock).toContain('removeWireDefinition');
+      expect(screen.getByText(/Ghost Widget is not available/)).toBeTruthy();
+    });
+
+    it('auto-save persists the wire definitions even though no live MCP bindings exist', async () => {
+      // Definitions must survive agent sleep cycles: saving live bindings would
+      // write an empty list once the agents have exited.
+      const { store, storage } = await mountLoaded('mp-autosave-wires');
+      expect(useMcpBindingStore.getState().bindings).toEqual([]);
+
+      act(() => {
+        store.getState().addWireDefinition(agentWire('save-a', 'save-b', { instructions: { '*': 'Be brief' }, disabledTools: ['broadcast'] }));
+      });
+
+      await waitFor(() => expect(storage.files.get('canvas-wires')).toEqual([
+        expect.objectContaining({ agentId: 'save-a', targetId: 'save-b', instructions: { '*': 'Be brief' }, disabledTools: ['broadcast'] }),
+      ]), { timeout: 3000 });
+      expect(useMcpBindingStore.getState().bindings).toEqual([]);
+    });
+
+    it('hands CanvasWorkspace the wire definitions and callbacks that edit them', async () => {
+      const { store } = await mountLoaded('mp-workspace-wires');
+      act(() => { store.getState().addWireDefinition(agentWire('ws-a', 'ws-b')); });
+      await waitFor(() => expect(workspaceSpy.props!.wireDefinitions).toEqual([expect.objectContaining({ agentId: 'ws-a', targetId: 'ws-b' })]));
+
+      act(() => { workspaceSpy.props!.onAddWireDefinition(agentWire('ws-b', 'ws-a')); });
+      expect(store.getState().wireDefinitions.map((w) => `${w.agentId}>${w.targetId}`)).toEqual(['ws-a>ws-b', 'ws-b>ws-a']);
+
+      act(() => { workspaceSpy.props!.onUpdateWireDefinition('ws-a', 'ws-b', { disabledTools: ['broadcast'] }); });
+      expect(store.getState().wireDefinitions.find((w) => w.agentId === 'ws-a')?.disabledTools).toEqual(['broadcast']);
+      await waitFor(() => expect(workspaceSpy.props!.wireDefinitions.find((w: { agentId: string }) => w.agentId === 'ws-a')?.disabledTools).toEqual(['broadcast']));
+
+      act(() => { workspaceSpy.props!.onRemoveWireDefinition('ws-a', 'ws-b'); });
+      expect(store.getState().wireDefinitions.map((w) => `${w.agentId}>${w.targetId}`)).toEqual(['ws-b>ws-a']);
+      await waitFor(() => expect(workspaceSpy.props!.wireDefinitions).toHaveLength(1));
+    });
+
+    it('binds a wire definition again, with its instructions and disabled tools, when it has no live binding', async () => {
+      // An agent's bindings are cleaned up while it sleeps; the reconcile loop
+      // (every 2 s) brings the wire back from its definition once it wakes.
+      const bind = vi.spyOn(window.clubhouse.mcpBinding, 'bind');
+      const setInstructions = vi.spyOn(window.clubhouse.mcpBinding, 'setInstructions');
+      const setDisabledTools = vi.spyOn(window.clubhouse.mcpBinding, 'setDisabledTools');
+      const { store } = await mountLoaded('mp-wake-reconcile');
+      // One wire still has its live binding; the other lost it.
+      useMcpBindingStore.setState({ bindings: [{ agentId: 'awake-a', targetId: 'awake-b', targetKind: 'agent', label: 'awake-b' }] });
+      act(() => {
+        store.getState().addWireDefinition(agentWire('awake-a', 'awake-b'));
+        store.getState().addWireDefinition(agentWire('wake-a', 'wake-b', { instructions: { '*': 'Be brief' }, disabledTools: ['broadcast'] }));
+      });
+
+      await waitFor(() => expect(setDisabledTools).toHaveBeenCalledWith('wake-a', 'wake-b', ['broadcast'], { restore: true }), { timeout: 5000 });
+      expect(bind).toHaveBeenCalledWith('wake-a', expect.objectContaining({ targetId: 'wake-b', targetKind: 'agent' }), MCP_BIND_RESTORE);
+      expect(setInstructions).toHaveBeenCalledWith('wake-a', 'wake-b', { '*': 'Be brief' });
+      expect(bind).not.toHaveBeenCalledWith('awake-a', expect.anything(), expect.anything());
+    });
+
+    it('leaves privileged group-project tools to the admin role: a new group-project wire carries no disabled tools', async () => {
+      const { store } = await mountLoaded('mp-group-wire');
+
+      act(() => {
+        workspaceSpy.props!.onAddWireDefinition({ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project', label: 'Group' });
+      });
+
+      const wire = store.getState().wireDefinitions.find((w) => w.targetId === 'gp-1');
+      expect(wire).toEqual({ agentId: 'gp-agent', targetId: 'gp-1', targetKind: 'group-project', label: 'Group' });
+      expect(wire?.disabledTools).toBeUndefined();
+    });
+
+    it('removing a view unbinds its connections (as cleanup) and drops their wire definitions', async () => {
+      const unbind = vi.spyOn(window.clubhouse.mcpBinding, 'unbind');
+      const { store } = await mountLoaded('mp-remove-view');
+      let viewId = '';
+      act(() => { viewId = store.getState().addPluginView('browser', 'plugin:browser:webview', 'Browser', { x: 0, y: 0 }); });
+      const wire = { agentId: 'rv-agent', targetId: viewId, targetKind: 'browser' as const, label: 'Browser' };
+      act(() => {
+        useMcpBindingStore.setState({ bindings: [wire] });
+        store.getState().addWireDefinition(wire);
+      });
+      await waitFor(() => expect(workspaceSpy.props!.wireDefinitions).toHaveLength(1));
+
+      act(() => { workspaceSpy.props!.onRemoveView(viewId); });
+
+      expect(unbind).toHaveBeenCalledWith('rv-agent', viewId, MCP_UNBIND_CANVAS_CLEANUP);
+      expect(store.getState().wireDefinitions).toEqual([]);
+      expect(store.getState().views.some((v) => v.id === viewId)).toBe(false);
+      await waitFor(() => expect(useMcpBindingStore.getState().bindings).toEqual([]));
+    });
   });
 
   it('shows a load error (not an empty, autosaving canvas) when canvas storage is unreadable', async () => {
