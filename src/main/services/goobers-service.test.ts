@@ -130,7 +130,7 @@ const activeServices = new Set<GoobersService>();
  * instance-refresh debounce) and `onAddressFileChanged` (watcher/backstop). */
 const inFlight = new Set<Promise<unknown>>();
 
-function track<T>(completion: Promise<T>): Promise<T> {
+function track(completion: Promise<void>): Promise<void> {
   inFlight.add(completion);
   const settled = (): void => { inFlight.delete(completion); };
   void completion.then(settled, settled);
