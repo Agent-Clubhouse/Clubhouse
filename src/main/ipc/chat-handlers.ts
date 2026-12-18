@@ -22,6 +22,7 @@ import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPat
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
 import { isGraduatedFeatureOn } from '../services/experimental-settings';
+import { isDispatcherChatLockedByVoice, VOICE_CALL_ACTIVE_MESSAGE } from '../services/voice/voice-busy';
 import { captureDesktopChat, captureDesktopTerminal, setChatView } from './installation-chat-views';
 
 /** Classify remote intent before any local resolution, including malformed namespaces. */
@@ -198,10 +199,14 @@ export function registerChatHandlers(): void {
     // Text may be empty when attachments carry the message.
     [stringArg(), stringArg({ minLength: 0 }), stringArg({ optional: true }), arrayArg(stringArg({ minLength: 1, maxLength: 64 }), { optional: true, maxLength: CHAT_ATTACHMENTS_MAX })],
     async (_event, agentId, text, delivery, attachmentIds) => {
+      // A live voice call owns the Dispatcher conversation until it ends (#5929).
+      if (isDispatcherChatLockedByVoice(agentId)) throw new Error(VOICE_CALL_ACTIVE_MESSAGE);
       const requested = delivery && DELIVERIES.has(delivery) ? (delivery as 'auto' | MessageDelivery) : 'auto';
       const runtime = requireChatRuntime(agentId);
       // The agent would start editing files the revert is restoring.
       if (await isRevertRunning(agentId)) throw new Error('Wait for the revert to finish before sending');
+      // Re-check after awaiting revert state in case a voice call started in flight.
+      if (isDispatcherChatLockedByVoice(agentId)) throw new Error(VOICE_CALL_ACTIVE_MESSAGE);
       // Clearing intentionally stops the current turn and discards its queue.
       // /compact stays in sendMessage for driver guards, queue/steer and logging.
       if (!attachmentIds?.length && text.trim() === '/clear') {
@@ -210,6 +215,7 @@ export function registerChatHandlers(): void {
       }
       // Only ids staged through STAGE_ATTACHMENT: the renderer can't name a path here.
       const attached = attachmentIds?.length ? await resolveAttachments(agentId, attachmentIds, runtime.getCapabilities?.()) : [];
+      if (isDispatcherChatLockedByVoice(agentId)) throw new Error(VOICE_CALL_ACTIVE_MESSAGE);
       const content: ContentBlock[] = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...attached];
       if (!content.length) throw new Error('Nothing to send');
       return runtime.sendMessage(content, { source: 'user', delivery: requested });

@@ -166,7 +166,7 @@ import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, build
 import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
 import {
   DISPATCHER_CHANGED_EVENT, DISPATCHER_PRESENCE_EVENT, DISPATCHER_PROJECT_ID, activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherFolderProject, dispatcherProject,
-  dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherProjectId,
+  dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherChatLockedByVoice, isDispatcherProjectId,
   phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
 } from './mobile-dispatcher';
 import {
@@ -10344,7 +10344,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       assertLocalTarget();
       if (getAgentRuntime(command.agentId) !== runtime) throw new MobileControlError('session_mismatch');
     }, (ids, caps) => mobileAttachments.resolveFor(principal, command.agentId, ids, caps),
-    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed);
+    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed,
+    () => isDispatcherChatLockedByVoice(command.agentId));
   }
   if (command.type === 'project.setPinned' || command.type === 'project.setInactive') {
     const project = await findProjectById(command.projectId);

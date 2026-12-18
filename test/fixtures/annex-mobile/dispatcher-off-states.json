@@ -55,7 +55,8 @@
         },
         "snapshotField": "dispatcher",
         "status": "sleeping",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "dispatcher:changed": {
         "agent": {
@@ -89,7 +90,8 @@
         "offReason": "classic_layout",
         "requestsUnderWay": 0,
         "running": false,
-        "status": "sleeping"
+        "status": "sleeping",
+        "voiceCallActive": false
       },
       "snapshot": {
         "agent": {
@@ -123,7 +125,8 @@
         "projectId": "__dispatcher__",
         "requestsUnderWay": 0,
         "running": false,
-        "status": "sleeping"
+        "status": "sleeping",
+        "voiceCallActive": false
       }
     },
     "switchedOff": {
@@ -179,7 +182,8 @@
         },
         "snapshotField": "dispatcher",
         "status": "sleeping",
-        "version": 1
+        "version": 1,
+        "voiceCallActive": false
       },
       "dispatcher:changed": {
         "agent": {
@@ -213,7 +217,8 @@
         "offReason": "switched_off",
         "requestsUnderWay": 0,
         "running": false,
-        "status": "sleeping"
+        "status": "sleeping",
+        "voiceCallActive": false
       },
       "snapshot": {
         "agent": {
@@ -247,7 +252,8 @@
         "projectId": "__dispatcher__",
         "requestsUnderWay": 0,
         "running": false,
-        "status": "sleeping"
+        "status": "sleeping",
+        "voiceCallActive": false
       }
     }
   }

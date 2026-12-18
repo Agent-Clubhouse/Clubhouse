@@ -97,6 +97,7 @@ import {
   saveDispatcherSetupStatus,
 } from './dispatcher-setup';
 import { onRequestsChanged, requestsUnderWay } from './dispatcher-requests';
+import { isAnyVoiceCallActive, onVoiceBusyChanged, setDispatcherChatIdCheck } from '../voice/voice-busy';
 
 export {
   getDispatcherPath, getDispatcherChatPath, getDispatcherHelpersPath, getDispatcherNotesPath, getDispatcherNotesArchivePath, getDispatcherMemoryPath,
@@ -227,6 +228,8 @@ export function getDispatcherChatConfig(): DurableAgentConfig | null {
 export function isDispatcherChatAgentId(agentId: string | undefined | null): boolean {
   return !!agentId && agentId === chatConfig?.id;
 }
+// So lightweight callers (chat IPC, mobile-control) can check the mid-call lock without importing this module (#5929).
+setDispatcherChatIdCheck(isDispatcherChatAgentId);
 
 /** True for either of the Dispatcher's agents. */
 export function isDispatcherIdentityAgentId(agentId: string | undefined | null): boolean {
@@ -309,6 +312,7 @@ export function getDispatcherState(): DispatcherState {
     personality: getDispatcherPersonality(),
     setup: getDispatcherSetup(),
     providerPending: { chat: runningOnOtherProvider(chatConfig), work: runningOnOtherProvider(config) },
+    voiceCallActive: isAnyVoiceCallActive(),
   };
 }
 
@@ -823,6 +827,9 @@ function emitChanged(): void {
     }
   }
 }
+
+// Broadcast Dispatcher state whenever a desktop or Annex voice call starts or ends (#5929).
+onVoiceBusyChanged(() => emitChanged());
 
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn, fn);

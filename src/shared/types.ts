@@ -1550,7 +1550,7 @@ export interface SatelliteSnapshot {
   /** The satellite's OS and PTY backend (#2352). Absent from older satellites. */
   ptyHost?: import('./annex-pty').AnnexPtyHost;
   /** That machine's Dispatcher chat agent while it's on (#3043); a lead's pane follows it (#3352). */
-  dispatcher?: { enabled?: boolean; projectId?: string; agent?: Agent | null } | null;
+  dispatcher?: { enabled?: boolean; projectId?: string; agent?: Agent | null; voiceCallActive?: boolean } | null;
   /** Read-only Dispatcher presence already carried by the host snapshot. */
   dispatcherPresence?: import('./dispatcher-presence').DispatcherPresenceSnapshot;
   /** Clubhouse permission requests waiting on a person there (#3205); a lead's chat lists a follower's (#3354). */

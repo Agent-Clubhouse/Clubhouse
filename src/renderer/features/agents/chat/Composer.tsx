@@ -632,7 +632,7 @@ export function Composer(props: ComposerProps) {
 
   const onPaste = (e: ClipboardEvent): boolean => {
     const files = Array.from(e.clipboardData?.files ?? []);
-    if (!canAttach || !files.length) return false;
+    if (!canAttach || disabled || !files.length) return false;
     e.preventDefault();
     void addFiles(files);
     return true;

@@ -40,7 +40,8 @@
             "agentId": "durable_dispatcher",
             "enabled": true,
             "flagOn": true,
-            "requestsUnderWay": 0
+            "requestsUnderWay": 0,
+            "voiceCallActive": false
           },
           "status": "completed",
           "version": 1
@@ -65,7 +66,8 @@
             "agentId": "durable_dispatcher",
             "enabled": true,
             "flagOn": true,
-            "requestsUnderWay": 0
+            "requestsUnderWay": 0,
+            "voiceCallActive": false
           },
           "status": "completed",
           "version": 1
@@ -90,7 +92,8 @@
             "agentId": null,
             "enabled": false,
             "flagOn": true,
-            "requestsUnderWay": 0
+            "requestsUnderWay": 0,
+            "voiceCallActive": false
           },
           "status": "completed",
           "version": 1

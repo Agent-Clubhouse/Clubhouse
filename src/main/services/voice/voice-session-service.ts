@@ -36,7 +36,7 @@ import { reserveVoiceCall } from './voice-reservation';
 import { followCall, liveTranscriptTurns } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
-import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
+import { isOtherVoiceBusy, notifyVoiceBusyChanged, setDesktopVoiceBusy } from './voice-busy';
 import { notifyVoiceSessionHandedOver, registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
@@ -165,6 +165,7 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   current.callLog.onEnded(reason);
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
+  notifyVoiceBusyChanged();
   // Handed over to a group call: the session goes on there, so nobody is told it ended.
   if (options.silent || reason === 'group') return;
   tellEnded(current.session.id, reason);
@@ -240,6 +241,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   starting = true;
   startingProviderId = backend.info.id;
   cancelStart = false;
+  notifyVoiceBusyChanged();
   try {
     // A call ends any voice test first: never two billed sessions at once.
     await stopVoiceSample();
@@ -321,6 +323,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     });
     const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
+    notifyVoiceBusyChanged();
     session.onEvent(current.callLog.onEvent);
     // A missing pending list reads as no request out.
     const quiet = new VoiceQuietActivity(() => meter.noteActivity(), () => (bridge.pending?.length ?? 0) > 0);
@@ -353,6 +356,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     starting = false;
     startingProviderId = null;
     if (!active) release();
+    notifyVoiceBusyChanged();
   }
 }
 

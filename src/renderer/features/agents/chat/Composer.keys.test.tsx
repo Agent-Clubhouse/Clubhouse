@@ -325,4 +325,27 @@ describe('Composer call button slot (#5161)', () => {
     render(<Harness running={running} />);
     expect(screen.queryByTestId('call')).toBeNull();
   });
+
+  it('keeps the call button clickable while the composer text input and send button are disabled (#5929)', () => {
+    const onCall = vi.fn();
+    const onSend = vi.fn();
+    render(
+      <Harness
+        disabled
+        disabledReason="Voice call in progress — end the call to send messages here."
+        initial="pending draft"
+        onSend={onSend}
+        callButton={<button type="button" onClick={onCall} aria-label="Show voice call" data-testid="call">Call</button>}
+      />,
+    );
+    expect(box()).toHaveAttribute('aria-disabled', 'true');
+    expect(box()).toHaveAttribute('aria-placeholder', 'Voice call in progress — end the call to send messages here.');
+    expect(screen.getByTestId('chat-send')).toBeDisabled();
+
+    const call = screen.getByTestId('call');
+    expect(call).not.toBeDisabled();
+    fireEvent.click(call);
+    expect(onCall).toHaveBeenCalledOnce();
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });

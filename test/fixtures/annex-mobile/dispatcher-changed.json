@@ -6,7 +6,8 @@
         "agentId": "durable_dispatcher",
         "enabled": true,
         "flagOn": true,
-        "requestsUnderWay": 0
+        "requestsUnderWay": 0,
+        "voiceCallActive": false
       },
       "seq": 1000,
       "type": "dispatcher:changed"
@@ -16,7 +17,8 @@
         "agentId": null,
         "enabled": false,
         "flagOn": true,
-        "requestsUnderWay": 0
+        "requestsUnderWay": 0,
+        "voiceCallActive": false
       },
       "seq": 1000,
       "type": "dispatcher:changed"

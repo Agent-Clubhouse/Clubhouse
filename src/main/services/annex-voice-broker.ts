@@ -97,7 +97,7 @@ import { VoiceQuietActivity } from './voice/quiet-activity';
 import { TapNotices } from './voice/tap-notices';
 import { VoiceEndCall } from './voice/voice-end-call';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
-import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
+import { isVoiceSessionBusy, notifyVoiceBusyChanged, setOtherVoiceBusy } from './voice/voice-busy';
 import { voiceInstructions } from './voice/voice-instructions';
 import { triggerCallGreeting } from './voice/voice-greeting';
 import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './voice/voice-reservation';
@@ -721,6 +721,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.state = 'ended';
     call.endedAt = now();
     call.endReason = reason;
+    notifyVoiceBusyChanged();
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
     flushTurn(call);
@@ -1017,6 +1018,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (!held) return voiceBrokerRefusal('busy');
     holding.add(call);
     calls.set(call.id, call);
+    notifyVoiceBusyChanged();
     if (old) old.resumedBy = call.id;
 
     let backend: VoiceBackend | null = null;
@@ -1033,6 +1035,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.endedAt = now();
       call.endReason = 'provider_error';
       calls.delete(call.id);
+      notifyVoiceBusyChanged();
       call.pendingSession = null;
       if (old && old.resumedBy === call.id) old.resumedBy = null;
       const code = refusalForBackendError(err);
@@ -1186,6 +1189,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       return failStart(err);
     }
     call.state = 'live';
+    notifyVoiceBusyChanged();
     // Fire the one-shot opening greeting on a fresh phone call only (never on resume or standby).
     if (!call.group) triggerCallGreeting(live, liveBackend.info, { resumed: old !== null });
     armRecheck();
@@ -1890,7 +1894,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         if (call.pendingSession) stuck.push(call.pendingSession);
         call.pendingSession = null;
       }
-      if (taken > 0) log(NS, 'warn', 'Voice broker dispose took over starts that never finished', { meta: { count: taken } });
+      if (taken > 0) {
+        notifyVoiceBusyChanged();
+        log(NS, 'warn', 'Voice broker dispose took over starts that never finished', { meta: { count: taken } });
+      }
       await Promise.all(stuck.map((s) => bounded(() => s.close(), 'Voice broker backend close')));
       // Anything that went live regardless is ended too, before the broker forgets it.
       await endAll(() => true, 'revoked', 'failed');
@@ -1900,6 +1907,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       registerOfferFloor(null);
       phoneConsent = null;
       calls.clear();
+      notifyVoiceBusyChanged();
       // Whatever a start stuck past dispose still holds: the broker is gone, so the shared reservation is too.
       // Such a start closes its session as soon as its backend answers, and never meters it.
       holding.clear();
