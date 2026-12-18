@@ -10,6 +10,7 @@ import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server
 import { app } from 'electron';
 import fs from 'fs';
 import os from 'os';
+import net from 'net';
 import path from 'path';
 import * as tlsLib from 'tls';
 import * as annexServer from './annex-server';
@@ -2174,7 +2175,8 @@ describe('annex-server', () => {
         // first response is pending, and a stale server (tlsServer is null after stop()) destroys that socket
         // there instead of dispatching. The socket closing while save() is still held therefore proves the
         // server received the OPTIONS bytes and refused them, with no timing guess. If that guard regressed,
-        // the socket would stay open until save() is released and this await would time out.
+        // the socket would instead stay open until the 2s shutdown grace timer (or save() releasing) closed it,
+        // and the assertions below on the received bytes are what would catch the regression.
         await sock1bClosed;
         releaseSave1b();
         await sock1bClosed;
@@ -2234,7 +2236,8 @@ describe('annex-server', () => {
           // The old server is no longer the current one, so its request listener destroys the socket the moment
           // it parses the pipelined GET (even with save() still held) instead of dispatching it. The close
           // while save() is held proves the old server received and refused the request. If that guard
-          // regressed, the socket would stay open until save() is released and this await would time out.
+          // regressed, the socket would instead stay open until the 2s shutdown grace timer (or save() releasing)
+          // closed it, and the assertions below on the received bytes and the status spy are what would catch it.
           await sock2Closed;
           releaseSave2();
           await sock2Closed;
@@ -2254,6 +2257,10 @@ describe('annex-server', () => {
         let stop3Finished!: () => void;
         const onStop3Finished = new Promise<void>((resolve) => { stop3Finished = resolve; });
         let graceTimersArmed = 0;
+        // The server-side raw TCP socket for sock3 (the exact socket annex-server tracks in incomingSockets)
+        // and whether its 'close' has been emitted.
+        let serverRaw3: net.Socket | null = null;
+        let serverRaw3Closed = false;
 
         setRemoteAnnexSettingsHost({
           save: async (change, precondition) => {
@@ -2262,9 +2269,17 @@ describe('annex-server', () => {
             const next = change(current);
             fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
             enterSave3();
-            // The fence is false once this request's TLS socket is destroyed, which follows the underlying TCP
-            // socket closing (and being dropped from the server's tracked set), so the stop() below finds
-            // nothing to defer. Wait for the server to see that rather than guess how long it takes.
+            // The request fence flips as soon as the TLS socket is destroyed, which can be BEFORE the underlying
+            // raw TCP socket (the one in the server's tracked set) has closed and been dropped from that set.
+            // Calling stop() in that window would find a live tracked socket and arm a grace timer, so first wait
+            // for the raw socket's own 'close'. annex-server registered its set-deletion close listener before ours
+            // (the capture below calls the original emit first), so the deletion has already run by then.
+            // Bounded by vi.waitFor rather than an open-ended wait.
+            await vi.waitFor(() => {
+              expect(serverRaw3).not.toBeNull();
+              expect(serverRaw3Closed).toBe(true);
+              expect(serverRaw3?.destroyed).toBe(true);
+            }, { timeout: 5_000 });
             await vi.waitFor(() => { expect(() => precondition?.check()).toThrow(); }, { timeout: 5_000 });
             const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
             try {
@@ -2283,11 +2298,35 @@ describe('annex-server', () => {
         const get3 = await request(port3, 'GET', '/api/v1/app/settings');
         const onRow3 = JSON.parse(get3.body).catalog.find((r: { key: string }) => r.key === 'annex.on');
 
+        // Capture the server-side raw TCP socket accepted for sock3. Patch emit only for 'connection' events on the
+        // server listening on port3, call the original FIRST so annex-server's own listeners (incl. its close
+        // listener) run before ours, and restore the original right after the handshake.
+        type EmitFn = (this: net.Server, event: string | symbol, ...args: unknown[]) => boolean;
+        const serverProto = net.Server.prototype as unknown as { emit: EmitFn };
+        const hadOwnEmit = Object.prototype.hasOwnProperty.call(serverProto, 'emit');
+        const originalEmit = serverProto.emit;
+        serverProto.emit = function (this: net.Server, event: string | symbol, ...args: unknown[]): boolean {
+          const result = originalEmit.call(this, event, ...args);
+          const address = event === 'connection' ? this.address() : null;
+          if (!serverRaw3 && address && typeof address === 'object' && address.port === port3) {
+            const raw = args[0] as net.Socket;
+            serverRaw3 = raw;
+            raw.once('close', () => { serverRaw3Closed = true; });
+          }
+          return result;
+        };
         const sock3 = tlsLib.connect({ host: '127.0.0.1', port: port3, rejectUnauthorized: false, ...suiteCredentials() });
-        await new Promise<void>((resolve) => sock3.once('secureConnect', resolve));
+        try {
+          await new Promise<void>((resolve) => sock3.once('secureConnect', resolve));
+        } finally {
+          if (hadOwnEmit) serverProto.emit = originalEmit;
+          else delete (serverProto as { emit?: EmitFn }).emit;
+        }
+        expect(serverRaw3).not.toBeNull();
+        expect((serverRaw3 as net.Socket | null)?.remotePort).toBe(sock3.localPort);
         sock3.write(rawPatchReq({ version: 1, expectedRevision: onRow3.revision, key: 'annex.on', value: false }));
         await onEnterSave3;
-        // save() waits for the server to observe this close before it calls stop().
+        // save() waits for the server-side raw socket to close (after this destroy) before it calls stop().
         sock3.destroy();
         await onStop3Finished;
         expect(graceTimersArmed).toBe(0);
