@@ -116,6 +116,27 @@ function makeSnapshot(opts: { id?: string; seq?: number; host?: string; boardInc
   };
 }
 
+// After a faked COALESCE_MS timer fires, delivery still performs real-disk ledger and
+// notification I/O (fsync'd on Windows), so waits on its outcome get the 15 s unit-test
+// budget instead of vi.waitFor's 1 s default.
+const DELIVERY_IO = { timeout: 15_000 };
+
+/**
+ * Wrap the installed fake setTimeout to record delays. Deliberately not vi.spyOn: vitest
+ * keeps a spy's restore closure after mockRestore(), so the next test's restoreAllMocks
+ * (restoreMocks: true) would reinstall this test's dead fake setTimeout as the global.
+ * Call stop() before vi.useRealTimers().
+ */
+function recordTimeoutDelays(): { delays: unknown[]; stop: () => void } {
+  const installed = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((handler: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return (installed as (...a: unknown[]) => unknown)(handler, delay, ...args);
+  }) as unknown as typeof globalThis.setTimeout;
+  return { delays, stop: () => { globalThis.setTimeout = installed; } };
+}
+
 function setReplicaSync(responseProvider: () => SyncResponse): void {
   groupProjectHost.setNetworkLink({
     connected: () => true, isMember: () => true, machineName: () => 'Host Mac',
@@ -217,20 +238,23 @@ describe('delivery identity primitives (slice A)', () => {
       ];
       response = { v: 1, projects: [makeSnapshot({ seq: 3, messages: twoMsgs })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold('gp_remote_1')?.code).toBe('missing_incarnation'));
+      await vi.waitFor(() => expect(getGroupProjectDeliveryHold('gp_remote_1')?.code).toBe('missing_incarnation'), DELIVERY_IO);
       expect(fx.sent).toHaveLength(0);
 
       const validInc = '0123456789abcdef0123456789abcdef';
       response = { v: 1, projects: [makeSnapshot({ seq: 3, boardIncarnation: validInc, messages: twoMsgs })], unchanged: [], tombstones: [] };
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-      await groupProjectHost.syncFrom(FP_HOST);
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold('gp_remote_1')).toBeNull());
-      await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), COALESCE_MS));
-      await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
-      await vi.waitFor(() => expect(fx.sent).toHaveLength(1));
-      setTimeoutSpy.mockRestore();
-      vi.useRealTimers();
+      const timeouts = recordTimeoutDelays();
+      try {
+        await groupProjectHost.syncFrom(FP_HOST);
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold('gp_remote_1')).toBeNull(), DELIVERY_IO);
+        await vi.waitFor(() => expect(timeouts.delays).toContain(COALESCE_MS), DELIVERY_IO);
+        await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
+        await vi.waitFor(() => expect(fx.sent).toHaveLength(1), DELIVERY_IO);
+      } finally {
+        timeouts.stop();
+        vi.useRealTimers();
+      }
 
       expect((await groupProjectHost.get('gp_remote_1'))?.deliveryHold).toBeUndefined();
       expect(await groupProjectHost.boardIncarnationOf('gp_remote_1')).toBe(validInc);
@@ -438,23 +462,26 @@ describe('delivery identity primitives (slice A)', () => {
 
       // Use fake timers so qa's window stays open across the hold + resume replay (exercising state.window dedupe).
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-      const coalesceTimers = () => setTimeoutSpy.mock.calls.filter(([, delay]) => delay === COALESCE_MS).length;
-      await groupProjectHost.post(gp.id, 'alice', 'general', 'first held');
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
-      await vi.waitFor(() => expect(coalesceTimers()).toBe(1));
-      await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
+      const timeouts = recordTimeoutDelays();
+      const coalesceTimers = () => timeouts.delays.filter((delay) => delay === COALESCE_MS).length;
+      try {
+        await groupProjectHost.post(gp.id, 'alice', 'general', 'first held');
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'), DELIVERY_IO);
+        await vi.waitFor(() => expect(coalesceTimers()).toBe(1), DELIVERY_IO);
+        await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'), DELIVERY_IO);
 
-      // Inventory becomes readable again before COALESCE_MS; agent-config change resumes and replays held posts without duplicating qa's window.
-      fx.unreadableProjects.delete('/repo/app');
-      for (const listener of fx.agentConfigListeners) listener();
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
-      await vi.waitFor(() => expect(coalesceTimers()).toBe(2));
-      await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
-      await vi.waitFor(() => expect(fx.sent).toHaveLength(2));
-      setTimeoutSpy.mockRestore();
-      vi.useRealTimers();
+        // Inventory becomes readable again before COALESCE_MS; agent-config change resumes and replays held posts without duplicating qa's window.
+        fx.unreadableProjects.delete('/repo/app');
+        for (const listener of fx.agentConfigListeners) listener();
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull(), DELIVERY_IO);
+        await vi.waitFor(() => expect(coalesceTimers()).toBe(2), DELIVERY_IO);
+        await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
+        await vi.waitFor(() => expect(fx.sent).toHaveLength(2), DELIVERY_IO);
+      } finally {
+        timeouts.stop();
+        vi.useRealTimers();
+      }
 
       const devNotice = fx.sent.find((s) => s.agentId === 'dev');
       const qaNotice = fx.sent.find((s) => s.agentId === 'qa');
@@ -471,25 +498,28 @@ describe('delivery identity primitives (slice A)', () => {
 
       const stopDelivery = watchGroupProjectDelivery();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-      // Post enters state.window while machine id is valid; wait until the coalesce timer is armed before corrupting machine id.
-      await groupProjectHost.post(gp.id, 'alice', 'general', 'hey @dev please check');
-      await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), COALESCE_MS));
-      await fsp.writeFile(path.join(fx.home, 'local-machine-id.json'), '{broken', 'utf-8');
-      _resetLocalMachineIdForTesting();
-      await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_machine_id'));
-      expect(fx.wake).not.toHaveBeenCalled();
-      expect((await groupProjectHost.get(gp.id))?.deliveryHold?.code).toBe('unreadable_machine_id');
+      const timeouts = recordTimeoutDelays();
+      try {
+        // Post enters state.window while machine id is valid; wait until the coalesce timer is armed before corrupting machine id.
+        await groupProjectHost.post(gp.id, 'alice', 'general', 'hey @dev please check');
+        await vi.waitFor(() => expect(timeouts.delays).toContain(COALESCE_MS), DELIVERY_IO);
+        await fsp.writeFile(path.join(fx.home, 'local-machine-id.json'), '{broken', 'utf-8');
+        _resetLocalMachineIdForTesting();
+        await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_machine_id'), DELIVERY_IO);
+        expect(fx.wake).not.toHaveBeenCalled();
+        expect((await groupProjectHost.get(gp.id))?.deliveryHold?.code).toBe('unreadable_machine_id');
 
-      // Repair localMachineId and trigger recheck -> resumeHeldDelivery routes state.asleep through flush/wakeForGroupPost!
-      await fsp.unlink(path.join(fx.home, 'local-machine-id.json'));
-      _resetLocalMachineIdForTesting();
-      for (const listener of fx.agentConfigListeners) listener();
-      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
-      await vi.waitFor(() => expect(fx.wake).toHaveBeenCalledTimes(1));
-      setTimeoutSpy.mockRestore();
-      vi.useRealTimers();
+        // Repair localMachineId and trigger recheck -> resumeHeldDelivery routes state.asleep through flush/wakeForGroupPost!
+        await fsp.unlink(path.join(fx.home, 'local-machine-id.json'));
+        _resetLocalMachineIdForTesting();
+        for (const listener of fx.agentConfigListeners) listener();
+        await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull(), DELIVERY_IO);
+        await vi.waitFor(() => expect(fx.wake).toHaveBeenCalledTimes(1), DELIVERY_IO);
+      } finally {
+        timeouts.stop();
+        vi.useRealTimers();
+      }
       stopDelivery();
     });
   });

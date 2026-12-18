@@ -97,9 +97,14 @@ describe('bounded whole-checkout proof across authority awaits', () => {
     const directory = folder();
     const deepest = path.join(directory, ...Array<string>(CHECKOUT_MAX_DEPTH).fill('d'));
     fs.mkdirSync(deepest, { recursive: true });
-    expect(() => checkoutFingerprint(directory)).not.toThrow();
-    fs.mkdirSync(path.join(deepest, 'one-more'));
-    expect(() => checkoutFingerprint(directory)).toThrow(expect.objectContaining({ reason: 'checkout_inspection_limit' }));
+    // Pin the elapsed-time budget so only the depth boundary is under test; walking
+    // 128 nested directories can exceed the 250 ms wall clock on a busy Windows runner.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      expect(() => checkoutFingerprint(directory)).not.toThrow();
+      fs.mkdirSync(path.join(deepest, 'one-more'));
+      expect(() => checkoutFingerprint(directory)).toThrow(expect.objectContaining({ reason: 'checkout_inspection_limit' }));
+    } finally { clock.mockRestore(); }
   });
 
   it('refuses inspection past its elapsed-time budget between filesystem operations', () => {
