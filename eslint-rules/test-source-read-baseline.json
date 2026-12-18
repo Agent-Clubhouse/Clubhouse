@@ -100,25 +100,11 @@
         "src/renderer/plugins/PluginDialog.tsx": 1
       }
     },
-    "src/renderer/plugins/builtin-canvas-widgets.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/settings/PluginListSettings.tsx": 1,
-        "src/renderer/plugins/builtin/canvas/CanvasContextMenu.tsx": 1,
-        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1
-      }
-    },
     "src/renderer/plugins/builtin/canvas/main.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1,
         "src/renderer/plugins/builtin/canvas/main.ts": 7
-      }
-    },
-    "src/renderer/plugins/plugin-api-widgets-remote.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/plugins/plugin-api-ui.ts": 1
       }
     },
     "src/renderer/scrollbar-autohide.test.ts": {

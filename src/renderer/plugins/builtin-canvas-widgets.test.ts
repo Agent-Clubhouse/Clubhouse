@@ -1,4 +1,3 @@
-/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 /**
  * Built-in Canvas Widget Registration Tests
  *
@@ -12,7 +11,8 @@
  * after render. Without pre-registration, their widgets are invisible to the
  * canvas until that async activation completes.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import {
   registerCanvasWidgetType,
   getRegisteredWidgetTypes,
@@ -22,11 +22,30 @@ import {
   isWidgetPending,
   _resetRegistryForTesting,
 } from './canvas-widget-registry';
-import { getBuiltinPlugins } from './builtin';
-import { getBuiltinProjectPluginIds } from './plugin-loader';
+import { getBuiltinPlugins, CANVAS_SUB_PLUGIN_IDS } from './builtin';
+import { getBuiltinProjectPluginIds, activatePlugin } from './plugin-loader';
+import { CanvasViewComponent } from './builtin/canvas/CanvasView';
+import { CanvasContextMenu } from './builtin/canvas/CanvasContextMenu';
+import type { PluginCanvasView } from './builtin/canvas/canvas-types';
+import { PluginListSettings } from '../features/settings/PluginListSettings';
+import { usePluginStore } from './plugin-store';
+import { useUIStore } from '../stores/uiStore';
+import { useProjectStore } from '../stores/projectStore';
 import { createMockContext, createMockAPI } from './testing';
-import type { PluginCanvasWidgetDeclaration, CanvasWidgetDescriptor } from '../../shared/plugin-types';
+import type {
+  PluginCanvasWidgetDeclaration,
+  CanvasWidgetDescriptor,
+  PluginAPI,
+  PluginRegistryEntry,
+} from '../../shared/plugin-types';
 import React from 'react';
+
+// Keep the real loader (getBuiltinProjectPluginIds below) but stub activation,
+// so the cascade-enable test observes which plugins the settings UI activates.
+vi.mock('./plugin-loader', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./plugin-loader')>()),
+  activatePlugin: vi.fn(async () => {}),
+}));
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -346,24 +365,61 @@ describe('pre-registered widgets without activation do not crash renderer', () =
     }
   });
 
-  it('CanvasView guards against null component rendering (structural)', () => {
-    // This catches the React error #130 regression: if a plugin widget has
-    // component: null and somehow gets past the isWidgetPending check,
-    // the CanvasView must NOT pass null to React.createElement.
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(
-      path.resolve(__dirname, 'builtin/canvas/CanvasView.tsx'),
-      'utf-8',
-    );
+  describe('CanvasView with a non-pending plugin widget whose component is null', () => {
+    afterEach(() => {
+      cleanup();
+    });
 
-    // Find the plugin rendering block (between "const Component =" and the JSX)
-    const componentIdx = source.indexOf('const Component = registered.descriptor.component');
-    expect(componentIdx).toBeGreaterThan(-1);
+    it('renders the "not available" fallback instead of passing null to React (error #130)', () => {
+      // A plugin widget with component: null that is NOT a pending placeholder
+      // gets past the isWidgetPending check, so CanvasView itself must guard.
+      registerCanvasWidgetType(
+        'null-plugin',
+        makeDeclaration('ghost', 'Ghost Widget'),
+        { id: 'ghost', component: null as unknown as React.ComponentType<any> },
+      );
+      expect(isWidgetPending('plugin:null-plugin:ghost')).toBe(false);
 
-    const block = source.slice(componentIdx, componentIdx + 500);
-    // Must check for null before rendering
-    expect(block).toContain('if (!Component)');
+      const view: PluginCanvasView = {
+        id: 'cv_ghost',
+        type: 'plugin',
+        title: 'Ghost',
+        displayName: 'Ghost',
+        position: { x: 0, y: 0 },
+        size: { width: 480, height: 480 },
+        zIndex: 1,
+        metadata: {},
+        pluginWidgetType: 'plugin:null-plugin:ghost',
+        pluginId: 'null-plugin',
+      };
+      const noop = () => {};
+      const api = {
+        agents: { list: () => [], onAnyChange: () => ({ dispose: () => {} }), getDetailedStatus: () => null },
+        projects: { list: () => [] },
+        context: { mode: 'project', projectId: 'p1' },
+        widgets: { AgentAvatar: () => null, AgentTerminal: () => null, SleepingAgent: () => null },
+        settings: { get: () => undefined, getAll: () => ({}), set: () => {}, onChange: () => ({ dispose: () => {} }) },
+      } as unknown as PluginAPI;
+
+      render(
+        React.createElement(CanvasViewComponent, {
+          view,
+          api,
+          onClose: noop,
+          onFocus: noop,
+          onSelect: noop,
+          onToggleSelect: noop,
+          onCenterView: noop,
+          onZoomView: noop,
+          onDragStart: noop,
+          onDragEnd: noop,
+          onResizeEnd: noop,
+          onUpdate: noop,
+        }),
+      );
+
+      expect(screen.getByText(/Ghost Widget is not available/)).toBeInTheDocument();
+    });
   });
 
   it('group-project manifest declares requiresMcp: true', () => {
@@ -373,48 +429,119 @@ describe('pre-registered widgets without activation do not crash renderer', () =
     expect(groupProject!.manifest.requiresMcp).toBe(true);
   });
 
-  it('enabling canvas cascades to enable sub-plugins (structural)', () => {
-    // Verifies that the PluginListSettings cascade-enable logic exists,
-    // preventing the scenario where canvas is enabled but sub-plugins
-    // (group-project, agent-queue) are left disabled with null placeholders.
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(
-      path.resolve(__dirname, '../features/settings/PluginListSettings.tsx'),
-      'utf-8',
-    );
+});
 
-    // After enableApp(pluginId), there should be cascade logic for canvas
-    const enableIdx = source.indexOf('enableApp(pluginId)');
-    expect(enableIdx).toBeGreaterThan(-1);
+// ── Enabling canvas cascades to its sub-plugins ─────────────────────────
 
-    const afterEnable = source.slice(enableIdx, enableIdx + 1200);
-    expect(afterEnable).toContain('CANVAS_SUB_PLUGIN_IDS');
-    expect(afterEnable).toContain('enableApp(subId)');
+describe('PluginListSettings cascade-enable of canvas sub-plugins', () => {
+  // Prevents the scenario where canvas is enabled but its sub-plugins
+  // (group-project, sticky-note) are left disabled with null placeholders.
+  const initialPluginState = usePluginStore.getState();
+  const initialUiState = useUIStore.getState();
+  const initialProjectState = useProjectStore.getState();
+
+  const disabledBuiltin = (id: string, name: string): PluginRegistryEntry => ({
+    manifest: { id, name, version: '1.0.0', engine: { api: 0.8 }, scope: 'app' },
+    status: 'disabled',
+    source: 'builtin',
+    pluginPath: `/builtin/${id}`,
+  });
+
+  beforeEach(() => {
+    vi.mocked(activatePlugin).mockClear();
+    usePluginStore.setState({
+      plugins: {
+        canvas: disabledBuiltin('canvas', 'Canvas'),
+        'group-project': disabledBuiltin('group-project', 'Group Project'),
+        'sticky-note': disabledBuiltin('sticky-note', 'Sticky Note'),
+      },
+      appEnabled: [],
+      projectEnabled: {},
+      externalPluginsEnabled: false,
+    });
+    useUIStore.setState({ settingsContext: 'app' });
+    useProjectStore.setState({ activeProjectId: null, projects: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    usePluginStore.setState(initialPluginState, true);
+    useUIStore.setState(initialUiState, true);
+    useProjectStore.setState(initialProjectState, true);
+  });
+
+  it('enabling canvas also enables, activates and persists every canvas sub-plugin', async () => {
+    const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockResolvedValue(undefined);
+    try {
+      render(React.createElement(PluginListSettings));
+
+      fireEvent.click(screen.getByRole('switch', { name: 'Canvas' }));
+
+      await waitFor(() => {
+        expect(storageWrite).toHaveBeenCalled();
+      });
+
+      const { appEnabled } = usePluginStore.getState();
+      expect(appEnabled).toContain('canvas');
+      expect(CANVAS_SUB_PLUGIN_IDS.size).toBeGreaterThan(0);
+      for (const subId of CANVAS_SUB_PLUGIN_IDS) {
+        expect(appEnabled).toContain(subId);
+        expect(activatePlugin).toHaveBeenCalledWith(subId);
+        expect(usePluginStore.getState().plugins[subId].status).toBe('registered');
+      }
+
+      const persisted = storageWrite.mock.calls.at(-1)?.[0];
+      expect(persisted).toMatchObject({ pluginId: '_system', scope: 'global', key: 'app-enabled' });
+      expect(persisted?.value).toEqual(expect.arrayContaining(['canvas', ...CANVAS_SUB_PLUGIN_IDS]));
+    } finally {
+      storageWrite.mockRestore();
+    }
   });
 });
 
 // ── Canvas context menu filters disabled widgets ──────
 
 describe('CanvasContextMenu filters widgets by enabled state', () => {
-  it('filters against appEnabled only: MCP always runs (structural)', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const source = fs.readFileSync(
-      path.resolve(__dirname, 'builtin/canvas/CanvasContextMenu.tsx'),
-      'utf-8',
-    );
+  const initialPluginState = usePluginStore.getState();
 
-    // Must import the plugin store for enabled-state filtering
-    expect(source).toContain("from '../../plugin-store'");
-    expect(source).toContain('usePluginStore');
+  beforeEach(() => {
+    _resetRegistryForTesting();
+  });
 
-    // Must read appEnabled from the store
-    expect(source).toContain('appEnabled');
+  afterEach(() => {
+    cleanup();
+    _resetRegistryForTesting();
+    usePluginStore.setState(initialPluginState, true);
+  });
 
-    // No MCP gate: the Clubhouse MCP always runs
-    expect(source).not.toContain('mcpEnabled');
-    expect(source).not.toContain('mcpSettingsStore');
+  it('shows only widgets whose plugin is in appEnabled, including MCP-requiring ones (no MCP gate)', () => {
+    registerCanvasWidgetType('app-on', makeDeclaration('alpha', 'Alpha Widget'), makeDescriptor('alpha'));
+    registerCanvasWidgetType('mcp-on', makeDeclaration('beta', 'Beta Widget'), makeDescriptor('beta'));
+    registerCanvasWidgetType('project-only', makeDeclaration('gamma', 'Gamma Widget'), makeDescriptor('gamma'));
+    registerCanvasWidgetType('off', makeDeclaration('delta', 'Delta Widget'), makeDescriptor('delta'));
+
+    usePluginStore.setState({
+      plugins: {
+        'mcp-on': {
+          manifest: { id: 'mcp-on', name: 'MCP On', version: '1.0.0', engine: { api: 0.8 }, scope: 'app', requiresMcp: true },
+          status: 'activated',
+          source: 'builtin',
+          pluginPath: '/builtin/mcp-on',
+        },
+      },
+      appEnabled: ['app-on', 'mcp-on'],
+      // A project-level enablement alone must not surface a widget.
+      projectEnabled: { p1: ['project-only'] },
+    } as never);
+
+    render(React.createElement(CanvasContextMenu, { x: 10, y: 10, onSelect: vi.fn(), onDismiss: vi.fn() }));
+
+    expect(screen.getByTestId('canvas-context-menu-plugin:app-on:alpha')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-context-menu-plugin:mcp-on:beta')).toBeInTheDocument();
+    expect(screen.queryByTestId('canvas-context-menu-plugin:project-only:gamma')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('canvas-context-menu-plugin:off:delta')).not.toBeInTheDocument();
+    // Built-in entries are unaffected by plugin enablement.
+    expect(screen.getByTestId('canvas-context-menu-agent')).toBeInTheDocument();
   });
 });
 
