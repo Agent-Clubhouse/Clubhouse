@@ -549,6 +549,11 @@ export class ProjectImportService {
       if (!stored || durable?.retirement) stored = durable;
     }
     if (!stored || stored.plan.agentId !== agentId) throw new ImportError('import_not_found', 'No import with that id belongs to this caller.');
+    return this.presentReceipt(stored, active !== undefined);
+  }
+
+  /** Formats one already-resolved receipt; performs no history read, so a committed outcome can be presented without a second one. */
+  private async presentReceipt(stored: ImportReceipt, active: boolean): Promise<ImportStatus> {
     const receipt = structuredClone(stored);
     if (!active && !receipt.retirement && ACTIVE_PHASES.has(receipt.phase)) {
       receipt.failedAt = receipt.phase;
@@ -716,14 +721,16 @@ export class ProjectImportService {
         if (!current?.retirement || current.retirement.id !== review.id) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
         current.retirement.phase = 'completed';
       };
-      if (storeHooks && !committed) {
-        await this.deps.store.update(finalize, storeHooks);
-      } else {
-        await this.deps.store.update(finalize);
-      }
+      const finalState = storeHooks && !committed
+        ? await this.deps.store.update(finalize, storeHooks)
+        : await this.deps.store.update(finalize);
       this.terminal.delete(receipt.id);
       this.retirementReviews.delete(reviewId);
-      return this.status(review.agentId, review.importId);
+      // The retirement is durably complete. Present the committed receipt itself: a fresh history
+      // read here could fail and turn a finished retirement into a reported failure (#5878).
+      const finalized = finalState.receipts.find((r) => r.id === receipt.id);
+      if (!finalized) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
+      return await this.presentReceipt(finalized, false);
     } catch (error) {
       // telemetry-exempt: registry/filesystem details stay private; the durable journal guides reconciliation.
       if (error instanceof ImportError) throw error;

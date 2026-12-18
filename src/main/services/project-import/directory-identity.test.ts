@@ -25,6 +25,7 @@ import { decodeImportState, encodeImportState, ImportStore } from './store';
 import {
   EXACT_DIRECTORY_IDENTITY_PREFIX,
   IMPORT_EFFECTS,
+  ImportError,
   compareDirectoryIdentity,
   directoryIdentity,
   legacyDirectoryIdentity,
@@ -498,6 +499,79 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     const retired = await service.retireForUser(review.id);
     expect(retired.retirement?.phase).toBe('completed');
     expect(retired.directoryIdentity).toBe(directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }));
+  });
+
+  describe('retirement finalization status (#5878)', () => {
+    async function reviewedFailedImport() {
+      const { parent, destination, store } = makeCaseDirs();
+      fs.mkdirSync(destination);
+      installStatOverrides({
+        byPath: new Map([
+          [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
+          [normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C }],
+        ]),
+      });
+      const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
+      const receipt: ImportReceipt = {
+        id: randomUUID(),
+        plan,
+        phase: 'failed',
+        failedAt: 'initializing',
+        reason: 'git_failed',
+        updatedAt: 2_000,
+        directoryIdentity: directoryIdentity({ dev: NTFS_DEV, ino: COLLIDING_INO_A }),
+        cloneCompleted: false,
+        agentCreated: false,
+        agentStarted: false,
+      };
+      await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
+      await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
+      const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
+      const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
+      return { service, store, review, receiptId: receipt.id };
+    }
+
+    it('reports a finished retirement as completed even when reading history back afterwards fails', async () => {
+      const { service, store, review, receiptId } = await reviewedFailedImport();
+      const realUpdate = store.update.bind(store);
+      let updates = 0;
+      let finalized = false;
+      vi.spyOn(store, 'update').mockImplementation(async (fn, hooks) => {
+        const state = await realUpdate(fn, hooks);
+        if (++updates === 2) finalized = true;
+        return state;
+      });
+      const realGet = store.get.bind(store);
+      vi.spyOn(store, 'get').mockImplementation(async () => {
+        if (finalized) throw new Error('EIO');
+        return realGet();
+      });
+
+      const retired = await service.retireForUser(review.id);
+
+      expect(updates).toBe(2);
+      expect(retired.id).toBe(receiptId);
+      expect(retired.retirement?.phase).toBe('completed');
+      expect(retired.recovery).toContain('Import claim retired.');
+
+      // The durable journal really is completed, and the consumed review cannot be replayed.
+      finalized = false;
+      expect((await store.get()).receipts.find((r) => r.id === receiptId)?.retirement?.phase).toBe('completed');
+      await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_review_required' });
+    });
+
+    it('still reports failure when the finalizing save itself is not committed', async () => {
+      const { service, store, review, receiptId } = await reviewedFailedImport();
+      const realUpdate = store.update.bind(store);
+      let updates = 0;
+      vi.spyOn(store, 'update').mockImplementation((fn, hooks) => {
+        if (++updates === 2) return Promise.reject(new ImportError('history_unavailable', 'Import history could not be saved.'));
+        return realUpdate(fn, hooks);
+      });
+
+      await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'history_unavailable' });
+      expect((await store.get()).receipts.find((r) => r.id === receiptId)?.retirement?.phase).toBe('pending');
+    });
   });
 
   it('refuses retirement for a new receipt when destination is the exact same directory and logs booleans only', async () => {
