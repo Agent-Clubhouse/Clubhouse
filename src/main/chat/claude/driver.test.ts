@@ -88,9 +88,8 @@ class Drafts {
       const left = deadline - Date.now();
       if (left <= 0) throw new Error(`Timed out waiting for ${type}; saw ${this.types().join(', ')}`);
       await new Promise<void>((resolve, reject) => {
-        let t: ReturnType<typeof setTimeout>;
         const onWake = () => { clearTimeout(t); resolve(); };
-        t = setTimeout(() => {
+        const t = setTimeout(() => {
           const i = this.wake.indexOf(onWake);
           if (i >= 0) this.wake.splice(i, 1);
           reject(new Error(`Timed out waiting for ${type}; saw ${this.types().join(', ')}`));
