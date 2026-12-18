@@ -183,13 +183,26 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
       ? { kind: 'risk', text: `${plural(checks.dirty, 'file', 'files')} not committed` }
       : { kind: 'ok', text: 'No uncommitted files' },
     checks.unpushed > 0
-      ? { kind: 'risk', text: commits(checks.unpushed, 'not pushed') }
-      : { kind: 'ok', text: 'Every commit is pushed or on another branch' },
+      ? {
+          kind: 'risk',
+          text: commits(checks.unpushed, 'not pushed'),
+          ...(checks.unpushedCommits && checks.unpushedCommits.length > 0 && {
+            detail: checks.unpushedCommits.map((c) => `${c.sha} ${c.subject} (${c.ref})`).join('\n'),
+          }),
+        }
+      : checks.landedProof
+        ? {
+            kind: 'ok',
+            text: `${commits(checks.landedProof.commitCount, 'not pushed')}, but final content is in ${checks.landedProof.shortCommit}`,
+            detail: `Proven in ${checks.landedProof.shortCommit} on ${checks.landedProof.remoteDefaultBranch} (intermediate commits whose changes were later undone on the same branch aren't checked separately).`,
+          }
+        : { kind: 'ok', text: 'Every commit is pushed or on another branch' },
   ];
   if (checks.unmerged !== null) {
+    const baseLabel = checks.unmergedBase ?? 'the base branch';
     lines.push(checks.unmerged > 0
-      ? { kind: 'info', text: commits(checks.unmerged, 'not merged into the base branch') }
-      : { kind: 'ok', text: 'Merged into the base branch' });
+      ? { kind: 'info', text: commits(checks.unmerged, `not merged into ${baseLabel}`) }
+      : { kind: 'ok', text: `Merged into ${baseLabel}` });
   }
   for (const entry of checks.scratch ?? []) {
     lines.push({ kind: 'risk', text: `Temporary worktree ${entry.path} has work and stays on disk` });

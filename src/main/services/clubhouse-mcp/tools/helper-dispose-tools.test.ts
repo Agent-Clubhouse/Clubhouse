@@ -351,6 +351,82 @@ describe('dispose_helper', () => {
     expect(mocks.disposeHelper).not.toHaveBeenCalled();
   });
 
+  it('reports landedProof and the final-content caveat when disposed via landed content (#5883)', async () => {
+    const landingSha = '1234567890abcdef1234567890abcdef12345678';
+    mocks.checks.set('helper', {
+      dirty: 0,
+      unpushed: 0,
+      unmerged: 3,
+      unmergedBase: 'origin/main',
+      landedProof: { commitCount: 3, commit: landingSha, shortCommit: '1234567', remoteDefaultBranch: 'origin/main' },
+    });
+    const { result, json } = await call('dispose_helper', { helper: 'helper' });
+    expect(result.isError).toBe(false);
+    expect(json).toMatchObject({
+      status: 'disposed',
+      forced: false,
+      unpushedCommits: 0,
+      unmergedCommits: 3,
+      unmergedBase: 'origin/main',
+      landedProof: { commitCount: 3, commit: landingSha, shortCommit: '1234567', remoteDefaultBranch: 'origin/main' },
+      message: expect.stringMatching(/3 commits aren't on the remote, but their final content is in 1234567 on origin\/main \(intermediate commits whose changes were later undone on the same branch aren't checked separately\)\./),
+    });
+  });
+
+  it('lists unpushedCommitDetails and unmergedBase when held for work at risk (#5883)', async () => {
+    mocks.checks.set('helper', {
+      dirty: 0,
+      unpushed: 2,
+      unmerged: 2,
+      unmergedBase: 'origin/main',
+      unpushedCommits: [
+        { sha: 'aaaa111', subject: 'add feature', ref: 'fix/foo' },
+        { sha: 'bbbb222', subject: 'fix typo', ref: 'fix/foo' },
+      ],
+    });
+    const { result, json } = await call('dispose_helper', { helper: 'helper' });
+    expect(result.isError).toBe(false);
+    expect(json).toMatchObject({
+      status: 'held',
+      reason: 'work-at-risk',
+      unpushedCommits: 2,
+      unpushedCommitDetails: [
+        { sha: 'aaaa111', subject: 'add feature', ref: 'fix/foo' },
+        { sha: 'bbbb222', subject: 'fix typo', ref: 'fix/foo' },
+      ],
+      unmergedBase: 'origin/main',
+    });
+  });
+
+  it('holds when a new unlanded commit is added between pre-stop check and post-stop check (#5883)', async () => {
+    mocks.running.add('helper');
+    mocks.checks.set('helper', {
+      dirty: 0,
+      unpushed: 0,
+      unmerged: 1,
+      unmergedBase: 'origin/main',
+      landedProof: { commitCount: 1, commit: 'a'.repeat(40), shortCommit: 'aaaaaaa', remoteDefaultBranch: 'origin/main' },
+    });
+    mocks.checksAfterStop.set('helper', {
+      dirty: 0,
+      unpushed: 2,
+      unmerged: 2,
+      unmergedBase: 'origin/main',
+      unpushedCommits: [{ sha: 'cccc333', subject: 'late commit before exit', ref: 'fix/foo' }],
+    });
+    const { result, json } = await call('dispose_helper', { helper: 'helper' });
+    expect(result.isError).toBe(false);
+    expect(json).toMatchObject({
+      status: 'held',
+      reason: 'work-at-risk',
+      canForce: true,
+      stopped: true,
+      unpushedCommits: 2,
+      unpushedCommitDetails: [{ sha: 'cccc333', subject: 'late commit before exit', ref: 'fix/foo' }],
+    });
+    expect(mocks.recordDisposed).not.toHaveBeenCalled();
+  });
+
   it('answers plainly for a helper already disposed', async () => {
     mocks.agents.find((a) => a.id === 'helper')!.disposedAt = '2026-10-18T01:00:00.000Z';
     const { json } = await call('dispose_helper', { helper: 'helper' });
@@ -381,6 +457,26 @@ describe('hand_off', () => {
     for (const target of ['their_helper', 'plain']) {
       const { result } = await call('hand_off', { helper: target, how: 'pushed' });
       expect(result.isError).toBe(true);
+    }
+    expect(mocks.setHelperHandoff).not.toHaveBeenCalled();
+  });
+
+  it('records a validated landingCommit on hand_off and rejects invalid ones (#5883)', async () => {
+    const sha = 'ABCDEF1234567890';
+    const { result, json } = await call('hand_off', {
+      helper: 'helper', how: 'merged', note: 'squash PR #42', landingCommit: `  ${sha}  `,
+    });
+    expect(result.isError).toBe(false);
+    expect(mocks.setHelperHandoff).toHaveBeenCalledWith(PROJECT, 'helper', 'orch', {
+      how: 'merged', note: 'squash PR #42', landingCommit: sha.toLowerCase(),
+    });
+    expect(json).toMatchObject({ status: 'handed-off', handoff: { how: 'merged', landingCommit: sha.toLowerCase() } });
+
+    mocks.setHelperHandoff.mockClear();
+    for (const bad of ['--exec=whoami', 'origin/main', 'HEAD~1', 'abc123', 'dead beef', 12345]) {
+      const res = await call('hand_off', { helper: 'helper', how: 'merged', landingCommit: bad });
+      expect(res.result.isError).toBe(true);
+      expect(res.text).toMatch(/landingCommit must be a hex commit SHA/);
     }
     expect(mocks.setHelperHandoff).not.toHaveBeenCalled();
   });

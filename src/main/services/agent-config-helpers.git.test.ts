@@ -127,7 +127,7 @@ describe('dispose checks against a real repository (no remote)', () => {
     fs.writeFileSync(path.join(worktree('helper-b'), 'notes.txt'), 'draft\n');
     const result = await resolveHelpersForDelete(project, 'durable_1_orch', 'dispose');
     expect(result.blocked).toEqual([
-      { agentId: 'durable_3_b', name: 'helper-b', checks: { dirty: 1, unpushed: 0, unmerged: 0 } },
+      { agentId: 'durable_3_b', name: 'helper-b', checks: { dirty: 1, unpushed: 0, unmerged: 0, unmergedBase: 'main' } },
     ]);
   });
 });
@@ -137,7 +137,7 @@ describe('dispose checks and Clubhouse\'s own config', () => {
 
   it('disposes a fresh helper whose only change is the .mcp.json Clubhouse wrote', async () => {
     fs.writeFileSync(path.join(worktree('helper-b'), '.mcp.json'), JSON.stringify(bridge, null, 2));
-    expect(await getDisposeChecks(project, 'durable_3_b')).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
+    expect(await getDisposeChecks(project, 'durable_3_b')).toEqual({ dirty: 0, unpushed: 0, unmerged: 0, unmergedBase: 'main' });
   });
 
   it('still holds for a real edit, counting it alone', async () => {
