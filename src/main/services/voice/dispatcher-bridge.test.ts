@@ -1405,6 +1405,8 @@ describe('the port voice holds', () => {
 
 describe('app-generated call context delivery', () => {
   it('sends call-start context to the controller and sends zero messages to Dispatcher Chat', async () => {
+    // An idle runtime dispatches a removable client-queued system request as an immediate prompt.
+    coordinator.sendMessage.mockResolvedValueOnce({ messageId: 'vm1', delivery: 'prompt' });
     const request = createDispatcherPort().sendCallContextRequest('Prepare this call');
     expect(await request.sent).toEqual({ kind: 'sent', messageId: 'vm1', delivery: 'prompt' });
     expect(coordinator.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued', clientQueue: true });
@@ -1715,19 +1717,21 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
     expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual(['Choose Allow always for secret deployment script']);
   });
 
-  it('keeps code-block-only or URL-only unmatched tell_user updates unspoken and flushes them to Chat on stop()', async () => {
+  it('keeps unspeakable or code-block-only unmatched tell_user updates in unspokenDeliveries and flushes them to Chat on stop()', async () => {
     const bridge = startBridge({ supportsAnnounce: true });
+    // Markdown image-only content: non-empty raw text, nothing speakable -> not announced, kept for Chat flush.
+    voiceChannel.sink!({
+      deliveryId: 'vc_unspeakable',
+      text: '![build chart](https://example.com/build/42.png)',
+      kind: 'update',
+      requestId: 'req_img',
+    });
+    // Code-block-only content: voice announces "(code in Clubhouse)" AND keeps deliveryId so the real code flushes to Chat.
     voiceChannel.sink!({
       deliveryId: 'vc_code_only',
       text: '```ts\nconsole.log("result");\n```',
       kind: 'answer',
       requestId: 'req_code',
-    });
-    voiceChannel.sink!({
-      deliveryId: 'vc_url_only',
-      text: 'https://example.com/build/42',
-      kind: 'update',
-      requestId: 'req_url',
     });
     // Empty text still drops cleanly and is never flushed.
     voiceChannel.sink!({
@@ -1736,13 +1740,13 @@ describe('direct Controller -> Voice tell_user routing (#5929)', () => {
       kind: 'update',
     });
 
-    expect(live.announced).toEqual([]);
+    expect(live.announced).toEqual(['(code in Clubhouse)']);
     expect(bridge.pendingUpdates).toBe(2);
     await bridge.stop();
-    expect(voiceChannel.unregistered).toEqual([['vc_code_only', 'vc_url_only']]);
+    expect(voiceChannel.unregistered).toEqual([['vc_unspeakable', 'vc_code_only']]);
     expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual([
+      '![build chart](https://example.com/build/42.png)',
       '```ts\nconsole.log("result");\n```',
-      'https://example.com/build/42',
     ]);
   });
 });

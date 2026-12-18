@@ -445,7 +445,7 @@ export async function deliverToChat(
   }
   if (activeVoiceSink) {
     const text = decision.voiceText ?? decision.routed.find((p) => p.text)?.text ?? full.message;
-    const kind = decision.voiceKind ?? (full.kind === 'answer' ? 'answer' : full.kind === 'check_in' ? 'check_in' : 'needs_user');
+    const kind = decision.voiceKind ?? (full.kind === 'needs_user' ? 'needs_user' : full.kind === 'check_in' ? 'check_in' : 'answer');
     const fromName = decision.fromName ?? full.from;
     const requestId = decision.requestId ?? full.request;
     const accepted = deliverToActiveVoiceSink({

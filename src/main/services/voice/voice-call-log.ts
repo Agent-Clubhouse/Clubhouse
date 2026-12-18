@@ -18,7 +18,7 @@
  */
 import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
-import { redactLiveText } from './live-redaction';
+import { LIVE_REDACTED, redactLiveText } from './live-redaction';
 import type { VoiceEvent } from './backend';
 import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type VoiceTranscriptTurn } from '../../../shared/voice';
 
@@ -124,28 +124,36 @@ function redactUnspokenItems(items: readonly string[] | undefined, red: (text: s
 export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
   const key = currentVoiceKey();
   const red = (text: string) => redactTranscriptText(text, key);
-  let turns: VoiceCallTurn[] = log.turns.map((t) => ({ speaker: t.speaker === 'voice' ? 'voice' : 'person', at: String(t.at), text: red(String(t.text)) }));
-  const joined = turns.map((t) => t.text).join('');
-  if (red(joined) !== joined) {
-    const merged: VoiceCallTurn[] = [];
-    let prev: VoiceCallTurn | null = null;
-    for (const turn of turns) {
-      if (prev) {
-        const both = prev.text + turn.text;
-        const redacted = red(both);
-        // Only a secret that reaches back into the first turn spans the boundary. A pattern that
-        // merely runs on from the first turn's end (a header value, already redacted there) leaves
-        // the first turn as it was and is not a split secret.
-        if (!redacted.startsWith(prev.text)) {
-          prev.text = redacted;
-          continue;
-        }
+  const rawTurns: VoiceCallTurn[] = log.turns.map((t) => ({
+    speaker: t.speaker === 'voice' ? 'voice' : 'person',
+    at: String(t.at),
+    text: String(t.text),
+  }));
+  const merged: VoiceCallTurn[] = [];
+  let prev: VoiceCallTurn | null = null;
+  for (const turn of rawTurns) {
+    if (prev) {
+      const prevRed = red(prev.text);
+      const currRed = red(turn.text);
+      const bothRed = red(prev.text + turn.text);
+      // Merge when joining raw turns reveals a secret reaching back into the
+      // first turn, OR when the first turn ended with a redacted secret token
+      // and the same speaker's next turn starts with non-whitespace continuation
+      // characters that belong to that same secret.
+      const spansBeforeRedaction = bothRed !== prevRed + currRed && !bothRed.startsWith(prevRed);
+      const continuesRedactedToken = prev.speaker === turn.speaker
+        && bothRed !== prevRed + currRed
+        && prevRed.endsWith(LIVE_REDACTED)
+        && /^\S/.test(turn.text);
+      if (spansBeforeRedaction || continuesRedactedToken) {
+        prev.text += turn.text;
+        continue;
       }
-      prev = { ...turn };
-      merged.push(prev);
     }
-    turns = merged;
+    prev = { ...turn };
+    merged.push(prev);
   }
+  const turns: VoiceCallTurn[] = merged.map((t) => ({ ...t, text: red(t.text) }));
   const openRequestIds = sanitizeRequestIds(log.openRequestIds);
   const unspokenTellUserUpdates = redactUnspokenItems(log.unspokenTellUserUpdates, red);
   return {

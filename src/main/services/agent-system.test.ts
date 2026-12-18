@@ -1471,7 +1471,8 @@ describe('agent-system', () => {
       it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {
         await spawnAgent({ agentId: 'dispatcher-id', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'durable' });
         expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['voice_call_context']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__voice_call_context']);
+        const lastSpawn = mockProvider.buildSpawnCommand.mock.calls[mockProvider.buildSpawnCommand.mock.calls.length - 1] as unknown as [{ allowedTools?: string[] }];
+        expect(lastSpawn[0].allowedTools).toEqual(['mcp__clubhouse__voice_call_context']);
       });
 
       it.each([

@@ -670,34 +670,39 @@ export class VoiceDispatcherBridge {
     }
     const item = newsItem(raw);
     if (!item) {
-      // Non-empty content with nothing speakable (e.g. code-block-only or URL-only):
+      // Non-empty content with nothing speakable (e.g. markdown/image-only):
       // keep deliveryId in unspokenDeliveries so it flushes to Chat at hang-up.
       this.leftInChat++;
       return;
     }
+    // If speakable() replaced code blocks or truncated long content, keep deliveryId
+    // in unspokenDeliveries so the full content still flushes to Chat at hang-up.
+    const hasUnspokenDetail = item.includes('(code in Clubhouse)')
+      || item.endsWith('More in Clubhouse.')
+      || item.endsWith('The rest is in Clubhouse.');
+    if (hasUnspokenDetail) this.leftInChat++;
     if (this.consentDelivery?.pendingCount()) {
-      this.news.push({ text: item, deliveryId: update.deliveryId });
+      this.news.push(hasUnspokenDetail ? { text: item } : { text: item, deliveryId: update.deliveryId });
       this.sayConsentLine();
       return;
     }
     if (this.announce(item)) {
-      this.unspokenDeliveries.delete(update.deliveryId);
+      if (!hasUnspokenDetail) this.unspokenDeliveries.delete(update.deliveryId);
       this.trackDelivery(item);
       return;
     }
-    this.news.push({ text: item, deliveryId: update.deliveryId });
+    this.news.push(hasUnspokenDetail ? { text: item } : { text: item, deliveryId: update.deliveryId });
   }
 
   private matchDelegationForUpdate(update: VoiceChannelUpdate): Delegation | undefined {
     if (update.requestId) {
-      const byRequest = this.queue.find((d) => d.requestId === update.requestId);
-      if (byRequest) return byRequest;
+      return this.queue.find((d) => d.requestId === update.requestId);
     }
-    if (update.kind === 'answer') {
+    if (update.kind === 'answer' && !update.fromName) {
       const openBound = this.queue.find((d) => d.turnId !== null && this.openTurns.has(d.turnId));
       if (openBound) return openBound;
       if (this.queue.length === 1) {
-        const only = this.queue.at(0);
+        const only = this.queue[0];
         if (only && only.turnId !== null) return only;
       }
     }
@@ -754,9 +759,8 @@ export class VoiceDispatcherBridge {
   private latestTurnReply(turnId: string): string {
     const buf = this.turnChunks.get(turnId);
     if (!buf) return '';
-    for (let i = buf.order.length - 1; i >= 0; i--) {
-      const id = buf.order.at(i);
-      const text = id ? buf.messages.get(id)?.trim() : undefined;
+    for (const id of [...buf.order].reverse()) {
+      const text = buf.messages.get(id)?.trim();
       if (text) return text;
     }
     return '';

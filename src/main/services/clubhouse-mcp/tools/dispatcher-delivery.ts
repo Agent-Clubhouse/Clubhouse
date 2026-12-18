@@ -103,7 +103,7 @@ export interface DispatcherDeliveryRequest {
   admission?: () => boolean;
   /** Wake an asleep controller idle first, then deliver through runtime.sendMessage so messageOptions (such as source: 'voice') and messageId are preserved. */
   wakeBeforeSend?: true;
-  messageOptions?: Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'source'>;
+  messageOptions?: Partial<Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'source'>>;
 }
 
 export type DispatcherDelivery =
@@ -324,8 +324,9 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     let queued = false;
     const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
     const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
-      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'), taskId: req.taskId, submit: req.submit, routed: req.routed,
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
       ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
       ...(req.queueRemoteNews && runtime.kind === 'chat' && { delivery: 'queued' }),
       ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
     });
@@ -413,8 +414,9 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     let queued = false;
     const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
     const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
-      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'), taskId: req.taskId, submit: req.submit, routed: req.routed,
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
       ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
       ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
     });
     queued = true;
