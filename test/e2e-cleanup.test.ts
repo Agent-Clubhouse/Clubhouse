@@ -48,16 +48,33 @@ let paths: CleanupPaths;
 const spawned: ChildProcess[] = [];
 
 /**
+ * Script every probe process runs: announce on stdout that node has booted and
+ * reached user code, then idle. The marker only reaches argv (after `--`).
+ */
+const READY_SCRIPT = "process.stdout.write('ready\\n'); setTimeout(() => {}, 60000)";
+
+/** Resolves when a probe has printed its ready line; rejects if it exits or fails to spawn first. */
+const probeReady = new WeakMap<ChildProcess, Promise<void>>();
+
+/**
  * A long-lived process whose command line contains `marker`.
  *
  * The `--` terminates node's own option parsing, so a marker that looks like a
  * flag (`--user-data-dir=…`) lands in argv instead of making node exit.
  */
 function spawnMarked(marker: string): ChildProcess {
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', marker], {
-    stdio: 'ignore',
+  const child = spawn(process.execPath, ['-e', READY_SCRIPT, '--', marker], {
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
   spawned.push(child);
+  const ready = new Promise<void>((resolve, reject) => {
+    child.stdout!.once('data', () => resolve());
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(`probe exited before it was ready (code ${code}, signal ${signal})`)));
+  });
+  // Not every test awaits readiness; a later rejection must not surface as unhandled.
+  ready.catch(() => undefined);
+  probeReady.set(child, ready);
   return child;
 }
 
@@ -70,25 +87,32 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** Poll until `predicate` holds or the deadline passes. */
+/** Poll until `predicate` holds or the deadline passes; resolves to whether it held (never throws on timeout). */
 async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return true;
-    await new Promise((r) => setTimeout(r, 50));
+  try {
+    await vi.waitFor(() => {
+      if (!predicate()) throw new Error('condition not met yet');
+    }, { timeout: timeoutMs, interval: 50 });
+    return true;
+  } catch {
+    return predicate();
   }
-  return predicate();
+}
+
+/** Assert a process is running, so one that exited on its own cannot look like one the sweep spared. */
+function expectRunning(pid: number): void {
+  expect(isAlive(pid), `probe process ${pid} exited before the sweep ran`).toBe(true);
 }
 
 /**
- * Give a freshly spawned process time to appear in the process table, and
- * assert it is actually running — otherwise a process that exited on its own
- * would look identical to one the sweep correctly spared.
+ * Wait for a probe made by `spawnMarked` to boot node and reach its script (it
+ * prints a ready line only then, with its marker already in argv), and assert
+ * it is still running — otherwise a process that exited on its own would look
+ * identical to one the sweep correctly spared.
  */
-async function waitUntilVisible(pid: number): Promise<void> {
-  await waitFor(() => isAlive(pid));
-  await new Promise((r) => setTimeout(r, 150));
-  expect(isAlive(pid), `probe process ${pid} exited before the sweep ran`).toBe(true);
+async function waitUntilVisible(child: ChildProcess): Promise<void> {
+  await probeReady.get(child);
+  expectRunning(child.pid!);
 }
 
 beforeEach(() => {
@@ -252,7 +276,7 @@ describe('kill safety', () => {
   it('does NOT kill a process merely because its command line mentions .webpack', async () => {
     // A developer's installed Clubhouse.app runs from app.asar.unpacked/.webpack.
     const victim = spawnMarked('/Applications/Clubhouse.app/Contents/Resources/app.asar.unpacked/.webpack/main/index.js');
-    await waitUntilVisible(victim.pid!);
+    await waitUntilVisible(victim);
     recordElectronApp(victim.pid, undefined, paths);
 
     const result = await sweepE2EProcesses(paths, safetyQuery());
@@ -264,7 +288,7 @@ describe('kill safety', () => {
   it('does NOT kill a process carrying a --user-data-dir switch', async () => {
     // On a dev machine the only processes with this switch are real apps.
     const victim = spawnMarked('--user-data-dir=/Users/dev/Library/Application Support/Code');
-    await waitUntilVisible(victim.pid!);
+    await waitUntilVisible(victim);
     recordElectronApp(victim.pid, undefined, paths);
 
     const result = await sweepE2EProcesses(paths, safetyQuery());
@@ -275,7 +299,7 @@ describe('kill safety', () => {
 
   it('kills a recorded process running from this repo\'s Electron dist', async () => {
     const target = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
-    await waitUntilVisible(target.pid!);
+    await waitUntilVisible(target);
     recordElectronApp(target.pid, undefined, paths);
 
     const result = await sweepE2EProcesses(paths);
@@ -288,7 +312,7 @@ describe('kill safety', () => {
     // A developer's own `npm start` uses the same binary. It is not in the
     // recorded set, and nothing is discovered by scanning, so it must survive.
     const devInstance = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
-    await waitUntilVisible(devInstance.pid!);
+    await waitUntilVisible(devInstance);
     // Deliberately not recorded.
 
     const result = await sweepE2EProcesses(paths);
@@ -302,10 +326,12 @@ describe('kill safety', () => {
     // PID is recorded, so the sweep must walk down to the helpers — killing
     // just the root is what left ~300-500MB orphans behind.
     const helperMarker = path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper');
+    // The parent reports the helper's pid only after the helper printed its ready line,
+    // so receiving it proves both processes booted and reached user code.
     const parentScript = `
       const { spawn } = require('child_process');
-      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', ${JSON.stringify(helperMarker)}], { stdio: 'ignore' });
-      console.log(child.pid);
+      const child = spawn(process.execPath, ['-e', ${JSON.stringify(READY_SCRIPT)}, '--', ${JSON.stringify(helperMarker)}], { stdio: ['ignore', 'pipe', 'ignore'] });
+      child.stdout.once('data', () => console.log(child.pid));
       setTimeout(() => {}, 60000);
     `;
     const parent = spawn(
@@ -320,8 +346,8 @@ describe('kill safety', () => {
       parent.on('error', reject);
       setTimeout(() => reject(new Error('helper pid never reported')), 5_000);
     });
-    await waitUntilVisible(parent.pid!);
-    await waitUntilVisible(helperPid);
+    expectRunning(parent.pid!);
+    expectRunning(helperPid);
 
     // Only the parent is recorded — the helper must be found by descent.
     recordElectronApp(parent.pid, undefined, paths);
@@ -335,7 +361,7 @@ describe('kill safety', () => {
   it('tolerates a recorded PID that is already gone', async () => {
     const child = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
     const pid = child.pid!;
-    await waitUntilVisible(pid);
+    await waitUntilVisible(child);
     process.kill(pid, 'SIGKILL');
     await waitFor(() => !isAlive(pid));
     recordElectronApp(pid, undefined, paths);
@@ -412,7 +438,7 @@ describe('CI is never affected', () => {
 
   it('sweeps nothing when CI is set', async () => {
     const target = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
-    await waitUntilVisible(target.pid!);
+    await waitUntilVisible(target);
     recordElectronApp(target.pid, undefined, paths);
     const strayDir = path.join(paths.tmpDir!, 'clubhouse-e2e-stray');
     fs.mkdirSync(strayDir, { recursive: true });
@@ -444,7 +470,7 @@ describe('PID recording', () => {
     const target = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
     const dir = path.join(paths.tmpDir!, 'clubhouse-e2e-crossproc');
     fs.mkdirSync(dir, { recursive: true });
-    await waitUntilVisible(target.pid!);
+    await waitUntilVisible(target);
 
     recordElectronApp(target.pid, dir, paths);
     const result = await sweepE2EProcesses(paths);
@@ -458,8 +484,8 @@ describe('PID recording', () => {
     // beforeAll runs once per file, so a full run records many instances.
     const first = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
     const second = spawnMarked(path.join(ELECTRON_DIST_DIR, 'Electron.app/Contents/MacOS/Electron'));
-    await waitUntilVisible(first.pid!);
-    await waitUntilVisible(second.pid!);
+    await waitUntilVisible(first);
+    await waitUntilVisible(second);
 
     recordElectronApp(first.pid, undefined, paths);
     recordElectronApp(second.pid, undefined, paths);
