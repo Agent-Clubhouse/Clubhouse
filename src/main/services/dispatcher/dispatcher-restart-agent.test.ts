@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRuntime, ChatRestartCustody } from '../../../shared/chat';
+import type { AgentRuntime, ChatRestartCustody, RuntimePendingSnapshot } from '../../../shared/chat';
 import type { SpawnAgentParams } from '../agent-system';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { _resetDurableRestartForTesting, RESTART_HOLD_LIMIT_MS, hasHeldDurableRestart, restartDurableAgent, type DurableRestartDeps } from './dispatcher-restart-agent';
@@ -116,15 +116,53 @@ describe('normal host Restart', () => {
     expect(f.stop).toHaveBeenCalledWith('durable', '/made-up-project', expect.any(Function));
     expect(assertAuthorized).toHaveBeenCalled();
   });
+
+  it('aligns allowStalledPending with stalled unacknowledged work while still declining live turns and approvals', async () => {
+    const ok = fixture();
+    Object.assign(ok.source, { getPendingWorkDiagnostic: () => ({ hasTurnId: false, pendingTurnsCount: 1, pendingDispatch: true, draining: true }) });
+    await restartDurableAgent({ ...ok.options, mode: 'fresh', automatic: true, allowStalledPending: true }, ok.deps);
+    expect(ok.source.takeQueueForRestart).toHaveBeenCalledWith({ automatic: true, assertAuthorized: undefined, allowStalledPending: true });
+    expect(ok.spawn).toHaveBeenCalledTimes(1);
+
+    const pendingSnapshot = (overrides: Partial<RuntimePendingSnapshot>): RuntimePendingSnapshot => ({
+      pendingPermissionIds: [], pendingQuestionIds: [], queuedMessages: [], hasActiveTurn: false, inFlightToolCount: 0, ...overrides,
+    });
+    for (const reason of ['turn', 'tool', 'permission', 'question'] as const) {
+      const f = fixture();
+      if (reason === 'turn') Object.assign(f.source, { getPendingWorkDiagnostic: () => ({ hasTurnId: true }) });
+      if (reason === 'tool') Object.assign(f.source, { getPendingSnapshot: (): RuntimePendingSnapshot => pendingSnapshot({ inFlightToolCount: 1 }) });
+      if (reason === 'permission') Object.assign(f.source, { getPendingSnapshot: (): RuntimePendingSnapshot => pendingSnapshot({ pendingPermissionIds: ['p1'] }) });
+      if (reason === 'question') Object.assign(f.source, { getPendingSnapshot: (): RuntimePendingSnapshot => pendingSnapshot({ pendingQuestionIds: ['q1'] }) });
+      await expect(restartDurableAgent({ ...f.options, mode: 'fresh', automatic: true, allowStalledPending: true }, f.deps)).rejects.toMatchObject({ restartDeclined: true });
+      expect(f.stop).not.toHaveBeenCalled();
+      expect(f.spawn).not.toHaveBeenCalled();
+    }
+  });
 });
 
 it('requires an observed exit for automatic recovery after retirement but lets a manual Restart state the uncertainty', async () => {
   const f = fixture(); f.retire();
   await expect(restartDurableAgent({ ...f.options, mode: 'fresh', automatic: true, processLoss: { confirmed: false } }, f.deps)).rejects.toThrow('could not confirm exit');
+  await expect(restartDurableAgent({ ...f.options, mode: 'fresh', automatic: true }, f.deps)).rejects.toThrow('could not confirm exit');
   expect(f.spawn).not.toHaveBeenCalled();
   const manual = await restartDurableAgent({ ...f.options, mode: 'fresh', processLoss: { confirmed: false } }, f.deps);
   expect(manual).toMatchObject({ previousExitUnconfirmed: true, messagesMayNeedResending: true, unknownMessageIds: [], restoredMessageIds: [] });
   expect(f.source.takeQueueForRestart).not.toHaveBeenCalled();
+});
+
+it('allows automatic recovery after retirement when child exit was observed, or for a cleanly sleeping quiet rollover', async () => {
+  const confirmed = fixture(); confirmed.retire();
+  const recovered = await restartDurableAgent({ ...confirmed.options, mode: 'fresh', automatic: true, processLoss: { confirmed: true } }, confirmed.deps);
+  expect(recovered).toMatchObject({ messagesMayNeedResending: true, unknownMessageIds: [], restoredMessageIds: [] });
+  expect(recovered.previousExitUnconfirmed).toBeUndefined();
+  expect(confirmed.spawn).toHaveBeenCalledTimes(1);
+
+  const sleeping = fixture(); sleeping.retire();
+  await expect(restartDurableAgent({ ...sleeping.options, mode: 'fresh', automatic: true, allowStopped: true, processLoss: { confirmed: false } }, sleeping.deps)).rejects.toThrow('could not confirm exit');
+  expect(sleeping.spawn).not.toHaveBeenCalled();
+  const rolled = await restartDurableAgent({ ...sleeping.options, mode: 'fresh', automatic: true, allowStopped: true }, sleeping.deps);
+  expect(rolled.previousExitUnconfirmed).toBeUndefined();
+  expect(sleeping.spawn).toHaveBeenCalledTimes(1);
 });
 
 it('returns a declined automatic take to the same live source and releases its hold', async () => {

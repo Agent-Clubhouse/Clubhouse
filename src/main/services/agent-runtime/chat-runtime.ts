@@ -3100,7 +3100,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   /** Transfer only input that has never reached a provider. The host retains custody on failure. */
-  async takeQueueForRestart(options: { automatic?: boolean; assertAuthorized?: () => void } = {}): Promise<ChatRestartCustody> {
+  async takeQueueForRestart(options: { automatic?: boolean; allowStalledPending?: boolean; assertAuthorized?: () => void } = {}): Promise<ChatRestartCustody> {
     options.assertAuthorized?.();
     if (this.restartCustody) return this.restartCustody;
     if (this.restoredRestartCustody) { const held = restartQueues.get(this.restoredRestartCustody); if (held) held.hadOriginInput ||= this.sessionHadOriginInput; return this.restoredRestartCustody; }
@@ -3110,9 +3110,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       options.assertAuthorized?.();
       if (this.ended || this.swapping || this.stopping || this.failing) throw new Error('The original chat session changed.');
       if (options.automatic && (this.hasUnsettledPermissions() || this.questions.size > 0
-        || afterPublication && (this.turnId !== undefined || this.pendingDispatch || this.dispatchInFlight || this.pendingTurns.size > 0 || this.draining
-          || this.session && ((this.acceptedInputs.get(this.session)?.inputs.size ?? 0) > 0
-            || [...this.directPreparations.values()].some(preparation => preparation.session === this.session))))) throw new Error('The chat is waiting for an answer. Restart it manually to withdraw that request.');
+        || afterPublication && (this.turnId !== undefined || this.inFlightTools.size > 0
+          || !options.allowStalledPending && (this.pendingDispatch || this.dispatchInFlight || this.pendingTurns.size > 0 || this.draining
+            || this.session && ((this.acceptedInputs.get(this.session)?.inputs.size ?? 0) > 0
+              || [...this.directPreparations.values()].some(preparation => preparation.session === this.session)))))) throw new Error('The chat is waiting for an answer. Restart it manually to withdraw that request.');
     };
     check();
     this.takingRestartQueue = true;

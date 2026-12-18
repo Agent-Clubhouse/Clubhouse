@@ -391,6 +391,8 @@ export interface AgentRuntime {
     assertAuthorized?: () => void;
     /** Never withdraw a person's pending permission or question. */
     automatic?: boolean;
+    /** Proven work-stall recovery may settle unacknowledged pending dispatch/input with no live turn. */
+    allowStalledPending?: boolean;
   }): Promise<ChatRestartCustody>;
   /** Install custody and its ownership fence before a new provider can emit events; transfer exactly once. */
   restoreQueueAfterRestart?(custody: ChatRestartCustody): Promise<void>;

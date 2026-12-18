@@ -43,6 +43,10 @@ export interface DurableRestartOptions {
   automatic?: boolean;
   /** Main-only observed fact for a runtime that already retired unexpectedly. */
   processLoss?: { confirmed: boolean };
+  /** Quiet-day rollover may replace a cleanly sleeping controller with no process loss. */
+  allowStopped?: boolean;
+  /** Proven work-stall recovery may settle unacknowledged pending dispatch/input with no live turn. */
+  allowStalledPending?: boolean;
   assertAuthorized?: () => void;
   /** Persist request classifications before stopping the original process. */
   afterQueueHeld?: (queue: ChatRestartCustody) => void | Promise<void>;
@@ -263,7 +267,8 @@ async function restart(options: DurableRestartOptions, deps: DurableRestartDeps)
   if (!state) {
     const source = initialSource;
     if (isRunning(agentId) && !source && !runtimeOf(agentId)) throw new Error('The running session cannot be inspected safely.');
-    if (options.automatic && !source) throw new Error('The previous process could not confirm exit. Press Restart to continue; messages in progress may need sending again.');
+    const allowedWithoutSource = options.processLoss ? options.processLoss.confirmed : options.allowStopped === true;
+    if (options.automatic && !source && !allowedWithoutSource) throw new Error('The previous process could not confirm exit. Press Restart to continue; messages in progress may need sending again.');
     state = { sources: source ? [{ runtime: source, stopAttempted: false, stopped: false }] : [], queues: [], queueHeldAt: new WeakMap(), oldNativeId: initialNativeId ?? config.lastSessionId,
       oldProvider: initialProvider,
       stopped: false, prepared: false, conversationKept: false, endedQueues: [], notSentMessageIds: [], notSentTaskIds: [], afterHoldExpired: options.afterHoldExpired,
@@ -278,7 +283,8 @@ async function restart(options: DurableRestartOptions, deps: DurableRestartDeps)
     const pending = source.getPendingSnapshot?.();
     const diagnostic = source.getPendingWorkDiagnostic?.();
     if (!pending || pending.pendingPermissionIds.length || pending.pendingQuestionIds.length || pending.inFlightToolCount
-      || diagnostic?.hasTurnId || diagnostic?.pendingTurnsCount || diagnostic?.pendingDispatch || diagnostic?.draining || source.getTurnStartedAt?.() != null) {
+      || diagnostic?.hasTurnId || source.getTurnStartedAt?.() != null
+      || !options.allowStalledPending && (diagnostic?.pendingTurnsCount || diagnostic?.pendingDispatch || diagnostic?.draining)) {
       throw new RestartDeclined('New work or a pending answer prevents an automatic Restart.');
     }
   };
@@ -354,14 +360,15 @@ async function restart(options: DurableRestartOptions, deps: DurableRestartDeps)
     const facts = source.getRestartSourceFacts?.();
     if (!source.takeQueueForRestart) throw new Error('This session cannot preserve queued messages for Restart.');
     const heldAt = Date.now();
+    const takeOptions = { automatic: options.automatic, assertAuthorized, ...(options.allowStalledPending && { allowStalledPending: true }) };
     try {
-      entry.custody = await source.takeQueueForRestart({ automatic: options.automatic, assertAuthorized });
+      entry.custody = await source.takeQueueForRestart(takeOptions);
       state.queues.push(entry.custody); recordQueueHeld(state, entry.custody, heldAt);
     } catch (error) {
       // Retirement can finish while preparation rolls back. Retrieve any queue
       // the runtime retained before reporting failure or saving its outcomes.
       try {
-        const retained = await source.takeQueueForRestart({ automatic: options.automatic, assertAuthorized });
+        const retained = await source.takeQueueForRestart(takeOptions);
         entry.custody = retained; state.queues.push(retained); recordQueueHeld(state, retained, heldAt);
         await options.afterQueueHeld?.(retained);
       } catch { /* telemetry-exempt: the original failure is reported below; no input is submitted. */ }

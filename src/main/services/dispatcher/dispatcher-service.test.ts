@@ -34,6 +34,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 
 vi.mock('../annex-settings', () => ({ networkEnabled: () => h.federation }));
 vi.mock('../annex-peers', async original => ({ ...await original<typeof import('../annex-peers')>(), listPeers: () => h.peers }));
+vi.mock('./dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blocked: () => false } }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));

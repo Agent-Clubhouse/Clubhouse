@@ -28,7 +28,9 @@ vi.mock('./dispatcher-service', () => ({
 import * as agentConfig from '../agent-config';
 import { getAgentRuntime } from '../agent-runtime';
 import { agentRegistry } from '../agent-registry';
-import { _resetDispatcherProcessExitsForTesting } from './dispatcher-process-exits';
+import { _resetDispatcherProcessExitsForTesting, noteDispatcherProcessExit } from './dispatcher-process-exits';
+import { AUTO_RESTART_LIMIT, dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
+import { _resetDispatcherDeliveryHoldForTesting, dispatcherNeedsRestart, holdDispatcherUntilRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import * as restartHost from './dispatcher-restart-agent';
 import * as staleSession from '../agent-runtime/stale-session';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
@@ -61,6 +63,8 @@ const newsFile = () => path.join(h.base, 'dispatcher-news.json');
 beforeEach(async () => {
   await _resetDispatcherRequestsForTesting();
   _resetDispatcherProcessExitsForTesting();
+  _resetDispatcherDeliveryHoldForTesting();
+  await dispatcherRecoveryBudget.reset();
   fs.rmSync(path.join(h.base, 'dispatcher-requests.json'), { force: true });
   vi.clearAllMocks();
   fs.rmSync(memory(), { recursive: true, force: true });
@@ -527,4 +531,65 @@ it('checks both saved CLI choices before restarting either running chat', async 
     expect(preflight.mock.calls.map(args => args[0])).toEqual(['work', 'chat']);
     expect(restartWork).not.toHaveBeenCalled(); expect(restartChat).not.toHaveBeenCalled();
   } finally { preflight.mockRestore(); vi.mocked(getAgentRuntime).mockReturnValue(undefined); }
+});
+
+it('resets an exhausted automatic recovery budget and releases delivery holds after manual Restart succeeds', async () => {
+  for (let i = 0; i < AUTO_RESTART_LIMIT; i++) expect(await dispatcherRecoveryBudget.reserve()).toBe(true);
+  expect(await dispatcherRecoveryBudget.reserve()).toBe(false);
+  expect(dispatcherRecoveryBudget.blocked()).toBe(true);
+  holdDispatcherUntilRestart('work');
+  await startDispatcherFresh('work', { isRunning: () => true, prepareStart: async () => {}, restartWork: async () => emptyRecovery(), restartChat: async () => {}, addNotice: async () => {} });
+  expect(dispatcherRecoveryBudget.blocked()).toBe(false);
+  expect(dispatcherNeedsRestart('work')).toBe(false);
+});
+
+it('requires observed child exit evidence for automatic process_lost recovery and refuses unconfirmed loss', async () => {
+  await expect(startDispatcherWorkFresh('process_lost', { isRunning: () => false, recoverStoppedWork: true })).rejects.toThrow('could not confirm exit');
+  noteDispatcherProcessExit(event('session_ended', { reason: 'error', processExitConfirmed: false }));
+  await expect(startDispatcherWorkFresh('process_lost', { isRunning: () => false, recoverStoppedWork: true })).rejects.toThrow('could not confirm exit');
+
+  noteDispatcherProcessExit(event('session_ended', { reason: 'process_exit', processExitConfirmed: true }));
+  const spy = vi.spyOn(restartHost, 'restartDurableAgent').mockResolvedValueOnce({ ...emptyRecovery(), conversationKept: false });
+  try {
+    expect(await startDispatcherWorkFresh('process_lost', { isRunning: () => false, recoverStoppedWork: true, prepareStart: async () => {}, addNotice: async () => {} })).toBe('now');
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'work', mode: 'fresh', automatic: true, processLoss: { sessionId: 'old', confirmed: true }, allowStopped: false }));
+  } finally { spy.mockRestore(); }
+});
+
+it('passes allowStopped for a cleanly sleeping quiet-day rollover but refuses when an unconfirmed process loss exists', async () => {
+  noteDispatcherProcessExit(event('session_ended', { reason: 'error', processExitConfirmed: false }));
+  await expect(startDispatcherWorkFresh('inactive', { isRunning: () => false, recoverStoppedWork: true })).rejects.toThrow('could not confirm exit');
+
+  _resetDispatcherProcessExitsForTesting();
+  const spy = vi.spyOn(restartHost, 'restartDurableAgent').mockResolvedValueOnce({ ...emptyRecovery(), conversationKept: false });
+  try {
+    expect(await startDispatcherWorkFresh('inactive', { isRunning: () => false, recoverStoppedWork: true, prepareStart: async () => {}, addNotice: async () => {} })).toBe('now');
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'work', mode: 'fresh', automatic: true, allowStopped: true }));
+  } finally { spy.mockRestore(); }
+});
+
+it('does not latch dispatcherNeedsRestart on pre-stop inactive aborts, but always latches on post-stop held failures', async () => {
+  const preStopDecline = new restartHost.RestartDeclined('New work arrived before stop');
+  await expect(startDispatcherWorkFresh('inactive', {
+    isRunning: () => true, prepareStart: async () => {},
+    restartWork: async () => { throw preStopDecline; },
+  })).rejects.toThrow('New work arrived');
+  expect(dispatcherNeedsRestart('work')).toBe(false);
+
+  await expect(startDispatcherWorkFresh('inactive', {
+    isRunning: () => true, prepareStart: async () => {},
+    assertAuthorized: () => { throw new Error('The connection was revoked before delivery.'); },
+  })).rejects.toThrow('revoked');
+  expect(dispatcherNeedsRestart('work')).toBe(false);
+
+  const held = vi.spyOn(restartHost, 'heldDurableRestartResult').mockReturnValueOnce({
+    ...emptyRecovery(), conversationKept: false, exitConfirmed: true, restoredMessageIds: ['m1'], restoredTaskIds: ['t1'],
+  });
+  try {
+    await expect(startDispatcherWorkFresh('inactive', {
+      isRunning: () => true, prepareStart: async () => {},
+      restartWork: async () => { throw new restartHost.RestartDeclined('Aborted after stop'); },
+    })).rejects.toThrow('Aborted after stop');
+    expect(dispatcherNeedsRestart('work')).toBe(true);
+  } finally { held.mockRestore(); }
 });

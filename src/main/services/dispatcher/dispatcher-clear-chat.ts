@@ -18,7 +18,8 @@ import {
 import { beginWorkRequestRecovery, holdQueuedRequestsForRecovery, endHeldRequestsNotSent, whenRequestsSaved, waitingRequests, endWaitingRequests } from './dispatcher-requests';
 import { hasHeldDurableRestart, heldDurableRestartResult, restartDurableAgent, assertDurableRestartCanStart, isRestartDeclined } from './dispatcher-restart-agent';
 import { clearDispatcherProcessLoss, getDispatcherProcessLoss } from './dispatcher-process-exits';
-import { holdDispatcherUntilRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
+import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
+import { holdDispatcherUntilRestart, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import type { ChatEventDataMap } from '../../../shared/chat';
 import type { StartFreshResult, StartFreshScope } from '../../../shared/dispatcher-types';
 
@@ -148,8 +149,8 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
   return { cleared: 'next_start' };
 }
 
-/** Why the controller conversation starts fresh: the person asked, or it failed every turn. */
-export type StartFreshReason = 'user' | 'repeated_failures';
+/** Why the controller conversation starts fresh: a person asked, automatic recovery triggered, or a quiet day passed. */
+export type StartFreshReason = 'user' | 'repeated_failures' | 'stalled' | 'process_lost' | 'inactive';
 
 export interface StartFreshDeps extends ClearChatDeps {
   /** Restart the chat provider, resuming exactly the same conversation. */
@@ -167,6 +168,8 @@ export interface StartFreshDeps extends ClearChatDeps {
   onRecovery?: (result: ProcessRestartResult & { endedRequestIds: string[] }) => void;
   /** Run with hand-offs to the controller held. */
   holdDeliveries?: <T>(workId: string, fn: () => Promise<T>) => Promise<T>;
+  /** Start a replacement controller even when the old process already exited. */
+  recoverStoppedWork?: boolean;
 }
 
 /** Loaded here: the delivery module reaches agent-system and the MCP tools. */
@@ -191,12 +194,18 @@ export interface ProcessRestartResult {
 const WORK_NOTICE: Record<StartFreshReason, string> = {
   user: 'Started fresh. The previous controller session ended and is not resumed again.',
   repeated_failures: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
+  stalled: 'Started fresh. The previous controller session stopped responding to work, so Clubhouse replaced it.',
+  process_lost: 'Started fresh. The previous controller process ended unexpectedly, so Clubhouse replaced it.',
+  inactive: 'Started fresh after a quiet day. Your chat conversation is unchanged.',
 };
 
 const CHAT_NOTICE: Record<StartFreshReason, string> = {
   user: 'Dispatcher restarted. Your chat and its context are kept.',
   repeated_failures: 'Dispatcher kept failing at its work, so it restarted. '
     + 'Your chat and its context are kept.',
+  stalled: 'Dispatcher stopped responding to its work, so it restarted. Your chat and its context are kept.',
+  process_lost: 'Dispatcher lost its work process, so it restarted. Your chat and its context are kept.',
+  inactive: 'Dispatcher started a fresh work conversation after a quiet day. Your chat and its context are kept.',
 };
 
 async function currentWorkSession(dir: string, agentId: string): Promise<string | null> {
@@ -245,9 +254,15 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
   await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, workId);
   return (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async () => {
     const sessionId = await (deps.workSessionId ?? currentWorkSession)(dir, workId);
-    if (reason !== 'user' && !(deps.isRunning ?? agentSystem.isAgentRunning)(workId)) throw new Error('The previous process could not confirm exit. Press Restart to continue; messages in progress may need sending again.');
+    const running = (deps.isRunning ?? agentSystem.isAgentRunning)(workId);
+    const loss = getDispatcherProcessLoss(workId);
+    const allowConfirmedLoss = reason === 'process_lost' && loss?.confirmed === true;
+    const allowStoppedInactive = reason === 'inactive' && !loss && !hasHeldDurableRestart(workId);
+    if (reason !== 'user' && !running && !allowConfirmedLoss && !allowStoppedInactive) {
+      throw new Error('The previous process could not confirm exit. Press Restart to continue; messages in progress may need sending again.');
+    }
     deps.assertAuthorized?.();
-    if (!(deps.isRunning ?? agentSystem.isAgentRunning)(workId) && getAgentRuntime(workId)?.kind !== 'chat' && !agentSystem.isAgentStarting?.(workId) && !hasHeldDurableRestart(workId) && !getDispatcherProcessLoss(workId)) {
+    if (!running && getAgentRuntime(workId)?.kind !== 'chat' && !agentSystem.isAgentStarting?.(workId) && !hasHeldDurableRestart(workId) && !deps.recoverStoppedWork && !loss) {
       if (sessionId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, sessionId);
       else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
       (deps.noteNextStart ?? noteNextStartNotice)(workId, { level: reason === 'user' ? 'info' : 'warn', code: 'started_fresh', message: WORK_NOTICE[reason] });
@@ -288,7 +303,7 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
       } else {
         await restartDurableAgent({ agentId: workId, projectPath: dir, mode: 'fresh',
           automatic: reason !== 'user', assertAuthorized: deps.assertAuthorized,
-          processLoss: getDispatcherProcessLoss(workId),
+          processLoss: loss, allowStopped: allowStoppedInactive, allowStalledPending: reason === 'stalled',
           afterQueueHeld: async queue => { holdQueuedRequestsForRecovery([...queue.restoredTaskIds, ...(queue.provenUnsentTaskIds ?? [])], queue.unknownTaskIds); await whenRequestsSaved(); },
           afterHoldExpired: result => recordHoldExpired(result.notSentTaskIds, deps),
           beforeStart: quarantine, afterRestore: complete,
@@ -304,7 +319,12 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
       if (ended) complete(ended);
       else if (held?.exitConfirmed) complete(held);
       else accounting.abort();
-      if (held || hasHeldDurableRestart(workId)) { holdQueuedRequestsForRecovery([...(held?.restoredTaskIds ?? []), ...(held?.provenUnsentTaskIds ?? [])], held?.unknownTaskIds); holdDispatcherUntilRestart(workId); }
+      if (held || hasHeldDurableRestart(workId)) {
+        holdQueuedRequestsForRecovery([...(held?.restoredTaskIds ?? []), ...(held?.provenUnsentTaskIds ?? [])], held?.unknownTaskIds);
+        holdDispatcherUntilRestart(workId);
+      } else if (!isRestartDeclined(err) && reason !== 'inactive') {
+        holdDispatcherUntilRestart(workId);
+      }
       throw err;
     }
   });
@@ -382,7 +402,16 @@ async function restartDispatcherOnce(scope: StartFreshScope, deps: StartFreshDep
   if (chatId) await tell(chatId, { level: errors.length ? 'warn' : level, code: errors.length ? 'dispatcher_restart_needed' : 'dispatcher_work_started_fresh', message: updates.join(' ') }, deps);
   for (const id of unknowns) reportedUnknownMessages.add(id);
   while (reportedUnknownMessages.size > 2048) reportedUnknownMessages.delete(reportedUnknownMessages.values().next().value!);
-  if (errors.length) throw Object.assign(new Error(`${updates.join(' ')} ${errors.map((err) => err instanceof Error ? err.message : String(err)).join(' ')}`), { dispatcherRestartNoticeRecorded: true });
+  if (errors.length) {
+    const workId = (deps.workAgentId ?? getDispatcherAgentId)();
+    if (workFailed && workId) holdDispatcherUntilRestart(workId);
+    throw Object.assign(new Error(`${updates.join(' ')} ${errors.map((err) => err instanceof Error ? err.message : String(err)).join(' ')}`), { dispatcherRestartNoticeRecorded: true });
+  }
+  if (reason === 'user') {
+    await dispatcherRecoveryBudget.reset();
+    const workId = (deps.workAgentId ?? getDispatcherAgentId)();
+    if (workId) releaseDispatcherAfterRestart(workId);
+  }
   if (terminalChat) return { work, chatUnchanged: true };
   return scope === 'both' ? { work, chat } : { work };
 }

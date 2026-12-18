@@ -39,7 +39,8 @@ import type { GrantCallTarget, GrantDecision } from '../../../../shared/agent-gr
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../../shared/chat';
 import type { McpToolResult } from '../types';
 import { wakeWiredAgent, type WakeAgentRequest, type DurableAgentLocation } from './agent-lifecycle';
-import { dispatcherAdmissionsHeld, dispatcherNeedsRestart, dispatcherStopGeneration, notifyDispatcherAdmissionChange, onDispatcherAdmissionChange, releaseDispatcherAfterRestart, waitForDispatcherRestart, _resetDispatcherDeliveryHoldForTesting } from './dispatcher-delivery-hold';
+import { dispatcherAdmissionsHeld, dispatcherNeedsRestart, dispatcherStopGeneration, holdDispatcherUntilRestart, notifyDispatcherAdmissionChange, onDispatcherAdmissionChange, releaseDispatcherAfterRestart, waitForDispatcherRestart, _resetDispatcherDeliveryHoldForTesting } from './dispatcher-delivery-hold';
+import { dispatcherRecoveryBudget } from '../../dispatcher/dispatcher-recovery-budget';
 import { bindingManager } from '../binding-manager';
 
 /** The Dispatcher as a connected agent sees it, for the wake grant. */
@@ -113,6 +114,7 @@ export type DispatcherDelivery =
 
 /** One delivery at a time per Dispatcher session. */
 const queues = new Map<string, Promise<unknown>>();
+const pendingAdmissions = new Map<string, number>();
 /** Admission barrier, independent of a send that may be stuck inside the old provider. */
 const recoveryHolds = new Map<string, { waiting: Promise<void>; beforeStop: number }>();
 /** Only a session started without input can be safely moved out of the terminal, whose turn state is unknown. */
@@ -134,6 +136,7 @@ function untouched(agentId: string): boolean {
 
 class ControllerReceivedInputError extends Error {}
 class DispatcherNeedsRestartError extends Error { constructor() { super('The Dispatcher needs Restart. This message was not delivered.'); } }
+class DeliveryAdmissionRevokedError extends Error {}
 
 function captureLocalOrigin(target: string, taskId: string | undefined, payload: unknown) {
   return hasLocalCausalCall() && !hasFederationInputScope()
@@ -149,6 +152,7 @@ async function withCapturedOrigin<T>(captured: ReturnType<typeof captureLocalOri
 
 function inOrder<T>(key: string, fn: (heldForRestart: boolean, admit: () => void, wasHeld: boolean) => Promise<T>): Promise<T> {
   if (dispatcherNeedsRestart(key) && !recoveryHolds.has(key)) return Promise.reject(new DispatcherNeedsRestartError());
+  pendingAdmissions.set(key, (pendingAdmissions.get(key) ?? 0) + 1);
   let wasHeld = dispatcherAdmissionsHeld(key) || recoveryHolds.has(key);
   let beforeStop = recoveryHolds.get(key)?.beforeStop ?? dispatcherStopGeneration(key);
   let cancelled = false; let entered = false;
@@ -173,6 +177,8 @@ function inOrder<T>(key: string, fn: (heldForRestart: boolean, admit: () => void
   const tail = run.catch((): void => undefined);
   queues.set(key, tail);
   void tail.then(() => {
+    const pending = (pendingAdmissions.get(key) ?? 1) - 1;
+    if (pending) pendingAdmissions.set(key, pending); else pendingAdmissions.delete(key);
     if (queues.get(key) === tail) queues.delete(key);
   });
   return Promise.race([run, refusal]).finally(stop);
@@ -189,6 +195,7 @@ function errorText(err: unknown): string {
  */
 export function deliverToDispatcher(req: DispatcherDeliveryRequest): Promise<DispatcherDelivery> {
   const inboxId = dispatcherInboxId(req.targetId);
+  if (dispatcherRecoveryBudget.blocked()) holdDispatcherUntilRestart(inboxId);
   const captured = captureLocalOrigin(inboxId, req.taskId, req.text);
   const { senderId, targetId, admission, wakeAsReceiver } = req;
   const action = req.fromAction === true;
@@ -232,6 +239,7 @@ async function wakeController(req: WakeAgentRequest): Promise<McpToolResult> {
  */
 export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?: boolean } = {}): Promise<McpToolResult> {
   const inboxId = dispatcherInboxId(req.targetId);
+  if (dispatcherRecoveryBudget.blocked()) holdDispatcherUntilRestart(inboxId);
   const captured = req.mission ? captureLocalOrigin(inboxId, req.taskId, req.mission) : undefined;
   const own = req.callerId === inboxId || isDispatcherIdentityAgentId(req.callerId);
   const wakeAtAdmission = own ? undefined : decideGrant(req.callerId, 'agent.wake', DISPATCHER_TARGET).outcome;
@@ -308,8 +316,42 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
   const { senderId, targetName } = req;
   const meta = { sourceAgent: senderId, targetAgent: inboxId, taskId: req.taskId };
 
+  const prepareInactive = async (): Promise<{ coldStarted: boolean; refused?: string }> => {
+    if (!isDispatcherEnabled() || federationTurnOpen(inboxId)) return { coldStarted: false };
+    try {
+      const { prepareWorkAfterInactivity } = await import('../../dispatcher/dispatcher-idle-conversation');
+      const coldStarted = await prepareWorkAfterInactivity(inboxId, req.taskId, (pendingAdmissions.get(inboxId) ?? 0) > 1, {
+        assertAdmission: () => {
+          try {
+            if (heldForRestart || wasHeld) releaseAdmission();
+            else if (req.admission && !req.admission()) throw new Error('The connection was revoked before delivery.');
+          } catch (error) {
+            throw new DeliveryAdmissionRevokedError(errorText(error));
+          }
+        },
+      });
+      if (dispatcherNeedsRestart(inboxId)) return { coldStarted: false, refused: 'The Dispatcher needs Restart. This message was not delivered.' };
+      return { coldStarted };
+    } catch (error) {
+      // telemetry-exempt: revoked admission is returned to caller; other rollover failures are logged
+      if (error instanceof DeliveryAdmissionRevokedError) return { coldStarted: false, refused: error.message };
+      appLog('core:mcp', 'warn', 'send_message: quiet-day conversation rollover skipped', { meta: { ...meta, error: errorText(error) } });
+      if (dispatcherNeedsRestart(inboxId)) return { coldStarted: false, refused: 'The Dispatcher needs Restart. This message was not delivered.' };
+      return { coldStarted: false };
+    }
+  };
+
   // Running and not on its way out: deliver as send_message does to any agent.
   if (agentRegistry.get(inboxId) && !agentSystem.isAgentStopping(inboxId)) {
+    const rollover = await prepareInactive();
+    if (rollover.refused) return { delivered: false, text: rollover.refused };
+    if (heldForRestart || wasHeld) {
+      try { releaseAdmission(); }
+      catch (error) {
+        // telemetry-exempt: revoked held admission is reported to the caller as undelivered
+        return { delivered: false, text: errorText(error) };
+      }
+    }
     if (req.admission && !req.admission()) return { delivered: false, text: 'The connection was revoked before delivery.' };
     const runtime = getAgentRuntime(inboxId);
     if (!runtime) return { delivered: false, text: `${targetName}'s runtime does not support input.` };
@@ -369,6 +411,9 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
       break;
   }
 
+  const rollover = await prepareInactive();
+  if (rollover.refused) return { delivered: false, text: rollover.refused };
+  const coldStarted = rollover.coldStarted;
   appLog('core:mcp', 'info', 'send_message: waking the Dispatcher to deliver', { meta });
   const stillAllowed = req.wakeBeforeSend ? req.messageOptions?.stillAllowed : undefined;
   const wakeAdmission = (heldForRestart || req.admission || stillAllowed)
@@ -422,7 +467,7 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     queued = true;
     return {
       delivered: true,
-      woke: status === 'running',
+      woke: coldStarted || status === 'running',
       ...(sent?.delivery && { delivery: sent.delivery }),
       ...(sent?.messageId && { messageId: sent.messageId }),
     };
@@ -444,7 +489,7 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     // telemetry-exempt: wakeWiredAgent always answers JSON when it succeeds; reported to the sender as undelivered
     appLog('core:mcp', 'warn', 'send_message: unreadable wake result', { meta: { ...meta, error: errorText(err) } });
   }
-  if (messageDelivered === true) return { delivered: true, woke: status === 'running' };
+  if (messageDelivered === true) return { delivered: true, woke: coldStarted || status === 'running' };
   return {
     delivered: false,
     text: `${targetName} is ${status === 'stopping' ? 'shutting down' : 'starting'} right now, so the message was not delivered. Try again in a moment.`,
@@ -481,6 +526,7 @@ export async function holdDispatcherDeliveries<T>(targetId: string, fn: () => Pr
 export function _resetDispatcherDeliveryForTesting(): void {
   _resetDispatcherDeliveryHoldForTesting();
   queues.clear();
+  pendingAdmissions.clear();
   recoveryHolds.clear();
   idleStarts.clear();
 }
