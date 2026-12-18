@@ -100,13 +100,6 @@
         "src/renderer/plugins/PluginDialog.tsx": 1
       }
     },
-    "src/renderer/plugins/builtin/canvas/main.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1,
-        "src/renderer/plugins/builtin/canvas/main.ts": 7
-      }
-    },
     "src/renderer/scrollbar-autohide.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
