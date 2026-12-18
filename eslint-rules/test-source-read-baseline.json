@@ -108,18 +108,6 @@
         "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1
       }
     },
-    "src/renderer/plugins/builtin/canvas/canvas-ux-fixes.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/plugins/builtin/canvas/WireConfigPopover.tsx": 1
-      }
-    },
-    "src/renderer/plugins/builtin/canvas/feature-gating.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/features/settings/PluginListSettings.tsx": 1
-      }
-    },
     "src/renderer/plugins/builtin/canvas/main.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
@@ -143,13 +131,6 @@
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
         "src/renderer/index.css": 1
-      }
-    },
-    "src/renderer/stores/canvas-annex-sync.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1,
-        "src/renderer/plugins/builtin/canvas/CanvasWorkspace.tsx": 1
       }
     },
     "src/renderer/theme-gradient-surfaces.test.tsx": {
