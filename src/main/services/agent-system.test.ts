@@ -2259,6 +2259,19 @@ describe('agent-system', () => {
       expect(mockRestoreForAgent).toHaveBeenCalledWith('quick-1');
     });
 
+    it('does not inject the bridge until the config snapshot has resolved (#4475)', async () => {
+      let release!: () => void;
+      mockSnapshotFile.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+      const started = withHeadless(mockProvider as unknown as HeadlessMock, undefined, '/usr/local/bin/claude');
+      await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json')));
+      // The snapshot is still pending: nothing may be written into the folder yet.
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      release();
+      await started;
+      expect(mockInjectClubhouseMcp).toHaveBeenCalledWith('/project/parent-wt', 'quick-1', 23456, mockClaudeConventions);
+    });
+
     it.each([
       ['Codex', mockCodexProvider, 'codex-cli', '/usr/local/bin/codex'],
       ['Copilot', mockCopilotProvider, 'copilot-cli', '/usr/local/bin/copilot'],
@@ -3771,6 +3784,36 @@ describe('agent-system', () => {
 
       expect(mockSnapshotFile).toHaveBeenCalledWith('agent-1', '/project/.claude/settings.local.json');
       expect(callOrder.filter((c) => c !== 'snapshot-mcp')).toEqual(['snapshot', 'writeHooks']);
+    });
+
+    it('writes no hooks or MCP config until each snapshot has resolved (#4475)', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      const releases: Array<() => void> = [];
+      const pending = () => new Promise<void>((resolve) => { releases.push(resolve); });
+      mockSnapshotFile.mockImplementationOnce(pending).mockImplementationOnce(pending);
+      mockInjectClubhouseMcp.mockClear();
+      mockProvider.writeHooksConfig.mockClear();
+      const flush = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+
+      const started = spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      await flush();
+      // The hooks snapshot is pending: neither the MCP snapshot nor any write has run.
+      expect(releases).toHaveLength(1);
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+
+      releases[0]();
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      await flush();
+      // The MCP snapshot is pending: the setup block that writes both files has not started.
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+
+      releases[1]();
+      await started;
+      expect(mockProvider.writeHooksConfig).toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).toHaveBeenCalled();
     });
 
     it('passes onExit callback to pty spawn that calls restoreForAgent', async () => {

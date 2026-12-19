@@ -810,6 +810,22 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(agentConfig.touchSessionEntry).toHaveBeenCalledWith('/p', 'agent-1', 'native-1', 'claude-code');
   });
 
+  it('does not inject the bridge into the MCP config until its snapshot has resolved (#4475)', async () => {
+    const configPipeline = await import('../config-pipeline');
+    let release!: () => void;
+    vi.mocked(configPipeline.snapshotFile).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    registerChatDriver(new FakeChatDriver());
+    const started = tryStartChatAgent(params, provider, undefined, null);
+    await flushMicrotasks();
+    expect(configPipeline.snapshotFile).toHaveBeenCalledWith('agent-1', '/p/wt/.mcp.json');
+    expect(vi.mocked(injectClubhouseMcp)).not.toHaveBeenCalled();
+    release();
+    expect(await started).toBe('chat');
+    expect(vi.mocked(injectClubhouseMcp)).toHaveBeenCalledWith('/p/wt', 'agent-1', 4321, provider.conventions);
+    expect(vi.mocked(configPipeline.snapshotFile).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(injectClubhouseMcp).mock.invocationCallOrder[0]);
+  });
+
   it.each([
     ['a plain agent', {}],
     ['a helper', { parentAgentId: 'orch' }],

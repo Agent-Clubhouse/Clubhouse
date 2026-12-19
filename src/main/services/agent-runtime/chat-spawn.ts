@@ -692,7 +692,7 @@ async function runChatStart(
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
     const injectFile = !params.installation && provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
-    if (injectFile) configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
     let mcpPort = 0;
     try {
       // A cancel ends the wait at once; the shared bridge keeps starting for everyone else.
