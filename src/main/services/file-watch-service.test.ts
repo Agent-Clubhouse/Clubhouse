@@ -3,14 +3,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execFile } from 'child_process';
+import type { EventEmitter } from 'events';
 import { resolvePushRemote } from './git-service';
+import { tel } from '../telemetry/facade';
 
 vi.mock('child_process', async importOriginal => ({
   ...await importOriginal<typeof import('child_process')>(), execFile: vi.fn(),
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-interface FakeWatcher {
+interface FakeWatcher extends EventEmitter {
   listener: (eventType: string, filename: string) => Promise<void>;
   close: ReturnType<typeof vi.fn>;
 }
@@ -21,8 +23,9 @@ const { fakeWatchers } = vi.hoisted(() => ({ fakeWatchers: [] as FakeWatcher[] }
 // very late or not at all, including a file's creation after the watch starts.
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
+  const { EventEmitter } = await import('events');
   const watch = vi.fn((_dir: string, _options: unknown, listener: FakeWatcher['listener']) => {
-    const watcher = { listener, close: vi.fn() };
+    const watcher = Object.assign(new EventEmitter(), { listener, close: vi.fn() });
     fakeWatchers.push(watcher);
     return watcher;
   });
@@ -181,6 +184,38 @@ describe('file-watch-service', () => {
         { type: 'created', path: target },
       ]);
       expect(fs.readdirSync(tmpDir)).toEqual(['settings.json']);
+    });
+
+    it('stops and cleans up a watch whose native watcher fails, instead of throwing (#5594)', async () => {
+      const count = vi.spyOn(tel, 'count').mockImplementation(() => {});
+      const sender = makeSender();
+      startWatch('w1', path.join(tmpDir, '**', '*.ts'), sender as any);
+      const watcher = fakeWatchers[fakeWatchers.length - 1];
+      await fireEvent('change', 'a.ts');
+      expect(sender._listenerCount('destroyed')).toBe(1);
+
+      expect(() => watcher.emit('error', Object.assign(new Error('EPERM'), { code: 'EPERM' }))).not.toThrow();
+
+      expect(getActiveWatchCount()).toBe(0);
+      expect(watcher.close).toHaveBeenCalledTimes(1);
+      expect(sender._listenerCount('destroyed')).toBe(0);
+      expect(count).toHaveBeenCalledWith('clubhouse.file_watch.errors', 1, expect.any(Array));
+      // The pending event's timer was cleared with the watch.
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sender.send).not.toHaveBeenCalled();
+      count.mockRestore();
+    });
+
+    it('ignores an error from a watcher that a newer watch with the same id replaced (#5594)', () => {
+      const sender = makeSender();
+      startWatch('w1', path.join(tmpDir, '**', '*.ts'), sender as any);
+      const stale = fakeWatchers[fakeWatchers.length - 1];
+      startWatch('w1', path.join(tmpDir, '**', '*.ts'), sender as any);
+
+      stale.emit('error', new Error('EPERM'));
+
+      expect(getActiveWatchCount()).toBe(1);
+      expect(fakeWatchers[fakeWatchers.length - 1].close).not.toHaveBeenCalled();
     });
 
     it('throws if base directory does not exist', () => {

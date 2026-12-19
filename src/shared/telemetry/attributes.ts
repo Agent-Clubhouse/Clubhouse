@@ -206,6 +206,7 @@ export const ERROR_TYPES = [
   'activate_threw',
   'base_missing',
   'create_failed',
+  'watcher_error',
   'canvas_unreadable',
   'canvas_load_failed',
   // Workspace 5b (§4.11)

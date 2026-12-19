@@ -4,6 +4,7 @@ import { FileViewer, clearFileCache, fileKey } from './FileViewer';
 import { disposeAllModels, getModelContent, isModelDirty } from './MonacoEditor';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
+import { attachRemoteWatch } from '../../remote-file-watch';
 
 // The real FileViewer and MonacoEditor over a small fake model.
 const fake = vi.hoisted(() => ({
@@ -165,4 +166,28 @@ it('watches a Windows-style tab path with forward slashes, once', async () => {
   const { globs, open } = setup({ 'dist\\app.js': 'x' });
   await open('dist\\app.js');
   await waitFor(() => expect(globs()).toEqual(['**/*', 'dist/app.js']));
+});
+
+it('makes no per-file watch in a remote project, where a failed watch would pause every update', async () => {
+  const api = createMockAPI({
+    context: { mode: 'project', projectId: 'remote||satellite||p1', projectPath: '__remote__' },
+  });
+  // A remote watch factory that is allowed to start watches.
+  attachRemoteWatch(api.files, 'satellite', { projectId: 'p1' }, '__remote__', () => true);
+  const started: string[] = [];
+  window.clubhouse.annexClient.fileOperation = vi.fn(async (_host, _project, req) => {
+    if (req.op === 'stat') return { size: 5, isFile: true, isDirectory: false, modifiedAt: 1 };
+    return { data: btoa('hello'), offset: 0, length: 5, total: 5, eof: true, version: 'v1' };
+  }) as typeof window.clubhouse.annexClient.fileOperation;
+  window.clubhouse.annexClient.onFileWatchEvent = vi.fn(() => () => {}) as never;
+  window.clubhouse.annexClient.fileWatchStop = vi.fn(async () => {}) as never;
+  window.clubhouse.annexClient.fileWatchStart = vi.fn(async (_host: string, _watch: string, intent: { glob: string }) => { started.push(intent.glob); }) as never;
+
+  render(<FileViewer api={api} />);
+  await waitFor(() => expect(started).toEqual(['**/*']));
+  act(() => { fileState.openTab('dist/app.js', { preview: false }); });
+  await waitFor(() => expect(fake.editors.length).toBeGreaterThan(0));
+  await act(async () => {});
+
+  expect(started).toEqual(['**/*']);
 });

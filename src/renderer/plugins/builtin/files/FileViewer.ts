@@ -590,10 +590,14 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     sync();
     return fileState.subscribe(sync);
   }, []);
+  // Local projects only: a remote watch that fails (too many watches, a file that
+  // is missing or whose folder is removed) pauses live updates for the whole panel.
+  const remoteProject = isRemoteProjectId(api.context.projectId || '');
   useEffect(() => {
+    if (remoteProject) return undefined;
     const disposables = excludedTabPaths.map(filePath => api.files.watch(filePath, events => { void watchEventsRef.current?.(events); }));
     return () => { for (const disposable of disposables) disposable.dispose(); };
-  }, [api, watchStatus.revision, excludedTabPaths]);
+  }, [api, watchStatus.revision, excludedTabPaths, remoteProject]);
 
   // ── Reveal in tree ────────────────────────────────────────────────
 

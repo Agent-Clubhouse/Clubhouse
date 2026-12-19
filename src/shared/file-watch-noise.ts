@@ -25,6 +25,7 @@ export function isInsideWatchNoiseDir(relativePath: string): boolean {
  * A path with glob syntax in it would be read as a pattern, so it is skipped.
  */
 export function canWatchExactly(relativePath: string): boolean {
-  return !!relativePath && !relativePath.startsWith('/') && !GLOB_SPECIAL.test(relativePath)
+  return !!relativePath && !relativePath.startsWith('/') && !/^[A-Za-z]:/.test(relativePath) && !/^~(?:[\\/]|$)/.test(relativePath)
+    && !GLOB_SPECIAL.test(relativePath)
     && !relativePath.split('/').some((segment) => segment === '' || segment === '..');
 }

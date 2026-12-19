@@ -302,6 +302,13 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
     entry.watcher = watcher;
     activeWatches.set(key, entry);
 
+    // The OS can fail a live watch (a watched folder deleted, EPERM on Windows).
+    // Unhandled, an 'error' event is an uncaught exception in the main process.
+    watcher.on('error', () => {
+      tel.count('clubhouse.file_watch.errors', 1, [ATTR.errorType('watcher_error')]);
+      if (activeWatches.get(key) === entry) stopWatch(watchId, webContentsId);
+    });
+
     // Automatically clean up when the sender webContents is destroyed
     const destroyedListener = () => {
       stopWatch(watchId, webContentsId);
