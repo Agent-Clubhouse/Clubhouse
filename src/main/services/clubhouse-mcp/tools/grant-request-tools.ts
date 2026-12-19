@@ -13,7 +13,9 @@
  *   recording audit + lossless undo history, and notifying the user.
  */
 
+import * as path from 'path';
 import { evaluateGrant, GRANT_ACTIONS, GRANT_REFUSAL_MESSAGES, widerOrSame, type GrantAction, type GrantTarget } from '../../../../shared/agent-grants';
+import { isQuestionStatus } from '../../../../shared/chat-agent-status';
 import {
   GRANT_ACTION_LABELS, connectionReadScope, grantKey, grantTargetLabel,
   isExplicitDefaultGrantChoice, isFixedGrant, normalizeGrantChanges,
@@ -30,13 +32,15 @@ import * as agentGrantsService from '../../agent-grants-service';
 import { getAgentGrantRevision } from '../../agent-grants-store';
 import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
+import { listPending as listPendingCliPermissions } from '../../annex-permission-queue';
+import type { PendingPermissionRequest } from '../../agent-runtime/chat-runtime';
 import { isDispatcherAgentId, resolveDispatcherIdentity } from '../../dispatcher/dispatcher-service';
 import { federationAncestryKnown, federationTurnInputs, hasFederationInputScope } from '../../dispatcher-federation-context';
 import * as localCausalWork from '../../dispatcher-federation-local-work';
 import { listGrantRequests, recordGrantRequest, type CallApprovalScope } from '../../grant-requests';
 import { grantRequestPlaces } from '../../grant-request-places';
 import { appLog } from '../../log-service';
-import { grantRequestShown } from '../../mobile-grant-requests';
+import { grantRequestShown, type GrantRequestPlaces } from '../../mobile-grant-requests';
 import * as projectStore from '../../project-store';
 import { captureRemoteManagementAuthority } from '../../remote-management-authority';
 import { hasDirectRemoteWireInput } from '../../remote-turn-provenance';
@@ -120,6 +124,168 @@ function isTriggeredByRemote(agentId: string): boolean {
 }
 
 export const PENDING_DETAIL_MAX = 500;
+
+/** Safe read-only projection for a live CLI permission prompt (never command text, arguments, or prompt body). */
+export type PendingCliApprovalRow = {
+  kind: 'cli_permission';
+  agentId: string;
+  agentName: string;
+  toolName?: string;
+  createdAt: string;
+};
+
+interface ChatRuntimeWithPermissions {
+  agentId: string;
+  isRunning(): boolean;
+  listPendingPermissions?: () => PendingPermissionRequest[];
+}
+
+interface KnownAgentVisibility {
+  projectPath?: string;
+  targetProjectPath?: string;
+  controllerHelper?: true;
+  name?: string;
+}
+
+function samePath(a: string, b: string): boolean {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+/** Matches Needs you visibility for an agent's CLI permission prompt. */
+function isCliAgentShown(places: GrantRequestPlaces, agentId: string, known: KnownAgentVisibility | undefined): boolean {
+  if (places.dispatcher?.askingIds.includes(agentId)) return true;
+  if (known?.controllerHelper === true) {
+    if (known.targetProjectPath && places.projects.some((p) => samePath(p.path, known.targetProjectPath))) return true;
+    return places.dispatcher !== null;
+  }
+  const projectPath = agentRegistry.get(agentId)?.projectPath ?? known?.targetProjectPath ?? known?.projectPath;
+  if (!projectPath) return false;
+  if (places.dispatcher?.paths.some((p) => samePath(p, projectPath))) return true;
+  return places.projects.some((p) => samePath(p.path, projectPath));
+}
+
+async function resolveCliAgentName(
+  places: GrantRequestPlaces,
+  agentId: string,
+  known: KnownAgentVisibility | undefined,
+  peekName: ((id: string) => string | undefined) | undefined,
+): Promise<string> {
+  const cached = known?.name ?? peekName?.(agentId);
+  if (typeof cached === 'string' && cached.trim().length > 0) return cached.trim();
+  const projectPath = agentRegistry.get(agentId)?.projectPath ?? known?.targetProjectPath ?? known?.projectPath;
+  const fromConfig = await agentNameOf(agentId, projectPath);
+  if (fromConfig && fromConfig !== agentId) return fromConfig;
+  if (places.dispatcher?.askingIds.includes(agentId)) return 'Dispatcher';
+  return fromConfig || agentId;
+}
+
+function safeToolName(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
+/**
+ * Collect live local CLI permission prompts from chat runtimes and the terminal
+ * permission queue, deduplicating mirrored chat prompts so each prompt appears
+ * once, applying Needs you visibility, dropping expired/stopped prompts, and
+ * emitting only safe read-only fields (never command text, tool arguments, or
+ * prompt body).
+ */
+async function collectCliPermissionApprovals(
+  places: GrantRequestPlaces,
+  now: number,
+): Promise<Array<{ createdAtMs: number; row: PendingCliApprovalRow }>> {
+  let chatRuntimes: ChatRuntimeWithPermissions[] = [];
+  let getRuntime: ((agentId: string) => { isRunning(): boolean } | undefined) | undefined;
+  let hasChat: ((agentId: string) => boolean) | undefined;
+  try {
+    const runtimeMod = await import('../../agent-runtime');
+    chatRuntimes = runtimeMod.listChatRuntimes() as ChatRuntimeWithPermissions[];
+    getRuntime = runtimeMod.getAgentRuntime;
+    hasChat = runtimeMod.hasChatRuntime;
+  } catch {
+    // telemetry-exempt: isolated tests without full agent-runtime dependencies fall back to queue/grant reads
+  }
+
+  let getKnownAgent: ((agentId: string) => KnownAgentVisibility | undefined) | undefined;
+  let peekName: ((agentId: string) => string | undefined) | undefined;
+  try {
+    const sourcesMod = await import('../../app-event-sources');
+    getKnownAgent = sourcesMod.knownAgent;
+    peekName = sourcesMod.peekKnownAgentName;
+  } catch {
+    // telemetry-exempt: isolated tests with partial agent-config mocks fall back to agentRegistry and agentNameOf
+  }
+
+  const out: Array<{ createdAtMs: number; row: PendingCliApprovalRow }> = [];
+  const seenChatRequests = new Set<string>();
+  const chatAgentIds = new Set<string>();
+
+  // 1. Live chat runtimes are authoritative for chat agents' CLI prompts.
+  for (const runtime of chatRuntimes) {
+    chatAgentIds.add(runtime.agentId);
+    if (!runtime.isRunning() || typeof runtime.listPendingPermissions !== 'function') continue;
+    const known = getKnownAgent?.(runtime.agentId);
+    if (!isCliAgentShown(places, runtime.agentId, known)) continue;
+    const pending = runtime.listPendingPermissions();
+    if (pending.length === 0) continue;
+    const agentName = await resolveCliAgentName(places, runtime.agentId, known, peekName);
+    for (const req of pending) {
+      if (!req.requestId) continue;
+      if (isQuestionStatus({ state: 'needs_permission', toolName: req.toolName, message: '' })) continue;
+      const dedupeKey = `${runtime.agentId}\0${req.requestId}`;
+      if (seenChatRequests.has(dedupeKey)) continue;
+      seenChatRequests.add(dedupeKey);
+      const toolName = safeToolName(req.toolName);
+      const createdAtMs = Number.isFinite(req.createdAt) ? req.createdAt : now;
+      out.push({
+        createdAtMs,
+        row: {
+          kind: 'cli_permission',
+          agentId: runtime.agentId,
+          agentName,
+          ...(toolName !== undefined && { toolName }),
+          createdAt: new Date(createdAtMs).toISOString(),
+        },
+      });
+    }
+  }
+
+  // 2. Terminal permission queue (skip mirrored chat prompts and stopped/invisible agents).
+  const seenQueueRequests = new Set<string>();
+  for (const perm of listPendingCliPermissions()) {
+    if (!perm.requestId || !perm.agentId) continue;
+    if (Number.isFinite(perm.createdAt) && Number.isFinite(perm.timeoutMs) && perm.createdAt + perm.timeoutMs <= now) continue;
+    if (perm.chatRequestId) continue;
+    if (chatAgentIds.has(perm.agentId) || hasChat?.(perm.agentId)) continue;
+    const queueKey = `${perm.agentId}\0${perm.requestId}`;
+    if (seenQueueRequests.has(queueKey)) continue;
+    seenQueueRequests.add(queueKey);
+    if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
+    if (getRuntime) {
+      const runtime = getRuntime(perm.agentId);
+      if (!runtime || !runtime.isRunning()) continue;
+    }
+    const known = getKnownAgent?.(perm.agentId);
+    if (!isCliAgentShown(places, perm.agentId, known)) continue;
+    const agentName = await resolveCliAgentName(places, perm.agentId, known, peekName);
+    const toolName = safeToolName(perm.toolName);
+    const createdAtMs = Number.isFinite(perm.createdAt) ? perm.createdAt : now;
+    out.push({
+      createdAtMs,
+      row: {
+        kind: 'cli_permission',
+        agentId: perm.agentId,
+        agentName,
+        ...(toolName !== undefined && { toolName }),
+        createdAt: new Date(createdAtMs).toISOString(),
+      },
+    });
+  }
+
+  return out;
+}
 
 /** What Needs you shows, without arguments, reasons, caller context or reviews. Answering stays with a person. */
 export function pendingApprovalRow(request: GrantRequest): Record<string, unknown> {
@@ -413,19 +579,40 @@ export function registerGrantRequestTools(): void {
     'list_pending_approvals',
     {
       description:
-        'List the permission requests waiting for a person on this computer, oldest first: request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires. '
+        'List the permission requests waiting for a person on this computer, oldest first: Clubhouse permission requests (kind "call" or "grant": request id, kind, agent, where, permissions, tool and its plain-words line, and when it expires) and live CLI permission prompts raised by local chat or terminal agents (kind "cli_permission": kind, agent id and name, tool name when known, and when it started waiting — never command text, tool arguments, or prompt body). '
         + 'Read-only: only a person answers them, in Needs you on any paired desktop or phone. '
-        + 'Without machine, other_computers adds what each other computer\'s Needs you showed in its last snapshot, with its age. '
-        + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval.',
+        + 'Without machine, other_computers adds each other computer\'s Clubhouse permission requests from its last snapshot, with its age (other_computers does not include CLI prompts). '
+        + 'With machine, that computer\'s Dispatcher lists its own, under its own permissions and approval (older computers may omit CLI prompts).',
       inputSchema: { type: 'object', properties: { machine: { type: 'string', description: 'Optional paired computer name or fingerprint from list_other_dispatchers. That computer\'s Dispatcher runs this read under its own permissions and approval; its own list is returned.' } } },
     },
     async () => {
+      const now = Date.now();
       // Only the requests Needs you shows, by the same rule as devices.
       const places = grantRequestPlaces(await projectStore.list());
-      const approvals = listGrantRequests().filter((request) => grantRequestShown(places, request)).map(pendingApprovalRow);
+      const grantRows = listGrantRequests(now)
+        .filter((request) => grantRequestShown(places, request))
+        .map((request, index) => ({
+          createdAtMs: Date.parse(request.createdAt) || 0,
+          order: index,
+          row: pendingApprovalRow(request),
+        }));
+      const cliRows = (await collectCliPermissionApprovals(places, now)).map((entry, index) => ({
+        createdAtMs: entry.createdAtMs,
+        order: grantRows.length + index,
+        row: entry.row,
+      }));
+      const approvals = [...grantRows, ...cliRows]
+        .sort((a, b) => (a.createdAtMs - b.createdAtMs) || (a.order - b.order))
+        .map((entry) => entry.row);
       // Read for another computer's Dispatcher: only this computer's own requests (#4138).
-      const others = currentRemoteCaller() ? [] : otherComputersApprovals();
-      return text(JSON.stringify({ approvals, ...(others.length > 0 && { other_computers: others }) }));
+      const others = currentRemoteCaller() ? [] : otherComputersApprovals(now);
+      return text(JSON.stringify({
+        approvals,
+        ...(others.length > 0 && {
+          other_computers: others,
+          cli_prompts_note: 'CLI permission prompts (kind: "cli_permission") reflect this computer only; pass machine to query another computer directly.',
+        }),
+      }));
     },
     { group: 'dispatcher', grant: { actions: ['agent.read'], target: 'app' } },
   );
