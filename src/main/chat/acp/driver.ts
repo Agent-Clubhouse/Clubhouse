@@ -271,6 +271,12 @@ interface OpenTurn {
   outstanding: number;
 }
 
+/** The model a start asked for, or undefined when it asked for none: blank or "default" (any case) leaves the CLI on its own model. */
+function requestedModelId(model: string | undefined): string | undefined {
+  const trimmed = model?.trim();
+  return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : undefined;
+}
+
 /** The requested model isn't one the session offers this account. */
 export class AcpModelUnavailableError extends Error {
   /** A start error code (chat-spawn): the account, not the driver, so no driver-health failure. */
@@ -548,26 +554,29 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private async applyRequestedModel(opts: ChatDriverStartOptions): Promise<void> {
+    // "default" (and blank) means no choice was made: leave the CLI on its own model, as the Claude and Copilot drivers do.
+    const model = requestedModelId(opts.model);
     if (this.facts.legacyModels) {
-      if (opts.model) await this.setModel(opts.model).catch((err: Error) => { throw new AcpModelUnavailableError(opts.model!, err.message); });
+      // setModel already throws AcpModelUnavailableError for an unoffered model: rethrow it as is, wrap only other failures.
+      if (model) await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
       if (opts.effort) await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
       return;
     }
-    if (opts.model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
-      && !configChoices(this.facts.configOptions).models.some((m) => m.id === opts.model)) {
-      throw new AcpModelUnavailableError(opts.model);
+    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
+      && !configChoices(this.facts.configOptions).models.some((m) => m.id === model)) {
+      throw new AcpModelUnavailableError(model);
     }
     // Refusing needs a model option to judge by: a session with none (effort
     // only) keeps the not-applied notice below and runs on its own model.
-    if (opts.model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
       // Under 'refuse' the requested model is applied or the start fails: never
       // a session quietly running on a model the person didn't choose.
-      await this.setConfig('model', opts.model).catch((err: Error) => {
+      await this.setConfig('model', model).catch((err: Error) => {
         this.log('warn', 'Requested model not applied; refusing the start', { error: err.message });
-        throw new AcpModelUnavailableError(opts.model!, err.message);
+        throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message);
       });
-    } else if (opts.model) {
-      await this.setConfig('model', opts.model).catch((err: Error) => this.notApplied('model', opts.model!, err));
+    } else if (model) {
+      await this.setConfig('model', model).catch((err: Error) => this.notApplied('model', model, err));
     }
     if (opts.effort) {
       await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));

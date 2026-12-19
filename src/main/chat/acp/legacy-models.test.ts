@@ -5,7 +5,7 @@ import * as path from 'path';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import type { ChatEvent, ChatEventDraft } from '../../../shared/chat/events';
 import type { InitializeResponse, SessionConfigOption, SessionUpdate } from './protocol';
-import { createAcpChatDriver, type AcpLaunchSpec } from './driver';
+import { AcpModelUnavailableError, createAcpChatDriver, type AcpLaunchSpec } from './driver';
 import { ACP_LEGACY_SET_MODEL, readLegacyModels, type LegacySessionModelState } from './legacy-models';
 import { ScriptedAcpAgent, type ScriptedAgentOptions } from './testing/scripted-agent';
 
@@ -74,6 +74,55 @@ describe('opted-in legacy ACP models', () => {
     expect(agent.connections).toBe(1);
     expect(agent.promptsWritten).toBe(0);
     expect(conversation(sink.drafts)).toEqual([]);
+  });
+
+  it.each(['default', 'Default', '  DEFAULT  ', '', '   ', undefined])('treats startup model %j as unset: no model request, the CLI keeps its own model', async (model) => {
+    const { agent, session, sink } = await open({}, { model });
+    expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toEqual([]);
+    expect(agent.sentRequests('session/set_config_option')).toEqual([]);
+    expect(sink.info().at(-1)?.data.model).toBe('legacy-a');
+    expect(session.capabilities.modelSwitch).toBe('per_turn');
+    expect(agent.promptsWritten).toBe(0);
+  });
+
+  it('still applies effort when the startup model is "default"', async () => {
+    const { agent } = await open({}, { model: 'default', effort: 'high' });
+    expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toEqual([]);
+    expect(agent.sentRequests('session/set_config_option')).toEqual([{ sessionId: 'session-1', configId: 'thinking', value: 'high' }]);
+  });
+
+  it('still sets an advertised concrete startup model, trimmed', async () => {
+    const { agent, session, sink } = await open({}, { model: ' legacy-c ' });
+    expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toEqual([{ sessionId: session.nativeSessionId, modelId: 'legacy-c' }]);
+    expect(sink.info().at(-1)?.data.model).toBe('legacy-c');
+  });
+
+  it('refuses a concrete startup model the account does not offer with one unwrapped AcpModelUnavailableError', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: INIT, legacyModels: MODELS, configOptions: CONFIG });
+    const driver = createAcpChatDriver(SPEC, { connect: () => agent.connector });
+    const error = await driver.start({ ...START, model: 'legacy-z' }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AcpModelUnavailableError);
+    expect(error).toMatchObject({ name: 'AcpModelUnavailableError', code: 'model_unavailable', model: 'legacy-z' });
+    expect((error as Error).message).toBe('legacy-z is not available for this account. Choose another model and start again.');
+    expect(error).not.toHaveProperty('cause');
+    expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toEqual([]);
+    expect(agent.promptsWritten).toBe(0);
+  });
+
+  it.each(['default', ' Default ', '', undefined])('treats startup model %j as unset on a modern-only provider too', async (model) => {
+    const { agent, sink } = await open({}, { model }, { ...SPEC, legacyModels: undefined });
+    expect(agent.sentRequests('session/set_config_option')).toEqual([]);
+    expect(sink.info().at(-1)?.data.model).toBe('config-alias');
+    expect(sink.drafts.some((d) => d.type === 'notice')).toBe(false);
+  });
+
+  it('refuses an unoffered startup model on a modern-only provider with one AcpModelUnavailableError', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: INIT, configOptions: CONFIG });
+    const driver = createAcpChatDriver({ ...SPEC, legacyModels: undefined }, { connect: () => agent.connector });
+    const error = await driver.start({ ...START, model: 'legacy-z' }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AcpModelUnavailableError);
+    expect((error as Error).message).toBe('legacy-z is not available for this account. Choose another model and start again.');
+    expect(agent.sentRequests('session/set_config_option')).toEqual([]);
   });
 
   it.each((['new', 'resume', 'load'] as const).flatMap((surface) => (['missing', 'wrong'] as const).map((reply) => [surface, reply] as const)))('refuses an unconfirmed startup model after %s (%s), with no prompt or restart', async (surface, reply) => {
