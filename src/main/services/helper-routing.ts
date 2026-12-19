@@ -70,7 +70,7 @@ import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, pe
 import { setRoutingPolicyListener } from './helper-routing-changes';
 import { mixedPoolSummary } from './provider-quota-summary';
 import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
-import { peekHelperCalibrationModel } from './helper-model-catalog';
+import { peekHelperCalibrationModel, peekHelperRoutingModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
 import { appendSettingsAudit, type SettingsAuditSurface } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
@@ -551,7 +551,7 @@ function autoAllowed(provider: string): boolean | undefined {
 function antigravityRoutingModel(provider: string, model: string, now: number): string | undefined {
   if (provider !== 'antigravity-cli') return undefined;
   if (model !== CLI_DEFAULT_MODEL) return model;
-  return peekHelperCalibrationModel(provider, model, now).model;
+  return peekHelperRoutingModel(provider, model, now).model;
 }
 
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {

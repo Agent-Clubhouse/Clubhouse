@@ -32,6 +32,7 @@ vi.mock('../telemetry/persist', () => ({ persist: { timed: (_key: string, fn: ()
 vi.mock('./helper-model-catalog', () => ({
   observeHelperModelCatalog: async () => undefined,
   peekHelperCalibrationModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
+  peekHelperRoutingModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
 }));
 vi.mock('./provider-quota', () => {
   const quota = { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null };
