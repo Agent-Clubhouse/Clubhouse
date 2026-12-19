@@ -1339,7 +1339,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         // Not for a TOML CLI (Codex): the launch flags below are its only path (#1728).
         if (mcpPort > 0 && provider.conventions.settingsFormat !== 'toml') {
           const mcpConfigPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
-          configPipeline.snapshotFile(params.agentId, mcpConfigPath);
+          await configPipeline.snapshotFile(params.agentId, mcpConfigPath);
           await tel.step('clubhouse.mcp.inject', () => injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions)).catch((err) => {
             // Antigravity refused its config (#3793): launching would run an unintended MCP setup.
             if (err instanceof AntigravityMcpConfigError) throw err;
@@ -1561,7 +1561,7 @@ async function spawnPtyAgent(
   // Hooks that go in as launch flags (Codex) leave no file to restore, and a
   // snapshot would put back the old entries writeHooksConfig strips.
   if (hookConfigPath && !(isHookCapable(provider) && provider.buildHookArgs)) {
-    configPipeline.snapshotFile(params.agentId, hookConfigPath);
+    await configPipeline.snapshotFile(params.agentId, hookConfigPath);
   }
 
   // Snapshot MCP config before injection so we can restore on exit.
@@ -1593,7 +1593,7 @@ async function spawnPtyAgent(
     });
   }
   if (injectMcpFile) {
-    configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
   }
 
   // Resolve the free-agent permission mode (auto vs skip-all) from settings,
