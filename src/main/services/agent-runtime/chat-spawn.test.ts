@@ -817,7 +817,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     registerChatDriver(new FakeChatDriver());
     const started = tryStartChatAgent(params, provider, undefined, null);
     await flushMicrotasks();
-    expect(configPipeline.snapshotFile).toHaveBeenCalledWith('agent-1', '/p/wt/.mcp.json');
+    expect(configPipeline.snapshotFile).toHaveBeenCalledWith('agent-1', path.join('/p/wt', '.mcp.json'));
     expect(vi.mocked(injectClubhouseMcp)).not.toHaveBeenCalled();
     release();
     expect(await started).toBe('chat');
