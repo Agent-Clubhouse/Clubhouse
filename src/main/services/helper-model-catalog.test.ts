@@ -29,7 +29,10 @@ beforeEach(async () => {
   W.enabled = ['codex-cli', 'copilot-cli'];
   observe = (await import('./helper-model-catalog')).observeHelperModelCatalog;
 });
-afterEach(() => removeTestTempDirSync(W.dir));
+afterEach(() => {
+  vi.restoreAllMocks();
+  removeTestTempDirSync(W.dir);
+});
 
 describe('model catalog notices', () => {
   it.each(['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan'].flatMap((alias) => [
@@ -61,6 +64,65 @@ describe('model catalog notices', () => {
     expect(peek(provider.id, 'opus', 103)).toEqual({ model: 'claude-opus-5-5', reason: 'cached_catalog' });
     await observe(provider, catalog(['gpt-6.1-sol'], 102));
     expect(peek(provider.id, 'gpt-6.1-sol', 104)).toEqual({ reason: 'stale_catalog' });
+  });
+
+  it('keeps routing model identity valid across backward clock jumps while preserving stale, future and out-of-order rejection (#5763)', async () => {
+    const { peekHelperRoutingModel: peekRouting, HELPER_CALIBRATION_CATALOG_MAX_AGE_MS: maxAge } = await import('./helper-model-catalog');
+    const agy = { ...provider, id: 'antigravity-cli' as const };
+    let wall = 10_000_000;
+    let mono = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    vi.spyOn(performance, 'now').mockImplementation(() => mono);
+
+    const agyCatalog = (fetchedAt: number, resolvedId = 'gemini-3-pro', extra: Partial<ModelList> = {}) => catalog([], fetchedAt, {
+      models: [{ id: 'default', label: 'Default', isDefault: true, resolvedId }],
+      ...extra,
+    });
+
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ reason: 'missing_catalog' });
+    await observe(agy, agyCatalog(wall));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+
+    // Host clock moves backward by 2 hours while only 5s elapse monotonically.
+    const preRollbackFetchedAt = wall;
+    wall -= 2 * 3600_000;
+    mono += 5_000;
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+
+    // Re-observing the same cached live catalog after rollback keeps it valid until monotonic maxAge elapses.
+    await observe(agy, agyCatalog(preRollbackFetchedAt));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+
+    // Monotonic expiry still rejects the cached catalog once maxAge has actually elapsed.
+    mono += maxAge + 1;
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ reason: 'stale_catalog' });
+
+    // An intervening fallback catalog is never trusted, and a fresh live fetch on the rolled-back clock recovers.
+    await observe(agy, agyCatalog(wall, 'gemini-3-pro', { source: 'fallback' }));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ reason: 'fallback_catalog' });
+    wall += 1_000;
+    mono += 1_000;
+    await observe(agy, agyCatalog(wall, 'gemini-3-pro'));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+
+    // A never-observed future-dated catalog is rejected and does not poison subsequent valid live fetches.
+    await observe(agy, agyCatalog(wall + 60_000, 'gemini-3-pro'));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ reason: 'stale_catalog' });
+    wall += 1_000;
+    mono += 1_000;
+    await observe(agy, agyCatalog(wall, 'gemini-3-pro'));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ model: 'gemini-3-pro', reason: 'cached_catalog' });
+
+    // An out-of-order older live catalog without a backward clock jump is still rejected as stale.
+    const newerFetchedAt = wall;
+    wall += 1_000;
+    mono += 1_000;
+    await observe(agy, agyCatalog(newerFetchedAt - 500, 'gemini-3-pro'));
+    expect(peekRouting(agy.id, 'default', wall)).toEqual({ reason: 'stale_catalog' });
+
+    // Normal forward stale-cache expiry still holds.
+    await observe(agy, agyCatalog(wall, 'gemini-3-pro'));
+    expect(peekRouting(agy.id, 'default', wall + maxAge + 1)).toEqual({ reason: 'stale_catalog' });
   });
 
   it('silently saves a first live baseline, then combines additions into one notice exactly once', async () => {
