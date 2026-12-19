@@ -1517,7 +1517,7 @@ export class ActionsEngine {
     this.branchChecks.set(wait, token);
     void Promise.resolve()
       .then(() => this.deps.facts.currentBranch?.(repoPath) ?? null)
-      .catch(() => {
+      .catch((): string | null => {
         // telemetry-exempt: the facts port reports its own read failures; an unread branch keeps the event's answer.
         return null;
       })
