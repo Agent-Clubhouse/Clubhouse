@@ -1,3 +1,4 @@
+import { providerAvailabilityForDisplay } from './provider-availability-display';
 import { antigravityAutoQuota, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
@@ -1474,6 +1475,13 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
   const instance = getProvider(provider as OrchestratorId);
   let choices: Extract<ProviderRoutingView, { autoEligible: true }>['choices'] = { source: 'fallback', asOf: null, models: [] };
   const forcedQuota = refresh ? forceProviderQuota(provider) : null;
+  // The availability probe may refresh a login shell and run --version.
+  // Start it alongside catalog/quota reads instead of after the model handshake.
+  const availability = instance ? providerAvailabilityForDisplay(instance, { refresh, revision: helperRoutingRevision() }).then(result => result.available).catch((err: unknown) => {
+    // telemetry-exempt: logged; an unreadable CLI is shown as unavailable.
+    appLog('core:mcp', 'warn', 'Helper presets: could not check a provider', { meta: { provider, error: errorType(err) } });
+    return false;
+  }) : Promise.resolve(false);
   let listSource = 'none';
   let modelCount = 0;
   let listFailed = false;
@@ -1499,7 +1507,7 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
   const [cells, quota, available] = await Promise.all([
     Promise.all(AUTO_LEVELS.map((level) => viewCell(provider, level))),
     forcedQuota ? forcedQuota.then((forced) => forced.quota) : readProviderQuota(provider),
-    providerUsable(provider),
+    availability,
   ]);
   if (forcedQuota) {
     const quotaOutcome = (await forcedQuota).outcome;

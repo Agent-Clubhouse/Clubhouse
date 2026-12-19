@@ -85,7 +85,7 @@ vi.mock('./orchestration-policy', async () => {
 
 import * as agentConfig from './agent-config';
 import { startDurableCreation } from './agent-creation';
-import { checkAvailability, getAvailableOrchestrators } from './agent-system';
+import { checkAvailability, getAvailableOrchestrators, resolveOrchestrator } from './agent-system';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { isChatEnabled } from './chat-runtime-settings';
@@ -95,6 +95,7 @@ import { readBranchChanges } from './annex-git-read';
 import { MobileControlError } from './mobile-control';
 import { setOrchestrationPolicy, OrchestrationPolicyChangedError } from './orchestration-policy';
 import * as orchestrationSettings from './orchestration-settings';
+import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
 import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, buildCreateOptions, createMobileAgent, maxHelpersCap, updateMobileAgent, updateMobileDispatcher } from './mobile-agents';
 
 const project = { id: 'p1', path: '/work/app' };
@@ -108,6 +109,7 @@ async function refusal(promise: Promise<unknown>) {
 }
 
 beforeEach(() => {
+  invalidateProviderAvailabilityDisplay();
   vi.clearAllMocks();
   managedTest.service = null;
   managedTest.templates = [];
@@ -121,6 +123,35 @@ beforeEach(() => {
 });
 
 describe('create options', () => {
+  it('keeps settings availability warm without caching changed model choices', async () => {
+    vi.mocked(checkAvailability).mockResolvedValue({ available: true });
+    const directProbe = vi.fn(async () => ({ available: true }));
+    const models = vi.fn(async () => [{ id: 'default', label: 'Default' }]);
+    const claude = { checkAvailability: directProbe, getModelOptions: models };
+    const codex = { checkAvailability: directProbe, getModelOptions: models };
+    const resolver = vi.mocked(resolveOrchestrator);
+    for (const provider of [claude, claude, codex, codex, claude, claude, codex, codex]) {
+      resolver.mockResolvedValueOnce(provider as never);
+    }
+    const first = await buildAgentSettingsOptions(project.path);
+    expect(first.orchestrators[0].models).toEqual([{ id: 'default', label: 'Default' }]);
+    models.mockResolvedValue([{ id: 'new-model', label: 'New model' }]);
+    const second = await buildAgentSettingsOptions(project.path);
+    expect(second.orchestrators[0].models).toEqual([{ id: 'new-model', label: 'New model' }]);
+    expect(models).toHaveBeenCalledTimes(4);
+    expect(checkAvailability).toHaveBeenCalledTimes(2);
+    expect(checkAvailability).toHaveBeenCalledWith(project.path, 'claude-code');
+    expect(checkAvailability).toHaveBeenCalledWith(project.path, 'codex-cli');
+    expect(directProbe).not.toHaveBeenCalled();
+  });
+
+  it('shows an unresolved provider as unavailable without invoking a probe', async () => {
+    vi.mocked(resolveOrchestrator).mockResolvedValueOnce(undefined);
+    const options = await buildAgentSettingsOptions(project.path);
+    expect(options.orchestrators[0]).toMatchObject({ available: false, unavailableReason: 'Unknown orchestrator: claude-code' });
+    expect(checkAvailability).not.toHaveBeenCalledWith(project.path, 'claude-code');
+  });
+
   it('lists the enabled orchestrators with availability, permissions, chat and models', async () => {
     vi.mocked(checkAvailability).mockImplementation(async (_p, id) => (id === 'codex-cli' ? { available: false, error: 'Codex not found' } : { available: true }));
     const options = await buildCreateOptions(project);
