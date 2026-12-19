@@ -43,7 +43,7 @@ function lint(code: string, filename: string) {
     languageOptions: { parser: tseslint.parser, ecmaVersion: 'latest', sourceType: 'module' },
     plugins: { 'clubhouse-annex': { rules: { 'annex-request-boundary': annexRequestBoundary } } },
     rules: { [ruleId]: 'error' },
-  }, { files: ['**/*.ts'] }], { filename });
+  }, { files: ['**/*.ts'], languageOptions: { parser: tseslint.parser, ecmaVersion: 'latest', sourceType: 'module' } }], { filename });
 }
 
 describe('Annex request transport import boundary', () => {

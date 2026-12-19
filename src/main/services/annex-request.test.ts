@@ -15,7 +15,7 @@ beforeEach(() => {
   request = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() });
   response = Object.assign(new EventEmitter(), { statusCode: 200 });
   vi.mocked(https.request).mockImplementation((_url, _options, callback) => {
-    answer = callback;
+    answer = callback as unknown as typeof answer;
     return request as unknown as ReturnType<typeof https.request>;
   });
 });
