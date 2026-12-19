@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDir } from '../../../test/temp-dir';
+import { _setRenameSleepForTesting } from './atomic-rename-retry';
 import { NoticeDirectoryFlusher } from './group-project-notice-ledger/durability';
 
 const fx = vi.hoisted(() => ({ home: '' }));
@@ -649,5 +651,55 @@ describe('group-project-delivery-ledger', () => {
       truncateSpy.mockRestore();
       flushSpy.mockRestore();
     }
+  });
+});
+
+describe('group-project-delivery-ledger rename lock retry (#5360)', () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let restoreSleep: () => void;
+  beforeEach(() => {
+    restoreSleep = _setRenameSleepForTesting(async () => undefined);
+    Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+    restoreSleep();
+    vi.restoreAllMocks();
+  });
+
+  const reserve = (postId: string) => reserveDeliveryAttempt({
+    groupProjectId: 'gp1',
+    boardIncarnation: INC_A,
+    recipient: { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' },
+    postIds: [postId],
+    runtimeGeneration: 1,
+  });
+  const lockError = (code: string) => Object.assign(new Error(code), { code });
+  const tmpFiles = async () => (await fsp.readdir(fx.home)).filter((f) => f.includes('.tmp.'));
+
+  it.each(['EPERM', 'EBUSY', 'EACCES'])('persists the ledger after a transient %s on rename', async (code) => {
+    const real = fs.promises.rename.bind(fs.promises);
+    let calls = 0;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (a, b) => { if (++calls <= 2) throw lockError(code); return real(a, b); });
+    const reserved = await reserve('m1');
+    expect(calls).toBe(3);
+    const raw = JSON.parse(await fsp.readFile(ledgerFile(), 'utf8')) as { attempts: Array<{ attemptId: string }> };
+    expect(raw.attempts.map((a) => a.attemptId)).toEqual([reserved!.attemptId]);
+    expect(await tmpFiles()).toEqual([]);
+  });
+
+  it('fails closed and removes the temp file when a lock persists', async () => {
+    const spy = vi.spyOn(fs.promises, 'rename').mockRejectedValue(lockError('EBUSY'));
+    await expect(reserve('m1')).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+    expect(spy).toHaveBeenCalledTimes(7);
+    expect(await tmpFiles()).toEqual([]);
+    expect(fs.existsSync(ledgerFile())).toBe(false);
+  });
+
+  it.each(['ENOENT', 'ENOSPC'])('does not retry %s and cleans up the temp file', async (code) => {
+    const spy = vi.spyOn(fs.promises, 'rename').mockRejectedValue(lockError(code));
+    await expect(reserve('m1')).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await tmpFiles()).toEqual([]);
   });
 });

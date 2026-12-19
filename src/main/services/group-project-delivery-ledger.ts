@@ -20,6 +20,7 @@ import {
 } from '../../shared/group-project-identity';
 import type { GroupProjectMemberKind } from '../../shared/group-project-types';
 import { NoticeDirectoryFlusher } from './group-project-notice-ledger/durability';
+import { renameWithRetry } from './atomic-rename-retry';
 import { appLog } from './log-service';
 
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
@@ -611,7 +612,7 @@ async function writeLedgerAtomic(filePath: string, data: PersistedDeliveryLedger
     } finally {
       await handle.close();
     }
-    await fsp.rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
     created = false;
     await directoryFlusher.flush(dir);
   } catch (err) {
