@@ -43,7 +43,7 @@ vi.mock('../../shared/ipc-channels', () => ({
   },
 }));
 
-import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
+import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, compileWatchNoiseClassifier, compileWatchNoiseFilter, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
 import type { BrowserWindow } from 'electron';
 import { replaceFile } from './settings-store';
 
@@ -1040,5 +1040,173 @@ describe('dependency, git and build folders (#1696)', () => {
     stopAllWatches();
     expect(await delivered(['**', 'dist', '**'], [['change', 'packages/a/dist/index.js']]))
       .toEqual([modified('packages/a/dist/index.js')]);
+  });
+
+  it('still watches an excluded folder that the glob names with braces or a partial wildcard (#5594)', async () => {
+    const dist = [['change', 'packages/a/dist/index.js'], ['change', 'node_modules/pkg/index.js']] as Array<['change', string]>;
+
+    expect(await delivered(['**', '{dist,build}', '**'], dist)).toEqual([modified('packages/a/dist/index.js')]);
+    stopAllWatches();
+    expect(await delivered(['{src,dist}', '**'], [['change', 'dist/app.js'], ['change', 'node_modules/pkg/index.js']]))
+      .toEqual([modified('dist/app.js')]);
+    stopAllWatches();
+    expect(await delivered(['**', 'dist*', '**'], dist)).toEqual([modified('packages/a/dist/index.js')]);
+  });
+
+  it('keeps excluding a folder for globs that only look like they name it (#5594)', async () => {
+    const events: Array<['change', string]> = [['change', 'dist/app.js'], ['change', 'src/a.js']];
+
+    expect(await delivered(['**', '*.js'], events)).toEqual([modified('src/a.js')]);
+    stopAllWatches();
+    expect(await delivered(['**', '*.{dist,js}'], events)).toEqual([modified('src/a.js')]);
+    stopAllWatches();
+    expect(await delivered(['**', '*'], events)).toEqual([modified('src/a.js')]);
+  });
+
+  it('does not report the contents of coverage, but does when the glob names it (#5594)', async () => {
+    const events: Array<['change', string]> = [['change', 'coverage/lcov.info'], ['change', 'src/a.ts']];
+
+    expect(await delivered(['**', '*'], events)).toEqual([modified('src/a.ts')]);
+    stopAllWatches();
+    expect(await delivered(['**', 'coverage', '**'], events)).toEqual([modified('coverage/lcov.info')]);
+  });
+
+  describe('an entry named like an excluded folder (#5594)', () => {
+    it('reports changes to a plain file, not to a folder, anywhere in the tree', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'sub', 'coverage'), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, 'node_modules'));
+      fs.writeFileSync(path.join(tmpDir, 'dist'), 'a file called dist');
+      fs.writeFileSync(path.join(tmpDir, 'sub', 'dist'), 'another');
+
+      const got = await delivered(['**', '*'], [
+        ['change', 'node_modules'],
+        ['change', 'sub/coverage'],
+        ['change', 'dist'],
+        ['change', 'sub/dist'],
+      ]);
+
+      expect(got).toEqual([modified('dist'), modified('sub/dist')]);
+    });
+
+    it('drops a change to an entry that is already gone', async () => {
+      expect(await delivered(['**', '*'], [['change', 'dist']])).toEqual([]);
+    });
+
+    it('does not report what is inside a folder with that name, or when the entry was a folder', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'dist'));
+      const got = await delivered(['**', '*'], [['change', 'dist/app.js'], ['change', 'dist']]);
+      expect(got).toEqual([]);
+    });
+
+    it('reports nothing for an entry check that finishes after the watch stopped', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'dist'), 'a file called dist');
+      const sender = makeSender();
+      startWatch('noise', path.join(tmpDir, '**', '*'), sender as unknown as Electron.WebContents);
+
+      const settled = fireEvent('change', 'dist');
+      stopAllWatches();
+      await settled;
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(sender.send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a glob that names one file', () => {
+    it('watches the file\'s folder without recursing, and reports only that file', async () => {
+      const file = path.join(tmpDir, 'node_modules', 'pkg', 'index.js');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'x');
+      const sender = makeSender();
+
+      startWatch('noise', file, sender as unknown as Electron.WebContents);
+      expect(fs.watch).toHaveBeenLastCalledWith(path.dirname(extractBaseDir(file)), { recursive: false }, expect.any(Function));
+      await fireEvent('change', 'index.js');
+      await fireEvent('change', 'other.js');
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(sentEvents(sender)).toEqual([{ type: 'modified', path: file }]);
+    });
+
+    it('reports a change to a plain file named like an excluded folder', async () => {
+      const file = path.join(tmpDir, 'dist');
+      fs.writeFileSync(file, 'x');
+      const sender = makeSender();
+
+      startWatch('noise', file, sender as unknown as Electron.WebContents);
+      await fireEvent('change', 'dist');
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(sentEvents(sender)).toEqual([{ type: 'modified', path: file }]);
+    });
+  });
+});
+
+describe('compileWatchNoiseClassifier (#5594)', () => {
+  const verdict = (glob: string, filename: string, type = 'change') => compileWatchNoiseClassifier(glob)(type, filename);
+
+  it.each([
+    '/p/**/dist/**',
+    '/p/**/{dist,build}/**',
+    '/p/{src,dist}/**',
+    '/p/**/{a,{b,dist}}/**',
+    '/p/**/{src/lib,dist/out}/**',
+    '/p/**/dist*/**',
+    '/p/**/*dist/**',
+    '/p/**/di[s]t/**',
+  ])('lets dist through for %s', (glob) => {
+    expect(verdict(glob, 'dist/app.js')).toBe('keep');
+  });
+
+  it.each([
+    '/p/**',
+    '/p/**/*',
+    '/p/**/*.js',
+    '/p/**/*.{js,ts}',
+    '/p/**/?*',
+    '/p/**/*.dist',
+    '/p/**/.*',
+    '/p/**/*/*',
+    '/p/{src,lib}/**',
+    '/p/**/{*,.*}',
+    '/p/dist.txt',
+  ])('still drops dist for %s', (glob) => {
+    expect(verdict(glob, 'dist/app.js')).toBe('drop');
+  });
+
+  it('names only the folders the glob is aimed at', () => {
+    expect(verdict('/p/**/{dist,build}/**', 'node_modules/pkg/a.js')).toBe('drop');
+    expect(verdict('/p/**/.git*/**', '.git/HEAD')).toBe('keep');
+    expect(verdict('/p/**/.git*/**', '.next/cache')).toBe('drop');
+    expect(verdict('/p/**/coverage/**', 'coverage/lcov.info')).toBe('keep');
+  });
+
+  it('treats backslash-separated globs like slashed ones', () => {
+    expect(verdict('C:\\p\\**\\{dist,build}\\**', 'dist/app.js')).toBe('keep');
+  });
+
+  it('sorts events by what is known about them', () => {
+    expect(verdict('/p/**/*', 'src/a.ts')).toBe('keep');
+    expect(verdict('/p/**/*', 'src/distance.ts')).toBe('keep');
+    expect(verdict('/p/**/*', 'sub/dist/a.js')).toBe('drop');
+    expect(verdict('/p/**/*', 'coverage/lcov.info')).toBe('drop');
+    expect(verdict('/p/**/*', 'dist')).toBe('drop-unless-file');
+    expect(verdict('/p/**/*', 'sub/coverage')).toBe('drop-unless-file');
+    expect(verdict('/p/**/*', 'dist', 'rename')).toBe('keep');
+    expect(verdict('/p/**/*', '../dist')).toBe('keep');
+  });
+
+  it('keeps working when the braces would expand into too many globs', () => {
+    const glob = `/p/**/${'{a,b}'.repeat(9)}{dist,x}/**`;
+    expect(verdict(glob, 'dist/app.js')).toBe('drop');
+    expect(verdict(glob, 'src/a.ts')).toBe('keep');
+  });
+
+  it('keeps the boolean filter for callers that do not look at entries', () => {
+    const isNoise = compileWatchNoiseFilter('/p/**/*');
+    expect(isNoise('change', 'dist/app.js')).toBe(true);
+    expect(isNoise('change', 'dist')).toBe(true);
+    expect(isNoise('rename', 'dist')).toBe(false);
+    expect(isNoise('change', 'src/a.ts')).toBe(false);
   });
 });

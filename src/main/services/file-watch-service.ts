@@ -5,6 +5,7 @@ import picomatch from 'picomatch';
 import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { WATCH_NOISE_DIRS } from '../../shared/file-watch-noise';
 
 const fileChangeListeners = new Set<() => void>();
 
@@ -53,30 +54,117 @@ const DEBOUNCE_MS = 200;
 /** Maximum pending events before an immediate flush (prevents unbounded growth). */
 const MAX_PENDING_EVENTS = 1000;
 
-/**
- * Folders whose contents churn during installs, git operations and builds. The
- * file tree and search already skip them.
- */
-const NOISE_DIRS = ['node_modules', '.git', '.webpack', 'dist', '.next', '__pycache__'];
+/** Most alternatives a glob's braces are expanded into when looking for folder names. */
+const MAX_BRACE_ALTERNATIVES = 256;
 
 /**
- * Returns whether a native event is churn from one of those folders. `filename`
- * is relative to the watched directory, so a watch rooted inside such a folder
- * still reports it, as does a glob that names the folder (a dist folder anywhere,
- * say). The folder itself being added or removed ('rename') is reported too.
+ * Expand `{a,b}` alternatives (nested ones too) into brace-free globs. Braces
+ * without a comma are left alone, as is an unbalanced one. Returns null when
+ * the glob would expand into more than MAX_BRACE_ALTERNATIVES.
  */
-export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
-  const parts = glob.split(/[\\/]/);
-  const wildcard = parts.findIndex((part) => /[*?{[]/.test(part));
-  const named = wildcard < 0 ? [] : parts.slice(wildcard);
-  const excluded = new Set(NOISE_DIRS.filter((dir) => !named.includes(dir)));
+function expandBraces(glob: string): string[] | null {
+  for (let open = glob.indexOf('{'); open >= 0; open = glob.indexOf('{', open + 1)) {
+    let depth = 0;
+    let close = -1;
+    const cuts = [open];
+    for (let i = open; i < glob.length && close < 0; i++) {
+      if (glob[i] === '{') depth++;
+      else if (glob[i] === '}') { if (--depth === 0) close = i; }
+      else if (glob[i] === ',' && depth === 1) cuts.push(i);
+    }
+    if (close < 0) return [glob];
+    if (cuts.length === 1) continue;
+    cuts.push(close);
+    const expanded: string[] = [];
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const rest = expandBraces(`${glob.slice(0, open)}${glob.slice(cuts[i] + 1, cuts[i + 1])}${glob.slice(close + 1)}`);
+      if (!rest) return null;
+      expanded.push(...rest);
+      if (expanded.length > MAX_BRACE_ALTERNATIVES) return null;
+    }
+    return expanded;
+  }
+  return [glob];
+}
+
+/**
+ * Whether one glob segment (no braces or slashes) is aimed at the folder `dir`:
+ * it matches the name and starts or ends with literal text that is not only
+ * punctuation. So `dist`, `dist*` and `*dist` name `dist`, but `*`, `**`, `?*`
+ * and `.*` (any hidden folder) do not.
+ */
+function segmentNamesDir(segment: string, dir: string): boolean {
+  if (!segment) return false;
+  const lead = segment.split(/[*?[]/, 1)[0];
+  const tail = segment.slice(Math.max(segment.lastIndexOf('*'), segment.lastIndexOf('?'), segment.lastIndexOf(']')) + 1);
+  return (/\w/.test(lead) || /\w/.test(tail)) && picomatch(segment, { dot: true })(dir);
+}
+
+/**
+ * What to do with a native event from the churn folders:
+ * - `keep`: not churn.
+ * - `drop`: inside one of the folders.
+ * - `drop-unless-file`: the event is about an entry named like one of the
+ *   folders, as a 'change'. A folder reports its own changes that way, but a
+ *   plain file called `dist` does too, so the caller must look at what the
+ *   entry is before dropping it.
+ */
+export type WatchNoiseVerdict = 'keep' | 'drop' | 'drop-unless-file';
+
+/**
+ * Classify native events against the folders in WATCH_NOISE_DIRS. `filename`
+ * is relative to the watched directory, so a watch rooted inside such a folder
+ * still reports it. So does a glob with a segment aimed at the folder: a
+ * literal name (`**\/dist/**`), brace alternatives (`**\/{dist,build}/**`,
+ * `{src,dist}/**`) or a name with a wildcard at one end (`**\/dist*\/**`). The
+ * folder itself being added or removed ('rename') is reported too.
+ */
+export function compileWatchNoiseClassifier(glob: string): (eventType: string, filename: string) => WatchNoiseVerdict {
+  const normalized = glob.replace(/\\/g, '/');
+  const wildcard = normalized.split('/').findIndex((part) => /[*?{[]/.test(part));
+  const named = new Set<string>();
+  if (wildcard >= 0) {
+    // Segments before the first wildcard are the watched directory itself.
+    for (const alternative of expandBraces(normalized) ?? [normalized]) {
+      for (const segment of alternative.split('/').slice(wildcard)) {
+        for (const dir of WATCH_NOISE_DIRS) {
+          if (segmentNamesDir(segment, dir)) named.add(dir);
+        }
+      }
+    }
+  }
+  const excluded = new Set(WATCH_NOISE_DIRS.filter((dir) => !named.has(dir)));
   return (eventType, filename) => {
     const segments = filename.split(/[\\/]/);
     // Not a plain relative name; leave it to the caller's own checks.
-    if (segments.includes('') || segments.includes('..')) return false;
-    return segments.some((segment, i) => excluded.has(segment)
-      && (i < segments.length - 1 || eventType !== 'rename'));
+    if (segments.includes('') || segments.includes('..')) return 'keep';
+    const last = segments.length - 1;
+    for (let i = 0; i < last; i++) {
+      if (excluded.has(segments[i])) return 'drop';
+    }
+    if (!excluded.has(segments[last])) return 'keep';
+    return eventType === 'rename' ? 'keep' : 'drop-unless-file';
   };
+}
+
+/**
+ * Boolean form of compileWatchNoiseClassifier for callers that do not look at
+ * entries: true unless the event is plainly not churn. A plain file named like
+ * a churn folder is dropped here; the classifier lets callers tell.
+ */
+export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
+  const classify = compileWatchNoiseClassifier(glob);
+  return (eventType, filename) => classify(eventType, filename) !== 'keep';
+}
+
+/** Whether `fullPath` is something other than a directory (a file, or a link to one). */
+export async function isPlainFileEntry(fullPath: string): Promise<boolean> {
+  try {
+    return !(await fs.promises.stat(fullPath)).isDirectory();
+  } catch {
+    // telemetry-exempt: gone or unreadable means nothing to report; a removal arrives as a 'rename'.
+    return false;
+  }
 }
 
 /**
@@ -136,19 +224,34 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
   };
 
   const isMatch = compileWatchGlob(glob);
-  const isNoise = compileWatchNoiseFilter(glob);
-  // A later event for the same path supersedes an unfinished rename check,
-  // even if the later event has already been flushed when the check settles.
-  const renameChecks = new Map<string, symbol>();
+  const classifyNoise = compileWatchNoiseClassifier(glob);
+  // A later event for the same path supersedes an unfinished rename or entry
+  // check, even if the later event has already been flushed when the check settles.
+  const pathChecks = new Map<string, symbol>();
+
+  // A glob naming one file watches the folder it is in, without recursing:
+  // watching a file itself reports its own name, which the glob would not match.
+  let watchDir = baseDir;
+  let recursive = true;
+  try {
+    if (fs.statSync(baseDir).isFile()) {
+      watchDir = path.dirname(baseDir);
+      recursive = false;
+    }
+  } catch {
+    // telemetry-exempt: vanished since the existence check; fs.watch below reports it.
+  }
 
   try {
-    const watcher = fs.watch(baseDir, { recursive: true }, async (eventType, filename) => {
+    const watcher = fs.watch(watchDir, { recursive }, async (eventType, filename) => {
       // Before the noise filter: a change under .git (a commit or checkout made
       // outside Clubhouse) must still drop cached git reads.
       notifyFileChange();
-      if (!filename || isNoise(eventType, filename)) return;
+      if (!filename) return;
+      const noise = classifyNoise(eventType, filename);
+      if (noise === 'drop') return;
 
-      const fullPath = path.join(baseDir, filename);
+      const fullPath = path.join(watchDir, filename);
 
       // Filter: only forward events for paths matching the original glob
       if (!isMatch(fullPath)) return;
@@ -157,19 +260,30 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
       let type: 'created' | 'modified' | 'deleted';
       if (eventType === 'rename') {
         const check = Symbol();
-        renameChecks.set(fullPath, check);
+        pathChecks.set(fullPath, check);
         try {
           await fs.promises.access(fullPath);
           type = 'created';
         } catch {
           type = 'deleted';
         }
-        if (activeWatches.get(key) !== entry || renameChecks.get(fullPath) !== check) return;
+        if (activeWatches.get(key) !== entry || pathChecks.get(fullPath) !== check) return;
+      } else if (noise === 'drop-unless-file') {
+        // Named like a churn folder: its own 'change' is churn, a plain file's is not.
+        const check = Symbol();
+        pathChecks.set(fullPath, check);
+        const isFile = await isPlainFileEntry(fullPath);
+        if (activeWatches.get(key) !== entry || pathChecks.get(fullPath) !== check) return;
+        if (!isFile) {
+          pathChecks.delete(fullPath);
+          return;
+        }
+        type = 'modified';
       } else {
         type = 'modified';
       }
 
-      renameChecks.delete(fullPath);
+      pathChecks.delete(fullPath);
       entry.pendingEvents.set(fullPath, type);
 
       // Flush immediately if cap reached (prevents unbounded growth)
