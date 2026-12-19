@@ -5,6 +5,7 @@ import { AUTO_TIERS } from './helper-auto-policy';
 import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
 import type { ModelInfo, ModelList } from '../orchestrators';
 
 const W = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const W = vi.hoisted(() => ({
   lists: new Map<string, unknown>(),
   /** What a provider's own cache holds. Only a forced read goes past it. */
   listCache: new Map<string, unknown>(),
+  availabilityCalls: [] as string[],
   listCalls: [] as Array<{ provider: string; refresh: boolean }>,
   forcedQuota: [] as string[],
   forcedOutcome: 'ok' as string,
@@ -43,7 +45,7 @@ const W = vi.hoisted(() => ({
 vi.mock('../orchestrators', () => {
   const provider = (id: string) => ({
     id,
-    checkAvailability: async () => ({ available: !W.unavailable.has(id) }),
+    checkAvailability: async () => { W.availabilityCalls.push(id); return { available: !W.unavailable.has(id) }; },
     getCapabilities: () => ({ headless: !W.noHeadless.has(id) }),
     listModels: async (opts: { refresh?: boolean } = {}) => {
       W.listCalls.push({ provider: id, refresh: opts.refresh === true });
@@ -140,6 +142,7 @@ vi.mock('./settings-audit', async (importOriginal) => ({
 }));
 vi.mock('../telemetry/feature-events', () => ({ helperAutoRefused: () => undefined, helperPresetsChanged: (...args: unknown[]) => { W.telemetry.push(args); } }));
 
+import { getProvider } from '../orchestrators';
 import { appLog } from './log-service';
 import {
   HelperRoutingError,
@@ -180,6 +183,8 @@ async function plan(request: Partial<Parameters<typeof planHelperStart>[0]>) {
 }
 
 beforeEach(() => {
+  invalidateProviderAvailabilityDisplay();
+  W.availabilityCalls = [];
   W.lists = new Map<string, unknown>([['claude-code', live(CLAUDE)], ['codex-cli', live(CODEX)], ['copilot-cli', live(COPILOT)], ['antigravity-cli', live([m('default', [])])]]);
   W.listCache = new Map();
   W.aheadInQueue = null;
@@ -330,6 +335,48 @@ describe('planHelperStart: stale and unverified presets', () => {
 });
 
 describe('readHelperRouting', () => {
+  it('starts availability before a cold model catalog finishes', async () => {
+    const provider = getProvider('codex-cli')!;
+    let release!: (list: ModelList) => void;
+    const catalog = new Promise<ModelList>(resolve => { release = resolve; });
+    vi.spyOn(provider, 'listModels').mockReturnValueOnce(catalog);
+    const read = readHelperRouting();
+    // No timing threshold or sleep: the probe must start while the catalog is blocked.
+    await Promise.resolve();
+    expect(W.availabilityCalls).toContain('codex-cli');
+    release(live(CODEX));
+    await read;
+  });
+
+  it('reuses availability probes on warm reads while reading changed catalogs and presets', async () => {
+    await readHelperRouting();
+    expect(W.availabilityCalls).toHaveLength(4);
+    await readHelperRouting();
+    expect(W.availabilityCalls).toHaveLength(4);
+    // The display cache holds no model or preset data. Replace the provider's
+    // already-refreshed catalog and saved mapping while availability stays warm.
+    const list = { source: 'live', via: 'handshake', fetchedAt: 2000,
+      models: [{ id: 'new-model', label: 'New model', efforts: ['high'] }] };
+    W.lists.set('codex-cli', list);
+    W.listCache.set('codex-cli', list);
+    W.saved = { 'codex-cli': { hard: { model: 'new-model', effort: 'high' } } };
+    W.revision++;
+    const updated = await readHelperRouting();
+    expect(updated.providers['codex-cli']).toMatchObject({
+      choices: { models: [{ id: 'new-model', label: 'New model', efforts: ['high'] }] },
+      cells: { hard: { effective: { model: 'new-model', effort: 'high' }, source: 'custom', state: 'valid' } },
+    });
+    expect(W.availabilityCalls).toHaveLength(8);
+  });
+
+  it('refreshes availability with an explicit refresh even while the observation is warm', async () => {
+    await readHelperRouting();
+    W.unavailable.add('codex-cli');
+    expect((await readHelperRouting({ refresh: true })).providers['codex-cli']).toMatchObject({ available: false });
+    expect(W.availabilityCalls).toHaveLength(8);
+    expect(W.forcedQuota).toHaveLength(4);
+  });
+
   it('exposes budget capability and committed values, preserves old partial updates, and refuses project/stale/relaxation edits', async () => {
     expect((await readHelperRouting()).autoBudget).toEqual({ policy: null, invalid: false, editable: true });
     W.copilotAuto = false;
