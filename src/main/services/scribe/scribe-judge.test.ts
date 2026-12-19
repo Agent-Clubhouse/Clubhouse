@@ -629,7 +629,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'execution_policy_refused' });
 
     const noSandboxEngine = new ScribeJudgeEngine(makeDeps({
-      enabledProviders: () => ['claude-code', 'github-copilot'],
+      enabledProviders: () => ['claude-code', 'copilot-cli'],
     }));
     await expect(noSandboxEngine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' }))
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'sandbox_required' });
