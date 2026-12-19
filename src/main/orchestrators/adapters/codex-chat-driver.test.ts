@@ -586,6 +586,22 @@ describe('CodexChatDriver', () => {
     expect(server.requests('turn/start')[0].params).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: userSandbox });
   });
 
+  it('logs a moderated answer through the driver log as mode and reason kind, never its text (#5593)', async () => {
+    const answerText = 'CODEX-MODERATED-PRIVATE-ANSWER-5593';
+    const onLog = vi.fn();
+    const { session, rest } = await startSession({}, new CodexChatDriver({ onLog }));
+    server.send({ method: 'item/completed', params: {
+      threadId: fx.THREAD_ID, turnId: fx.TURN_ID, completedAtMs: 1,
+      item: { type: 'agentMessage', id: 'm1', text: answerText, phase: null, memoryCitation: null, delivery: null, questions: null,
+        moderation: { moderated: true, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } }, promptWellbeingResults: null } },
+    } });
+    await session.close();
+    const events = await rest();
+    expect(events).toContainEqual({ type: 'agent_message', data: { messageId: 'm1', text: 'Codex withheld this message.' } });
+    expect(onLog).toHaveBeenCalledWith('debug', '[codex-chat] Moderated answer', { mode: 'block', kind: 'cyber', textLength: answerText.length });
+    expect(JSON.stringify(onLog.mock.calls)).not.toContain(answerText);
+  });
+
   it('redacts planted rejected extraArgs and model-list errors (#1919)', async () => {
     const prompt = 'CODEX-DROPPED-PRIVATE-PROMPT-1919';
     const system = 'CODEX-MODEL-LIST-PRIVATE-SYSTEM-1919';

@@ -702,6 +702,58 @@ describe('Codex answer moderation (#3905)', () => {
     expect(JSON.stringify(events)).not.toContain(TEXT);
   });
 
+  it('logs the marker mode and reason kind when only turn/moderationMetadata withholds a completed answer, never its text', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(null)),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'block', kind: 'cyber', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('logs once, with the display, when both the marker and the item display withhold', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(block)),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'block', kind: 'cyber', textLength: TEXT.length }]]);
+  });
+
+  it('logs a moderated item that has no display, never its text', () => {
+    const onModerated = vi.fn();
+    const events = mapAll(new CodexChatEventMapper(undefined, onModerated), [completed(answer(moderated(null)))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'none', kind: 'no_display', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('logs the marker of an unfinished answer released at turn end, never its text', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'hide', version: 1, replacement: { kind: 'wellbeingPromptHelpline' } }), turnCompleted('interrupted'),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'hide', kind: 'wellbeingPromptHelpline', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('keeps a marker through its turn-end release but drops it at turn end, so it never leaks into a later turn', () => {
+    const mapper = new CodexChatEventMapper();
+    mapAll(mapper, [started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), turnCompleted('interrupted')]);
+    // The same item id in a later turn is an ordinary answer.
+    const later = mapAll(mapper, [started('final_answer'), delta(TEXT), completed(answer(null))]);
+    expect(later).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  it("leaves another turn's marker alone when a turn completes", () => {
+    const mapper = new CodexChatEventMapper();
+    const otherTurnMarker: ServerNotification = {
+      method: 'turn/moderationMetadata',
+      params: { threadId: fx.THREAD_ID, turnId: 'other-turn', metadata: { final_answer_moderation: { item_id: 'm1', moderated: true, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } } } } },
+    };
+    const events = mapAll(mapper, [otherTurnMarker, turnCompleted('completed'), completed(answer(null))]);
+    expect(events.at(-1)).toEqual({ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } });
+  });
+
   it('reports the mode and reason kind of a moderated answer, never its text', () => {
     const onModerated = vi.fn();
     const mapper = new CodexChatEventMapper(undefined, onModerated);

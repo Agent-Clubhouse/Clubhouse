@@ -101,9 +101,14 @@ function withholds(mode: unknown): boolean {
  * The item a turn/moderationMetadata notice marks as withheld, if any. Its
  * `metadata` is untyped JSON: `{ final_answer_moderation: { item_id, display } }`.
  */
-function markedWithheld(metadata: unknown): string | undefined {
-  const marker = (metadata as { final_answer_moderation?: { item_id?: unknown; display?: { mode?: unknown } } } | null)?.final_answer_moderation;
-  return typeof marker?.item_id === 'string' && withholds(marker.display?.mode) ? marker.item_id : undefined;
+function markedWithheld(metadata: unknown): { itemId: string; mode: string; kind?: string } | undefined {
+  const marker = (metadata as {
+    final_answer_moderation?: { item_id?: unknown; display?: { mode?: unknown; reason?: { kind?: unknown }; replacement?: { kind?: unknown } } };
+  } | null)?.final_answer_moderation;
+  const mode = marker?.display?.mode;
+  if (typeof marker?.item_id !== 'string' || !withholds(mode)) return undefined;
+  const kind = mode === 'block' ? marker.display?.reason?.kind : marker.display?.replacement?.kind;
+  return { itemId: marker.item_id, mode: mode as string, ...(typeof kind === 'string' && { kind }) };
 }
 
 export class CodexChatEventMapper {
@@ -137,8 +142,12 @@ export class CodexChatEventMapper {
    * every delta, so a delta sent earlier could not be taken back (#3905).
    */
   private readonly heldAnswers = new Map<string, { turnId: string; text: string }>();
-  /** Items a turn/moderationMetadata notice marked as withheld. */
-  private readonly withheldItems = new Set<string>();
+  /**
+   * Items a turn/moderationMetadata notice marked as withheld, with what the
+   * marker said (for logs). Reading a marker never clears it; a turn's markers
+   * are dropped when that turn completes.
+   */
+  private readonly withheldItems = new Map<string, { turnId: string; mode: string; kind?: string }>();
   private readonly unhandledSeen = new Set<string>();
   private unhandled(kind: 'notification' | 'item', name: string): void {
     const key = `${kind}:${name}`;
@@ -173,6 +182,7 @@ export class CodexChatEventMapper {
       case 'turn/completed': {
         const { turn } = notification.params;
         const events: ChatEventDraft[] = this.releaseHeld(turn.id);
+        for (const [itemId, marker] of this.withheldItems) if (marker.turnId === turn.id) this.withheldItems.delete(itemId);
         // Codex usually reports a terminal failure twice: an `error` with
         // willRetry false, then this turn/completed carrying the same error.
         const alreadyReported = this.erroredTurns.delete(turn.id);
@@ -275,8 +285,8 @@ export class CodexChatEventMapper {
         return [{ type: 'error', data: { ...errorData(error), fatal: false, willRetry } }];
       }
       case 'turn/moderationMetadata': {
-        const itemId = markedWithheld(notification.params.metadata);
-        if (itemId) this.withheldItems.add(itemId);
+        const marked = markedWithheld(notification.params.metadata);
+        if (marked) this.withheldItems.set(marked.itemId, { turnId: notification.params.turnId, mode: marked.mode, ...(marked.kind && { kind: marked.kind }) });
         return [];
       }
       case 'model/rerouted':
@@ -569,7 +579,10 @@ export class CodexChatEventMapper {
     for (const [itemId, held] of this.heldAnswers) {
       if (held.turnId !== turnId) continue;
       this.heldAnswers.delete(itemId);
-      events.push({ type: 'agent_message', data: { messageId: itemId, text: this.withheldItems.delete(itemId) ? WITHHELD_MESSAGE : held.text } });
+      const marker = this.withheldItems.get(itemId);
+      // Held text never had a display, so a marker is the only reason to log it.
+      if (marker) this.onModerated?.({ mode: marker.mode, ...(marker.kind && { kind: marker.kind }), textLength: held.text.length });
+      events.push({ type: 'agent_message', data: { messageId: itemId, text: marker ? WITHHELD_MESSAGE : held.text } });
     }
     return events;
   }
@@ -578,13 +591,20 @@ export class CodexChatEventMapper {
   private mapAgentMessage(item: Item<'agentMessage'>): ChatEventDraft[] {
     this.streamingItems.delete(item.id);
     this.heldAnswers.delete(item.id);
-    const marked = this.withheldItems.delete(item.id);
+    const marker = this.withheldItems.get(item.id);
+    this.withheldItems.delete(item.id);
+    const marked = marker !== undefined;
     const display = item.moderation?.display;
     if (display) {
       const kind = display.mode === 'block' ? display.reason?.kind
         : display.mode === 'hide' ? display.replacement?.kind
           : display.annotation?.kind;
       this.onModerated?.({ mode: display.mode, ...(kind && { kind }), textLength: item.text.length });
+    } else if (marker) {
+      // Withheld only because turn/moderationMetadata said so.
+      this.onModerated?.({ mode: marker.mode, ...(marker.kind && { kind: marker.kind }), textLength: item.text.length });
+    } else if (item.moderation?.moderated === true) {
+      this.onModerated?.({ mode: 'none', kind: 'no_display', textLength: item.text.length });
     }
     const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: marked || withholds(display?.mode) ? WITHHELD_MESSAGE : item.text } };
     if (display?.mode !== 'show' || display.annotation?.kind !== 'wellbeingHelpline') return [message];
