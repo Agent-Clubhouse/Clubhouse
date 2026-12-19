@@ -24,7 +24,6 @@ import { randomBytes } from 'crypto';
 import { accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import type { GrantTarget } from '../../../shared/agent-grants';
 import type { ChatEvent } from '../../../shared/chat';
-import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { ActionTrigger } from '../../../shared/actions';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
 import { actionsReady, ensureAppAction, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
@@ -51,6 +50,7 @@ import {
   unregisterScribeInactivityRulesForScribe,
   type ScribeInactivityAlert,
 } from './inactivity-alerts';
+import { scribeUsageDriverFor, SCRIBE_FALLBACK_PROVIDER_IDS } from './scribe-provider-routing';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
 import { reapOrphanedScribeJudgeHelpers, stopScribeJudgeEngine } from './scribe-judge';
 import { validateScribeId } from './scribe-paths';
@@ -468,12 +468,6 @@ interface ActivePassSpend {
   samples: UsageSample[];
   sawTurnStart: boolean;
   lastTurnId?: string;
-}
-
-function driverForProvider(provider: string): ChatDriverId {
-  if (provider === 'codex-cli') return 'codex_app_server';
-  if (provider === 'github-copilot') return 'copilot_sdk';
-  return 'claude_agent_sdk';
 }
 
 function addNullable(a: number | null, b: number | undefined): number | null {
@@ -1004,7 +998,7 @@ export class ScribeRuntime {
 
       const passSpend: ActivePassSpend = {
         scribeId: id,
-        tracker: new RunUsageTracker(driverForProvider(provider)),
+        tracker: new RunUsageTracker(scribeUsageDriverFor(provider)),
         samples: [],
         sawTurnStart: false,
       };
@@ -1266,7 +1260,7 @@ async function defaultResolveMinimumProvider(
     } catch {
       // telemetry-exempt: fallback to default provider candidates
     }
-    for (const fallback of ['codex-cli', 'claude-code', 'github-copilot']) {
+    for (const fallback of SCRIBE_FALLBACK_PROVIDER_IDS) {
       if (!candidates.includes(fallback)) candidates.push(fallback);
     }
   }
