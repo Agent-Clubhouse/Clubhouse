@@ -7,7 +7,8 @@ import type { ChatFilePreview } from '../../../../shared/chat';
 import { PreviewBody } from '../../../features/agents/chat/rich/FileChips';
 import { absoluteViewPath, isFileScopeDenied } from '../../../utils/file-preview';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
-import type { PluginAPI } from '../../../../shared/plugin-types';
+import type { FileEvent, PluginAPI } from '../../../../shared/plugin-types';
+import { canWatchExactly, isInsideWatchNoiseDir } from '../../../../shared/file-watch-noise';
 import { fileState } from './state';
 import type { Tab, ScrollState } from './state';
 import type { EditorLocation } from './reveal-location';
@@ -73,6 +74,18 @@ function tabsForEvent(eventPath: string, projectPath: string | undefined): Tab[]
   const full = slashed(eventPath);
   const relative = root && full.startsWith(`${root}/`) ? full.slice(root.length + 1) : full;
   return fileState.getOrderedTabs().filter((tab) => slashed(tab.filePath) === relative);
+}
+
+/**
+ * Paths of open tabs the project-wide watch cannot report on (inside node_modules,
+ * dist and the like) that can be watched by name, sorted so a change of tabs
+ * compares equal when the set is the same. Separators are normalised, as in globs.
+ */
+function excludedTabPathsNow(): string[] {
+  const paths = fileState.getOrderedTabs()
+    .map((tab) => tab.filePath.replace(/\\/g, '/'))
+    .filter((filePath) => isInsideWatchNoiseDir(filePath) && canWatchExactly(filePath));
+  return [...new Set(paths)].sort();
 }
 
 // Module-level cache shared across component mounts; cleared on plugin deactivation.
@@ -203,6 +216,8 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // New chrome: files and saved tabs follow the sidebar selection (spec §4.5).
   const { api, key: scopeKey, root: scopeRoot } = useFilesScope(rawApi);
   const watchStatus = useRemoteWatchStatus(api.files);
+  // The latest handler of watch events, shared by the project-wide watch and the per-file ones.
+  const watchEventsRef = useRef<((events: FileEvent[]) => Promise<void>) | null>(null);
   const checkoutRoot = `${isRemoteProjectId(api.context.projectId || '') ? `${api.context.projectId}\u0000` : ''}${api.context.projectPath || ''}`;
   const keyOf = useCallback((relativePath: string) => fileKey(checkoutRoot, relativePath), [checkoutRoot]);
   const [activeTab, setActiveTab] = useState<Tab | undefined>(fileState.getActiveTab());
@@ -514,7 +529,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     // Separate watch batches can overlap. Only the latest reload of a given
     // open file may publish its content, mtime or saved baseline.
     const reloads = new Map<string, symbol>();
-    const disposable = api.files.watch('**/*', async (events) => {
+    const onEvents = async (events: FileEvent[]) => {
       if (!active) return;
       // A remote watch that lost events names the project itself: recheck every open file.
       const changed = isRemoteProjectId(api.context.projectId || '') && events.some(event => event.path === api.context.projectPath)
@@ -557,9 +572,32 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           if (isCurrent()) reloads.delete(key);
         }
       }
-    });
-    return () => { active = false; disposable.dispose(); };
+    };
+    watchEventsRef.current = onEvents;
+    const disposable = api.files.watch('**/*', onEvents);
+    return () => { active = false; watchEventsRef.current = null; disposable.dispose(); };
   }, [api, keyOf, watchStatus.revision]);
+
+  // The watch above leaves out node_modules, dist, __pycache__ and the like, so an
+  // open file inside one is watched by name, which watches its folder, not the project. Without
+  // it the tab would show stale content, and Save would overwrite newer disk content.
+  const [excludedTabPaths, setExcludedTabPaths] = useState<string[]>(excludedTabPathsNow);
+  useEffect(() => {
+    const sync = () => setExcludedTabPaths(prev => {
+      const next = excludedTabPathsNow();
+      return next.length === prev.length && next.every((value, i) => value === prev[i]) ? prev : next;
+    });
+    sync();
+    return fileState.subscribe(sync);
+  }, []);
+  // Local projects only: a remote watch that fails (too many watches, a file that
+  // is missing or whose folder is removed) pauses live updates for the whole panel.
+  const remoteProject = isRemoteProjectId(api.context.projectId || '');
+  useEffect(() => {
+    if (remoteProject) return undefined;
+    const disposables = excludedTabPaths.map(filePath => api.files.watch(filePath, events => { void watchEventsRef.current?.(events); }));
+    return () => { for (const disposable of disposables) disposable.dispose(); };
+  }, [api, watchStatus.revision, excludedTabPaths, remoteProject]);
 
   // ── Reveal in tree ────────────────────────────────────────────────
 

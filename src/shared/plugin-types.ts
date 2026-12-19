@@ -924,8 +924,11 @@ export interface FilesAPI {
   /**
    * Watch files matching a glob pattern for changes (v0.7+, requires files.watch permission).
    * Callback receives batched file events. Returns a Disposable to stop watching.
-   * Changes inside node_modules, .git, .webpack, dist, .next and __pycache__ are
-   * left out unless the folder appears as a literal path segment in the glob.
+   * Changes inside node_modules, .git, .webpack, dist, .next, __pycache__ and
+   * coverage are left out unless a segment of the glob is aimed at the folder: its
+   * literal name, brace alternatives that include it (`{src,dist}`), or its name with
+   * a wildcard at one end (`dist*`). `*`, `**` and `.*` do not count. A glob naming
+   * one file, or a watch rooted inside such a folder, still reports it.
    */
   watch(glob: string, callback: (events: FileEvent[]) => void): Disposable;
   /**

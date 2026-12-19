@@ -181,3 +181,30 @@ it('drops dependency and build churn before queueing, so an install cannot reset
   expect(sink.reset).not.toHaveBeenCalled();
   expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
 });
+it('delivers events from a folder the glob names with braces, and still drops the others (#5594)', async () => {
+  await fsp.mkdir(path.join(root, 'dist'), { recursive: true }); await fsp.writeFile(path.join(root, 'dist', 'app.js'), 'inert');
+  await open('**/{dist,build}/**');
+  callback('change', 'node_modules/pkg/index.js');
+  await settledEvent('change', 'dist/app.js'); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs);
+  await until(() => vi.mocked(sink.events).mock.calls.length === 1 || vi.mocked(sink.reset).mock.calls.length > 0);
+  expect(sink.reset).not.toHaveBeenCalled();
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'dist/app.js' }]);
+});
+it('reports a change to a plain file named like an excluded folder, but not to a folder, without queueing the folder (#5594)', async () => {
+  await fsp.writeFile(path.join(root, 'dist'), 'a file called dist');
+  await fsp.mkdir(path.join(root, 'node_modules')); await fsp.mkdir(path.join(root, 'src', 'coverage'));
+  await open();
+  callback('change', 'node_modules'); callback('change', 'src/coverage');
+  await settledEvent('change', 'dist'); await settledEvent('change', 'src/a.txt'); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs);
+  await until(() => vi.mocked(sink.events).mock.calls.length === 1 || vi.mocked(sink.reset).mock.calls.length > 0);
+  expect(sink.reset).not.toHaveBeenCalled();
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'dist' }, { type: 'modified', path: 'src/a.txt' }]);
+});
+it('drops a change to an excluded-looking entry that is gone, and a folder named in the middle of a path (#5594)', async () => {
+  await fsp.mkdir(path.join(root, 'coverage')); await fsp.writeFile(path.join(root, 'coverage', 'lcov.info'), 'inert');
+  await open();
+  callback('change', 'dist'); callback('change', 'coverage/lcov.info');
+  await settledEvent('change', 'src/a.txt'); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs);
+  await until(() => vi.mocked(sink.events).mock.calls.length === 1 || vi.mocked(sink.reset).mock.calls.length > 0);
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
+});

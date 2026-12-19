@@ -483,7 +483,7 @@ Failures here often come back as return values (`false`, `[]`) rather than excep
 | `c.file.tree.read` span | `readTree`. Attributes: `c.tree.node_count_bucket`, `c.tree.hit_cap` (10,000-node limit) | S |
 | `c.search.query` span | `searchFiles` (`search-service.ts:88`). Attributes: `c.search.engine` (`rg`/`node`), `c.search.truncated`, `c.search.match_count_bucket`, option flags. `error.type ∈ {timeout, max_buffer, bad_regex, rg_failed}`. **The query text is never sent.** | S |
 | `c.file_watch.active` | observable gauge, from `getActiveWatchCount()` | S |
-| `c.file_watch.errors` | counter by `error.type` (`base_missing`/`create_failed`) | E |
+| `c.file_watch.errors` | counter by `error.type` (`base_missing`/`create_failed`/`watcher_error`) | E |
 | `c.editor.open_external` | `OPEN_IN_EDITOR`. Attributes: `c.editor.bucket` (`vscode`/`cursor`/`zed`/`jetbrains`/`other`) | S |
 | `c.file.path_denied` | counter of paths refused by `assertAllowedPath` (Phase 5a) | E |
 | `c.editor.monaco_load` | first load of the Monaco editor chunk (Phase 5a) | S |
