@@ -366,10 +366,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       });
     },
 
-    executeDelete: async (mode, projectPath, helperChoice, previewReference) => {
-      const agentId = get().deleteDialogAgent;
-      if (!agentId) return { ok: false, message: 'No agent selected' };
-
+    executeDelete: async (agentId, mode, projectPath, helperChoice, previewReference) => {
       const agent = get().agents[agentId];
 
       if (agent?.kind === 'durable') {
@@ -382,19 +379,6 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           // Checked before its quick agents stop. Main checks again before it removes anything.
           const preview: HelperCascadeResult = await window.clubhouse.agent.resolveHelpersForDelete(projectPath, agentId, helperChoice, true);
           if (!preview.ok) return { ok: false, message: describeHelperBlock(preview) };
-        }
-
-        // Save must first finish its picker and main preservation preflight.
-        // A refusal/cancel cannot stop or hide children.
-        // Other modes keep their existing early quick-agent cleanup.
-        const children = Object.values(get().agents).filter(
-          (a) => mode !== 'save-patch' && a.kind === 'quick' && a.parentAgentId === agentId,
-        );
-        for (const child of children) {
-          if (child.status === 'running') {
-            await window.clubhouse.agent.killAgent(child.id, projectPath);
-          }
-          get().removeAgent(child.id);
         }
       }
 
@@ -412,8 +396,22 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
         return { ok: false, message: result.message };
       }
+      if (agent?.kind === 'durable') {
+        // Main already stops quick runs inside the worktree. Only after it
+        // accepts deletion do we clean up parent-linked runs elsewhere too.
+        const children = Object.values(get().agents).filter(
+          (child) => child.kind === 'quick' && child.parentAgentId === agentId,
+        );
+        for (const child of children) {
+          const active = child.status === 'running' || child.status === 'spawning' || child.status === 'waking';
+          if (active) await get().killAgent(child.id, projectPath);
+          // onExit captures the row before reading its summary/transcript,
+          // writes the finished record, then removes it. A kill IPC response
+          // need not mean that renderer callback has started yet.
+          if (!active || !(child.mission || child.headless)) get().removeAgent(child.id);
+        }
+      }
       get().removeAgent(agentId);
-      set({ deleteDialogAgent: null });
       return { ok: true, message: result.message };
     },
   };

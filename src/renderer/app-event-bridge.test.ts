@@ -316,6 +316,8 @@ import { useHelperDisposeRequestStore } from './stores/helperDisposeRequestStore
 import { initAppEventBridge, handleProtocolAction } from './app-event-bridge';
 import { handleShortcutKeydown } from './shortcut-dispatch';
 import { useAgentStore, consumeCancelled } from './stores/agentStore';
+import { createLifecycleSlice } from './stores/agent/agentLifecycleSlice';
+import type { AgentState } from './stores/agent/types';
 import { useAnnexStore } from './stores/annexStore';
 import { useQuickAgentStore } from './stores/quickAgentStore';
 import { useProjectStore } from './stores/projectStore';
@@ -627,6 +629,54 @@ describe('initAppEventBridge', () => {
       id: 'q1', projectId: 'p1', name: 'quick-fox', kind: 'quick', status: 'running', mission: 'fix it',
       headless: true, orchestrator: 'claude-code', freeAgentMode: true, runCwd: '/repo/wt', runBaseSha: 'abc1234',
     };
+
+    describe.each(['force', 'save-patch'] as const)('accepted %s parent deletion (#4511)', mode => {
+      it.each([false, true])('preserves a delayed exit and finished record (headless: %s)', async headless => {
+        const addCompleted = vi.fn();
+        const state: AgentState = {
+          ...useAgentStore.getState(),
+          agents: {
+            target: { id: 'target', projectId: 'p1', name: 'parent', kind: 'durable', status: 'sleeping', color: 'blue' },
+            q1: { ...headlessAgent, headless, parentAgentId: 'target' },
+          },
+          agentSpawnedAt: { q1: 1_000 },
+          agentTerminalAt: {},
+          cancelledAgentIds: {},
+          removeAgent: vi.fn((id: string) => { delete state.agents[id]; }),
+          updateAgentStatus: vi.fn(),
+        } as unknown as AgentState;
+        Object.assign(state, createLifecycleSlice(update => {
+          Object.assign(state, typeof update === 'function' ? update(state) : update);
+        }, () => state));
+        vi.mocked(useAgentStore.getState).mockReturnValue(state);
+        vi.mocked(useQuickAgentStore.getState).mockReturnValue({ addCompleted, selectCompleted: vi.fn() } as never);
+        window.clubhouse.agent.listHelpers = vi.fn().mockResolvedValue([]);
+        window.clubhouse.agent.deleteAgent = vi.fn().mockImplementation(async () => {
+          expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
+          expect(state.agents.q1.status).toBe('running');
+          return { ok: true, message: 'Deleted', deleted: true };
+        });
+        window.clubhouse.agent.killAgent = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(null);
+        vi.mocked(window.clubhouse.agent.readQuickSummary).mockResolvedValue(null);
+        vi.mocked(consumeCancelled).mockReturnValueOnce(true);
+
+        expect(await state.executeDelete('target', mode, '/repo')).toEqual({ ok: true, message: 'Deleted' });
+        expect(window.clubhouse.agent.killAgent).toHaveBeenCalledExactlyOnceWith('q1', '/repo', undefined);
+        expect(state.agents.target).toBeUndefined();
+        expect(state.agents.q1).toBeDefined();
+        expect(state.cancelledAgentIds.q1).toBe(true);
+        expect(addCompleted).not.toHaveBeenCalled();
+
+        const onExit = vi.mocked(window.clubhouse.pty.onExit).mock.calls[0][0];
+        await onExit('q1', 137);
+        expect(addCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          id: 'q1', parentAgentId: 'target', mission: 'fix it', cancelled: true, exitCode: 137, startedAt: 1_000,
+        }));
+        expect(state.agents.q1).toBeUndefined();
+        expect(state.removeAgent).toHaveBeenCalledWith('q1');
+      });
+    });
 
     it('records a run marked headless that has no mission (a PTY fallback), so its view can end (#2813)', async () => {
       const completed = await exitQuickAgent({ ...headlessAgent, mission: undefined }, null, 0);

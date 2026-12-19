@@ -80,7 +80,7 @@ describe('DeleteAgentDialog', () => {
     expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
     expect(screen.queryByText('Force delete')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Leave files' }));
-    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('unregister', '/home/user/project'));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'unregister', '/home/user/project'));
     // Git's own output is in the tooltip, not the sentence.
     const note = screen.getByTestId('delete-check-note');
     expect(note).not.toHaveTextContent('fatal');
@@ -137,8 +137,8 @@ describe('DeleteAgentDialog', () => {
     expect(screen.queryByText('Cleanup branch')).not.toBeInTheDocument();
     expect(screen.queryByText('Save as patch')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('Leave files'));
-    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('unregister', '/home/user/project'));
-    expect(mockExecuteDelete).not.toHaveBeenCalledWith('force', expect.anything());
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'unregister', '/home/user/project'));
+    expect(mockExecuteDelete).not.toHaveBeenCalledWith('agent-1', 'force', expect.anything());
   });
 
   it('offers a plain delete when a missing worktree folder leaves nothing at risk', async () => {
@@ -155,7 +155,26 @@ describe('DeleteAgentDialog', () => {
       expect(screen.getByText(/Its worktree folder is already gone. This will remove its branch/)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('force', '/home/user/project'));
+    await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project'));
+  });
+
+  it('closes the local dialog only after deletion succeeds', async () => {
+    let finish!: (value: { ok: boolean; message?: string }) => void;
+    mockExecuteDelete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<DeleteAgentDialog />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project');
+    expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
+    await act(async () => { finish({ ok: true }); });
+    expect(mockCloseDeleteDialog).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the local dialog open when deletion is refused', async () => {
+    mockExecuteDelete.mockResolvedValueOnce({ ok: false, message: 'Push rejected' });
+    render(<DeleteAgentDialog />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('Push rejected')).toBeInTheDocument();
+    expect(mockCloseDeleteDialog).not.toHaveBeenCalled();
   });
 
   it('shows simple dialog for non-worktree agent', async () => {
@@ -301,7 +320,7 @@ describe('DeleteAgentDialog', () => {
       fireEvent.click(screen.getByTestId(`delete-agent-helpers-${choice}`));
       await waitFor(() => screen.getByText(/No uncommitted changes detected/));
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('force', '/home/user/project', choice));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'force', '/home/user/project', choice));
     });
 
     it('returns to the helper choice with the error when helpers block the delete', async () => {
@@ -336,7 +355,7 @@ describe('DeleteAgentDialog', () => {
       expect(screen.queryByTestId('delete-agent-helpers-step')).not.toBeInTheDocument();
       // Deleting again needs no helper choice.
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('force', '/home/user/project'));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'force', '/home/user/project'));
     });
   });
 
@@ -363,7 +382,7 @@ describe('DeleteAgentDialog', () => {
       fireEvent.click(screen.getByTestId('delete-agent-helpers-dispose'));
       await waitFor(() => screen.getByText(/No uncommitted changes detected/));
       fireEvent.click(screen.getByText('Delete'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('force', '/home/user/project', 'dispose'));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenLastCalledWith('agent-1', 'force', '/home/user/project', 'dispose'));
     });
 
     it('asks about a live helper below a disposed one, which main counts too', async () => {
@@ -393,7 +412,7 @@ describe('DeleteAgentDialog', () => {
       await waitFor(() => screen.getByText(/Delete calm-otter/));
       expect(window.clubhouse.agent.getWorktreeStatus).toHaveBeenCalledWith('/home/user/other', 'agent-2');
       fireEvent.click(screen.getByText('Leave files'));
-      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('unregister', '/home/user/other'));
+      await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-2', 'unregister', '/home/user/other'));
     });
 
     it('deletes a satellite’s agent on its satellite, whichever project is active', async () => {
@@ -555,7 +574,7 @@ describe('local same-confirmation ignored preview', () => {
     render(<DeleteAgentDialog />); await screen.findByTestId('legacy-ignored-notice');
     expect(screen.getByText('.env')).toBeInTheDocument(); expect(screen.getByText('node_modules/')).toBeInTheDocument(); expect(screen.getByText('folders listed are not saved, including everything inside them')).toBeInTheDocument();
     expect(screen.queryAllByRole('link')).toHaveLength(0); expect(mockExecuteDelete).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('save-patch', '/home/user/project', undefined, 'original-preview'));
+    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'save-patch', '/home/user/project', undefined, 'original-preview'));
   });
   it('has no ignored notice for zero and refuses to offer Save while preview is incomplete', async () => {
     let resolve!: (value: unknown) => void; vi.mocked(window.clubhouse.agent.previewDeletePatchExport).mockReturnValue(new Promise(r => { resolve = r; }) as never);
@@ -572,7 +591,7 @@ describe('local same-confirmation ignored preview', () => {
     await act(async () => { requests[0]({ reference: 'retired-A', ignored: empty }); requests[1]({ reference: 'retired-B', ignored: empty }); });
     expect(screen.getByRole('button', { name: /Save as patch/ })).toBeDisabled(); expect(mockExecuteDelete).not.toHaveBeenCalled();
     await act(async () => { requests[2]({ reference: 'current-A', ignored: empty }); });
-    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('save-patch', '/home/user/project', undefined, 'current-A'));
+    fireEvent.click(screen.getByText('Save as patch')); await waitFor(() => expect(mockExecuteDelete).toHaveBeenCalledWith('agent-1', 'save-patch', '/home/user/project', undefined, 'current-A'));
   });
 
   it('captures the preservation preview only after ordinary selected-target Git status has settled', async () => {

@@ -1704,16 +1704,23 @@ describe('agentStore', () => {
       useAgentStore.setState({ deleteDialogAgent: 'target' });
     });
 
-    it('returns error when no agent is selected', async () => {
+    it('deletes the explicit agent without an open delete dialog', async () => {
       useAgentStore.setState({ deleteDialogAgent: null });
-      const result = await getState().executeDelete('force', projectPath);
-      expect(result.ok).toBe(false);
-      expect(result.message).toBe('No agent selected');
+      const result = await getState().executeDelete('target', 'force', projectPath);
+      expect(result.ok).toBe(true);
+      expect(getState().agents.target).toBeUndefined();
+      expect(window.clubhouse.agent.deleteAgent).toHaveBeenCalledWith(projectPath, 'target', 'force', undefined);
+    });
+
+    it('does not clear another agent’s delete dialog', async () => {
+      useAgentStore.setState({ deleteDialogAgent: 'another-agent' });
+      await getState().executeDelete('target', 'force', projectPath);
+      expect(getState().deleteDialogAgent).toBe('another-agent');
     });
 
     describe.each(['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'] as const)('mode: %s', (mode) => {
       it('deletes in main with that mode and removes agent on success', async () => {
-        const result = await getState().executeDelete(mode, projectPath);
+        const result = await getState().executeDelete('target', mode, projectPath);
         expect(window.clubhouse.agent.deleteAgent).toHaveBeenCalledWith(projectPath, 'target', mode, undefined);
         expect(result.ok).toBe(true);
         expect(getState().agents['target']).toBeUndefined();
@@ -1722,7 +1729,7 @@ describe('agentStore', () => {
 
       it('keeps agent in store when the delete fails', async () => {
         vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message: 'git error' });
-        const result = await getState().executeDelete(mode, projectPath);
+        const result = await getState().executeDelete('target', mode, projectPath);
         expect(result).toEqual({ ok: false, message: 'git error' });
         expect(getState().agents['target']).toBeDefined();
       });
@@ -1732,28 +1739,35 @@ describe('agentStore', () => {
       useAgentStore.setState({
         agents: { target: { ...getState().agents['target'], status: 'running' } as Agent },
       });
-      await getState().executeDelete('force', projectPath);
+      await getState().executeDelete('target', 'force', projectPath);
       expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
       expect(window.clubhouse.agent.deleteAgent).toHaveBeenCalledWith(projectPath, 'target', 'force', undefined);
     });
 
-    it.each(['commit-push', 'cleanup-branch', 'force', 'unregister'] as const)('%s still kills and removes child quick agents before deleting durable parent', async mode => {
+    it.each(['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'] as const)('%s stops and removes child quick agents only after main accepts deletion', async mode => {
       seedAgent({ id: 'child_1', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'target' });
       seedAgent({ id: 'child_2', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
-      await getState().executeDelete(mode, projectPath);
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockImplementationOnce(async () => {
+        expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
+        expect(getState().agents.child_1.status).toBe('running');
+        expect(getState().agents.child_2).toBeDefined();
+        return { ok: true, message: '', deleted: true };
+      });
+      await getState().executeDelete('target', mode, projectPath);
       // Running child should be killed
-      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child_1', projectPath);
+      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child_1', projectPath, undefined);
       // Both children removed from store
       expect(getState().agents['child_1']).toBeUndefined();
       expect(getState().agents['child_2']).toBeUndefined();
     });
 
-    it.each(['preflight refused', 'export failed', 'cancelled'])('save-patch %s preserves running and sleeping child quick agents', async message => {
+    it.each(['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'] as const)('%s refusal preserves running and sleeping child quick agents', async mode => {
+      const message = 'preflight refused';
       seedAgent({ id: 'child_1', projectId: 'proj_1', status: 'running', kind: 'quick', parentAgentId: 'target' });
       seedAgent({ id: 'child_2', projectId: 'proj_1', status: 'sleeping', kind: 'quick', parentAgentId: 'target' });
       const running = getState().agents.child_1, sleeping = getState().agents.child_2;
       vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message });
-      expect(await getState().executeDelete('save-patch', projectPath)).toEqual({ ok: false, message });
+      expect(await getState().executeDelete('target', mode, projectPath)).toEqual({ ok: false, message });
       expect(window.clubhouse.agent.killAgent).not.toHaveBeenCalled();
       expect(getState().agents.child_1).toBe(running); expect(getState().agents.child_1.status).toBe('running');
       expect(getState().agents.child_2).toBe(sleeping); expect(getState().agents.target).toBeDefined(); expect(getState().deleteDialogAgent).toBe('target');
@@ -1761,7 +1775,7 @@ describe('agentStore', () => {
 
     it('save-patch returns cancelled without removing agent', async () => {
       vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message: 'cancelled' });
-      const result = await getState().executeDelete('save-patch', projectPath);
+      const result = await getState().executeDelete('target', 'save-patch', projectPath);
       expect(result.ok).toBe(false);
       expect(result.message).toBe('cancelled');
       expect(getState().agents['target']).toBeDefined();
@@ -1769,7 +1783,7 @@ describe('agentStore', () => {
 
     it('preserves deleteDialogAgent on failed deletion', async () => {
       vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: false, message: 'error' });
-      await getState().executeDelete('force', projectPath);
+      await getState().executeDelete('target', 'force', projectPath);
       expect(getState().deleteDialogAgent).toBe('target');
     });
 
@@ -1790,7 +1804,7 @@ describe('agentStore', () => {
       });
 
       it('refuses to delete an orchestrator until a helper choice is made', async () => {
-        const result = await getState().executeDelete('force', projectPath);
+        const result = await getState().executeDelete('target', 'force', projectPath);
         expect(result.ok).toBe(false);
         expect(window.clubhouse.agent.deleteAgent).not.toHaveBeenCalled();
         expect(window.clubhouse.agent.resolveHelpersForDelete).not.toHaveBeenCalled();
@@ -1798,7 +1812,7 @@ describe('agentStore', () => {
       });
 
       it('delete: checks first, then main deletes the helpers and deletes the orchestrator in one call', async () => {
-        const result = await getState().executeDelete('force', projectPath, 'dispose');
+        const result = await getState().executeDelete('target', 'force', projectPath, 'dispose');
 
         expect(result.ok).toBe(true);
         expect(vi.mocked(window.clubhouse.agent.resolveHelpersForDelete).mock.calls).toEqual([[projectPath, 'target', 'dispose', true]]);
@@ -1824,7 +1838,7 @@ describe('agentStore', () => {
           ],
         });
 
-        const result = await getState().executeDelete('force', projectPath, 'dispose');
+        const result = await getState().executeDelete('target', 'force', projectPath, 'dispose');
 
         expect(result.ok).toBe(false);
         expect(result.message).toBe(
@@ -1849,7 +1863,7 @@ describe('agentStore', () => {
           },
         });
 
-        const result = await getState().executeDelete('force', projectPath, 'dispose');
+        const result = await getState().executeDelete('target', 'force', projectPath, 'dispose');
 
         expect(result).toEqual({
           ok: false,
@@ -1868,7 +1882,7 @@ describe('agentStore', () => {
           helpers: { ok: true, message: 'Deleted 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
         });
 
-        const result = await getState().executeDelete('force', projectPath, 'dispose');
+        const result = await getState().executeDelete('target', 'force', projectPath, 'dispose');
 
         expect(result).toEqual({ ok: false, message: 'The agent is changing state. Refresh before trying again.' });
         expect(getState().agents['helper_1']).toBeUndefined();
@@ -1881,7 +1895,7 @@ describe('agentStore', () => {
           ok: true, message: 'Deleted the agent and its worktree', deleted: true, helpers: { ok: true, message: 'Kept 2 helper(s)', helperIds: ['helper_1', 'helper_2'] },
         });
 
-        const result = await getState().executeDelete('force', projectPath, 'keep');
+        const result = await getState().executeDelete('target', 'force', projectPath, 'keep');
 
         expect(result.ok).toBe(true);
         expect(window.clubhouse.agent.resolveHelpersForDelete).not.toHaveBeenCalled();
