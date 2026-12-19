@@ -260,21 +260,24 @@ export async function deleteKey(req: PluginStorageDeleteRequest): Promise<void> 
   const dir = path.join(getStorageDir(req.pluginId, req.scope, req.projectPath), 'kv');
   const file = path.join(dir, `${req.key}.json`);
   await assertSafePath(dir, `${req.key}.json`);
-  await Promise.all(
-    [file, getBackupPath(file)].map(async (f, index) => {
-      try {
-        await fs.unlink(f);
-      } catch (err) {
-        // File doesn't exist, that's fine. Anything else leaves a copy behind:
-        // logged, and the delete fails rather than reporting success.
-        if (isMissingFileError(err)) return;
-        appLog(NS, 'warn', 'Could not delete a plugin storage file', {
-          meta: { op: index === 0 ? 'delete_primary' : 'delete_backup', code: loggedErrnoCode(err) },
-        });
-        throw err;
-      }
-    }),
-  );
+  // Backup first, then primary, sequentially. The backup is deleted first so a
+  // failure can never leave a backup behind with the primary gone: readKey would
+  // fall back to it and resurrect the deleted key. A failed backup unlink skips
+  // the primary entirely, so the key stays intact and readable.
+  const ops: Array<[string, string]> = [[getBackupPath(file), 'delete_backup'], [file, 'delete_primary']];
+  for (const [f, op] of ops) {
+    try {
+      await fs.unlink(f);
+    } catch (err) {
+      // File doesn't exist, that's fine. Anything else leaves a copy behind:
+      // logged, and the delete fails rather than reporting success.
+      if (isMissingFileError(err)) continue;
+      appLog(NS, 'warn', 'Could not delete a plugin storage file', {
+        meta: { op, code: loggedErrnoCode(err) },
+      });
+      throw err;
+    }
+  }
 }
 
 export async function listKeys(req: PluginStorageListRequest): Promise<string[]> {

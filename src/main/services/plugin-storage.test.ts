@@ -322,11 +322,10 @@ describe('plugin-storage', () => {
   });
 
   describe('deleteKey', () => {
-    it('unlinks the key file and its backup', async () => {
+    it('unlinks the backup before the key file', async () => {
       await deleteKey({ pluginId: 'my-plugin', scope: 'global', key: 'old' });
       const file = path.join(GLOBAL_BASE, 'my-plugin', 'kv', 'old.json');
-      expect(fsp.unlink).toHaveBeenCalledWith(file);
-      expect(fsp.unlink).toHaveBeenCalledWith(`${file}.bak`);
+      expect(vi.mocked(fsp.unlink).mock.calls.map(([p]) => String(p))).toEqual([`${file}.bak`, file]);
     });
 
     it.each(['ENOENT', 'ENOTDIR'])('does not throw or log when the files do not exist (%s)', async (code) => {
@@ -342,30 +341,45 @@ describe('plugin-storage', () => {
         'core:plugin-storage', 'warn', 'Could not delete a plugin storage file', { meta: { op, code } },
       ];
 
-      it('rejects with the primary error after warning once, and still removes the backup', async () => {
-        const error = fsError('EACCES');
+      it('rejects with the primary error after warning once, once the backup is already gone', async () => {
+        const error = fsError('EPERM');
         vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === file) throw error; });
         await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toBe(error);
-        expect(vi.mocked(fsp.unlink).mock.calls.map(([p]) => String(p))).toEqual([file, `${file}.bak`]);
-        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_primary', 'EACCES')]);
+        expect(vi.mocked(fsp.unlink).mock.calls.map(([p]) => String(p))).toEqual([`${file}.bak`, file]);
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_primary', 'EPERM')]);
       });
 
-      it('rejects when only the backup cannot be removed', async () => {
-        const error = fsError('EBUSY');
+      it('rejects and leaves the primary untouched when the backup cannot be removed', async () => {
+        const error = fsError('EPERM');
         vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === `${file}.bak`) throw error; });
         await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toBe(error);
-        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_backup', 'EBUSY')]);
+        expect(vi.mocked(fsp.unlink).mock.calls.map(([p]) => String(p))).toEqual([`${file}.bak`]);
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_backup', 'EPERM')]);
       });
 
-      it('warns once per failed unlink when both fail', async () => {
+      it('keeps the key readable from the intact primary after a failed backup unlink', async () => {
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === `${file}.bak`) throw fsError('EPERM'); });
+        vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({ kept: true }));
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toMatchObject({ code: 'EPERM' });
+        await expect(readKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).resolves.toEqual({ kept: true });
+      });
+
+      it('keeps the key readable from the primary after a failed primary unlink', async () => {
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === file) throw fsError('EPERM'); });
+        vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+          if (String(p) === file) return JSON.stringify({ kept: true }) as any;
+          throw enoent();
+        });
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toMatchObject({ code: 'EPERM' });
+        await expect(readKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).resolves.toEqual({ kept: true });
+      });
+
+      it('stops at the backup failure when both unlinks would fail, warning once', async () => {
         vi.mocked(fsp.unlink).mockImplementation(async (p) => {
           throw String(p) === file ? fsError('EPERM') : fsError('EIO');
         });
-        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toMatchObject({ code: 'EPERM' });
-        expect(vi.mocked(appLog).mock.calls).toEqual([
-          deleteWarning('delete_primary', 'EPERM'),
-          deleteWarning('delete_backup', 'EIO'),
-        ]);
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toMatchObject({ code: 'EIO' });
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_backup', 'EIO')]);
       });
 
       it.each([
