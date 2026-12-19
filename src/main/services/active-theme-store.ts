@@ -17,6 +17,13 @@ export interface ActiveThemeSnapshot {
   colors: ColorsInput;
   terminal?: ColorsInput;
   gradients?: object;
+  /**
+   * The whole theme, sent only for a theme a pop-out can't look up by id (a plugin or
+   * custom one). Pop-outs have no plugin registry, so they apply this instead of
+   * falling back to Mocha (#5635). Annex never reads it: phones get colors, terminal
+   * and gradients above, so their wire is unchanged.
+   */
+  definition?: ThemeDefinition;
 }
 
 /** What Annex sends phones for the selected theme. */
@@ -40,6 +47,11 @@ export function syncActiveTheme(theme: ActiveThemeSnapshot): boolean {
 
 export function getActiveTheme(): ActiveThemeSnapshot | null {
   return activeTheme;
+}
+
+/** The synced full definition when it is for `themeId` (the selected theme), for pop-outs (#5635). */
+export function getActiveThemeDefinition(themeId: string): ThemeDefinition | undefined {
+  return activeTheme?.id === themeId ? activeTheme.definition : undefined;
 }
 
 const GRADIENT_KEYS: ReadonlyArray<keyof ThemeGradients> = ['background', 'surface', 'accent'];
@@ -84,6 +96,7 @@ export function validateActiveThemeSnapshot(v: ActiveThemeSnapshot, name: string
   assertObject(v.colors, `${name}.colors`);
   if (v.terminal !== undefined) assertObject(v.terminal, `${name}.terminal`);
   if (v.gradients !== undefined) assertObject(v.gradients, `${name}.gradients`);
+  if (v.definition !== undefined) assertObject(v.definition, `${name}.definition`);
 }
 
 /** Reset store state — useful for testing. */

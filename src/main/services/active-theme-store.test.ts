@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { THEMES } from '../../renderer/themes';
-import { _reset, getActiveTheme, resolveAnnexTheme, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from './active-theme-store';
+import { _reset, getActiveTheme, getActiveThemeDefinition, resolveAnnexTheme, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from './active-theme-store';
+import type { ThemeDefinition } from '../../shared/types';
 import { NEON_CYBERPUNK_THEME } from '../../shared/__fixtures__/neon-cyberpunk-theme';
 
 const mocha = THEMES['catppuccin-mocha'];
@@ -24,6 +25,48 @@ describe('active-theme-store', () => {
     expect(syncActiveTheme({ ...workshop })).toBe(false);
     expect(syncActiveTheme({ ...workshop, colors: { ...workshop.colors, accent: '#00ff00' } })).toBe(true);
     expect(getActiveTheme()?.colors.accent).toBe('#00ff00');
+  });
+});
+
+describe('the pop-out definition (#5635)', () => {
+  const definition = { ...workshop, name: 'Forge', hljs: mocha.hljs, fonts: { ui: 'Inter' } } as unknown as ThemeDefinition;
+  const withDefinition: ActiveThemeSnapshot = { ...workshop, definition };
+
+  beforeEach(() => _reset());
+
+  it('hands out the definition only for the id it was synced for', () => {
+    syncActiveTheme(withDefinition);
+    expect(getActiveThemeDefinition(workshop.id)).toBe(definition);
+    expect(getActiveThemeDefinition('catppuccin-mocha')).toBeUndefined();
+  });
+
+  it('has none for a synced theme without one, or before anything is synced', () => {
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+    syncActiveTheme(workshop);
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+  });
+
+  it('drops a definition when the next sync for the id has none', () => {
+    syncActiveTheme(withDefinition);
+    syncActiveTheme(workshop);
+    expect(getActiveThemeDefinition(workshop.id)).toBeUndefined();
+  });
+
+  it('reports a change when only the definition changes', () => {
+    syncActiveTheme(withDefinition);
+    expect(syncActiveTheme({ ...withDefinition, definition: { ...definition, fonts: { ui: 'Roboto' } } })).toBe(true);
+    expect(syncActiveTheme({ ...withDefinition, definition: { ...definition, fonts: { ui: 'Roboto' } } })).toBe(false);
+  });
+
+  it('leaves what Annex sends phones as it was', () => {
+    expect(resolveAnnexTheme(workshop.id, withDefinition, THEMES)).toEqual(resolveAnnexTheme(workshop.id, workshop, THEMES));
+  });
+
+  it('refuses a definition that is not an object, and accepts none or an object', () => {
+    expect(() => validateActiveThemeSnapshot({ ...workshop, definition: 'forge' as never }, 'theme')).toThrow(/definition must be an object/);
+    expect(() => validateActiveThemeSnapshot({ ...workshop, definition: [] as never }, 'theme')).toThrow(/definition must be an object/);
+    expect(() => validateActiveThemeSnapshot(workshop, 'theme')).not.toThrow();
+    expect(() => validateActiveThemeSnapshot(withDefinition, 'theme')).not.toThrow();
   });
 });
 

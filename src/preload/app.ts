@@ -5,7 +5,7 @@ import type { AppUpdateRequest } from '../shared/app-update';
 import type { WelcomeTourState } from '../shared/welcome-tour';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
+import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
 
 export const app = {
   app: {
@@ -66,6 +66,7 @@ export const app = {
     colors: ThemeColors;
     terminal?: TerminalColors;
     gradients?: ThemeGradients;
+    definition?: ThemeDefinition;
   }) =>
     ipcRenderer.invoke(IPC.APP.SYNC_ACTIVE_THEME, theme),
   updateTitleBarOverlay: (colors: { color: string; symbolColor: string }) =>

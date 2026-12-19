@@ -41,7 +41,7 @@ import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../serv
 import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
 
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
-import { syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
+import { getActiveThemeDefinition, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
 import { consumePendingProtocolAction } from '../services/protocol-service';
 import { flushBeforeExit } from '../telemetry/facade';
@@ -87,6 +87,19 @@ export async function runExperimentalSettingsFollowUps(): Promise<void> {
   await followUp('voice-group', async () => (await loadGroupService()).onGroupCallSettingsChanged());
   await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED,
     !experimentalSettings.savedSettingsUnreadable() && isGraduatedFlagOn(experimentalSettings.getSettings(), VOICE_DISPATCHER_FLAG)));
+}
+
+const THEME_GRADIENTS_FLAG = 'themeGradients';
+
+/**
+ * Tell every window but one that the theme changed. A window that pushed the
+ * theme itself is skipped: it already applied it, and re-reading before its own
+ * save lands would put the old one back (#5635).
+ */
+function notifyOtherWindowsThemeChanged(senderId: number): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && win.webContents.id !== senderId) win.webContents.send(IPC.APP.THEME_CHANGED);
+  }
 }
 
 export function registerAppHandlers(): void {
@@ -163,7 +176,11 @@ export function registerAppHandlers(): void {
   ));
 
   ipcMain.handle(IPC.APP.GET_THEME, withHostSender(() => {
-    return themeService.getSettings();
+    const settings = themeService.getSettings();
+    // Plugin and custom themes live only in the main window's registry, so a
+    // pop-out can't look them up: it gets the full theme the main window synced (#5635).
+    const activeTheme = getActiveThemeDefinition(settings.themeId);
+    return activeTheme ? { ...settings, activeTheme } : settings;
   }, IPC.APP.GET_THEME));
 
   ipcMain.handle(IPC.APP.SAVE_THEME, withHostValidatedArgs(
@@ -211,12 +228,16 @@ export function registerAppHandlers(): void {
         }
       },
     })],
-    (_event, theme) => {
+    (event, theme) => {
       const changed = syncActiveTheme(theme);
       // SAVE_THEME broadcasts a newly selected theme; this covers colors that
       // change under the same id (a plugin pack update, a late registration).
       if (changed && theme.id === themeService.getSettings().themeId) {
         annexServer.broadcastThemeChanged();
+        // A pop-out that read the theme before this landed fell back to Mocha (or showed the
+        // old colors): it reads again. Not the sender, which re-applies nothing new, so
+        // the sync can't loop: its repeat is unchanged and stops here (#5635).
+        notifyOtherWindowsThemeChanged(event.sender.id);
       }
     }, IPC.APP.SYNC_ACTIVE_THEME,
   ));
@@ -532,8 +553,14 @@ export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, withHostValidatedArgs(
     [objectArg<ExperimentalSettings>()],
     async (_event, settings) => {
+      const gradientsWereOn = isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG);
       await experimentalSettings.saveSettings(settings);
       settingsChanged('experimental');
+      // Windows that apply themes themselves read the flag again, so open pop-outs follow
+      // "Theme gradients & fonts". Sent after the save commits, so none reads the old value (#5635).
+      if (isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG) !== gradientsWereOn) {
+        broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+      }
       // The save is committed: a follow-up that fails is logged, not thrown.
       await runExperimentalSettingsFollowUps();
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
