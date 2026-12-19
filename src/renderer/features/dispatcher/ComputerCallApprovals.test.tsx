@@ -46,7 +46,7 @@ const hostRequest = (requestId: string, requestedAt: string): MobileGrantRequest
 }) as unknown as MobileGrantRequest;
 
 function satellite(id: string, alias: string, fingerprint: string, grantRequests: MobileGrantRequest[] = []) {
-  return { id, alias, fingerprint, state: 'connected', needsPairing: false, snapshot: { grantRequests } };
+  return { id, alias, fingerprint, state: 'connected', needsPairing: false, snapshotReceipt: 'receipt-1', snapshot: { grantRequests } };
 }
 
 const permission = (requestId: string, ts: number): PendingPermission => ({

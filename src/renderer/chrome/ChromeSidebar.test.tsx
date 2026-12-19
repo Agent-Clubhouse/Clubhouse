@@ -1760,7 +1760,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     turnOn();
     const machine = Array(16).fill('ab').join(':');
     const request = { requestId: 'gr_connection', kind: 'call', agent: { agentId: 'd', name: 'Dispatcher B' }, actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'd', to: `a@${machine}` }), summary: 'Wants to connect agents.', requestedAt: '2026-11-17T10:00:00Z', answers: ['allow_once', 'decline'] };
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshot: { grantRequests: [request] } })] }); });
+    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshotReceipt: 'receipt-1', snapshot: { grantRequests: [request] } })] }); });
     await renderSidebar(<ChromeSidebar />);
     const row = await screen.findByTestId('needs-you-row-disp');
     expect(row).toHaveTextContent('Mini: Dispatcher B wants to connect agents.');
@@ -1792,7 +1792,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       requestedAt: '2026-11-18T10:00:00Z', expiresAt: '2026-11-19T10:00:00Z',
       answers: ['allow_once', 'decline'],
     };
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshot: { grantRequests: [request] } })] }); });
+    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshotReceipt: 'receipt-1', snapshot: { grantRequests: [request] } })] }); });
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     function ApprovalShell() {
       const open = useUIStore((s) => s.dispatcherOpen);

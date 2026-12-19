@@ -26,7 +26,7 @@ const REQUEST = {
 function satellite({ needsPairing = false, grantRequests = [] as MobileGrantRequest[] } = {}) {
   return {
     id: 'sat-mini', alias: 'Mac Mini', icon: 'computer', color: 'indigo', fingerprint: MACHINE, state: 'connected', host: 'h', mainPort: 1, pairingPort: 2, lastError: null,
-    needsPairing,
+    needsPairing, snapshotReceipt: 'receipt-1',
     snapshot: { grantRequests, dispatcher: { agent: { id: 'disp', name: 'Tael', color: 'emerald', projectId: 'dispatcher', kind: 'durable', status: 'running' } } },
   };
 }
