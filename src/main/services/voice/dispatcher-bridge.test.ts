@@ -1348,16 +1348,16 @@ describe('speakable', () => {
   });
 
   it('keeps up with adversarial text (128 KB of brackets)', () => {
+    const inputs = ['['.repeat(128 * 1024), '!['.repeat(64 * 1024), '[a]('.repeat(32 * 1024)];
     const started = performance.now();
-    speakable('['.repeat(128 * 1024));
-    speakable('!['.repeat(64 * 1024));
-    speakable('[a](' .repeat(32 * 1024));
+    for (const input of inputs) speakable(input);
     expect(performance.now() - started).toBeLessThan(100);
   });
 
   it('keeps up with 1 MB of adversarial text', () => {
+    const inputs = ['[', '![', '[a](', '`', '```', '*_~'].map((unit) => unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
     const started = performance.now();
-    for (const unit of ['[', '![', '[a](', '`', '```', '*_~']) speakable(unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
+    for (const input of inputs) speakable(input);
     expect(performance.now() - started).toBeLessThan(100);
   });
 
