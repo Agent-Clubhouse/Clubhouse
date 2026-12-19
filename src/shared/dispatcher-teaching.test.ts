@@ -90,6 +90,25 @@ describe('dispatcherCapabilities: built from the real grants (#3048)', () => {
     expect(text).not.toContain('View connections for agents connected to me, after asking you');
   });
 
+  it('says Wake-on viewing when it is the only connection view left (#5869)', () => {
+    const saved = { changes: [
+      { action: 'connection.read', target: { kind: 'any' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected' }, mode: 'off' },
+      { action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: 'allow' },
+    ] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text.filter(line => line.startsWith('View connections') || line.startsWith('View my own'))).toEqual(['View connections for agents connected to me with Wake it on']);
+  });
+
+  it('leaves out Wake-on viewing when a wider connected view is at least as strong (#5869)', () => {
+    const saved = { changes: [{ action: 'connection.read', target: { kind: 'connected', wakeOn: true }, mode: 'allow' }] } as const;
+    const mutable = { changes: [...saved.changes] };
+    const text = lines(dispatcherCapabilities(applyGrantChanges(DISPATCHER, mutable), mutable));
+    expect(text).toContain('View connections for agents connected to me');
+    expect(text.some(line => line.includes('with Wake it on'))).toBe(false);
+  });
+
   it('answers the Dispatcher\'s defaults in the five groups, in order', () => {
     const groups = dispatcherCapabilities(DISPATCHER);
     expect(groups.map((g) => g.id)).toEqual(CAPABILITY_GROUPS.map((g) => g.id));

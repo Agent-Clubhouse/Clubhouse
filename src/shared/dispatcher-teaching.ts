@@ -73,7 +73,13 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },
   'agent.create': { group: 'new', verb: 'create agents in', noun: 'project' },
-  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent', line: target => { const scope = scopeOf('agent', target); return target.kind === 'self' ? 'view my own connections' : scope === null ? null : `view connections for ${scope}`; } },
+  // Viewing can be set for Wake-on connections alone, so that reach is said when it is the one shown (#5869).
+  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent', line: target => {
+    if (target.kind === 'self') return 'view my own connections';
+    if (target.kind === 'connected' && target.wakeOn && !target.onlyDispatcher) return 'view connections for agents connected to me with Wake it on';
+    const scope = scopeOf('agent', target);
+    return scope === null ? null : `view connections for ${scope}`;
+  } },
   'connection.manage': { group: 'new', verb: 'make and remove connections for', noun: 'agent' },
   'connection.bootstrap': { group: 'new', verb: 'connect', noun: 'agent', line: () => 'connect agents I create in the same call to me' },
   'library.read': { group: 'new', verb: 'see', noun: 'library' },
@@ -233,7 +239,8 @@ export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: Age
 function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   const on = grants.filter((g) => g.mode !== 'off' && ABILITIES[g.action]);
   // A line of its own (setting up Actions) stays even under a wider grant, which reads differently.
-  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string';
+  // A Wake-on view is a narrower reach of connected agents, so a wider view at least as strong hides it (#5869).
+  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string' && !(g.target.kind === 'connected' && g.target.wakeOn);
   const kept = on.filter((g) => ownLine(g) || !on.some((h) => h !== g && h.action === g.action
     && RANK[h.mode] >= RANK[g.mode]
     && widerOrSame(h.target, g.target) && !widerOrSame(g.target, h.target)));

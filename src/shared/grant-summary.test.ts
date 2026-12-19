@@ -89,7 +89,7 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
   it.each([
     { manage: undefined, view: 'ask', exceptDispatcher: 'allow', caption: 'View connections (except where set differently)' },
     { manage: 'allow', view: undefined, exceptDispatcher: 'ask', caption: 'View connections (asks first, except where set differently)' },
-    // This omitted line leaves out the Dispatcher's remaining access: an accepted display limit.
+    // The refused typical line stays out; the Dispatcher's remaining access is its own line (#5869).
     { manage: 'allow', view: undefined, exceptDispatcher: 'off', caption: undefined },
   ] as const)('describes connected template viewing with its Dispatcher exception: $exceptDispatcher', ({ manage, view, exceptDispatcher, caption }) => {
     const { groups } = templateGrantSummary(undefined, [
@@ -102,6 +102,31 @@ describe('what agents from a template can do through Clubhouse (#2971)', () => {
     const actions = connected?.actions ?? [];
     if (caption) expect(actions).toContain(caption);
     else expect(actions.some(action => action.startsWith('View connections'))).toBe(false);
+  });
+
+  it('lists a connected Dispatcher\'s remaining view under its own heading (#5869)', () => {
+    const { groups } = templateGrantSummary(undefined, [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: 'off' },
+    ], '/p');
+    expect(groups.find(g => g.label === 'Connected agents')?.actions.some(action => action.startsWith('View connections'))).toBe(false);
+    expect(groups.find(g => g.label === 'The Dispatcher, when connected')?.actions).toContain('View connections');
+  });
+
+  it.each([
+    { name: 'a connected Dispatcher asks', grants: [
+      { action: 'connection.manage', target: { kind: 'connected' }, mode: 'ask' },
+      { action: 'connection.manage', target: { kind: 'connected', excludeDispatcher: true }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'connected', excludeDispatcher: true }, mode: 'allow' },
+    ], orchestrate: false, label: 'Connected agents', caption: 'View connections (except where set differently)' },
+    { name: 'every helper asks', grants: [
+      { action: 'connection.manage', target: { kind: 'my_helpers' }, mode: 'allow' },
+      { action: 'connection.read', target: { kind: 'project', project: 'any' }, mode: 'ask' },
+    ], orchestrate: true, label: 'Its helpers', caption: 'View connections (asks first)' },
+  ] as const)('notes variation only where agents differ: $name (#5869)', ({ grants, orchestrate, label, caption }) => {
+    const { groups } = templateGrantSummary({ orchestrate }, [...grants], '/p');
+    const actions = groups.find(g => g.label === label)?.actions ?? [];
+    expect(actions.filter(action => action.startsWith('View connections'))).toEqual([caption]);
   });
 
   it('lists no helper viewing when Every project is Off on an orchestrating template', () => {
