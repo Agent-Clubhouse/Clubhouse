@@ -3,6 +3,7 @@ import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_TIERS } from './helper-auto-policy';
 import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { HELPER_CALIBRATION_CATALOG_MAX_AGE_MS } from './helper-model-catalog';
 import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
@@ -2018,12 +2019,12 @@ describe('Auto (#2671)', () => {
     const agy = (...buckets: Array<ReturnType<typeof pool>>) => ({ ...known, asOf: new Date(now).toISOString(), buckets: buckets.flat() });
     // Keep the real reply's reset intervals on this suite's clock: an older catalog
     // is deliberately rejected after earlier tests have observed a newer live one.
-    const mixedGroupQuota = () => ({
+    const mixedGroupQuota = (at = now) => ({
       ...classifyQuota(AGY_GROUP_QUOTA_WINDOWS.map((w) => ({
         ...w,
-        asOf: now,
-        ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt + now - AGY_QUOTA_AS_OF }),
-      })), now),
+        asOf: at,
+        ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt + at - AGY_QUOTA_AS_OF }),
+      })), at),
       source: 'cli_query' as const,
     });
     const claudeAt = (weekly: number) => ({
@@ -2077,6 +2078,50 @@ describe('Auto (#2671)', () => {
         { pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true },
         { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
       ]);
+    });
+
+    it('does not skip Antigravity default preset after a backward clock jump while preserving stale and future-cache protection (#5763)', async () => {
+      W.enabled = ['antigravity-cli'];
+      let wall = now;
+      let mono = 1_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => wall);
+      vi.spyOn(performance, 'now').mockImplementation(() => mono);
+
+      // Observe live catalog before clock rollback.
+      W.quota.set('antigravity-cli', mixedGroupQuota(wall));
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', resolved: { model: 'default' } } });
+
+      // Move host wall clock backward by 2 hours; cached catalog still carries pre-rollback fetchedAt.
+      wall = now - 2 * 3600_000;
+      mono += 5_000;
+      W.quota.set('antigravity-cli', mixedGroupQuota(wall));
+      const cachedAfterRollback = await decided();
+      expect(cachedAfterRollback).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { pool: 'Gemini Models', resolved: { model: 'default' }, quota: { 'antigravity-cli': { state: 'known' } } },
+      });
+      expect(agyCandidates(cachedAfterRollback)).toEqual([
+        { pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true },
+        { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
+      ]);
+
+      // A freshly fetched live catalog at the earlier wall-clock time is also accepted.
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
+      const freshAfterRollback = await decided();
+      expect(freshAfterRollback).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { pool: 'Gemini Models', resolved: { model: 'default' }, quota: { 'antigravity-cli': { state: 'known' } } },
+      });
+
+      // A never-observed future-dated catalog is still rejected (stays conservative).
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall + 60_000 });
+      expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
+
+      // Monotonic stale-cache expiry still holds while the wall clock stays rolled back.
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models' } });
+      mono += HELPER_CALIBRATION_CATALOG_MAX_AGE_MS + 1;
+      expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
     });
 
     it.each([false, true].flatMap((budget) => [true, undefined].map((unscopedLimitReached) => ({ budget, unscopedLimitReached }))))(

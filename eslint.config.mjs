@@ -9,6 +9,7 @@ import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline, unitTestLiter
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
+import { annexRequestBoundary } from './eslint-rules/annex-request-boundary.mjs';
 import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
 import { VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX, VOICE_CONSENT_ARBITER, VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
 
@@ -213,18 +214,12 @@ export default tseslint.config(
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
-    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
-    // A named import of request/get from http(s) is caught by the client's TLS source check.
-    files: ['src/main/services/annex-client*.ts'],
+    // A separate rule preserves the global no-restricted-imports restrictions.
+    // All value import forms must go through annex-request.ts (#4406, #5698).
+    files: ['src/main/services/annex-client*.ts', 'src/main/services/annex-startup-probe.ts'],
     ignores: ['**/*.test.ts'],
-    rules: {
-      'no-restricted-properties': ['error',
-        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-      ],
-    },
+    plugins: { 'clubhouse-annex': { rules: { 'annex-request-boundary': annexRequestBoundary } } },
+    rules: { 'clubhouse-annex/annex-request-boundary': 'error' },
   },
   {
     files: [
