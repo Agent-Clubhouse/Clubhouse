@@ -9,7 +9,7 @@ import * as http from 'http';
 import { randomUUID } from 'crypto';
 import { appLog } from '../log-service';
 import { getAgentNonce, agentRegistry } from '../agent-registry';
-import { getScopedToolList, callTool, parseToolName, buildToolKey, isGlobalTool, refusalReasonOf, agentsWiredTo } from './tool-registry';
+import { getScopedToolList, forgetAgentToolList, callTool, parseToolName, buildToolKey, isGlobalTool, refusalReasonOf, agentsWiredTo } from './tool-registry';
 import { bindingManager } from './binding-manager';
 import { onOrchestrationGateChange } from './orchestration-gate';
 import { emitAgentMcpConnected } from './connection-events';
@@ -120,23 +120,38 @@ function readBody(req: http.IncomingMessage, res: http.ServerResponse): Promise<
     // split across chunk boundaries.
     const chunks: Buffer[] = [];
     let bodySize = 0;
-    let limitExceeded = false;
-    req.on('data', (chunk: Buffer) => {
-      if (limitExceeded) return;
+    let settled = false;
+    const finish = (body: string | null) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('aborted', onFailure);
+      req.removeListener('close', onFailure);
+      // Keep the guarded error listener: destroy() can emit an error after abort.
+      resolve(body);
+    };
+    const onFailure = () => finish(null);
+    const onEnd = () => finish(Buffer.concat(chunks).toString('utf8'));
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
       bodySize += chunk.length;
       if (bodySize > MAX_BODY_SIZE) {
-        limitExceeded = true;
         res.writeHead(413);
         res.end();
+        finish(null);
         req.destroy();
-        resolve(null);
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (!limitExceeded) resolve(Buffer.concat(chunks).toString('utf8'));
-    });
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onFailure);
+    req.on('close', onFailure);
+    req.on('aborted', onFailure);
+    if (req.destroyed) finish(null);
   });
 }
 
@@ -341,139 +356,166 @@ function notifyToolsChanged(agentId: string): void {
 }
 
 async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const route = parseRoute(req.url || '');
-  if (!route) {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
-
-  const { agentId, action } = route;
-
-  const admittedNonce = getAgentNonce(agentId);
-  if (!validateNonce(agentId, req, admittedNonce)) {
-    res.writeHead(403);
-    res.end();
-    return;
-  }
-  // SSE endpoint for the stdio bridge script.
-  if (req.method === 'GET' && action === 'events') {
-    handleSSE(agentId, res);
-    return;
-  }
-  if (action !== '' && req.method !== 'POST') {
-    res.writeHead(405);
-    res.end();
-    return;
-  }
-
-  // Streamable HTTP session: a request that names one must name a live
-  // session of this agent (404 tells the client to initialize again).
-  const sessionHeader = req.headers[SESSION_HEADER];
-  const sessionId = typeof sessionHeader === 'string' ? sessionHeader : undefined;
-  const session = sessionId ? mcpSessions.get(sessionId) : undefined;
-  // Another agent's session: 404, and leave it alone.
-  if (sessionId && session?.agentId !== agentId) {
-    res.writeHead(404);
-    res.end();
-    return;
-  }
-  if (session && session.nonce !== admittedNonce) {
-    // This agent's session, issued under an earlier nonce: the agent restarted.
-    endSession(sessionId!);
-    res.writeHead(404);
-    res.end();
-    return;
-  }
-
-  // Server-to-client stream (tools/list_changed) for a session.
-  if (req.method === 'GET') {
-    if (!sessionId || !String(req.headers.accept ?? '').includes('text/event-stream')) {
-      res.writeHead(sessionId ? 406 : 400);
-      res.end();
-      return;
-    }
-    handleSSE(agentId, res, sessionId);
-    return;
-  }
-
-  // The client ends its session.
-  if (req.method === 'DELETE') {
-    if (!sessionId || !session) {
-      res.writeHead(400);
-      res.end();
-      return;
-    }
-    endSession(sessionId);
-    res.writeHead(200);
-    res.end();
-    return;
-  }
-
-  if (req.method !== 'POST') {
-    res.writeHead(405);
-    res.end();
-    return;
-  }
-
-  const body = await readBody(req, res);
-  if (body === null) return;
-  // Body delivery is asynchronous. A request from a replaced/untracked run
-  // must never acquire the replacement's scope, session or handshake evidence.
-  const stillAdmitted = () => !!admittedNonce && getAgentNonce(agentId) === admittedNonce
-    && (!sessionId || mcpSessions.get(sessionId) === session && session?.nonce === admittedNonce);
-  if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
-
-  let rpcRequest: JsonRpcRequest;
+  let route: ReturnType<typeof parseRoute> = null;
+  let requestId: JsonRpcRequest['id'];
   try {
-    rpcRequest = JSON.parse(body);
+    route = parseRoute(req.url || '');
+    if (!route) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    const { agentId, action } = route;
+
+    const admittedNonce = getAgentNonce(agentId);
+    if (!validateNonce(agentId, req, admittedNonce)) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    // SSE endpoint for the stdio bridge script.
+    if (req.method === 'GET' && action === 'events') {
+      handleSSE(agentId, res);
+      return;
+    }
+    if (action !== '' && req.method !== 'POST') {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+
+    // Streamable HTTP session: a request that names one must name a live
+    // session of this agent (404 tells the client to initialize again).
+    const sessionHeader = req.headers[SESSION_HEADER];
+    const sessionId = typeof sessionHeader === 'string' ? sessionHeader : undefined;
+    const session = sessionId ? mcpSessions.get(sessionId) : undefined;
+    // Another agent's session: 404, and leave it alone.
+    if (sessionId && session?.agentId !== agentId) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (session && session.nonce !== admittedNonce) {
+      // This agent's session, issued under an earlier nonce: the agent restarted.
+      endSession(sessionId!);
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    // Server-to-client stream (tools/list_changed) for a session.
+    if (req.method === 'GET') {
+      if (!sessionId || !String(req.headers.accept ?? '').includes('text/event-stream')) {
+        res.writeHead(sessionId ? 406 : 400);
+        res.end();
+        return;
+      }
+      handleSSE(agentId, res, sessionId);
+      return;
+    }
+
+    // The client ends its session.
+    if (req.method === 'DELETE') {
+      if (!sessionId || !session) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      endSession(sessionId);
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+
+    const body = await readBody(req, res);
+    if (body === null) return;
+    // Body delivery is asynchronous. A request from a replaced/untracked run
+    // must never acquire the replacement's scope, session or handshake evidence.
+    const stillAdmitted = () => !!admittedNonce && getAgentNonce(agentId) === admittedNonce
+      && (!sessionId || mcpSessions.get(sessionId) === session && session?.nonce === admittedNonce);
+    if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
+
+    let rpcRequest: JsonRpcRequest;
+    try {
+      rpcRequest = JSON.parse(body);
+    } catch {
+      jsonResponse(res, 200, jsonRpcError(null, -32700, 'Parse error'));
+      return;
+    }
+    // Batches (arrays) and other non-objects aren't requests this server takes.
+    if (!rpcRequest || typeof rpcRequest !== 'object' || Array.isArray(rpcRequest)) {
+      jsonResponse(res, 200, jsonRpcError(null, -32600, Array.isArray(rpcRequest) ? 'Invalid Request: batches are not supported' : 'Invalid Request'));
+      return;
+    }
+
+    const { method, id, params } = rpcRequest;
+    if (id !== undefined) requestId = id;
+
+    // Notifications and client responses carry no id: 202, no body.
+    if (id === undefined || id === null || typeof method !== 'string') {
+      if (method === 'notifications/initialized') {
+        appLog('core:mcp', 'info', 'Agent MCP connection initialized', { meta: { agentId } });
+        if (!setAgentConnection(agentId, { connectedAt: Date.now(), toolCount: null }, admittedNonce!)) { res.writeHead(403); res.end(); return; }
+        emitAgentMcpConnected(agentId);
+      }
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+
+    let response: JsonRpcResponse;
+
+    switch (method) {
+      case 'initialize': {
+        const newSessionId = randomUUID();
+        mcpSessions.set(newSessionId, { agentId, nonce: admittedNonce!, streams: new Set() });
+        evictOldSessions(agentId);
+        res.setHeader('Mcp-Session-Id', newSessionId);
+        response = handleInitialize(id);
+        break;
+      }
+      case 'tools/list':
+        response = handleToolsList(agentId, id, admittedNonce!);
+        break;
+      case 'tools/call':
+        response = await handleToolsCall(agentId, id, (params || {}) as Record<string, unknown>);
+        break;
+      default:
+        response = jsonRpcError(id, -32601, `Method not found: ${method}`);
+    }
+
+    if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
+    jsonResponse(res, 200, response);
   } catch {
-    jsonResponse(res, 200, jsonRpcError(null, -32700, 'Parse error'));
-    return;
-  }
-  // Batches (arrays) and other non-objects aren't requests this server takes.
-  if (!rpcRequest || typeof rpcRequest !== 'object' || Array.isArray(rpcRequest)) {
-    jsonResponse(res, 200, jsonRpcError(null, -32600, Array.isArray(rpcRequest) ? 'Invalid Request: batches are not supported' : 'Invalid Request'));
-    return;
-  }
-
-  const { method, id, params } = rpcRequest;
-
-  // Notifications and client responses carry no id: 202, no body.
-  if (id === undefined || id === null || typeof method !== 'string') {
-    if (method === 'notifications/initialized') {
-      appLog('core:mcp', 'info', 'Agent MCP connection initialized', { meta: { agentId } });
-      if (!setAgentConnection(agentId, { connectedAt: Date.now(), toolCount: null }, admittedNonce!)) { res.writeHead(403); res.end(); return; }
-      emitAgentMcpConnected(agentId);
+    // telemetry-exempt: transport failures are reported through core:mcp below.
+    // Never log the raw URL, headers, body or exception: they can carry credentials.
+    appLog('core:mcp', 'error', 'Unexpected MCP request failure', {
+      meta: { agentId: route?.agentId, method: req.method, route: route ? '/mcp/:agentId/:action' : 'unmatched' },
+    });
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      if (!res.headersSent) {
+        if (requestId !== undefined) {
+          jsonResponse(res, 200, jsonRpcError(requestId, -32603, 'Internal error'));
+        } else {
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('Internal error');
+        }
+      } else {
+        res.end();
+      }
+    } catch {
+      // telemetry-exempt: the request failure was reported above; the socket is unusable.
+      res.destroy();
     }
-    res.writeHead(202);
-    res.end();
-    return;
   }
-
-  let response: JsonRpcResponse;
-
-  switch (method) {
-    case 'initialize': {
-      const newSessionId = randomUUID();
-      mcpSessions.set(newSessionId, { agentId, nonce: admittedNonce!, streams: new Set() });
-      evictOldSessions(agentId);
-      res.setHeader('Mcp-Session-Id', newSessionId);
-      response = handleInitialize(id);
-      break;
-    }
-    case 'tools/list':
-      response = handleToolsList(agentId, id, admittedNonce!);
-      break;
-    case 'tools/call':
-      response = await handleToolsCall(agentId, id, (params || {}) as Record<string, unknown>);
-      break;
-    default:
-      response = jsonRpcError(id, -32601, `Method not found: ${method}`);
-  }
-
-  if (!stillAdmitted()) { res.writeHead(403); res.end(); return; }
-  jsonResponse(res, 200, response);
 }
 
 /**
@@ -537,6 +579,12 @@ export function start(): Promise<number> {
   // sleeps it as a wire target: the agents wired to it have a new tool list (#2564).
   unsubscribeAgentAuth = agentRegistry.onAuthChange((agentId) => {
     endAgentSessions(agentId);
+    if (!getAgentNonce(agentId)) {
+      const wasConnected = agentConnections.delete(agentId);
+      connectionNonces.delete(agentId);
+      forgetAgentToolList(agentId);
+      if (wasConnected) broadcastToAllWindows(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, agentId);
+    }
     for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
   });
 
