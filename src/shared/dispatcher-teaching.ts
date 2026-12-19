@@ -239,7 +239,8 @@ export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: Age
 function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   const on = grants.filter((g) => g.mode !== 'off' && ABILITIES[g.action]);
   // A line of its own (setting up Actions) stays even under a wider grant, which reads differently.
-  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string';
+  // A Wake-on view is a narrower reach of connected agents, so a wider view at least as strong hides it (#5869).
+  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string' && !(g.target.kind === 'connected' && g.target.wakeOn);
   const kept = on.filter((g) => ownLine(g) || !on.some((h) => h !== g && h.action === g.action
     && RANK[h.mode] >= RANK[g.mode]
     && widerOrSame(h.target, g.target) && !widerOrSame(g.target, h.target)));
