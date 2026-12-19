@@ -25,6 +25,8 @@ function syncActiveThemeToMain(theme: ThemeDefinition, gradientsOn: boolean): vo
       colors: theme.colors,
       terminal: theme.terminal,
       ...(theme.gradients && gradientsOn ? { gradients: theme.gradients } : {}),
+      // A pop-out can't look up a plugin or custom theme, so it gets the whole one (#5635).
+      ...(isBuiltinTheme(theme.id) ? {} : { definition: popoutDefinition(theme) }),
     })).catch((err: unknown) => {
       // Main rejected it (or isn't ready yet); phones keep the previous theme (#2472).
       rendererLog('core:theme', 'warn', 'Active theme sync failed', {
@@ -42,8 +44,40 @@ function syncAppliedTheme(theme: ThemeDefinition, gradientsOn: boolean): void {
   syncActiveThemeToMain(theme, gradientsOn);
 }
 
+/** Just the fields applyTheme reads, so the push stays plain data. */
+function popoutDefinition(theme: ThemeDefinition): ThemeDefinition {
+  const { id, name, type, colors, hljs, terminal, fontOverride, fonts, gradients } = theme;
+  return {
+    id, name, type, colors, hljs, terminal,
+    ...(fontOverride ? { fontOverride } : {}),
+    ...(fonts ? { fonts } : {}),
+    ...(gradients ? { gradients } : {}),
+  };
+}
+
+function isBuiltinTheme(id: string): boolean {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_THEMES, id);
+}
+
 function resolveTheme(id: ThemeId): ThemeDefinition {
   return getTheme(id) || BUILTIN_THEMES['catppuccin-mocha'];
+}
+
+function isPopoutWindow(): boolean {
+  return !!window.clubhouse.window?.isPopout();
+}
+
+/**
+ * The selected theme as the main window synced it, usable by a pop-out. Main
+ * sends it for themes only the main window has registered. Anything that
+ * isn't a whole theme for `id` is ignored, and the pop-out falls back as before.
+ */
+function syncedThemeFor(id: ThemeId, value: unknown): ThemeDefinition | undefined {
+  const t = value as Partial<ThemeDefinition> | null | undefined;
+  if (!t || typeof t !== 'object' || t.id !== id) return undefined;
+  if (!t.colors || typeof t.colors !== 'object' || !t.terminal || typeof t.terminal !== 'object') return undefined;
+  if (!t.hljs || typeof t.hljs !== 'object') return undefined;
+  return t as ThemeDefinition;
 }
 
 interface ThemeState {
@@ -79,20 +113,26 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       ]);
       if (version !== themeLoadVersion) return;
       const id = (settings?.themeId || 'catppuccin-mocha') as ThemeId;
-      const theme = resolveTheme(id);
+      const popout = isPopoutWindow();
+      // A pop-out has no plugin themes: it applies the one main synced (#5635).
+      const fromMain = popout && !getTheme(id) ? syncedThemeFor(id, settings?.activeTheme) : undefined;
+      const theme = fromMain ?? resolveTheme(id);
       const experimentalGradients = isGraduatedFlagOn(experimental, 'themeGradients');
-      applyTheme(theme, { experimentalGradients });
-      // A pop-out has no plugin themes, so it can be showing a fallback for the
-      // selected one. Pushing that would replace the main window's colors in
-      // every title bar and on paired phones.
-      if (theme.id === id || !window.clubhouse.window?.isPopout()) {
-        syncAppliedTheme(theme, experimentalGradients);
-      }
+      // localStorage is shared with the main window: a pop-out never rewrites the
+      // caches the next launch's first paint reads, least of all with a fallback.
+      applyTheme(theme, popout ? { experimentalGradients, persistCache: false } : { experimentalGradients });
+      // A pop-out can be showing a fallback for the selected theme. Pushing that
+      // would replace the main window's colors in every title bar and on paired
+      // phones. The theme main sent is already what main has: only this window's
+      // title bar needs it, and pushing it back would start a sync loop.
+      if (fromMain) syncTitleBarOverlay(theme);
+      else if (theme.id === id || !popout) syncAppliedTheme(theme, experimentalGradients);
       set({ themeId: id, theme, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
       if (version !== themeLoadVersion) return;
-      // Use default on error
-      applyTheme(BUILTIN_THEMES['catppuccin-mocha']);
+      // Use default on error. A pop-out leaves the shared flash-prevention cache alone.
+      if (isPopoutWindow()) applyTheme(BUILTIN_THEMES['catppuccin-mocha'], { persistCache: false });
+      else applyTheme(BUILTIN_THEMES['catppuccin-mocha']);
     }
   },
 
