@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedPart, type ManagedPartKind, type ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
@@ -7,6 +7,7 @@ import { formatAgo } from '../agents/states/format';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { PartDialog } from './PartDialog';
 import { errorText, managed, partKindLabel, unwrap, useManagedParts } from './managedApi';
+import { failedOutcome } from './partWriteOutcome';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
 type SourceFilter = 'all' | 'builtin' | 'custom';
@@ -101,31 +102,77 @@ function PartContent({ id, revision }: { id: string; revision: number }) {
   );
 }
 
-function PartDetail({ part, onEdit, onFork, onDelete }: {
+/**
+ * A rename that was rejected, and what is known about it. A rejection that is not a
+ * specific refusal can follow a write that applied (#5364), so the panel reads the
+ * library once and words the outcome from what it finds.
+ */
+interface RenameFailure {
+  reason: string;
+  /** The name the rename asked for, and the name and revision it was sent against. */
+  tried: string;
+  from: { name: string; revision: number };
+  refused: boolean;
+  checked: 'pending' | 'read' | 'unread';
+}
+
+/** Copy for a rejected rename. `now` is the part as the panel shows it, which the read after the failure refreshes. */
+function renameFailureText(f: RenameFailure, now: { name: string; revision: number }): string {
+  if (f.refused) return `Not saved. ${f.reason}`;
+  if (f.checked === 'unread') return `${f.reason} The new name may already be saved, and the library could not be read to check. Check the library before you rename again.`;
+  if (f.checked === 'pending') return `${f.reason} The new name may already be saved. Checking the library…`;
+  if (now.name === f.tried) return `${f.reason} The new name did save: the library now shows "${f.tried}".`;
+  if (now.name === f.from.name && now.revision === f.from.revision) return `Not saved. ${f.reason}`;
+  return `${f.reason} The new name may already be saved: the part changed in the library. Check the name it shows before you rename again.`;
+}
+
+function PartDetail({ part, onEdit, onFork, onDelete, readLibrary, onLibrary }: {
   part: ManagedPartSummary;
   onEdit: () => void;
   onFork: () => void;
   onDelete: () => void;
+  /** One read of the library through the same local read the list uses. */
+  readLibrary: () => Promise<ManagedPartSummary[]>;
+  /** Shows what that read found. */
+  onLibrary: (parts: ManagedPartSummary[]) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(part.name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<RenameFailure | null>(null);
+  // Bumped by each rename and when this part's panel goes away, so an answer for an earlier rename or a closed panel is dropped.
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; }, [part.id]);
   useEffect(() => { if (!renaming) setName(part.name); }, [part.name, renaming]);
 
   const rename = async () => {
     const next = name.trim();
     if (!next || next === part.name) { setRenaming(false); return; }
+    const mine = ++generation.current;
+    const here = () => generation.current === mine;
+    const from = { name: part.name, revision: part.revision };
     setBusy(true);
-    setError(null);
+    setFailure(null);
     try {
-      await unwrap(managed().updatePart({ id: part.id, expectedRevision: part.revision, expectedName: part.name, name: next }));
+      await unwrap(managed().updatePart({ id: part.id, expectedRevision: from.revision, expectedName: from.name, name: next }));
       setRenaming(false);
     } catch (err) {
       // telemetry-exempt: shown in the detail panel.
-      setError(errorText(err));
+      if (!here()) return;
+      setFailure({ reason: errorText(err), tried: next, from, refused: failedOutcome(err) === 'not-saved', checked: 'pending' });
+      // One read, so the panel shows the stored name and revision and a retry is sent against them. It never resubmits the rename.
+      try {
+        const library = await readLibrary();
+        if (here()) {
+          onLibrary(library);
+          setFailure((f) => (f ? { ...f, checked: 'read' } : f));
+        }
+      } catch {
+        // telemetry-exempt: the panel says the outcome could not be checked.
+        if (here()) setFailure((f) => (f ? { ...f, checked: 'unread' } : f));
+      }
     } finally {
-      setBusy(false);
+      if (here()) setBusy(false);
     }
   };
 
@@ -137,7 +184,7 @@ function PartDetail({ part, onEdit, onFork, onDelete }: {
         <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void rename(); }}>
           <input className={`${settingsInput} w-[260px] max-w-full`} aria-label="New name" value={name} onChange={(e) => setName(e.target.value)} autoFocus disabled={busy} />
           <Button kind="primary" type="submit" disabled={busy || !name.trim()}>Rename</Button>
-          <Button kind="quiet" onClick={() => { setRenaming(false); setError(null); }} disabled={busy}>Cancel</Button>
+          <Button kind="quiet" onClick={() => { setRenaming(false); setFailure(null); }} disabled={busy}>Cancel</Button>
           <span className={`${settingsHelp} min-w-0 truncate`}>Renames it everywhere it is used.</span>
         </form>
       ) : (
@@ -150,7 +197,7 @@ function PartDetail({ part, onEdit, onFork, onDelete }: {
           {part.builtin && <span className={`${settingsHelp} ml-1`}>Built-in parts are read-only and update with Clubhouse.</span>}
         </div>
       )}
-      {error && <p role="alert" className={settingsError}>{error}</p>}
+      {failure && <p role="alert" className={settingsError}>{renameFailureText(failure, part)}</p>}
       <PartContent id={part.id} revision={part.revision} />
       <DroppedEnvNote names={part.droppedEnvValues} testId="managed-part-dropped-env" />
       <div>
@@ -268,7 +315,11 @@ function isCopyName(name: string, of: string): boolean {
  * skill or MCP server in the library, who uses it, and what it holds.
  */
 export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
-  const { value: parts, error } = useManagedParts(kind);
+  const { value: loaded, error } = useManagedParts(kind);
+  // What a read after a failed rename found, shown until the list is next loaded.
+  const [fresh, setFresh] = useState<{ kind: ManagedPartKind; parts: ManagedPartSummary[] } | null>(null);
+  useEffect(() => { setFresh(null); }, [loaded, kind]);
+  const parts = useMemo(() => (fresh && fresh.kind === kind ? fresh.parts : loaded), [fresh, kind, loaded]);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<SourceFilter>('all');
   const [showSingle, setShowSingle] = useState(false);
@@ -364,6 +415,8 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
                   onEdit={() => setDialog({ editId: p.id })}
                   onFork={() => void fork(p)}
                   onDelete={() => setDeleting(p)}
+                  readLibrary={() => unwrap(managed().listParts(kind))}
+                  onLibrary={(list) => setFresh({ kind, parts: list })}
                 />
               )}
             </li>
