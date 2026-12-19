@@ -3,11 +3,11 @@ import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { createHash, webcrypto } from 'node:crypto';
 import { reviewApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { _resetRemoteApprovalsForTesting } from './remoteApprovalRows';
+import { _resetRemoteApprovalsForTesting, isFollowerApprovalPending, useFollowerApprovals } from './remoteApprovalRows';
 import { RemoteApprovals, dispatcherNeedsYouLine } from './RemoteApprovals';
 import { describeGrantRequest, type GrantRequest } from '../../../shared/grant-requests';
 import { rendererLog } from '../../plugins/renderer-logger';
@@ -23,7 +23,7 @@ const REQUEST = {
   allowEffect: 'Allows this one push.', requestedAt: '2026-11-13T10:00:00.000Z', expiresAt: '2026-11-14T10:00:00.000Z', answers: ['allow_once', 'decline'],
 } as MobileGrantRequest;
 const satellite = (grantRequests: MobileGrantRequest[], state = 'connected') => ({
-  id: 'sat-laptop', alias: 'Laptop', icon: 'computer', color: 'indigo', fingerprint: 'LAPTOP', state, host: 'h', mainPort: 1, pairingPort: 2, lastError: null,
+  id: 'sat-laptop', alias: 'Laptop', icon: 'computer', color: 'indigo', fingerprint: 'LAPTOP', state, host: 'h', mainPort: 1, pairingPort: 2, lastError: null, snapshotReceipt: 'receipt-1',
   snapshot: { grantRequests },
 });
 
@@ -193,6 +193,25 @@ describe('approvals from other computers (#3354)', () => {
     useAnnexClientStore.setState({ satellites: [{ ...satellite([REQUEST], state === 'disconnected' ? 'disconnected' : 'connected'), needsPairing: state === 'unpaired' }] } as never);
     render(<RemoteApprovals />);
     expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+  });
+
+  it('withholds cached rows after a reconnect until a fresh snapshot receipt arrives (#5791)', async () => {
+    const pending = { hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt };
+    const cached = { ...satellite([REQUEST]), snapshotReceipt: undefined, snapshot: { grantRequests: [REQUEST], pendingGrantRequests: [pending] } };
+    useAnnexClientStore.setState({ satellites: [cached] } as never);
+    const { result } = renderHook(() => useFollowerApprovals());
+    await act(async () => {});
+    expect(result.current).toEqual([]);
+    expect(isFollowerApprovalPending('laptop', REQUEST.requestId)).toBe(false);
+    expect(rendererLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Remote approval hidden', {
+      meta: { machine: 'laptop', requestId: REQUEST.requestId, reason: 'awaiting_snapshot' },
+    });
+    act(() => useAnnexClientStore.setState({ satellites: [{ ...cached, snapshotReceipt: 'receipt-2' }] } as never));
+    expect(result.current.map((item) => item.request?.requestId ?? item.pending?.requestId).sort()).toEqual(['gr_1', 'private']);
+    expect(isFollowerApprovalPending('laptop', REQUEST.requestId)).toBe(true);
+    expect(rendererLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Remote approval shown', {
+      meta: { machine: 'laptop', requestId: REQUEST.requestId, reason: 'answerable' },
+    });
   });
 
   it('shows the structured operation despite QA padding, and disables approval for unknown or oversized args', async () => {
