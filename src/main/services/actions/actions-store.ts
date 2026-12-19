@@ -123,6 +123,13 @@ function sanitizeState(raw: unknown): EngineState {
         ...(typeof w.agentId === 'string' && { agentId: w.agentId }),
         ...(typeof w.sourceAgentId === 'string' && { sourceAgentId: w.sourceAgentId }),
         ...(sanitizeDevice(w.device) && { device: sanitizeDevice(w.device)! }),
+        // What a membership, project or branch wait re-checks (#5627). Older files have none.
+        ...(typeof w.groupProjectId === 'string' && { groupProjectId: w.groupProjectId }),
+        ...(typeof w.memberAddress === 'string' && { memberAddress: w.memberAddress }),
+        ...(typeof w.projectId === 'string' && { projectId: w.projectId }),
+        ...(typeof w.projectPath === 'string' && { projectPath: w.projectPath }),
+        ...(typeof w.repoPath === 'string' && { repoPath: w.repoPath }),
+        ...(typeof w.branch === 'string' && { branch: w.branch }),
       };
       state.waits.push(wait);
     }
