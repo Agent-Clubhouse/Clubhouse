@@ -27,6 +27,11 @@ describe('Button', () => {
     expect(el.className).toContain(b);
   });
 
+  it('fills the danger kind with surface0 on hover, the fill themes.test.ts checks its text against (#5826)', () => {
+    render(<Button kind="danger">Delete</Button>);
+    expect(screen.getByRole('button').className).toContain('enabled:hover:bg-surface-0');
+  });
+
   it('is square when it has only an icon', () => {
     render(<Button kind="quiet" icon={<svg />} aria-label="Pop out" />);
     const b = screen.getByRole('button', { name: 'Pop out' });

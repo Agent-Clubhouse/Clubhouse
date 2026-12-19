@@ -321,6 +321,22 @@ describe('Workshop pack themes (#2753)', () => {
   }
 });
 
+describe('danger button contrast (#5826)', () => {
+  // `Button`'s danger kind is `text-ctp-red` (the `error` token) on a transparent fill, and on `surface0` while hovered.
+  // The transparent fill shows base, mantle (side panels) or, with gradients on, a background gradient stop.
+  const DANGER_FLOOR = 3;
+
+  for (const id of THEME_IDS) {
+    const { colors, gradients } = THEMES[id];
+    const rested = [colors.base, colors.mantle, ...gradientStops(gradients?.background)];
+
+    it(`${id}: danger text reads at ${DANGER_FLOOR}:1 on base, mantle, every gradient stop and the hover fill`, () => {
+      for (const bg of rested) expect(floorRatio(colors.error, bg), `rest on ${bg}`).toBeGreaterThanOrEqual(DANGER_FLOOR);
+      expect(floorRatio(colors.error, colors.surface0), `hover on surface0 ${colors.surface0}`).toBeGreaterThanOrEqual(DANGER_FLOOR);
+    });
+  }
+});
+
 describe('text on the accent (#3086)', () => {
   it('picks whichever of crust, text and white reads best on the accent', () => {
     expect(onAccentColor({ accent: '#5ee6a8', crust: '#050e14', text: '#e3f1ef' })).toBe('#050e14');
