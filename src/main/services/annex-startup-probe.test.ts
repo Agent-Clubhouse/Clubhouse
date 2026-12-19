@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ tlsFile: 'original' as string | undefined, peer: { fingerprint: 'host', typedHost: 'saved.example:4567', tlsCertificatePem: 'certificate', tlsCertificateFingerprint: 'pin', pairingId: 'original' } as Record<string, unknown> | undefined,
   answer: undefined as undefined | ((response: EventEmitter & { statusCode: number }) => void), request: undefined as undefined | EventEmitter & { end: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> } }));
+vi.mock('./annex-control', () => ({}));
 vi.mock('https', () => ({ request: vi.fn((_url, options, callback) => {
   state.answer = callback;
   state.request = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() });
@@ -87,5 +88,21 @@ describe('selected startup probe, no actual transport', () => {
     await vi.waitFor(() => expect(state.answer).toBeTypeOf('function'));
     reply(); queueMicrotask(() => { state.tlsFile = 'replacement'; }); await refused;
     expect(existingPinnedTlsClientOptions).toHaveBeenCalledOnce(); expect(https.request).toHaveBeenCalledOnce();
+  });
+  it('keeps the whole-operation deadline at five seconds after transport starts', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = probeStartupStatus('host', () => {}, new AbortController().signal);
+      const rejected = expect(pending).rejects.toThrow('startup_status_unavailable');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.answer).toBeTypeOf('function');
+      const requestSignal = vi.mocked(https.request).mock.calls[0][1].signal;
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(requestSignal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1); await rejected;
+      expect(requestSignal.aborted).toBe(true);
+      expect(https.request).toHaveBeenCalledOnce();
+      reply();
+    } finally { vi.useRealTimers(); }
   });
 });

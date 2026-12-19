@@ -1,6 +1,7 @@
 /**
  * The Annex client's transport (#4406): the one place it makes an HTTP request. A lint rule
- * (eslint.config.mjs) keeps raw http/https requests out of annex-client*.ts.
+ * (eslint.config.mjs) keeps raw http/https imports out of annex-client*.ts and
+ * annex-startup-probe.ts.
  *
  * - `requestOverRoute` sends a request to a paired computer over the route the
  *   client chose: a direct pinned HTTPS request, or the reverse control link.
@@ -17,6 +18,7 @@ import * as http from 'http';
 import * as https from 'https';
 import * as net from 'net';
 import type * as tls from 'tls';
+import { isStartupStatus, type StartupStatus } from '../../shared/startup-status';
 import type { ControlErrorCode } from '../../shared/annex-control-protocol';
 import * as annexControl from './annex-control';
 import { ControlRequestError, type ControlRequestInput } from './annex-control';
@@ -240,4 +242,44 @@ export function pinnedPost(
     agent: false,
     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), ...headers },
   }, onResponse), deadlineMs, timeoutMessage, (req) => { req.write(json); req.end(); });
+}
+
+/**
+ * The explicit startup diagnostic's pinned GET. The caller owns the five-second
+ * deadline for the whole operation (including credential preflight), and supplies
+ * its combined deadline/retirement signal. Check its original authority witness
+ * at response end, before accepting private status, just as before extraction.
+ */
+export function startupStatusGet(
+  host: string, port: number, tlsOptions: tls.ConnectionOptions, signal: AbortSignal, authorized: () => void,
+): Promise<StartupStatus> {
+  return new Promise<StartupStatus>((resolve, reject) => {
+    const authority = host.includes(':') ? `[${host}]` : host;
+    const req = https.request(`https://${authority}:${port}/api/v1/app/startup`, {
+      ...tlsOptions, method: 'GET', signal, timeout: 5000, agent: false,
+    }, res => {
+      const chunks: Buffer[] = []; let bytes = 0;
+      res.on('error', () => reject(new Error('startup_status_unavailable')));
+      res.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > 8192) { req.destroy(); reject(new Error('startup_status_unavailable')); return; }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try {
+          authorized();
+          const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (signal.aborted || res.statusCode !== 200 || !isStartupStatus(value)) throw new Error('startup_status_unavailable');
+          resolve(value);
+        } catch {
+          // telemetry-exempt: forwarded to the diagnostic caller with the existing public error, without private response details.
+          reject(new Error('startup_status_unavailable'));
+        }
+      });
+      res.on('close', () => reject(new Error('startup_status_unavailable')));
+    });
+    req.on('error', () => reject(new Error('startup_status_unavailable')));
+    req.on('timeout', () => { req.destroy(); reject(new Error('startup_status_unavailable')); });
+    req.end();
+  });
 }
