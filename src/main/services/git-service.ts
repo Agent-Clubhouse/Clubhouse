@@ -1303,6 +1303,19 @@ export async function getCurrentBranch(dirPath: string): Promise<string | null> 
 }
 
 /**
+ * The branch HEAD is on, by its full ref, so it names the branch as the git watcher reports it
+ * (#5627): `rev-parse --abbrev-ref` answers `heads/x` when a tag `x` also exists. Linked worktrees
+ * read their own HEAD. Null when detached, not a repository, or git can't say.
+ */
+export async function getCheckedOutBranch(dirPath: string): Promise<string | null> {
+  const ref = await tryGitExec(['symbolic-ref', '-q', 'HEAD'], dirPath, 'status');
+  if (!ref?.startsWith('refs/heads/')) return null;
+  const branch = ref.slice('refs/heads/'.length);
+  // Reftable's placeholder HEAD, as the watcher's parseHead.
+  return branch && branch !== '.invalid' ? branch : null;
+}
+
+/**
  * A folder's branch as getGitInfo reports it, in one git process: 'HEAD' when
  * detached, null outside a work tree. Throws when git can't say, which includes
  * a repository with no commits.
