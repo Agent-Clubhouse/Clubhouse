@@ -19,6 +19,10 @@ const h = vi.hoisted(() => ({
   hookWaiting: new Set<string>(),
   queued: new Set<string>(),
   running: new Set<string>(),
+  bindings: [] as Array<{ agentId: string; targetId: string; targetKind: string }>,
+  projects: [] as unknown[],
+  branches: new Map<string, string | null>(),
+  groups: new Set<string>(),
 }));
 vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: (id: string) => (h.queued.has(id) ? [{ agentId: id }] : []) }));
 
@@ -44,7 +48,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 vi.mock('../agent-system', () => ({ isAgentRunning: (id: string) => h.running.has(id) }));
 vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => undefined }));
 vi.mock('../annex-devices', () => ({ listDevices: () => [] }));
-vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: () => null } }));
+vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: (id: string) => (h.groups.has(id) ? { id, host: 'here', metadata: {} } : null) } }));
 vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () => true, list: async () => [], post: vi.fn() } }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => (h.chatState ? { kind: 'chat', getState: () => h.chatState } : undefined), isAgentStoppingError: () => false }));
 vi.mock('../app-event-bus', () => ({
@@ -54,7 +58,8 @@ vi.mock('../app-event-bus', () => ({
   isHookWaiting: (id: string) => h.hookWaiting.has(id),
 }));
 vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get(id), knownAgents: () => h.known }));
-vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
+vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [], getAllBindings: () => h.bindings } }));
+vi.mock('../git-service', () => ({ getCurrentBranch: async (repoPath: string) => h.branches.get(repoPath) ?? null }));
 vi.mock('../clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
 vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
@@ -79,7 +84,7 @@ vi.mock('../dispatcher/dispatcher-service', async () => ({
 import { dispatcherRoleDisplayName } from '../../../shared/dispatcher-name';
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../notification-service', () => ({ getSettings: () => ({ enabled: false }), sendNotification: vi.fn() }));
-vi.mock('../project-store', () => ({ list: async () => [], onProjectsChanged: () => () => undefined }));
+vi.mock('../project-store', () => ({ list: async () => h.projects, onProjectsChanged: () => () => undefined }));
 vi.mock('../quick-agent-service', () => ({ startQuickAgent: vi.fn() }));
 vi.mock('../agent-grants-service', async () => {
   const { defaultGrants } = await import('../../../shared/default-grants');
@@ -192,6 +197,10 @@ beforeEach(async () => {
   h.hookWaiting.clear();
   h.queued.clear();
   h.running.clear();
+  h.bindings = [];
+  h.projects = [];
+  h.branches.clear();
+  h.groups.clear();
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
@@ -639,5 +648,55 @@ describe('why an agent went to sleep reaches "goes idle" (#5506)', () => {
       forgetLastSleepReason('worker');
       h.running.delete('worker');
     })).toEqual(['cancelled']);
+  });
+});
+
+describe('membership, project and branch re-checks read the app when the delay ends (#5627)', () => {
+  const outcomes = (id: string) => actionHistory(id).map((run) => (run as { outcome?: string }).outcome);
+
+  it.each([[true, ['done']], [false, ['cancelled']]] as const)('reads a joined member from the group-project bindings (still bound: %s)', async (stillBound, expected) => {
+    const ada = { agentId: 'ada', targetId: 'gp1', targetKind: 'group-project' };
+    // A person may watch a board hosted on this computer.
+    h.groups.add('gp1');
+    h.bindings = [ada];
+    const action = createAction({
+      trigger: { kind: 'event', event: 'group_project.member_joined', source: { kind: 'group_project', groupProjectId: 'gp1' }, delaySeconds: 30 },
+      steps: [{ kind: 'notify', text: 'Joined' }],
+    }, { kind: 'user' });
+    publishAppEvent({ type: 'group_project.member_joined', groupProjectId: 'gp1', memberAddress: 'ada' });
+    if (!stillBound) h.bindings = [{ ...ada, targetId: 'gp2' }];
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(outcomes(action.id)).toEqual(expected);
+  });
+
+  it.each([[false, ['done']], [true, ['cancelled']]] as const)('reads an added project from the project list (removed again: %s)', async (removedAgain, expected) => {
+    const project = { id: 'p9', path: '/p9', name: 'nine' };
+    const action = createAction({ trigger: { kind: 'event', event: 'project.added', source: { kind: 'app' }, delaySeconds: 30 }, steps: [{ kind: 'notify', text: 'Added' }] }, { kind: 'user' });
+    h.projects = [project];
+    publishAppEvent({ type: 'project.added', projectId: 'p9', projectPath: '/p9' });
+    await flush();
+    if (removedAgain) {
+      h.projects = [];
+      publishAppEvent({ type: 'project.removed', projectId: 'p9', projectPath: '/p9' });
+      await flush();
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(outcomes(action.id)).toEqual(expected);
+  });
+
+  it.each([['feature', ['done']], ['main', ['cancelled']], [null, ['done']]] as const)('reads the branch from git (on %s when the delay ends)', async (branch, expected) => {
+    h.projects = [{ id: 'p1', path: '/repo', name: 'web' }];
+    stopActions();
+    await startActions();
+    const action = createAction({
+      trigger: { kind: 'event', event: 'git.branch_switched', source: { kind: 'project', projectId: 'p1' }, delaySeconds: 30 },
+      steps: [{ kind: 'notify', text: 'Switched' }],
+    }, { kind: 'user' });
+    publishAppEvent({ type: 'git.branch_switched', repoPath: '/repo', branch: 'feature' });
+    h.branches.set('/repo', branch);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(outcomes(action.id)).toEqual(expected));
   });
 });

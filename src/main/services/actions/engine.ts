@@ -69,6 +69,17 @@ export interface PersistedWait {
   /** Keep quick-source read checks after its in-memory identity expires. */
   sourceAgentId?: string;
   device?: NonNullable<ActionRunTrigger['device']>;
+  /**
+   * What a membership, project or branch event was about, for the re-check when the wait ends
+   * (#5627). Waits saved before then have none of these, and fire on the event as before.
+   */
+  groupProjectId?: string;
+  memberAddress?: string;
+  projectId?: string;
+  /** The removed project's folder: adding it back makes a new project id. */
+  projectPath?: string;
+  repoPath?: string;
+  branch?: string;
   startedAt: number;
   dueAt: number;
   chain: string[];
@@ -135,6 +146,15 @@ export interface EngineFacts {
   projectIdForPath(projectPath: string): string | undefined;
   /** Which project and agent worktree a repo path belongs to. */
   repoOwner(repoPath: string): { projectId?: string; agentId?: string };
+  /** Whether an agent is a member of a group project now; undefined when it can't be told (#5627). */
+  isGroupMember?(groupProjectId: string, memberAddress: string): boolean | undefined;
+  /** Whether a project is in the project list now (#5627). */
+  projectExists?(projectId: string): boolean;
+  /**
+   * The branch a repo is on now, read from git (#5627): null when detached or it can't be read.
+   * The only asynchronous re-check; it should not reject.
+   */
+  currentBranch?(repoPath: string): Promise<string | null>;
   /**
    * The Dispatcher's agent id: who the Dispatcher's subscriptions, and
    * Clubhouse's own (#3040), tell. Unset when there is no Dispatcher.
@@ -272,6 +292,12 @@ interface Occurrence {
   groupProjectId?: string;
   topic?: string;
   branch?: string;
+  /** Who joined or left a group project, for the re-check (#5627). */
+  memberAddress?: string;
+  /** The folder of a project added or removed (#5627). */
+  projectPath?: string;
+  /** The repo a git event was in (#5627). */
+  repoPath?: string;
   /** For the history line: "release-lead goes to sleep". */
   subject: string;
   actionIds?: string[];
@@ -347,6 +373,9 @@ export class ActionsEngine {
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
   private turnBatches = new Map<string, EventBatch>();
   private idleVersions = new Map<string, number>();
+  /** Waits whose branch is being read (#5627), each with the read that owns it. */
+  private branchChecks = new Map<PersistedWait, number>();
+  private branchCheckSeq = 0;
   private idCounter = 0;
 
   constructor(private readonly deps: EngineDeps) {}
@@ -428,6 +457,7 @@ export class ActionsEngine {
     this.timer = null;
     this.started = false;
     this.turnBatches.clear();
+    this.branchChecks.clear();
   }
 
   /** The machine woke from sleep, or the clock jumped: catch up now. */
@@ -981,7 +1011,7 @@ export class ActionsEngine {
       const at = this.state.nextAt[a.id];
       if (at !== undefined) earliest = Math.min(earliest, at);
     }
-    for (const w of this.state.waits) earliest = Math.min(earliest, w.dueAt);
+    for (const w of this.state.waits) if (!this.branchChecks.has(w)) earliest = Math.min(earliest, w.dueAt);
     for (const batch of this.turnBatches.values()) earliest = Math.min(earliest, batch.dueAt);
     if (earliest === Infinity) return;
     const delay = Math.max(0, Math.min(MAX_TIMER_MS, earliest - this.now()));
@@ -1017,7 +1047,7 @@ export class ActionsEngine {
       dirty = true;
     }
     for (const wait of [...this.state.waits]) {
-      if (wait.dueAt <= now) {
+      if (wait.dueAt <= now && !this.branchChecks.has(wait)) {
         this.finishWait(wait);
         dirty = true;
       }
@@ -1167,14 +1197,14 @@ export class ActionsEngine {
         return [{ kind: event.type, groupProjectId: event.groupProjectId, topic: event.topic, subject: 'A group project' }, { kind: 'group_project.board_idle', groupProjectId: event.groupProjectId, subject: 'A group project' }];
       case 'group_project.member_joined':
       case 'group_project.member_left':
-        return [{ kind: event.type, groupProjectId: event.groupProjectId, subject: 'A group project' }];
+        return [{ kind: event.type, groupProjectId: event.groupProjectId, memberAddress: event.memberAddress, subject: 'A group project' }];
       case 'git.commit':
       case 'git.branch_switched':
       case 'git.remote_updated': {
         const owner = f.repoOwner(event.repoPath);
         if (!owner.projectId && !owner.agentId) return [];
         const subject = owner.agentId ? `${this.agentSubject(owner.agentId)}’s worktree` : f.projectName(owner.projectId!) ?? 'A project';
-        return [{ kind: event.type, agentId: owner.agentId, projectId: owner.projectId, branch: event.branch, subject }];
+        return [{ kind: event.type, agentId: owner.agentId, projectId: owner.projectId, branch: event.branch, repoPath: event.repoPath, subject }];
       }
       case 'app.started':
         return [{ kind: 'app.started', subject: 'Clubhouse' }];
@@ -1185,7 +1215,7 @@ export class ActionsEngine {
         return [{ kind: 'app.returned', subject: 'Clubhouse', actionIds: event.actionIds }];
       case 'project.added':
       case 'project.removed':
-        return [{ kind: event.type, projectId: event.projectId, subject: f.projectName(event.projectId) ?? 'A project' }];
+        return [{ kind: event.type, projectId: event.projectId, projectPath: event.projectPath, subject: f.projectName(event.projectId) ?? 'A project' }];
       default:
         return [];
     }
@@ -1239,6 +1269,7 @@ export class ActionsEngine {
       ...(occ.agentId && { agentId: occ.agentId }),
       ...(occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && { sourceAgentId: occ.agentId }),
       ...(occ.device && { device: occ.device }),
+      ...this.recheckFields(trigger.event, occ),
       startedAt: now,
       dueAt: now + delayMs,
       chain,
@@ -1379,9 +1410,10 @@ export class ActionsEngine {
   /**
    * Whether a delayed trigger's condition still holds when its wait ends. Every
    * event kind is listed, so a new one has to choose. The rest fire on what
-   * happened. Of those, group membership, project add or remove and branch
-   * switch also leave a state that can be undone, and are not checked again yet
-   * (#5482). A quiet board needs no check: a new post restarts its wait.
+   * happened. Group membership and project add or remove are checked against
+   * what the wait recorded (#5627); a branch switch is read from git, outside
+   * this synchronous check (see finishWait). A quiet board needs no check: a new
+   * post restarts its wait.
    */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
@@ -1409,21 +1441,52 @@ export class ActionsEngine {
       case 'agent.quick_finished':
       case 'helper.finished':
       case 'group_project.message_posted':
-      case 'group_project.member_joined':
-      case 'group_project.member_left':
       case 'group_project.board_idle':
       case 'git.commit':
       case 'git.branch_switched':
       case 'git.remote_updated':
       case 'app.started':
       case 'app.returned':
-      case 'project.added':
-      case 'project.removed':
         return true;
+      // Still a member after a join, still gone after a leave. A wait saved before #5627 names no
+      // member, and a membership that can't be told now is no evidence it changed: both fire.
+      case 'group_project.member_joined':
+      case 'group_project.member_left': {
+        if (!wait.groupProjectId || !wait.memberAddress) return true;
+        const member = f.isGroupMember?.(wait.groupProjectId, wait.memberAddress);
+        return member === undefined || member === (kind === 'group_project.member_joined');
+      }
+      // Still listed after an add; after a remove, neither the project nor its folder is back
+      // (adding the folder again makes a new project id). Older waits name no project and fire.
+      case 'project.added':
+      case 'project.removed': {
+        if (!wait.projectId || !f.projectExists) return true;
+        if (kind === 'project.added') return f.projectExists(wait.projectId);
+        return !f.projectExists(wait.projectId) && !(wait.projectPath && f.projectIdForPath(wait.projectPath));
+      }
     }
     // Without strictNullChecks a missing case would fall through unnoticed; this makes it a type error.
     const unhandled: never = kind;
     return unhandled;
+  }
+
+  /**
+   * The re-check fields for a new wait (#5627). A fetch that moved many branches (`*`) names no
+   * branch to stay on, so it records none.
+   */
+  private recheckFields(kind: ActionEventKind, occ: Occurrence): Pick<PersistedWait, 'groupProjectId' | 'memberAddress' | 'projectId' | 'projectPath' | 'repoPath' | 'branch'> {
+    switch (kind) {
+      case 'group_project.member_joined':
+      case 'group_project.member_left':
+        return occ.groupProjectId && occ.memberAddress ? { groupProjectId: occ.groupProjectId, memberAddress: occ.memberAddress } : {};
+      case 'project.added':
+      case 'project.removed':
+        return occ.projectId ? { projectId: occ.projectId, ...(occ.projectPath && { projectPath: occ.projectPath }) } : {};
+      case 'git.branch_switched':
+        return occ.repoPath && occ.branch && occ.branch !== '*' ? { repoPath: occ.repoPath, branch: occ.branch } : {};
+      default:
+        return {};
+    }
   }
 
   private finishWait(wait: PersistedWait, atLaunch = false): void {
@@ -1432,6 +1495,42 @@ export class ActionsEngine {
       wait.dueAt = this.now() + MAX_TIMER_MS;
       return;
     }
+    if (this.branchChecks.has(wait)) return;
+    const action = this.actions.get(wait.actionId);
+    if (action?.enabled && action.trigger.kind === 'event' && action.trigger.event === 'git.branch_switched'
+      && wait.repoPath && wait.branch && this.deps.facts.currentBranch) {
+      this.checkBranch(wait, wait.repoPath, wait.branch, atLaunch);
+      return;
+    }
+    this.settleWait(wait, atLaunch);
+  }
+
+  /**
+   * A branch switch's wait ends once git says which branch the repo is on (#5627). The wait stays
+   * saved while the read runs, so a quit mid-read re-checks it at launch; the timer skips it. A
+   * read whose wait was dropped (the Action edited, turned off, deleted or its wait restarted) or
+   * that outlived an engine stop ends with nothing. Detached or unreadable is no evidence the
+   * branch changed: it fires, as before.
+   */
+  private checkBranch(wait: PersistedWait, repoPath: string, branch: string, atLaunch: boolean): void {
+    const token = ++this.branchCheckSeq;
+    this.branchChecks.set(wait, token);
+    void Promise.resolve()
+      .then(() => this.deps.facts.currentBranch?.(repoPath) ?? null)
+      .catch(() => {
+        // telemetry-exempt: the facts port reports its own read failures; an unread branch keeps the event's answer.
+        return null;
+      })
+      .then((current) => {
+        if (this.branchChecks.get(wait) !== token) return;
+        this.branchChecks.delete(wait);
+        if (!this.started || !this.state.waits.includes(wait)) return;
+        this.settleWait(wait, atLaunch, current === null || current === branch);
+        this.persist();
+      });
+  }
+
+  private settleWait(wait: PersistedWait, atLaunch: boolean, branchHolds = true): void {
     this.state.waits = this.state.waits.filter((w) => w !== wait);
     const action = this.actions.get(wait.actionId);
     if (!action?.enabled) return;
@@ -1445,7 +1544,7 @@ export class ActionsEngine {
       ...(wait.sourceAgentId && { sourceAgentId: wait.sourceAgentId }),
       ...(wait.device && { device: wait.device }),
     };
-    if (!this.conditionHolds(action, wait)) {
+    if (!branchHolds || !this.conditionHolds(action, wait)) {
       if (atLaunch) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
         return;

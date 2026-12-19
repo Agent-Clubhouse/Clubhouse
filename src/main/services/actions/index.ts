@@ -160,6 +160,14 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     }
     return { projectId: projectIdForPath(repoPath) };
   },
+  // Membership is the group-project binding, as for a group project's own rights and the events (#5627).
+  isGroupMember: (groupProjectId, memberAddress) => bindingManager.getAllBindings()
+    .some((binding) => binding.targetKind === 'group-project' && binding.targetId === groupProjectId && binding.agentId === memberAddress),
+  // Refreshed before a project event reaches the engine, so it matches the event's list (#5627).
+  projectExists: (id) => !!projectById(id),
+  // Null when detached, not a repo, or git can't say: the engine then keeps the event's answer.
+  // Loaded on first use, as in managed-agents, so the git service's listeners don't load with Actions.
+  currentBranch: async (repoPath) => (await import('../git-service')).getCurrentBranch(repoPath),
   parentOf: (id) => knownAgent(id)?.parentAgentId,
   agentWorktree: (id) => knownAgent(id)?.worktreePath,
   dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
