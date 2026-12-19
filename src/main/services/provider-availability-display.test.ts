@@ -19,6 +19,24 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('providerAvailabilityForDisplay', () => {
+  it('coalesces and caches the supplied service probe instead of the identity provider method', async () => {
+    const first = deferred<{ available: boolean; error: string }>();
+    const provider = { checkAvailability: vi.fn(async () => ({ available: true })) };
+    const probe = vi.fn(() => first.promise);
+    const a = providerAvailabilityForDisplay(provider, { probe });
+    const b = providerAvailabilityForDisplay(provider, { probe });
+    await Promise.resolve();
+    expect(probe).toHaveBeenCalledTimes(1);
+    first.resolve({ available: false, error: 'service says unavailable' });
+    expect(await a).toEqual({ available: false, error: 'service says unavailable' });
+    expect(await b).toEqual({ available: false, error: 'service says unavailable' });
+    expect(await providerAvailabilityForDisplay(provider, { probe })).toEqual({ available: false, error: 'service says unavailable' });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(provider.checkAvailability).not.toHaveBeenCalled();
+    await providerAvailabilityForDisplay(provider, { probe, refresh: true });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it('waits for a real cold probe, coalesces concurrent reads and reuses warm observations', async () => {
     const first = deferred<{ available: boolean }>();
     const provider = { checkAvailability: vi.fn(() => first.promise) };

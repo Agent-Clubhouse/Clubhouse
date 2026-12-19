@@ -42,7 +42,7 @@ vi.mock('./agent-system', () => ({
   checkAvailability: vi.fn(async () => ({ available: true })),
   resolveOrchestrator: vi.fn(async (_path: string, id?: string) => ({
     id: id ?? 'claude-code',
-    checkAvailability: () => checkAvailability(undefined, id),
+    checkAvailability: async () => ({ available: true }),
     getModelOptions: (opts?: unknown) => getModelOptions(id, opts),
     getContextWindowOptions: creationContextOptions,
   })),
@@ -124,19 +124,32 @@ beforeEach(() => {
 
 describe('create options', () => {
   it('keeps settings availability warm without caching changed model choices', async () => {
-    const probe = vi.fn(async () => ({ available: true }));
+    vi.mocked(checkAvailability).mockResolvedValue({ available: true });
+    const directProbe = vi.fn(async () => ({ available: true }));
     const models = vi.fn(async () => [{ id: 'default', label: 'Default' }]);
-    const provider = { checkAvailability: probe, getModelOptions: models };
-    // Both enabled providers intentionally share this probe identity here.
+    const claude = { checkAvailability: directProbe, getModelOptions: models };
+    const codex = { checkAvailability: directProbe, getModelOptions: models };
     const resolver = vi.mocked(resolveOrchestrator);
-    for (let i = 0; i < 8; i++) resolver.mockResolvedValueOnce(provider as never);
+    for (const provider of [claude, claude, codex, codex, claude, claude, codex, codex]) {
+      resolver.mockResolvedValueOnce(provider as never);
+    }
     const first = await buildAgentSettingsOptions(project.path);
     expect(first.orchestrators[0].models).toEqual([{ id: 'default', label: 'Default' }]);
     models.mockResolvedValue([{ id: 'new-model', label: 'New model' }]);
     const second = await buildAgentSettingsOptions(project.path);
     expect(second.orchestrators[0].models).toEqual([{ id: 'new-model', label: 'New model' }]);
     expect(models).toHaveBeenCalledTimes(4);
-    expect(probe).toHaveBeenCalledTimes(1);
+    expect(checkAvailability).toHaveBeenCalledTimes(2);
+    expect(checkAvailability).toHaveBeenCalledWith(project.path, 'claude-code');
+    expect(checkAvailability).toHaveBeenCalledWith(project.path, 'codex-cli');
+    expect(directProbe).not.toHaveBeenCalled();
+  });
+
+  it('shows an unresolved provider as unavailable without invoking a probe', async () => {
+    vi.mocked(resolveOrchestrator).mockResolvedValueOnce(undefined);
+    const options = await buildAgentSettingsOptions(project.path);
+    expect(options.orchestrators[0]).toMatchObject({ available: false, unavailableReason: 'Unknown orchestrator: claude-code' });
+    expect(checkAvailability).not.toHaveBeenCalledWith(project.path, 'claude-code');
   });
 
   it('lists the enabled orchestrators with availability, permissions, chat and models', async () => {

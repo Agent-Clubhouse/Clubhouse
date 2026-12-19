@@ -27,7 +27,7 @@ import { AGENT_COLORS, generateDurableName } from '../../shared/name-generator';
 import { validateAgentGitName } from '../../shared/agent-name';
 import * as agentConfig from './agent-config';
 import { parseStartCreationParams, startDurableCreation } from './agent-creation';
-import { getAvailableOrchestrators, resolveOrchestrator } from './agent-system';
+import { checkAvailability, getAvailableOrchestrators, resolveOrchestrator } from './agent-system';
 import { providerAvailabilityForDisplay } from './provider-availability-display';
 import { readDefaultMcps, readMcpCatalog } from './agent-settings-service';
 import * as orchestratorSettings from './orchestrator-settings';
@@ -142,7 +142,10 @@ export async function buildAgentOptions(projectPath: string, includeContext = fa
   const orchestrators = effectiveOrchestrators();
   const rows = await Promise.all(orchestrators.map(async (o) => {
     const [availability, models] = await Promise.all([
-      resolveOrchestrator(projectPath, o.id).then(provider => providerAvailabilityForDisplay(provider)).catch((err: unknown) => ({ available: false, error: err instanceof Error ? err.message : 'unavailable' })),
+      resolveOrchestrator(projectPath, o.id).then(provider => {
+        if (!provider) return { available: false, error: `Unknown orchestrator: ${o.id}` };
+        return providerAvailabilityForDisplay(provider, { probe: () => checkAvailability(projectPath, o.id) });
+      }).catch((err: unknown) => ({ available: false, error: err instanceof Error ? err.message : 'unavailable' })),
       modelOptions(projectPath, o.id),
     ]);
     const contextModels: Array<{ id: string; label: string; contextWindow?: ContextWindowOptions }> = includeContext

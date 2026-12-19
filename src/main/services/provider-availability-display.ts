@@ -20,10 +20,12 @@ export function invalidateProviderAvailabilityDisplay(): void {
  *
  * Model catalogs, presets, quota and agent settings are deliberately not cached
  * here: their own readers/invalidation continue to run on every page read.
+ * A caller may retain its availability service as the probe while using the
+ * resolved provider only as the stable cache identity.
  */
 export async function providerAvailabilityForDisplay(
   provider: Provider,
-  options: { refresh?: boolean; revision?: string } = {},
+  options: { refresh?: boolean; revision?: string; probe?: () => Promise<Availability> } = {},
 ): Promise<Availability> {
   // Settings are memory-backed. Changed preferences or the inherited lookup
   // environment must not reuse an observation from the previous configuration.
@@ -37,7 +39,7 @@ export async function providerAvailabilityForDisplay(
     return { ...await previous.result };
   }
   const entry: Entry = { key, expires: 0, pending: true, refresh: options.refresh === true, result: undefined! };
-  entry.result = Promise.resolve().then(() => provider.checkAvailability()).then((result) => {
+  entry.result = Promise.resolve().then(() => options.probe ? options.probe() : provider.checkAvailability()).then((result) => {
     entry.pending = false;
     entry.expires = Date.now() + (result.available ? AVAILABLE_TTL_MS : UNAVAILABLE_TTL_MS);
     return { ...result };
