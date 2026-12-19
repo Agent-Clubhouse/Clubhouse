@@ -16,6 +16,8 @@ interface FakeRepo {
   localOnly?: number;
   /** Commits not in the base branch. */
   unmerged: number;
+  /** Simulate `git merge-tree --write-tree` failure code (e.g. 129 on old git). */
+  mergeTreeErrorCode?: number;
   /** Git commands starting with this fail in this repo. */
   failOn?: string;
 }
@@ -61,13 +63,41 @@ function gitOutput(args: string[], cwd: string): string {
   }
   if (cmd.startsWith('rev-parse --verify --quiet refs/heads/')) {
     // An owned branch's tip (#2226): unmoved unless a test moves it.
-    const name = args[3].slice('refs/heads/'.length);
-    if (branches.has(name)) return `${movedBranches.has(name) ? MOVED_SHA : START_SHA}\n`;
+    const rawName = args[3].slice('refs/heads/'.length).replace(/\^\{commit\}$/, '');
+    if (branches.has(rawName) || rawName === baseBranch) return `${movedBranches.has(rawName) ? MOVED_SHA : START_SHA}\n`;
     throw exitError(1, '');
+  }
+  if (cmd.startsWith('rev-parse --verify --quiet refs/remotes/')) {
+    const rawName = args[3].slice('refs/remotes/'.length).replace(/\^\{commit\}$/, '');
+    if (remoteConfigured && remoteFetched && baseBranch && rawName === `origin/${baseBranch}`) return `${START_SHA}\n`;
+    throw exitError(1, '');
+  }
+  if (cmd.startsWith('rev-parse --verify --quiet HEAD')) {
+    if (!repo) throw exitError(1, '');
+    return `${START_SHA}\n`;
+  }
+  if (cmd.startsWith('rev-parse --verify --quiet ') && args[3]?.endsWith('^{tree}')) {
+    return `${'e'.repeat(40)}\n`;
+  }
+  if (cmd.startsWith('rev-parse --verify --quiet ') && args[3]?.endsWith('^{commit}')) {
+    return `${START_SHA}\n`;
   }
   if (cmd.startsWith('rev-parse --verify')) {
     if (args[2] === baseBranch) return 'abc\n';
     throw exitError(128, 'unknown revision');
+  }
+  if (cmd.startsWith('symbolic-ref --quiet refs/remotes/')) {
+    if (remoteConfigured && remoteFetched && baseBranch && args[2] === 'refs/remotes/origin/HEAD') {
+      return `refs/remotes/origin/${baseBranch}\n`;
+    }
+    throw exitError(1, '');
+  }
+  if (cmd.startsWith('merge-tree --write-tree')) {
+    if (repo?.mergeTreeErrorCode) throw exitError(repo.mergeTreeErrorCode, `error: unknown option 'write-tree'`);
+    throw exitError(1, '');
+  }
+  if (cmd.startsWith('log ')) {
+    return '';
   }
   if (cmd.startsWith('worktree remove')) {
     const wt = args[args.length - 1];
@@ -397,16 +427,31 @@ describe('helper handoff (#2229)', () => {
       .rejects.toThrow(/already deleted/);
     await expect(setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'emailed' as 'pushed', note: '' }))
       .rejects.toThrow(/Unknown handoff/);
+    await expect(setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'merged', note: '', landingCommit: '--exec=bad' }))
+      .rejects.toThrow(/Invalid landingCommit/);
+    await expect(setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'merged', note: '', landingCommit: 'main' }))
+      .rejects.toThrow(/Invalid landingCommit/);
+    await expect(setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'merged', note: '', landingCommit: 'abc' }))
+      .rejects.toThrow(/Invalid landingCommit/);
     expect(onDisk('durable_2_help')?.handoff).toBeUndefined();
+
+    const withLanding = await setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', {
+      how: 'merged', note: 'squash PR #12', landingCommit: 'ABCDEF1234',
+    });
+    expect(withLanding).toMatchObject({ how: 'merged', note: 'squash PR #12', landingCommit: 'abcdef1234' });
   });
 
   it('is dropped when malformed and when the helper is released', async () => {
     const rows = [
       agent('durable_1_orch'),
       agent('durable_2_help', { parentAgentId: 'durable_1_orch', handoff: { how: 'teleported', note: 1 } as unknown as DurableAgentConfig['handoff'] }),
+      agent('durable_3_bad_sha', { parentAgentId: 'durable_1_orch', handoff: { how: 'merged', note: '', at: DISPOSED_AT, landingCommit: '--bad' } }),
+      agent('durable_4_bad_head', { parentAgentId: 'durable_1_orch', handoff: { how: 'merged', note: '', at: DISPOSED_AT, headSha: 'not-a-sha' } }),
     ];
-    expect(normalizeHelperFields(rows)).toBe(1);
+    expect(normalizeHelperFields(rows)).toBe(3);
     expect(rows[1]).not.toHaveProperty('handoff');
+    expect(rows[2]).not.toHaveProperty('handoff');
+    expect(rows[3]).not.toHaveProperty('handoff');
 
     await setHelperHandoff(PROJECT_PATH, 'durable_2_help', 'durable_1_orch', { how: 'copied', note: '' });
     await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
@@ -1029,7 +1074,17 @@ describe('delete cascade', () => {
 
   it('reports the dirty, unpushed and unmerged checks for a worktree', async () => {
     seedFamily({ durable_2_h: { dirty: 2, unpushed: 1, unmerged: 3 } });
-    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 2, unpushed: 1, unmerged: 3 });
+    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 2, unpushed: 1, unmerged: 3, unmergedBase: 'origin/main' });
+  });
+
+  it('fails closed when git merge-tree --write-tree is unsupported or errors (#5883)', async () => {
+    seedFamily({ durable_2_oldgit: { unpushed: 2, unmerged: 2, mergeTreeErrorCode: 129 } });
+    const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_oldgit');
+    expect(checks).toEqual({ dirty: 0, unpushed: 2, unmerged: 2, unmergedBase: 'origin/main' });
+    expect(checks.landedProof).toBeUndefined();
+    const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
+    expect(result.ok).toBe(false);
+    expect(result.blocked?.map((b) => b.agentId)).toEqual(['durable_2_oldgit']);
   });
 
   it('delete: blocks on a dirty helper and changes nothing', async () => {
@@ -1039,7 +1094,7 @@ describe('delete cascade', () => {
 
     expect(result.ok).toBe(false);
     expect(result.blocked).toEqual([
-      { agentId: 'durable_2_dirty', name: 'durable_2_dirty', checks: { dirty: 1, unpushed: 0, unmerged: 0 } },
+      { agentId: 'durable_2_dirty', name: 'durable_2_dirty', checks: { dirty: 1, unpushed: 0, unmerged: 0, unmergedBase: 'origin/main' } },
     ]);
     expect(worktreeRemovals()).toEqual([]);
     expect(branchDeletions()).toEqual([]);
@@ -1058,7 +1113,7 @@ describe('delete cascade', () => {
 
   it('delete: allows a pushed helper whose work is not merged, and reports the unmerged count', async () => {
     seedFamily({ durable_2_pushed: { unpushed: 0, unmerged: 3 } });
-    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_pushed')).toEqual({ dirty: 0, unpushed: 0, unmerged: 3 });
+    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_pushed')).toEqual({ dirty: 0, unpushed: 0, unmerged: 3, unmergedBase: 'origin/main' });
 
     const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
 
@@ -1071,7 +1126,7 @@ describe('delete cascade', () => {
     dirs.delete(worktree('durable_2_h'));
     dirs.delete(path.join(worktree('durable_2_h'), '.git'));
 
-    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 0, unpushed: 2, unmerged: 2 });
+    expect(await getDisposeChecks(PROJECT_PATH, 'durable_2_h')).toEqual({ dirty: 0, unpushed: 2, unmerged: 2, unmergedBase: 'origin/main' });
     const result = await resolveHelpersForDelete(PROJECT_PATH, 'durable_1_orch', 'dispose');
 
     expect(result.ok).toBe(false);
@@ -1129,7 +1184,7 @@ describe('delete cascade', () => {
     const checks = await getDisposeChecks(PROJECT_PATH, 'durable_2_h');
 
     // The unmerged count falls back to the orchestrator's branch.
-    expect(checks).toEqual({ dirty: 0, unpushed: 2, unmerged: 9 });
+    expect(checks).toEqual({ dirty: 0, unpushed: 2, unmerged: 9, unmergedBase: 'durable_1_orch/standby' });
     const revList = gitCalls.find((c) => c.args[0] === 'rev-list' && c.args.includes('--branches'));
     expect(revList?.args).toEqual([
       'rev-list', '--count', 'refs/heads/durable_2_h/standby', 'HEAD', '--not', '--exclude=durable_2_h/standby', '--branches',

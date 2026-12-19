@@ -13,6 +13,9 @@
  * lowest values are Solarized Dark's link and accent (4.08), subtext0 (3.37),
  * and Catppuccin Latte's syntax colors (string 2.96, type 2.31).
  *
+ * Every theme also keeps `error`, the danger button's text (#5826), at 3:1 on base, mantle,
+ * every gradient stop and `surface0`, the button's hover fill (see `themes.test.ts`).
+ *
  * A pack color that missed a floor was moved in OKLCH lightness only, keeping
  * its hue (and chroma where sRGB allows), just far enough to pass with a 0.05
  * margin. Dimmer roles keep low floors on purpose: overlays and comments are

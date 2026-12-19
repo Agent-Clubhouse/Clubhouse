@@ -14,6 +14,9 @@ import { agentRegistry } from '../agent-registry';
 import { callKey, consumeCallApprovalScope, recordGrantRequest, type CallApprovalScope, type ConsumedCallApproval } from '../grant-requests';
 import { appLog } from '../log-service';
 import type { AskedAction } from './grant-check';
+import { installTelemetryExportApprovalDisplay, telemetryExportArgumentDisplay } from '../agent-runtime/telemetry-export-tool-display';
+
+installTelemetryExportApprovalDisplay();
 
 /**
  * A line in plain words for a tool whose arguments are ids, put above them in
@@ -35,12 +38,14 @@ async function describedArgs(toolName: string, args: Record<string, unknown>): P
     // telemetry-exempt: the arguments alone still say what Allow runs
     line = undefined;
   }
-  const raw = argsText(args);
+  const raw = argsText(toolName, args);
   return { ...(line && { detail: line }), ...(raw && { argumentsText: raw }) };
 }
 
 /** Every argument, for the user to see exactly what Allow would run. */
-function argsText(args: Record<string, unknown>): string | undefined {
+function argsText(toolName: string, args: Record<string, unknown>): string | undefined {
+  // Display only: callKey and approval scope below still use the original arguments.
+  if (toolName === 'update_telemetry_export') return JSON.stringify(telemetryExportArgumentDisplay(args), null, 2);
   return Object.keys(args).length === 0 ? undefined : JSON.stringify(args, null, 2);
 }
 
@@ -94,7 +99,7 @@ async function askFirstOnce(agentId: string, toolName: string, args: Record<stri
   if (!projectPath) {
     return { kind: 'asked', text: 'This call needs the user\'s approval, and Clubhouse couldn\'t place your request. Ask the user directly.' };
   }
-  const plain = description === undefined ? await describedArgs(toolName, args) : { detail: description, argumentsText: argsText(args) };
+  const plain = description === undefined ? await describedArgs(toolName, args) : { detail: description, argumentsText: argsText(toolName, args) };
   // Run for another computer's Dispatcher (#4138): Needs you says so. Labelling only; the key and approval are unchanged.
   const origin = remoteAskOrigin();
   const described = origin ? { ...plain, detail: `Asked from another computer: ${origin.name} on ${origin.machineName}. ${plain.detail ?? ''}`.trim() } : plain;

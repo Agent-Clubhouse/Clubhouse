@@ -60,6 +60,18 @@ describe('actions store', () => {
     };
     expect(migrations.get('actions.json')!(JSON.parse(JSON.stringify({ actions: [], state })))).toEqual({ version: 1, actions: [], state });
   });
+  it('keeps what membership, project and branch waits re-check across a reload, and drops malformed values (#5627)', () => {
+    const base = { startedAt: 1, dueAt: 2, chain: [], detail: 'x' };
+    const waits = [
+      { actionId: 'member', groupProjectId: 'gp1', memberAddress: 'ada', ...base },
+      { actionId: 'project', projectId: 'p1', projectPath: '/p1', ...base },
+      { actionId: 'branch', repoPath: '/p1', branch: 'feature', ...base },
+    ];
+    const migrate = migrations.get('actions.json')!;
+    expect(migrate(JSON.parse(JSON.stringify({ actions: [], state: { nextAt: {}, waits } })))).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits } });
+    const malformed = { actionId: 'bad', groupProjectId: 1, memberAddress: null, projectId: {}, projectPath: [], repoPath: 2, branch: false, ...base };
+    expect(migrate({ actions: [], state: { nextAt: {}, waits: [malformed] } })).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [{ actionId: 'bad', ...base }] } });
+  });
   it('retains a group project owner across reload and rejects missing project ids', () => {
     const action = { id: 'a', name: 'Check', trigger: { kind: 'once', at: 100 }, steps: [{ kind: 'notify', text: 'Check' }], owner: { kind: 'group_project', groupProjectId: 'gp1' }, enabled: true, overlap: 'skip', createdAt: 1, updatedAt: 1 };
     expect(sanitizeActions([action, { ...action, id: 'bad', owner: { kind: 'group_project', groupProjectId: '' } }])).toEqual([action]);

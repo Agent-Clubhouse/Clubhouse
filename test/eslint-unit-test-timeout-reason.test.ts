@@ -156,7 +156,14 @@ describe('clubhouse-unit-timeouts/require-timeout-reason rule', () => {
   });
 
   it('enforces exact per-file budgets, rejects net growth/new files, and flags stale allowances', () => {
-    const baseline = { 'src/existing.test.ts': 2 };
+    const baseline = { 'src/existing.test.ts': 2, 'src/services/a/b.test.ts': 1 };
+    const oneTimeout = makePlantedTimeoutCode(1);
+    expect(lintWithRule(oneTimeout, baseline, 'src/services/a/b.test.ts')).toEqual([]);
+    if (path.sep !== '\\') {
+      expect(lintWithRule(oneTimeout, baseline, 'src/services/a\\b.test.ts')).toEqual([
+        expect.objectContaining({ ruleId, severity: 2, messageId: 'disallowed', line: 1 }),
+      ]);
+    }
 
     expect(lintWithRule(makePlantedTimeoutCode(2), baseline, 'src/existing.test.ts')).toEqual([]);
     expect(lintWithRule(makePlantedTimeoutCode(4), baseline, 'src/existing.test.ts')).toEqual([

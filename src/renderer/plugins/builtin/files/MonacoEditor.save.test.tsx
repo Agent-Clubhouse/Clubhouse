@@ -67,6 +67,8 @@ function createFakeMonaco() {
             return { dispose: () => listeners.delete(fn) };
           },
           onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+          getSelections: vi.fn(() => null),
+          setSelections: vi.fn(),
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           setPosition: vi.fn(),
           getScrollTop: () => 0,
@@ -109,12 +111,12 @@ function lastEditor(): FakeEditor {
 }
 
 async function renderEditor(props: Partial<React.ComponentProps<typeof MonacoEditor>> = {}) {
-  const onDirtyChange = vi.fn();
+  const onDirtyChange = vi.fn<(dirty: boolean) => void>();
   const onSave = vi.fn();
   const all = { value: 'original', language: 'typescript', filePath: 'a.ts', onSave, onDirtyChange, ...props };
   const utils = render(<MonacoEditor {...all} />);
   await waitFor(() => expect(fake.editors.length).toBeGreaterThan(0));
-  return { ...utils, onDirtyChange: all.onDirtyChange as ReturnType<typeof vi.fn>, onSave: all.onSave };
+  return { ...utils, onDirtyChange: all.onDirtyChange, onSave: all.onSave };
 }
 
 beforeEach(() => {
@@ -127,6 +129,21 @@ beforeEach(() => {
 });
 
 describe('MonacoEditor save baseline', () => {
+  it.each([
+    ['a BOM', '\uFEFFone\ntwo\n'],
+    ['mixed line endings', 'one\r\ntwo\nthree\r\n'],
+    ['a BOM and lone CRs', '\uFEFFone\rtwo\r'],
+  ])('round-trips %s on save before and after an edit', async (_label, value) => {
+    const { onSave } = await renderEditor({ value });
+    await act(async () => { lastEditor().commands.get(SAVE)!(); });
+    expect(onSave).toHaveBeenLastCalledWith(value);
+
+    act(() => lastEditor().type(lastEditor().getValue().replace('one', 'edited')));
+    await act(async () => { lastEditor().commands.get(SAVE)!(); });
+    expect(onSave).toHaveBeenLastCalledWith(value.replace('one', 'edited'));
+    expect(isModelDirty('a.ts')).toBe(false);
+  });
+
   it('keeps the draft dirty when the save resolves false', async () => {
     const onSave = vi.fn(async () => false);
     const { onDirtyChange } = await renderEditor({ onSave });
@@ -264,6 +281,32 @@ describe('MonacoEditor remount', () => {
 });
 
 describe('MonacoEditor new content on a showing editor', () => {
+  it('restores the live caret and backward selection after replacing the model text', async () => {
+    const { rerender, onSave, onDirtyChange } = await renderEditor({ value: 'one\ntwo\nthree\nfour' });
+    const editor = fake.editors[0];
+    const selections = [
+      { selectionStartLineNumber: 2, selectionStartColumn: 3, positionLineNumber: 2, positionColumn: 3 },
+      { selectionStartLineNumber: 4, selectionStartColumn: 4, positionLineNumber: 3, positionColumn: 2 },
+    ];
+    const model = editor.getModel();
+    const replace = model.setValue;
+    let current = selections;
+    editor.getSelections.mockImplementation(() => current);
+    editor.setSelections.mockImplementation((next: typeof selections) => { current = next; });
+    model.setValue = (text: string) => {
+      replace(text);
+      // A flush resets the editor to a single caret at the start.
+      current = [{ selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }];
+    };
+
+    rerender(
+      <MonacoEditor value={'changed\ntwo\nthree\nfour'} language="typescript" filePath="a.ts" onSave={onSave} onDirtyChange={onDirtyChange} />,
+    );
+
+    expect(model.getValue()).toBe('changed\ntwo\nthree\nfour');
+    expect(current).toEqual(selections);
+  });
+
   it('applies it without saving or restoring scroll state', async () => {
     const onDirtyChange = vi.fn();
     const onScrollStateChange = vi.fn();

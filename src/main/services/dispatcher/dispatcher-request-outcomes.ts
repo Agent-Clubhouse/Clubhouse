@@ -5,17 +5,20 @@
  * so the user hears every outcome. The agents it reaches are noted in
  * agent-tools.
  */
-import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { onDispatcherRuntimeEvent } from './dispatcher-runtime-events';
 import { appLog } from '../log-service';
 import { CHAT_UPDATE_TAG, deliverUpdateToChat, type ChannelMessage } from './dispatcher-channel';
 import {
   doneList,
+  pendingRestartRequestNotice,
+  acknowledgeRestartRequestNotice,
   noteWorkEvent,
   setRequestEndedHandler,
   type DispatcherRequest,
   type RequestEnding,
 } from './dispatcher-requests';
-import { isDispatcherAgentId } from './dispatcher-service';
+import { isDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher-service';
+import { getAgentRuntime } from '../agent-runtime';
 
 const NS = 'core:dispatcher';
 
@@ -58,14 +61,40 @@ function tellChat(request: DispatcherRequest, ending: RequestEnding, detail?: st
   });
 }
 
+let reportingRestartRequests = false;
+async function reportRestartRequests(): Promise<void> {
+  if (reportingRestartRequests) return;
+  const pending = pendingRestartRequestNotice();
+  const chatId = getDispatcherChatAgentId();
+  const chat = chatId ? getAgentRuntime(chatId) : undefined;
+  if (!pending.length || !chat?.isRunning() || !chat.addNotice) return;
+  reportingRestartRequests = true;
+  try {
+    const describe = (request: DispatcherRequest) => `${request.remote?.agentName ? `${request.remote.agentName}: ` : ''}“${request.text.replace(/\s+/g, ' ').slice(0, 100)}” (${request.id})`;
+    const unsent = pending.filter(request => !request.outcomeUnknown).map(describe);
+    const unknown = pending.filter(request => request.outcomeUnknown).map(describe);
+    const parts = ['Some messages were waiting when Clubhouse closed.'];
+    if (unsent.length) parts.push(`These requests were never sent: ${unsent.join(', ')}.`);
+    if (unknown.length) parts.push(`These requests may have been sent: ${unknown.join(', ')}. Check what happened before trying again.`);
+    parts.push('Nothing was sent again automatically. Send the waiting messages again if needed.');
+    await chat.addNotice({ level: 'warn', code: 'dispatcher_held_requests_lost', message: parts.join(' ') });
+    if (chat.isRunning() && getAgentRuntime(chatId!) === chat) acknowledgeRestartRequestNotice(pending.map(request => request.id));
+  } catch (error) {
+    appLog(NS, 'warn', 'Held request notice could not be recorded', { meta: { error: String(error) } });
+  } finally { reportingRestartRequests = false; }
+}
+
 let stop: (() => void) | null = null;
 
 /** Start following the Dispatcher's turns and telling the chat how requests end. Returns a stop function. */
 export function installRequestTracking(): () => void {
   stop?.();
   setRequestEndedHandler(tellChat);
-  const unsubscribe = onChatEvent((event) => {
+  const report = () => { void reportRestartRequests().catch(error => appLog(NS, 'warn', 'Held request notice could not be prepared', { meta: { error: String(error) } })); };
+  report();
+  const unsubscribe = onDispatcherRuntimeEvent(id => isDispatcherAgentId(id) || id === getDispatcherChatAgentId(), (event) => {
     if (isDispatcherAgentId(event.agentId)) noteWorkEvent(event);
+    if (event.agentId === getDispatcherChatAgentId() && event.type === 'session_started') report();
   });
   stop = () => {
     unsubscribe();

@@ -9,7 +9,7 @@ const CIRCLE = 'w-16 h-16 rounded-full border flex items-center justify-center t
 const TONE = {
   plain: 'bg-surface-0 text-ctp-text border-surface-1 group-hover:bg-surface-1',
   pressed: 'bg-ctp-text text-ctp-base border-ctp-text',
-  end: 'bg-ctp-red text-white border-ctp-red group-hover:bg-ctp-red/90',
+  end: 'bg-ctp-error text-ctp-base border-ctp-error group-hover:bg-ctp-error/90',
 };
 
 /** A call screen's control: the circle with its icon, and the word under it. */

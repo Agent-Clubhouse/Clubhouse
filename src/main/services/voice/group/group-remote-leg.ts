@@ -17,7 +17,7 @@
  *   the audible leg is played) and its words without the floor are not kept.
  */
 import type { VoiceMediaOffer } from '../../../../shared/voice';
-import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupRelay, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
+import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupCue, VoiceBrokerGroupRelay, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import {
   GROUP_CALL_CONTRACT_VERSION, groupPeerHostId,
   type GroupCallCandidate, type GroupCallErrorCode, type GroupCallUnavailableReason,
@@ -25,6 +25,7 @@ import {
 import type { RemoteVoiceErrorCode, RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import type { VoiceBackendClosed, VoiceBackendSession, VoiceEvent } from '../backend';
 import type { GroupLegOpenOptions, GroupLegSource } from './group-leg';
+import type { GroupOfferPin } from './group-offer';
 
 /** What a remote leg needs of the paired-call transport. Every call is the group owner's. */
 export interface RemoteLegPort {
@@ -40,10 +41,26 @@ export interface RemoteLegPort {
    * Dispatcher. Never throws. Absent: no relay goes to paired computers.
    */
   relay?(sessionId: string, relay: VoiceBrokerGroupRelay): Promise<boolean>;
+  /**
+   * #5640 D2 hand-off: the offer-the-floor cue for this leg (POST …/group/cue).
+   * True when that computer says it reached the leg's session. Never throws.
+   * Absent: no offer is ever turned on for a paired computer's leg.
+   */
+  cue?(sessionId: string, cue: VoiceBrokerGroupCue): Promise<boolean>;
 }
 
 /** A session that takes relayed words through its host (a remote leg). */
 export function relaysRemotely(session: VoiceBackendSession): session is VoiceBackendSession & { relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> } {
+  return session instanceof RemoteLegSession;
+}
+
+/** A session that takes the offer-the-floor cue through its host (a remote leg). */
+export function cuesRemotely(session: VoiceBackendSession): session is VoiceBackendSession & { cueWords(cue: { callId: string; from: string }): Promise<boolean> } {
+  return session instanceof RemoteLegSession;
+}
+
+/** A session whose host sends this computer its Dispatcher's offers of the floor (a remote leg). */
+export function offersRemotely(session: VoiceBackendSession): session is VoiceBackendSession & { onOffer(listener: (pin: GroupOfferPin) => void): () => void } {
   return session instanceof RemoteLegSession;
 }
 
@@ -111,12 +128,15 @@ export function remoteCandidate(machine: string, computerLabel: string, group: V
 /** Most of the person's words kept for a remote leg's next delegation. */
 const HEARD_MAX = 4_000;
 
-export function remoteLegSource(machine: string, candidate: GroupCallCandidate, port: RemoteLegPort, relay = false): GroupLegSource {
+export function remoteLegSource(machine: string, candidate: GroupCallCandidate, port: RemoteLegPort, relay = false, offerFloor = false): GroupLegSource {
+  const supportsRelay = relay && typeof port.relay === 'function';
   return {
     candidate,
     remote: true,
     // Phase 3: that computer said it takes relayed words, and this one can send them.
-    supportsRelay: relay && typeof port.relay === 'function',
+    supportsRelay,
+    // §21: that computer advertised `offerFloor`, and this one can send the cue (an offer needs the relay too).
+    supportsOfferFloor: supportsRelay && offerFloor && typeof port.cue === 'function',
     // Spoken by the other computer's own bridge; nothing here speaks for it.
     supportsCancelSpeech: false,
     supportsAnnounce: false,
@@ -127,6 +147,8 @@ export function remoteLegSource(machine: string, candidate: GroupCallCandidate, 
         version: GROUP_CALL_CONTRACT_VERSION,
         callId: options.callId,
         ...(options.catchUp ? { catchUp: options.catchUp } : {}),
+        // Only to a computer that advertised it: an older one refuses unknown group keys.
+        ...(options.offerFloor === true && supportsRelay && offerFloor && typeof port.cue === 'function' ? { offerFloor: true as const } : {}),
       };
       // Subscribed before the start, so no event between the answer and here is lost.
       const session = new RemoteLegSession(machine, port);
@@ -161,6 +183,9 @@ export class RemoteLegSession implements VoiceBackendSession {
   /** The words kept for the next delegation passed HEARD_MAX and lost their start: they can't be judged as said. */
   private heardCut = false;
   private screen: RemoteDelegationScreen | null = null;
+  /** #5640 D2 hand-off: the last cueSeq this session sent; the leg's host takes only higher ones. */
+  private cueSeq = 0;
+  private readonly offerListeners = new Set<(pin: GroupOfferPin) => void>();
   private readonly early: RemoteVoiceEvent[] = [];
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
   private readonly closedListeners = new Set<(closed: VoiceBackendClosed) => void>();
@@ -213,6 +238,23 @@ export class RemoteLegSession implements VoiceBackendSession {
   async relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> {
     if (this.closed || !this.sessionId || typeof this.port.relay !== 'function') return false;
     return this.port.relay(this.sessionId, relay);
+  }
+
+  /**
+   * #5640 D2 hand-off: the offer-the-floor cue, to the computer that runs this
+   * leg, which redacts, cuts and fences `from` again. The next cueSeq of this
+   * session goes with it. False when it didn't reach the leg's session.
+   */
+  async cueWords(cue: { callId: string; from: string }): Promise<boolean> {
+    if (this.closed || !this.sessionId || typeof this.port.cue !== 'function') return false;
+    this.cueSeq += 1;
+    return this.port.cue(this.sessionId, { callId: cue.callId, cueSeq: this.cueSeq, from: cue.from });
+  }
+
+  /** The coordinator hears this leg's offers of the floor, each right after the voice delta it is pinned to. */
+  onOffer(listener: (pin: GroupOfferPin) => void): () => void {
+    this.offerListeners.add(listener);
+    return () => { this.offerListeners.delete(listener); };
   }
 
   /** The coordinator's ruling-6 screen for this leg's delegations. Without one, none is answered (each is a no there). */
@@ -270,6 +312,12 @@ export class RemoteLegSession implements VoiceBackendSession {
         else void verdict.then(answer, () => answer(false));
         return;
       }
+      case 'voice.group.offer':
+        // After the delta it follows (the same connection, in order): the coordinator pins it by position.
+        for (const listener of [...this.offerListeners]) {
+          try { listener({ delegationId: event.delegationId, voiceAt: event.voiceAt }); } catch { /* telemetry-exempt: the coordinator logs its own; one listener failing must not stop the others. */ }
+        }
+        return;
       case 'voice.ended':
         // The other computer's provider dropped: the leg pauses (and leaves after the grace). Any other end ends it.
         this.finish(event.reason === 'provider_error' ? 'connection_lost' : 'provider_ended');

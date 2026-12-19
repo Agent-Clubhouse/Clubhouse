@@ -271,6 +271,43 @@ export class GroupFloor {
   }
 
   /**
+   * #5640 D2 hand-off (voice-group-v1 §21): the other participant's
+   * Dispatcher offered this one the floor, and the offer applied: it is next,
+   * as a new exchange. The caller has checked that no pick, unanswered name
+   * or "Keep asking" holds the floor elsewhere. With the floor free and a
+   * reply of its own in line, that reply goes now (then no cue is needed).
+   */
+  offerTo(id: string): FloorEffects {
+    if (!this.members.includes(id) || this.muted.has(id)) return {};
+    this.addressedId = id;
+    this.picked = false;
+    this.named = false;
+    this.turns = 0;
+    this.firstTurnAt = null;
+    this.awaiting = true;
+    this.settleHandOff();
+    if (this.audibleId !== null || !this.waiting.includes(id)) return {};
+    this.dropWaiting(id);
+    this.take(id);
+    return { grant: id };
+  }
+
+  /**
+   * #5640 D2 hand-off: an applied offer's exchange is withdrawn (Interrupt, or
+   * its cue failed) while `id` is still next because of it: who is next goes
+   * back to the fallback, and the wait for its answer is over (as when the
+   * answer wait runs out: replies in line may go once the floor is free).
+   * Nothing is cut. A pick, a name or "Keep asking" since leaves it as it is.
+   */
+  withdraw(id: string): FloorEffects {
+    if (this.addressedId !== id || this.picked || this.named || this.pinnedId !== null) return {};
+    this.addressedId = this.fallback();
+    this.awaiting = false;
+    this.settleHandOff();
+    return this.audibleId === null ? this.next() : {};
+  }
+
+  /**
    * Back to auto (Q7): who answers follows names and topics again. Whoever is
    * next now stays next for this exchange; nothing is cut, and a hand-off an
    * earlier pick left waiting is dropped, so the speaker finishes its turn.

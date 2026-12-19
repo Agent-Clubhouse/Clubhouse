@@ -141,7 +141,7 @@ function RemoteTextField({ row, label, disabled, save }: { row: RemoteAppSetting
   );
 }
 
-function defaultHelpForKey(key: RemoteAppSettingKey, row: RemoteAppSetting, group: string): string | undefined {
+function defaultHelpForKey(key: RemoteAppSettingKey, row: RemoteAppSetting, group: string, hostName: string): string | undefined {
   if (row.reason) return row.reason;
   if (key === 'annex.on') {
     return row.effective === true
@@ -149,7 +149,7 @@ function defaultHelpForKey(key: RemoteAppSettingKey, row: RemoteAppSetting, grou
       : 'When it is off, this computer neither answers nor connects to other devices.';
   }
   if (key === 'annex.reset') {
-    return 'Stop Annex and delete this computer’s identity, certificate and every pairing. Every device must pair again.';
+    return `Stop Annex on ${hostName} and delete its identity, certificate and every pairing. Remove ${hostName} on your other devices too, including this one, then pair again.`;
   }
   if (key === 'app.restart') {
     return 'Stops working agents, saves their sessions, and restarts this computer’s Clubhouse using its normal shutdown.';
@@ -188,7 +188,7 @@ export function RemoteCatalogField({
   const label = labelOverride ?? definition.label;
   const disabled = !connected || controller.busy || !row.writable || controller.confirmation !== null;
   const effect = row.writable ? remoteAppSettingEffect(row.key) : undefined;
-  const baseHelp = helpOverride ?? defaultHelpForKey(row.key, row, definition.group);
+  const baseHelp = helpOverride ?? defaultHelpForKey(row.key, row, definition.group, hostName);
 
   const helpNode = (
     <span>

@@ -12,6 +12,7 @@ import { createGitOps, isRemoteProjectId, parseRemoteGitProject } from './remote
 import { listRemoteWorktrees, selectableWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 
 const GIT_POLL_INTERVAL_MS = 3000;
+const COMMIT_UNREADABLE = 'Couldn\u2019t read this commit\u2019s files.';
 
 // ── Status helpers ───────────────────────────────────────────────────
 
@@ -74,6 +75,7 @@ function useGitState(gitState: ReturnType<typeof gitStateFor>) {
   const getCommitMessage = useCallback(() => gitState.commitMessage, [gitState]);
   const getExpandedSections = useCallback(() => gitState.expandedSections, [gitState]);
   const getSelectedCommitFiles = useCallback(() => gitState.selectedCommitFiles, [gitState]);
+  const getSelectedCommitUnreadable = useCallback(() => gitState.selectedCommitUnreadable, [gitState]);
 
   return {
     gitInfo: useSyncExternalStore(subscribe, getGitInfo),
@@ -83,6 +85,7 @@ function useGitState(gitState: ReturnType<typeof gitStateFor>) {
     commitMessage: useSyncExternalStore(subscribe, getCommitMessage),
     expandedSections: useSyncExternalStore(subscribe, getExpandedSections),
     selectedCommitFiles: useSyncExternalStore(subscribe, getSelectedCommitFiles),
+    selectedCommitUnreadable: useSyncExternalStore(subscribe, getSelectedCommitUnreadable),
   };
 }
 
@@ -207,11 +210,14 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
   const handleSelectCommit = useCallback(async (hash: string) => {
     gitState.setSelectedFile(null);
     gitState.setSelectedCommit(hash);
+    if (gitState.selectedCommitUnreadable) gitState.setSelectedCommitFiles([]);
+    // A late reply for a commit that is no longer selected, or from another repository, is dropped.
+    const stillSelected = () => currentGit.current === git && gitState.selectedCommit === hash;
     try {
       const detail = await git.showCommit(hash);
-      if (currentGit.current === git) gitState.setSelectedCommitFiles(detail.files);
+      if (stillSelected()) gitState.setSelectedCommitFiles(detail.files, !!detail.unreadable);
     } catch {
-      gitState.setSelectedCommitFiles([]);
+      if (stillSelected()) gitState.setSelectedCommitFiles([], true);
     }
   }, [git]);
 
@@ -380,7 +386,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
 
 function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
   const gitState = gitStateFor(targetKey);
-  const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles } = useGitState(gitState);
+  const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles, selectedCommitUnreadable } = useGitState(gitState);
   const projectId = api.context.projectId;
   // New chrome: the repository follows the sidebar selection (agent worktree or project root),
   // or an explicit remote worktree selector choice.
@@ -481,9 +487,11 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
     return h('div', { className: 'flex flex-col h-full bg-ctp-base', 'data-testid': 'git-main-panel' },
       h('div', { className: 'flex items-center gap-2 px-3 py-1.5 border-b border-surface-0 bg-ctp-mantle flex-shrink-0' },
         h('span', { className: 'text-xs font-medium text-ctp-text' }, `Commit ${selectedCommit.slice(0, 7)}`),
-        h('span', { className: 'text-[9px] text-ctp-subtext0' }, `${selectedCommitFiles.length} files`),
+        !selectedCommitUnreadable && h('span', { className: 'text-[9px] text-ctp-subtext0' }, `${selectedCommitFiles.length} files`),
       ),
-      h('div', { className: 'flex flex-1 min-h-0' },
+      selectedCommitUnreadable
+        ? h('p', { role: 'alert', className: 'p-3 text-xs text-ctp-error' }, COMMIT_UNREADABLE)
+        : h('div', { className: 'flex flex-1 min-h-0' },
         h('div', { className: 'w-48 flex-shrink-0 overflow-y-auto border-r border-surface-0 bg-ctp-mantle/30' },
           selectedCommitFiles.map((f) => {
             const info = statusInfo(f.status);

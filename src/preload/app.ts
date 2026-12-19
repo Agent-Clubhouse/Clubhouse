@@ -5,7 +5,7 @@ import type { AppUpdateRequest } from '../shared/app-update';
 import type { WelcomeTourState } from '../shared/welcome-tour';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
+import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
 
 export const app = {
   app: {
@@ -15,13 +15,14 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.GET_NOTIFICATION_SETTINGS),
   saveNotificationSettings: (settings: NotificationSettings) =>
     ipcRenderer.invoke(IPC.APP.SAVE_NOTIFICATION_SETTINGS, settings),
-  sendNotification: (title: string, body: string, silent: boolean, agentId?: string, projectId?: string) =>
-    ipcRenderer.invoke(IPC.APP.SEND_NOTIFICATION, title, body, silent, agentId, projectId),
+  sendNotification: (title: string, body: string, silent: boolean, agentId?: string, projectId?: string, requestKey?: string) =>
+    requestKey === undefined ? ipcRenderer.invoke(IPC.APP.SEND_NOTIFICATION, title, body, silent, agentId, projectId)
+      : ipcRenderer.invoke(IPC.APP.SEND_NOTIFICATION, title, body, silent, agentId, projectId, requestKey),
   closeNotification: (agentId: string, projectId: string) =>
     ipcRenderer.invoke(IPC.APP.CLOSE_NOTIFICATION, agentId, projectId),
-  onNotificationClicked: (callback: (agentId: string, projectId: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, agentId: string, projectId: string) =>
-      callback(agentId, projectId);
+  onNotificationClicked: (callback: (agentId: string, projectId: string, requestKey?: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, agentId: string, projectId: string, requestKey?: string) =>
+      requestKey === undefined ? callback(agentId, projectId) : callback(agentId, projectId, requestKey);
     ipcRenderer.on(IPC.APP.NOTIFICATION_CLICKED, listener);
     return () => { ipcRenderer.removeListener(IPC.APP.NOTIFICATION_CLICKED, listener); };
   },
@@ -65,6 +66,7 @@ export const app = {
     colors: ThemeColors;
     terminal?: TerminalColors;
     gradients?: ThemeGradients;
+    definition?: ThemeDefinition;
   }) =>
     ipcRenderer.invoke(IPC.APP.SYNC_ACTIVE_THEME, theme),
   updateTitleBarOverlay: (colors: { color: string; symbolColor: string }) =>

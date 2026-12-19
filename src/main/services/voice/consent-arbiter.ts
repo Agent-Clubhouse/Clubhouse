@@ -24,9 +24,11 @@
  * - A yes is acted on after CONFIRM_GRACE_MS with no more words from the
  *   person; any words in that time void it. The words taken as the answer
  *   are not passed on to the Dispatcher (takeAnsweredDelegation).
- * - The classifier (classifyConsent) is local and deterministic: every word
- *   must be part of a listed affirmative or filler, with no negation,
- *   hesitation or question. Anything else leaves the request pending.
+ * - The classifier (classifyConsent) is local and deterministic: the whole
+ *   utterance must be made only of "yes", "yeah", "sounds good" and "go
+ *   ahead", optionally with "okay" and "please", with at least one of the
+ *   four, in at most six words, and no negation, hedge, "next" or
+ *   question. Anything else leaves the request pending.
  * - A no or a hedge says LEAVE_LINE and the request stays waiting for a tap.
  *   Voice never denies.
  * - The decision is bound to the request id and its fingerprint; the gate
@@ -59,29 +61,29 @@ const VOICED_MAX_CHARS = 4_000;
 /** A request is asked at most this many times per call (again only when nothing was decided). */
 const MAX_ASKS = 2;
 const UTTERANCE_MAX_CHARS = 300;
-const UTTERANCE_MAX_WORDS = 12;
 
 export type ConsentVerdict = 'yes' | 'no' | 'other';
 
-/** A yes needs one of these (word sequences). */
-export const AFFIRMATIVE_PHRASES: readonly string[] = [
-  'yes', 'yeah', 'yep', 'yup', 'yes please', 'go ahead', 'allow', 'allow it', 'approve', 'approve it', 'do it', 'run it', 'proceed',
-];
 /**
- * Words that may come with one of those, and are never consent on their own:
- * "okay, go ahead" is a yes; "okay" or "sure" alone is not.
+ * The whole utterance must be made only of these (punctuation and case
+ * aside), at least one of them, optionally with "okay" and "please" in any
+ * order, in at most six words, to be a yes: a deliberate, narrow policy.
+ * "Yeah, sounds good" and "okay, go ahead please" are a yes; "sure", "yep", "okay" alone and
+ * "please" alone are not; nor is anything with another word, a veto below
+ * or a question mark.
  */
-export const COMPANION_PHRASES: readonly string[] = [
-  'ok', 'okay', 'alright', 'all right', 'sure', 'fine', 'correct', 'sounds good', 'that sounds good', "that's fine", 'thats fine',
-  'that is fine', "that's good", 'please do', 'go for it', 'absolutely', 'definitely', 'of course', 'sure thing',
-];
-/** Words that may come with an affirmative and change nothing. */
-export const FILLER_WORDS: readonly string[] = ['please', 'thanks', 'thank', 'you', 'just', 'then', 'so', 'oh', 'great', 'perfect', 'cool', 'good', 'totally', 'that', 'it', 'is'];
+export const AFFIRMATIVE_PHRASES: readonly string[] = ['yes', 'yeah', 'sounds good', 'go ahead'];
+/** Words allowed beside an affirmative phrase, never a yes on their own. */
+const AFFIRMATIVE_COMPANIONS: readonly string[] = ['okay', 'ok', 'please'];
+/** A yes is short: more words than this, however agreeable, is not one ("yes yes yes ..."). */
+const YES_MAX_WORDS = 6;
 /** Any of these, anywhere, means no approval: negation, hesitation, a question word. */
 export const NEGATION_OR_HEDGE: readonly string[] = [
   'no', 'nope', 'nah', 'not', "don't", 'dont', 'do not', 'never', 'wait', 'hold on', 'hang on', 'stop', 'cancel', 'never mind',
   'nevermind', 'hmm', 'hm', 'hmmm', 'um', 'uh', 'er', 'maybe', 'perhaps', 'what', 'why', 'how', 'which', 'who', 'but',
   'later', 'deny', 'reject', 'unsure', 'actually', 'if', 'unless', 'instead', 'except', 'without', 'only', 'first',
+  // Moving on, or not caring which (#5680): "okay, next", "sure, whatever's next" are not a yes to this one.
+  'whatever', 'next', 'anyway', 'anyways', 'skip', 'move on',
 ];
 /** A no counts as only an answer (and isn't passed on) when it is this short and made only of negations and fillers. */
 export const PURE_NO_MAX_WORDS = 4;
@@ -94,9 +96,7 @@ function words(text: string): string[] {
 
 const phrases = (list: readonly string[]) => list.map((p) => p.split(' ')).sort((a, b) => b.length - a.length);
 const AFFIRM = phrases(AFFIRMATIVE_PHRASES);
-const COMPANION = phrases(COMPANION_PHRASES);
 const HEDGE = phrases(NEGATION_OR_HEDGE);
-const FILLER = new Set(FILLER_WORDS);
 
 /** The word at i, without a computed member read (the voice lint rule). */
 function wordAt(ws: string[], i: number): string | undefined {
@@ -107,27 +107,33 @@ function matchAt(ws: string[], i: number, phrase: string[]): boolean {
   return phrase.every((w, k) => wordAt(ws, i + k) === w);
 }
 
-/** Local and deterministic: 'yes' only for a clear affirmative and nothing else. */
+/** At most YES_MAX_WORDS words, every one an affirmative phrase or a companion, and at least one an affirmative phrase. */
+function onlyAffirmatives(ws: string[]): boolean {
+  if (ws.length > YES_MAX_WORDS) return false;
+  let affirmed = false;
+  for (let i = 0; i < ws.length;) {
+    const phrase = AFFIRM.find((p) => matchAt(ws, i, p));
+    if (phrase) { affirmed = true; i += phrase.length; continue; }
+    if (AFFIRMATIVE_COMPANIONS.includes(wordAt(ws, i) ?? '')) { i++; continue; }
+    return false;
+  }
+  return affirmed;
+}
+
+/** Local and deterministic: 'yes' only when the whole utterance is listed affirmatives (and companions), with no veto and no question. */
 export function classifyConsent(text: string): ConsentVerdict {
   if (text.length > UTTERANCE_MAX_CHARS) return 'other';
   const ws = words(text);
   if (ws.length === 0) return 'other';
   for (let i = 0; i < ws.length; i++) {
-    if ((wordAt(ws, i) ?? '').endsWith("n't") || HEDGE.some((p) => matchAt(ws, i, p))) return 'no';
+    const w = wordAt(ws, i) ?? '';
+    // "whatever's", "next's": a veto word with 's on it is still that word.
+    const base = w.endsWith("'s") ? w.slice(0, -2) : w;
+    if (w.endsWith("n't") || HEDGE.some((p) => matchAt(ws, i, p)) || (base !== w && HEDGE.some((p) => p.length === 1 && p[0] === base))) return 'no';
   }
   if (ws.includes('?')) return 'other';
-  if (ws.length > UTTERANCE_MAX_WORDS) return 'other';
-  let affirmed = false;
-  for (let i = 0; i < ws.length;) {
-    const phrase = AFFIRM.find((p) => matchAt(ws, i, p));
-    const companion = COMPANION.find((p) => matchAt(ws, i, p));
-    // The longer match wins, so "go for it" is a companion and "yes please" a yes.
-    if (phrase && (!companion || phrase.length >= companion.length)) { affirmed = true; i += phrase.length; continue; }
-    if (companion) { i += companion.length; continue; }
-    if (FILLER.has(wordAt(ws, i) ?? '')) { i++; continue; }
-    return 'other';
-  }
-  return affirmed ? 'yes' : 'other';
+  // Whole-utterance match only: no word outside the phrases and companions.
+  return onlyAffirmatives(ws) ? 'yes' : 'other';
 }
 
 /** A short no made only of negations and fillers ("no", "not yet", "no thanks"): an answer and nothing else. */
@@ -484,7 +490,7 @@ export class ConsentArbiter {
       return;
     }
     const binding = { agentId: a.item.agentId, requestId: a.item.requestId, fingerprint: a.item.fingerprint };
-    const evidence = { utterance: u.text, askedAt: a.askedAt, questionSpokenEndAt: a.questionEndAt };
+    const evidence = { askedAt: a.askedAt, questionSpokenEndAt: a.questionEndAt };
     this.pendingYes = { binding, evidence, timer: this.setTimer(() => this.confirmYes(), CONFIRM_GRACE_MS) };
   }
 

@@ -62,6 +62,7 @@ vi.mock('./model-check', () => ({
 
 vi.mock('./helper-model-catalog', () => ({
   peekHelperCalibrationModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
+  peekHelperRoutingModel: (_provider: string, model: string) => ({ model, reason: 'cached_catalog' }),
 }));
 
 vi.mock('./agent-settings-service', () => ({

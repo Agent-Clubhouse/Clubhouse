@@ -9,12 +9,7 @@
  * readback exposes only whether they are configured.
  */
 import { appLog } from '../../log-service';
-import {
-  VoiceControlError,
-  applyVoiceControlChange,
-  readVoiceControlSettings,
-  validateVoiceControlChange,
-} from '../../voice-control-settings';
+import { loadVoiceControls } from '../../voice-loaders';
 import { askFirst, describeCallsForAsk } from '../ask-first';
 import { checkToolGrant, type AskedAction } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
@@ -47,6 +42,7 @@ export function registerVoiceSettingsTools(): void {
   }, async (agentId, args) => {
     if (Object.keys(args).length > 0) return text('get_voice_settings takes no arguments and reads this computer only.', true);
     try {
+      const { readVoiceControlSettings } = await loadVoiceControls();
       return text(JSON.stringify(readVoiceControlSettings()));
     } catch (err) {
       // telemetry-exempt: logged; the Dispatcher gets a fixed message.
@@ -66,7 +62,10 @@ export function registerVoiceSettingsTools(): void {
       azure_tenant_id: { type: 'string', maxLength: 64, description: 'Optional nonsecret tenant GUID; "" clears; omitted preserves. Does not sign in or request a token.' },
     } },
   }, async (agentId, args) => {
+    let controls: typeof import('../../voice-control-settings') | undefined;
     try {
+      controls = await loadVoiceControls();
+      const { VoiceControlError, validateVoiceControlChange, applyVoiceControlChange } = controls;
       const change = validateVoiceControlChange(args);
       let approved = false;
       const check = checkToolGrant(agentId, CURRENT_GRANT, args);
@@ -105,11 +104,11 @@ export function registerVoiceSettingsTools(): void {
       return text(JSON.stringify(result));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (!(err instanceof VoiceControlError)) {
+      if (!controls || !(err instanceof controls.VoiceControlError)) {
         // telemetry-exempt: logged; the message is returned to the caller.
         appLog('core:mcp', 'warn', 'update_voice_settings failed or was refused', { meta: { agentId, error: message } });
       }
-      return text(message, true);
+      return text(controls ? message : 'Voice settings could not be loaded.', true);
     }
   }, { grant: WRITE_GRANT });
 }

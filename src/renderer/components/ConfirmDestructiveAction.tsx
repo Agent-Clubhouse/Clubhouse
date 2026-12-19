@@ -1,3 +1,4 @@
+import { Button } from './Button';
 import { Modal } from './Modal';
 
 interface Props {
@@ -18,26 +19,30 @@ export function ConfirmDestructiveAction({
   onCancel,
 }: Props) {
   return (
-    <Modal open={open} onClose={onCancel} title={title}>
-      <p className="text-sm text-ctp-subtext1 mb-5">{description}</p>
-      <div className="flex items-center justify-end gap-2">
-        <button
-          onClick={onCancel}
-          className="px-3 py-1.5 text-xs rounded-lg text-ctp-subtext0 hover:text-ctp-text
-            hover:bg-surface-0 cursor-pointer transition-colors"
-          data-testid="confirm-destructive-cancel"
-        >
-          Cancel
-        </button>
-        <button
-          onClick={onConfirm}
-          className="px-4 py-1.5 text-xs rounded-lg bg-ctp-error text-ctp-base hover:opacity-90
-            cursor-pointer transition-colors font-medium"
-          data-testid="confirm-destructive-confirm"
-        >
-          {confirmLabel}
-        </button>
-      </div>
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title}
+      footer={
+        <>
+          <Button
+            kind="ghost"
+            onClick={onCancel}
+            data-testid="confirm-destructive-cancel"
+          >
+            Cancel
+          </Button>
+          <Button
+            kind="danger-solid"
+            onClick={onConfirm}
+            data-testid="confirm-destructive-confirm"
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-ctp-subtext1">{description}</p>
     </Modal>
   );
 }

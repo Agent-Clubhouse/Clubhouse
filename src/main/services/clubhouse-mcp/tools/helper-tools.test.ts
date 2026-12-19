@@ -17,7 +17,7 @@ import * as remoteProjectReads from '../../annex-agent-calls';
 import * as remoteSnapshots from './remote-snapshots';
 import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
-import { dropCallApprovalsFor } from '../../grant-requests';
+import { dropCallApprovalsFor, dropGrantRequestsFor } from '../../grant-requests';
 import { normalizeTemplateGrants } from '../../../../shared/agent-grant-changes';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
@@ -49,6 +49,7 @@ const cachedPeek = new Map<string, DurableAgentConfig>();
 const where = new Map<string, string>();
 const isAt = (projectPath: string, id: string) => !where.has(id) || where.get(id) === projectPath;
 const configListeners = new Set<(projectPath: string) => void>();
+const permissionLookups = vi.hoisted(() => ({ enabled: false }));
 
 const mockRecordDecision = vi.fn();
 const mockRecordSpawnResult = vi.fn();
@@ -74,6 +75,7 @@ vi.mock('../../agent-config', () => ({
     return () => { configListeners.delete(listener); };
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
+  peekDurableConfigs: vi.fn(async (projectPath: string) => permissionLookups.enabled ? [...agents.values()].filter(agent => isAt(projectPath, agent.id)) : []),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
   setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: {
     pendingTask?: string | null;
@@ -181,7 +183,7 @@ vi.mock('../../helper-index', () => ({
 /** Registered local projects (#2515), and the git common dir of each path (null: not a repository). */
 const projects: Array<{ id: string; name: string; path: string; displayName?: string }> = [];
 const gitDirs = new Map<string, string | null>();
-vi.mock('../../project-store', () => ({ list: async () => [...projects] }));
+vi.mock('../../project-store', () => ({ list: async () => [...projects], peekProjects: async () => permissionLookups.enabled ? [...projects] : [] }));
 vi.mock('../../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] }) }));
 const mockContextCheck = vi.fn();
 vi.mock('../../context-window', () => ({ contextWindowCheck: (...args: unknown[]) => mockContextCheck(...args) }));
@@ -300,7 +302,7 @@ import {
   _settleHelperStartsForTesting,
 } from './helper-tools';
 import { listStartRequests, START_REQUEST_TTL_MS, _resetStartRequestsForTesting } from '../../helper-start-requests';
-import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
+import { callTool, getScopedToolList, refusalReasonOf, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { hasActiveHelpers } from '../../helper-activity';
 import { setHelperStartFields as agentConfigSetStartFields } from '../../agent-config';
@@ -308,7 +310,7 @@ import { _resetProviderQuotaForTesting, noteProviderFailure } from '../../provid
 import { _resetHelperRoutingForTesting } from '../../helper-routing';
 import { commitAutoDecision, reservationSummary, reserveAutoDecision, settleAutoDecision } from '../../helper-auto-state';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
-import { setMcpCaller } from '../mcp-call-gate';
+import { forgetMcpCaller, setMcpCaller } from '../mcp-call-gate';
 import { managedAgents } from '../../managed-agents';
 import { HELPER_KEEPS_CLUBHOUSE_PART, HELPER_TEMPLATE_CHOICE_OFF } from '../../managed-agents/helpers';
 import { withSettingsSurface } from '../../settings-audit';
@@ -786,6 +788,116 @@ describe('start_helper with Clubhouse-managed agents (#2899)', () => {
     const [, , options] = mockStartDurableCreation.mock.calls[0];
     await options.inject(agents.get('helper_plain'));
     expect(agents.get('helper_plain')!.managed).toMatchObject({ templateId: 'builtin-template-helper' });
+  });
+
+  it.each(['ask', 'off'] as const)('keeps viewing following capped management through a later template push: %s', async mode => {
+    fs.mkdirSync((await import('electron')).app.getPath('userData'), { recursive: true });
+    const holderBefore = recipientGrantStore.getAgentGrantChanges('orch');
+    const name = `view-ceiling-${mode}`;
+    const helperId = `helper_${name}`;
+    const helperBefore = recipientGrantStore.getAgentGrantChanges(helperId);
+    const creation = controllableCreation();
+    let finished = false;
+    const previousLookups = permissionLookups.enabled;
+    permissionLookups.enabled = true;
+    try {
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [
+        { action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' },
+        { action: 'connection.read', target: { kind: 'any' }, mode },
+      ] }));
+      const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
+        name: `Management with a view ceiling ${mode}`, description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+        settings: { grants: [{ action: 'connection.manage', target: { kind: 'any' }, mode: 'allow' }] },
+      }));
+      const result = await callTool('orch', 'start_helper', { name, task: 'Check the saved connections.', template: template.id });
+      expect(result.isError).toBeFalsy();
+      expect(parse(result)).toMatchObject({ helperId, state: 'starting' });
+      const [, , options] = mockStartDurableCreation.mock.calls[0];
+      await options.inject(agents.get(helperId));
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([
+        { action: 'connection.manage', target: { kind: 'any' }, mode },
+      ]);
+      creation.ready(helperId); finished = true;
+      await _settleHelperStartsForTesting();
+      runAgent(helperId);
+      const { registerConnectionTools } = await import('./connection-tools');
+      registerConnectionTools();
+      const read = await callTool(helperId, 'list_connections', { agent: 'orch' });
+      expect(refusalReasonOf(read)).toBe(mode === 'ask' ? 'ask_first' : 'no_grant');
+      const readText = read.content.map(block => block.text ?? '').join('\n');
+      expect(readText).toContain(mode === 'ask' ? 'View connections (connection.read) on your orchestrator'
+        : "You don't have the Clubhouse permission connection.read on your orchestrator.");
+      expect(readText).not.toContain('"connections"');
+      dropGrantRequestsFor(helperId);
+      const { applyTemplateGrants } = await import('../../agent-grants-service');
+      const off = { action: 'connection.manage', target: { kind: 'any' }, mode: 'off' } as const;
+      const [pushed] = await withSettingsSurface('ui', undefined, () => managedAgents().pushTemplate(template.id,
+        { setup: template.setup, settings: { ...template.settings, grants: [off] } }, [{ projectPath: PROJECT, agentId: helperId }]));
+      expect(pushed.failed).toBeUndefined();
+      expect(pushed.changed).toBe(mode === 'ask');
+      if (pushed.settings.grants) await applyTemplateGrants(helperId, pushed.settings.grants);
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([off]);
+      const afterPush = await callTool(helperId, 'list_connections', { agent: 'orch' });
+      expect(refusalReasonOf(afterPush)).toBe('no_grant');
+      const afterPushText = afterPush.content.map(block => block.text ?? '').join('\n');
+      expect(afterPushText).toContain("You don't have the Clubhouse permission connection.read on your orchestrator.");
+      expect(afterPushText).not.toContain('"connections"');
+    } finally {
+      permissionLookups.enabled = previousLookups;
+      if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
+      try { await _settleHelperStartsForTesting(); }
+      finally {
+        try { await recipientGrantStore.updateAgentGrantChanges('orch', () => holderBefore); }
+        finally {
+          try { await recipientGrantStore.updateAgentGrantChanges(helperId, () => helperBefore); }
+          finally { dropGrantRequestsFor(helperId); forgetMcpCaller(helperId); running.delete(helperId); agentRegistry.untrack(helperId); }
+        }
+      }
+    }
+  });
+
+  it.each([
+    ['lowered while the helper is made', 'before', 'off'],
+    ['lowered by a change already queued ahead of the save', 'queued', 'off'],
+    ['unchanged', 'never', 'allow'],
+  ] as const)('limits a template\'s permissions to what the orchestrator holds as they are saved: %s', async (_name, when, mode) => {
+    fs.mkdirSync((await import('electron')).app.getPath('userData'), { recursive: true });
+    const view = { action: 'connection.read', target: { kind: 'any' } } as const;
+    const name = `late-${when}`;
+    const helperId = `helper_${name}`;
+    const before = recipientGrantStore.getAgentGrantChanges('orch');
+    const creation = controllableCreation();
+    let lowering: Promise<unknown> | undefined;
+    let finished = false;
+    try {
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [{ ...view, mode: 'allow' }] }));
+      const template = await withSettingsSurface('ui', undefined, () => managedAgents().saveTemplate({
+        name: `Late ${when}`, description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+        settings: { grants: [{ ...view, mode: 'allow' }] },
+      }));
+      const result = await callTool('orch', 'start_helper', { name, task: 'Check the saved connections.', template: template.id });
+      expect(result.isError).toBeFalsy();
+      const [, , options] = mockStartDurableCreation.mock.calls[0];
+      const service = managedAgents();
+      const saveSetup = service.saveSetup.bind(service);
+      const spy = vi.spyOn(service, 'saveSetup').mockImplementation(async (...args: Parameters<typeof saveSetup>) => {
+        const saved = await saveSetup(...args);
+        if (when !== 'never') lowering = recipientGrantStore.updateAgentGrantChanges('orch', () => ({ changes: [{ ...view, mode: 'off' }] }));
+        if (when === 'before') await lowering;
+        return saved;
+      });
+      try { await options.inject(agents.get(helperId)); } finally { spy.mockRestore(); }
+      expect(recipientGrantStore.getAgentGrantChanges(helperId)?.template).toEqual([{ ...view, mode }]);
+      creation.ready(helperId); finished = true;
+      await _settleHelperStartsForTesting();
+    } finally {
+      if (!finished && agents.has(helperId)) creation.fail(helperId, 'fixture cleanup');
+      await _settleHelperStartsForTesting();
+      await lowering;
+      await recipientGrantStore.updateAgentGrantChanges('orch', () => before);
+      await recipientGrantStore.updateAgentGrantChanges(helperId, () => undefined);
+      forgetMcpCaller(helperId); running.delete(helperId); agentRegistry.untrack(helperId);
+    }
   });
 
   it('persists an explicit Codex policy from the helper template and refuses unsupported or higher choices (#3686)', async () => {
@@ -2868,7 +2980,7 @@ describe('start approvals', () => {
 
   describe('watching', () => {
     const send = vi.fn();
-    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
     const changeConfig = () => { for (const l of configListeners) l(PROJECT); };
 
     beforeEach(() => {
@@ -3152,7 +3264,7 @@ describe('sleep_helper and wake_helper', () => {
     const sleep = callTool('orch', 'sleep_helper', { helper: 'mine' });
     await vi.waitFor(() => expect(mockKillAgent).toHaveBeenCalled());
     const wake = callTool('orch', 'wake_helper', { helper: 'mine', message: 'x' });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 16; i++) await Promise.resolve();
     expect(sent.get('mine')).toBeUndefined();
 
     stop.exit();

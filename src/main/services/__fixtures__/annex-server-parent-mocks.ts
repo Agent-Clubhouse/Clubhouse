@@ -179,6 +179,8 @@ vi.mock('../agent-config', () => {
   updateDurableConfig: vi.fn(),
   setClubhouseFeatures: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
+  // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+  peekDurableConfigsComplete: vi.fn(async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined)),
   onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
@@ -235,6 +237,7 @@ vi.mock('../agent-grants-service', async (importOriginal) => {
     readAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
     setAgentGrant: vi.fn(),
     resetAgentGrants: vi.fn(),
+    undoAgentGrantChange: vi.fn(),
   };
 });
 vi.mock('../clubhouse-mcp/tool-registry', async (importOriginal) => {
@@ -248,6 +251,11 @@ vi.mock('../agent-delete', () => ({
   isAgentDeleteMode: (v: unknown) => ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'].includes(v as string),
 }));
 
+// Shell id vs agent inventory: tested in controller-shell-identity.test.ts; here no id names an agent unless a test says so.
+vi.mock('../controller-shell-identity', () => ({
+  shellIdNamesKnownAgent: vi.fn(() => false),
+  shellIdMayNameAgent: vi.fn(async () => false),
+}));
 // Mock pty-manager
 vi.mock('../pty-manager', () => ({
   getBuffer: vi.fn(() => ''),

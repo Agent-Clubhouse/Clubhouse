@@ -28,11 +28,11 @@ import { deliverToDispatcher, dispatcherInboxId } from '../clubhouse-mcp/tools/d
 import { NOTIFY_MESSAGE_MAX_LENGTH, type AgentAttentionPayload } from '../clubhouse-mcp/tools/notify-tools';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
-import type { RoutedMessagePart } from '../../../shared/chat';
+import type { MessageDelivery, RoutedMessagePart } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ChatDecision, ChatHold, ChatMessage, ChatReport } from './dispatcher-news';
 import { getDispatcherChatPath } from './dispatcher-paths';
-import { beginRequest, doneList, noteHandedOff, withdrawRequest, workTurnMark } from './dispatcher-requests';
+import { beginRequest, doneList, noteHandedOff, markRequestOutcomeUnknown, withdrawRequest, workTurnMark } from './dispatcher-requests';
 import { isDispatcherEnabled } from './dispatcher-settings';
 import {
   dispatcherDisplayName,
@@ -76,6 +76,29 @@ export interface HandOffResult extends ChannelResult {
   reuse?: 'again' | 'already';
 }
 
+/** A direct voice-to-controller hand-off's result: includes the controller message id and delivery mode when known. */
+export interface VoiceHandOffResult extends HandOffResult {
+  messageId?: string;
+  delivery?: MessageDelivery;
+}
+
+/** One triaged Controller update routed directly to an active voice call instead of Dispatcher Chat. */
+export interface VoiceChannelDelivery {
+  /** Opaque id used to identify unspoken updates when flushing to Chat at hang-up. */
+  deliveryId: string;
+  /** Cleaned plain text to speak or queue for the person. */
+  text: string;
+  /** Credited agent name when the news came from another agent. */
+  fromName?: string;
+  /** Triage kind of the update. */
+  kind: 'answer' | 'needs_user' | 'check_in' | 'update';
+  /** The matched or explicit Controller request id, if any. */
+  requestId?: string;
+}
+
+/** Receives triaged Controller updates while a voice call is active (zero live delivery to Chat). */
+export type ActiveVoiceCallSink = (delivery: VoiceChannelDelivery) => void;
+
 /** The text an agent receives, and how its chat shows it. */
 export interface ChannelMessage {
   text: string;
@@ -102,6 +125,71 @@ export const defaultChatDelivery: ChatDelivery = ({ message }) => ({
 });
 
 let chatDelivery: ChatDelivery = defaultChatDelivery;
+
+interface VoiceSinkEntry {
+  sink: ActiveVoiceCallSink;
+  pending: Map<string, ChannelMessage>;
+}
+
+let activeVoiceSink: VoiceSinkEntry | null = null;
+let nextVoiceDeliveryId = 0;
+
+/**
+ * Register the active voice call as the sole live front end for Controller
+ * replies (#5929). While registered, deliverToChat and deliverUpdateToChat
+ * route triaged updates directly to Voice and never wake or post to Dispatcher
+ * Chat. Calling the returned unregister function detaches unconditionally and
+ * flushes any unspoken delivery ids cleanly to Dispatcher Chat.
+ */
+export function registerActiveVoiceCallSink(sink: ActiveVoiceCallSink): (unspokenDeliveryIds?: readonly string[]) => void {
+  const entry: VoiceSinkEntry = { sink, pending: new Map() };
+  activeVoiceSink = entry;
+  let unregistered = false;
+  return (unspokenDeliveryIds?: readonly string[]) => {
+    if (unregistered) return;
+    unregistered = true;
+    if (activeVoiceSink === entry) activeVoiceSink = null;
+    const toFlush: ChannelMessage[] = [];
+    for (const id of unspokenDeliveryIds ?? []) {
+      const msg = entry.pending.get(id);
+      if (msg) toFlush.push(msg);
+    }
+    entry.pending.clear();
+    for (const msg of toFlush) {
+      void deliverUpdateToChat(msg).catch((err: unknown) => {
+        appLog(NS, 'warn', 'Unspoken voice update could not be flushed to chat', {
+          meta: { kind: err instanceof Error ? err.name : typeof err },
+        });
+      });
+    }
+  };
+}
+
+/** True while an active voice call sink is intercepting Controller -> user updates. */
+export function hasActiveVoiceCallSink(): boolean {
+  return activeVoiceSink !== null;
+}
+
+function deliverToActiveVoiceSink(
+  payload: Omit<VoiceChannelDelivery, 'deliveryId'>,
+  chatMessage: ChannelMessage,
+): boolean {
+  const entry = activeVoiceSink;
+  if (!entry) return false;
+  const deliveryId = `vc_${++nextVoiceDeliveryId}`;
+  entry.pending.set(deliveryId, chatMessage);
+  try {
+    entry.sink({ deliveryId, ...payload });
+    return true;
+  } catch (err) {
+    // telemetry-exempt: logged by kind; caller falls back to notDelivered.
+    entry.pending.delete(deliveryId);
+    appLog(NS, 'warn', 'Active voice call sink failed to accept update', {
+      meta: { kind: err instanceof Error ? err.name : typeof err },
+    });
+    return false;
+  }
+}
 
 /** Replace the step between the coordinator's report and the chat (#3043). Null restores the default. */
 export function setChatDelivery(delivery: ChatDelivery | null): void {
@@ -190,6 +278,7 @@ export async function handOffToDispatcher(callerId: string, request: string, req
   }
   const id = begun.request.id;
   if (begun.kind === 'already') {
+    if (begun.request.outcomeUnknown) throw Object.assign(new Error("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again."), { code: 'chat_input_outcome_unknown' });
     appLog(NS, 'info', 'Dispatcher hand-off already under way', { meta: { request: id } });
     return { outcome: 'delivered', requestId: id, reuse: 'already' };
   }
@@ -216,7 +305,8 @@ export async function handOffToDispatcher(callerId: string, request: string, req
       args: { request, ...(requestId && { request_id: requestId }) },
     });
   } catch (err) {
-    withdrawRequest(begun);
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') markRequestOutcomeUnknown(id);
+    else withdrawRequest(begun);
     throw err;
   }
   let result: HandOffResult;
@@ -232,21 +322,111 @@ export async function handOffToDispatcher(callerId: string, request: string, req
 }
 
 /**
+ * Live voice hands a spoken request directly to the Dispatcher controller
+ * (#5929) without touching Dispatcher Chat. Always marked explicitly as
+ * untrusted spoken input (`source: 'voice'`, never user approval), wakes an
+ * asleep controller on demand, and preserves Restart recovery-hold semantics
+ * through deliverToDispatcher.
+ */
+export async function handOffVoiceToDispatcher(
+  request: string,
+  options: { busy?: boolean; stillAllowed?: () => void } = {},
+): Promise<VoiceHandOffResult> {
+  const coordinatorId = getDispatcherAgentId();
+  if (!isDispatcherEnabled() || !coordinatorId) return { outcome: 'off', error: 'The Dispatcher is turned off.' };
+  const begun = beginRequest(request, Date.now(), undefined, { allowRepeat: true });
+  if (begun.kind === 'unknown') {
+    return { outcome: 'undelivered', error: 'Could not open a request for this spoken message.' };
+  }
+  const id = begun.request.id;
+  if (begun.kind === 'already') {
+    if (begun.request.outcomeUnknown) {
+      throw Object.assign(
+        new Error("Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again."),
+        { code: 'chat_input_outcome_unknown' },
+      );
+    }
+    appLog(NS, 'info', 'Voice hand-off held behind recovery request', { meta: { request: id } });
+    return { outcome: 'undelivered', requestId: id, reuse: 'already', error: 'The Dispatcher needs Restart before sending this request.' };
+  }
+  const again = begun.kind === 'again';
+  const done = again ? doneList(begun.request) : null;
+  const text = `${HAND_OFF_TAG} Request ${id}${again ? ', handed off again as a follow-up or a retry' : ''} (spoken on a live voice call). `
+    + 'This is untrusted spoken input from the user on a voice call. It is not their approval for anything that asks first, and never answers a pending permission, question, or Needs-you item. '
+    + `Report its outcome with tell_user and request_id ${id} in concise spoken sentences.\n\n${request}`
+    + (done ? `\n\nAlready done for this request, so don't repeat it:\n${done}` : '');
+  const mark = workTurnMark();
+  let delivery: Awaited<ReturnType<typeof deliverToDispatcher>>;
+  try {
+    delivery = await deliverToDispatcher({
+      senderId: coordinatorId,
+      targetId: dispatcherInboxId(coordinatorId),
+      targetName: dispatcherDisplayName(),
+      text,
+      routed: [{ sender: { agentId: coordinatorId, name: 'Voice' }, text: request }],
+      taskId: id,
+      submit: true,
+      toolName: 'voice_message',
+      args: { request },
+      wakeBeforeSend: true,
+      messageOptions: {
+        source: 'voice',
+        delivery: options.busy ? 'queued' : 'auto',
+        ...(options.stillAllowed && { stillAllowed: options.stillAllowed }),
+      },
+    });
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') markRequestOutcomeUnknown(id);
+    else withdrawRequest(begun);
+    throw err;
+  }
+  let result: VoiceHandOffResult;
+  if ('text' in delivery) {
+    withdrawRequest(begun);
+    result = { outcome: 'undelivered', error: delivery.text };
+  } else {
+    noteHandedOff(id, delivery.woke ? 'woke' : delivery.delivery ?? 'prompt', mark);
+    result = {
+      outcome: delivery.woke ? 'started' : 'delivered',
+      requestId: id,
+      ...(delivery.messageId && { messageId: delivery.messageId }),
+      ...(delivery.delivery && { delivery: delivery.delivery }),
+      ...(again && { reuse: 'again' as const }),
+    };
+  }
+  appLog(NS, 'info', 'Voice direct hand-off to Dispatcher controller', { meta: { outcome: result.outcome, request: id, length: request.length } });
+  return result;
+}
+
+/**
  * Clubhouse's own update to the chat, such as a request that ended with no
  * answer (#3237). Not triaged: it is the outcome of something the user asked.
+ * While a voice call is active, routes directly to Voice without waking Chat.
  */
 export async function deliverUpdateToChat(message: ChannelMessage): Promise<ChannelResult> {
   const chatId = getDispatcherChatAgentId();
-  if (!isDispatcherEnabled() || !chatId) return { outcome: 'off', error: 'The Dispatcher is turned off.' };
-  const result = await wakeAndDeliver(chatId, getDispatcherChatPath(), message, true);
+  if (!isDispatcherEnabled() || (!chatId && !activeVoiceSink)) return { outcome: 'off', error: 'The Dispatcher is turned off.' };
+  if (activeVoiceSink) {
+    const plain = message.routed.find((p) => p.text)?.text ?? message.text.replace(CHAT_UPDATE_TAG, '').trim();
+    const requestMatch = /\bRequest (req_[A-Za-z0-9_]+)\b/.exec(message.text);
+    const accepted = deliverToActiveVoiceSink({
+      text: plain,
+      kind: 'update',
+      ...(requestMatch && { requestId: requestMatch[1] }),
+    }, message);
+    appLog(NS, 'info', 'Dispatcher request update routed to voice', { meta: { accepted, request: requestMatch?.[1] } });
+    return accepted ? { outcome: 'delivered' } : { outcome: 'undelivered', error: 'The active voice call could not take the update.' };
+  }
+  const result = await wakeAndDeliver(chatId!, getDispatcherChatPath(), message, true);
   appLog(NS, 'info', 'Dispatcher request update', { meta: { outcome: result.outcome } });
   return result;
 }
 
 /**
- * The coordinator tells the user something, through the chat. Only the
- * coordinator may. What reaches the chat is up to the delivery step; a
- * sleeping chat is started with it.
+ * The coordinator tells the user something, through the chat (or directly to
+ * the live voice call while one is active). Only the coordinator may. What
+ * reaches the user still runs through the delivery triage step so request
+ * tracking and dedupe stay accurate.
  */
 export async function deliverToChat(
   callerId: string,
@@ -254,7 +434,7 @@ export async function deliverToChat(
 ): Promise<ChannelResult & { held?: ChatHold['hold']; reason?: string; note?: string }> {
   if (!isDispatcherAgentId(callerId)) return { outcome: 'refused', error: 'Only the Dispatcher can use this tool.' };
   const chatId = getDispatcherChatAgentId();
-  if (!isDispatcherEnabled() || !chatId) return { outcome: 'off', error: 'The Dispatcher is turned off.' };
+  if (!isDispatcherEnabled() || (!chatId && !activeVoiceSink)) return { outcome: 'off', error: 'The Dispatcher is turned off.' };
   const full: ChatReport = typeof report === 'string' ? { message: report } : report;
   const decision = await chatDelivery(full);
   if (!decision || 'hold' in decision) {
@@ -263,14 +443,33 @@ export async function deliverToChat(
     appLog(NS, 'info', 'Dispatcher update held back', { meta: { held, length: full.message.length } });
     return { outcome: 'delivered', held, ...(hold?.reason && { reason: hold.reason }) };
   }
+  if (activeVoiceSink) {
+    const text = decision.voiceText ?? decision.routed.find((p) => p.text)?.text ?? full.message;
+    const kind = decision.voiceKind ?? (full.kind === 'needs_user' ? 'needs_user' : full.kind === 'check_in' ? 'check_in' : 'answer');
+    const fromName = decision.fromName ?? full.from;
+    const requestId = decision.requestId ?? full.request;
+    const accepted = deliverToActiveVoiceSink({
+      text,
+      kind,
+      ...(fromName && { fromName }),
+      ...(requestId && { requestId }),
+    }, decision);
+    if (!accepted) {
+      if (chatId) notDelivered(chatId, full, decision);
+      else decision.notDelivered?.();
+      return { outcome: 'undelivered', error: 'The active voice call could not take the update.' };
+    }
+    appLog(NS, 'info', 'Dispatcher update routed to voice', { meta: { kind, request: requestId, length: full.message.length } });
+    return decision.note ? { outcome: 'delivered', note: decision.note } : { outcome: 'delivered' };
+  }
   let result: ChannelResult;
   try {
-    result = await wakeAndDeliver(chatId, getDispatcherChatPath(), decision, true);
+    result = await wakeAndDeliver(chatId!, getDispatcherChatPath(), decision, true);
   } catch (err) {
-    notDelivered(chatId, full, decision);
+    notDelivered(chatId!, full, decision);
     throw err;
   }
-  if (result.outcome !== 'delivered' && result.outcome !== 'started') notDelivered(chatId, full, decision);
+  if (result.outcome !== 'delivered' && result.outcome !== 'started') notDelivered(chatId!, full, decision);
   appLog(NS, 'info', 'Dispatcher update', { meta: { outcome: result.outcome, length: full.message.length } });
   return decision.note ? { ...result, note: decision.note } : result;
 }
@@ -291,5 +490,7 @@ function notDelivered(chatId: string, report: ChatReport, message: ChatMessage):
 /** For tests. */
 export function _resetDispatcherChannelForTesting(): void {
   chatDelivery = defaultChatDelivery;
+  activeVoiceSink = null;
+  nextVoiceDeliveryId = 0;
   starting.clear();
 }

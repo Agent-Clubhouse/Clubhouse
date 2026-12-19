@@ -2,7 +2,8 @@
  * Whether a webpack chunk guard runs in this process (#4725). Linux runs it by
  * default, and the guard's own `=1` override runs it elsewhere. Validate sets
  * CLUBHOUSE_CHUNK_GUARDS_DELEGATED=1 on the Linux unit shards of a run whose
- * Copilot SDK chunk job executes the guards; that wins over the override.
+ * Main bundle chunk guards job executes the guards (unit-only runs included);
+ * that wins over the override.
  */
 export function chunkGuardEnabled(
   override: string,

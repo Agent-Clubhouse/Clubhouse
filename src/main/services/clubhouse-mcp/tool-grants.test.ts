@@ -68,6 +68,11 @@ describe('tool grant declarations (#2967)', () => {
     }
   });
 
+  it('limits connection.read to list_connections', () => {
+    const flagged = registerAll().filter((tool) => toolGrantDeclarations(tool.grant).some((d) => d.actions.includes('connection.read')));
+    expect(flagged.map((tool) => `${tool.kind}:${tool.name}`)).toEqual(['global:list_connections']);
+  });
+
   it('the Dispatcher\'s abilities come from tools it can call (#3238)', () => {
     registerAll();
     const callable = dispatcherToolActions();
@@ -197,6 +202,7 @@ describe('tool grant declarations (#2967)', () => {
       wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
       list_projects: project.read on all_projects
       message_parent: agent.message on parent
+      transfer_helper: connection.manage on agent_arg; agent.message on agent_arg
       list_models: models.read on app
       list_agents: agent.read on all_agents
       inspect_helper: agent.read on agent_arg
@@ -206,6 +212,7 @@ describe('tool grant declarations (#2967)', () => {
       list_abilities: agent.read on self
       tell_user: user.notify on app
       voice_call_context: agent.message on self
+      voice_offer_floor: agent.message on self
       search_memory: agent.read on self
       update_project: project.display on project_arg
       update_agent: agent.display on agent_arg
@@ -237,6 +244,14 @@ describe('tool grant declarations (#2967)', () => {
       create_managed_agent: agent.create on project_arg; agent.grant on project_arg if settings or templateId; connection.bootstrap on created_by_me if connectToDispatcher is true
       restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
       delete_agent: agent.dispose on agent_arg
+      list_mcp_installations: agent.read on agent_arg
+      get_mcp_install_status: agent.read on agent_arg
+      propose_mcp_install: agent.configure, agent.grant on agent_arg
+      apply_mcp_install: agent.configure, agent.grant on agent_arg
+      check_mcp_install_loaded: agent.read on agent_arg
+      verify_mcp_install: agent.read, agent.configure on agent_arg
+      disconnect_mcp_install: agent.configure, agent.grant on agent_arg
+      reload_mcp_install: agent.restart, agent.sleep on agent_arg
       answer_helper_question: agent.message on my_helpers
       preview_group_project_create: group_project.admin on app
       create_group_project: group_project.admin on app
@@ -267,7 +282,7 @@ describe('tool grant declarations (#2967)', () => {
       connect_agents: connection.manage on agent_arg
       disconnect_agents: connection.manage on agent_arg
       set_connection_tools: connection.manage on agent_arg
-      list_connections: connection.manage on agent_arg
+      list_connections: connection.read on agent_arg
       create_action: action.write on app; agent.watch on app if any-agent source; group_project.admin on group_project_arg if groupProjectId
       list_actions: action.read on app
       update_action: action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source
@@ -278,7 +293,7 @@ describe('tool grant declarations (#2967)', () => {
       read_helper_auto_rules: settings.app.read on app
       read_helper_presets: settings.app.read on app
       set_helper_presets: settings.app.write on app
-      request_grant: grant.request on self
+      request_grant: grant.request, grant.self.write on self
       list_pending_approvals: agent.read on app
       update_my_card: agent.display on self
       list_devices: device.read on app
@@ -315,6 +330,8 @@ describe('tool grant declarations (#2967)', () => {
       set_theme: settings.app.write on app
       get_voice_settings: settings.app.read on app
       update_voice_settings: settings.app.write on app
+      get_telemetry_export: settings.app.read on app
+      update_telemetry_export: settings.app.write on app
       scribe_record_episode: agent.observe on app
       scribe_emit_finding: agent.observe on app
       scribe_update_finding: agent.observe on app
@@ -329,7 +346,8 @@ describe('tool grant declarations (#2967)', () => {
       list_scribes: agent.observe on app
       scribe_calibration_summary: agent.observe on app
       scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
-      scribe_run_shadow: agent.observe on app; agent.create on my_helpers"
+      scribe_run_shadow: agent.observe on app; agent.create on my_helpers
+      write_move_handoff: agent.read on self"
     `);
   });
 });

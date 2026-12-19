@@ -1,5 +1,5 @@
 import { widerOrSame, type GrantAction, type GrantTarget } from './agent-grants';
-import type { GrantChangeMode } from './agent-grant-changes';
+import { connectionReadSummary, type AgentGrantChanges, type GrantChangeMode } from './agent-grant-changes';
 
 /**
  * What the Dispatcher teaches in its first conversation (#3048, part of
@@ -73,6 +73,13 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   'agent.grant': null,
   'agent.dispose': { group: 'agents', verb: 'delete', noun: 'agent' },
   'agent.create': { group: 'new', verb: 'create agents in', noun: 'project' },
+  // Viewing can be set for Wake-on connections alone, so that reach is said when it is the one shown (#5869).
+  'connection.read': { group: 'new', verb: 'view connections for', noun: 'agent', line: target => {
+    if (target.kind === 'self') return 'view my own connections';
+    if (target.kind === 'connected' && target.wakeOn && !target.onlyDispatcher) return 'view connections for agents connected to me with Wake it on';
+    const scope = scopeOf('agent', target);
+    return scope === null ? null : `view connections for ${scope}`;
+  } },
   'connection.manage': { group: 'new', verb: 'make and remove connections for', noun: 'agent' },
   'connection.bootstrap': { group: 'new', verb: 'connect', noun: 'agent', line: () => 'connect agents I create in the same call to me' },
   'library.read': { group: 'new', verb: 'see', noun: 'library' },
@@ -118,6 +125,7 @@ const ABILITIES: Readonly<Record<GrantAction, Ability | null>> = {
   // Plumbing, not something to offer: the model list feeds a picker, and asking for a permission is how any agent asks.
   'models.read': null,
   'grant.request': null,
+  'grant.self.write': null,
   'browser.read': null,
   'browser.act': null,
   // Board access requires membership and an active binding, independently of canvas presence.
@@ -199,6 +207,8 @@ export interface GrantLike {
   action: GrantAction;
   target: GrantTarget;
   mode: GrantChangeMode;
+  /** Display only: other saved view choices change calls within this scope. */
+  varies?: true;
 }
 
 const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
@@ -221,10 +231,16 @@ function joinVerbs(verbs: string[]): string {
  * "any agent" isn't followed by "agents connected to me". Lines with the same
  * target and mode in a group share one sentence. Empty groups are left out.
  */
-export function dispatcherCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
+export function dispatcherCapabilities(grants: readonly GrantLike[], saved?: AgentGrantChanges, callable?: ReadonlySet<GrantAction>, projectPath?: string): CapabilityGroup[] {
+  const readable = grants.flatMap(g => g.mode === 'off' ? [] : [{ action: g.action, target: g.target, mode: g.mode, ...('source' in g && { source: g.source as import('./agent-grants').GrantSource }) }]);
+  return formatCapabilities(connectionReadSummary(readable, saved, projectPath).filter(g => !callable || callable.has(g.action)));
+}
+
+function formatCapabilities(grants: readonly GrantLike[]): CapabilityGroup[] {
   const on = grants.filter((g) => g.mode !== 'off' && ABILITIES[g.action]);
   // A line of its own (setting up Actions) stays even under a wider grant, which reads differently.
-  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string';
+  // A Wake-on view is a narrower reach of connected agents, so a wider view at least as strong hides it (#5869).
+  const ownLine = (g: GrantLike) => typeof ABILITIES[g.action]!.line?.(g.target) === 'string' && !(g.target.kind === 'connected' && g.target.wakeOn);
   const kept = on.filter((g) => ownLine(g) || !on.some((h) => h !== g && h.action === g.action
     && RANK[h.mode] >= RANK[g.mode]
     && widerOrSame(h.target, g.target) && !widerOrSame(g.target, h.target)));
@@ -236,7 +252,9 @@ export function dispatcherCapabilities(grants: readonly GrantLike[]): Capability
   const buckets = new Map<CapabilityGroupId, Map<string, { scope: string; asks: boolean; verbs: string[]; actions: GrantAction[]; whole?: string }>>();
   for (const g of kept) {
     const ability = ABILITIES[g.action]!;
-    const whole = wholeLine(ability, g.target);
+    const baseLine = wholeLine(ability, g.target);
+    const whole = g.action === 'connection.read' && g.varies && typeof baseLine === 'string'
+      ? `${baseLine}, except where you've set it differently` : baseLine;
     if (whole === null) continue;
     if (whole !== undefined && ownLine(g)) ownLines.add(whole);
     const scope = whole !== undefined ? '' : scopeOf(ability.noun, g.target);
@@ -275,7 +293,7 @@ export function dispatcherCapabilities(grants: readonly GrantLike[]): Capability
 export function turnedOffCapabilities(rows: readonly GrantLike[], on: readonly GrantLike[]): CapabilityGroup | null {
   const off = rows.filter((r) => r.mode === 'off'
     && !on.some((g) => g.mode !== 'off' && g.action === r.action && widerOrSame(g.target, r.target)));
-  const lines = dispatcherCapabilities(off.map((r) => ({ ...r, mode: 'allow' as const })))
+  const lines = formatCapabilities(off.map((r) => ({ ...r, mode: 'allow' as const })))
     .flatMap((g) => g.lines)
     .filter((l) => l.actions.length > 0)
     .map((l) => ({ ...l, asks: false }));

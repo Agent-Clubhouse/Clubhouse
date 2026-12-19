@@ -32,6 +32,7 @@ vi.mock('./dispatcher-service', async () => ({
   getDispatcherChatAgentId: () => 'chat',
   isDispatcherAgentId: (id: string) => id === 'coordinator',
   isDispatcherChatAgentId: (id: string) => id === 'chat',
+  isDispatcherIdentityAgentId: (id: string) => id === 'coordinator' || id === 'chat',
 }));
 import { dispatcherRoleDisplayName } from '../../../shared/dispatcher-name';
 vi.mock('../agent-config', () => ({
@@ -55,9 +56,12 @@ import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery'
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import {
-  CHAT_UPDATE_TAG, HAND_OFF_TAG, _resetDispatcherChannelForTesting, deliverToChat, deliverUpdateToChat, handOffToDispatcher, setChatDelivery,
+  CHAT_UPDATE_TAG, HAND_OFF_TAG, _resetDispatcherChannelForTesting, deliverToChat, deliverUpdateToChat,
+  handOffToDispatcher, handOffVoiceToDispatcher, hasActiveVoiceCallSink, registerActiveVoiceCallSink, setChatDelivery,
+  type VoiceChannelDelivery,
 } from './dispatcher-channel';
-import { _resetDispatcherRequestsForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
+import { createGroupChatDelivery, _resetDispatcherNewsForTesting, getNewsStatePath } from './dispatcher-news';
+import { _resetDispatcherRequestsForTesting, beginWorkRequestRecovery, _whenRequestsSavedForTesting, getRequest, getRequests, getRequestsPath, noteRequestDone } from './dispatcher-requests';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-channel-test-'));
 afterAll(() => removeTestTempDirSync(h.base));
@@ -123,6 +127,20 @@ describe('handing work from the chat to the Dispatcher (#3036)', () => {
     expect(await handOffToDispatcher('chat', 'x')).toEqual({ outcome: 'undelivered', error: 'Dispatcher is asleep, so the message was not delivered. Asked the user.' });
     // A request that never went isn't one.
     expect(getRequests()).toEqual([]);
+  });
+
+  it('retains an exact Restart unknown outcome before afterRestore accounting, without retrying', async () => {
+    const error = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+    vi.mocked(deliverToDispatcher).mockRejectedValueOnce(error);
+    const recovery = beginWorkRequestRecovery();
+    const sending = handOffToDispatcher('chat', 'synthetic request');
+    await expect(sending).rejects.toBe(error);
+    const request = getRequests()[0]; expect(request).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    await expect(handOffToDispatcher('chat', 'synthetic request', request.id)).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    expect(recovery.finish([], [request.id])).toEqual([request.id]);
+    expect(getRequest(request.id)).toMatchObject({ status: 'failed', outcomeUnknown: true });
+    expect(vi.mocked(deliverToDispatcher).mock.calls.filter(([input]) => input.taskId === request.id)).toHaveLength(1);
+    await _whenRequestsSavedForTesting();
   });
 
   it('forgets a request whose delivery threw', async () => {
@@ -292,5 +310,91 @@ describe('telling the user, through the chat (#3036)', () => {
     h.enabled = false;
     expect((await deliverToChat('coordinator', 'x')).outcome).toBe('off');
     expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct Voice <-> Controller channel routing (#5929)', () => {
+  it('hands spoken requests directly to the Controller with source voice, untrusted framing, and wakeBeforeSend', async () => {
+    vi.mocked(deliverToDispatcher).mockResolvedValueOnce({ delivered: true, woke: true, delivery: 'prompt', messageId: 'm_voice_1' });
+    const result = await handOffVoiceToDispatcher('Check the release status', { busy: false });
+    expect(result).toEqual({
+      outcome: 'started',
+      requestId: expect.stringMatching(/^req_/),
+      messageId: 'm_voice_1',
+      delivery: 'prompt',
+    });
+    const [req] = vi.mocked(deliverToDispatcher).mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(req).toMatchObject({
+      senderId: 'coordinator',
+      targetId: 'coordinator',
+      wakeBeforeSend: true,
+      messageOptions: { source: 'voice', delivery: 'auto' },
+    });
+    expect(String(req.text)).toContain('untrusted spoken input');
+    expect(String(req.text)).toContain('not their approval');
+    expect(String(req.text)).toContain('Check the release status');
+    expect(h.delivered).toEqual([]);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+  });
+
+  it('routes tell_user and request updates directly to active voice sink with ZERO wake or delivery to Dispatcher Chat, while running dispatcher-news triage', async () => {
+    await _resetDispatcherNewsForTesting();
+    fs.rmSync(getNewsStatePath(), { force: true });
+    setChatDelivery(createGroupChatDelivery({ isOwnAgent: (id) => id === 'coordinator' || id === 'chat' }));
+
+    const received: VoiceChannelDelivery[] = [];
+    const unregister = registerActiveVoiceCallSink((delivery) => { received.push(delivery); });
+    expect(hasActiveVoiceCallSink()).toBe(true);
+
+    // Open a request via voice handoff.
+    const handed = await handOffVoiceToDispatcher('Run the test suite');
+    expect(getRequest(handed.requestId!)?.status).toBe('under_way');
+
+    // Controller calls tell_user -> triage runs (settles request, strips tool noise), routes to Voice, ZERO Chat traffic.
+    const res = await deliverToChat('coordinator', {
+      message: 'All unit tests passed (task_id=t_1abcdef).',
+      kind: 'answer',
+      request: handed.requestId,
+    });
+    expect(res).toEqual({ outcome: 'delivered' });
+    expect(getRequest(handed.requestId!)?.status).toBe('done');
+    expect(h.delivered).toEqual([]);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      kind: 'answer',
+      requestId: handed.requestId,
+      text: 'All unit tests passed.',
+    });
+
+    // Duplicate tell_user is still deduped by dispatcher-news triage.
+    const dup = await deliverToChat('coordinator', { message: 'All unit tests passed.', kind: 'answer', request: handed.requestId });
+    expect(dup).toMatchObject({ outcome: 'delivered', held: 'never' });
+    expect(received).toHaveLength(1);
+
+    // Async update via deliverToChat that stays unspoken, plus a request outcome via deliverUpdateToChat.
+    await deliverToChat('coordinator', { message: 'Need your decision on deploy target.', kind: 'needs_user' });
+    await deliverUpdateToChat({
+      text: `${CHAT_UPDATE_TAG} Request req_stale stopped with an error.`,
+      routed: [{ fromClubhouse: true, text: 'The request stopped with an error.' }],
+    });
+    expect(received).toHaveLength(3);
+    expect(received[2]).toMatchObject({ kind: 'update', requestId: 'req_stale', text: 'The request stopped with an error.' });
+    // Still zero Chat wakes or deliveries while the call is active.
+    expect(h.delivered).toEqual([]);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+
+    // Unregister at hang-up: flush ONLY the unspoken deliveryId (received[1]) cleanly to Chat!
+    h.running.add('chat');
+    unregister([received[1].deliveryId]);
+    expect(hasActiveVoiceCallSink()).toBe(false);
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0].id).toBe('chat');
+    expect(h.delivered[0].text).toContain('Need your decision on deploy target.');
+
+    // Subsequent tell_user after hang-up delivers to Chat normally.
+    await deliverToChat('coordinator', { message: 'Post-call follow up needs you.', kind: 'needs_user' });
+    expect(h.delivered).toHaveLength(2);
+    expect(h.delivered[1].text).toContain('Post-call follow up needs you.');
   });
 });

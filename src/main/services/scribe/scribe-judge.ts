@@ -38,7 +38,6 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
-import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import { helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
 import * as agentConfig from '../agent-config';
@@ -57,6 +56,7 @@ import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import * as orchestratorSettings from '../orchestrator-settings';
 import { replaceFile } from '../settings-store';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
+import { scribeUsageDriverFor } from './scribe-provider-routing';
 import {
   ensureContainedPrivateDir,
   getScribeActiveJudgeHelpersPath,
@@ -1250,7 +1250,7 @@ export class ScribeJudgeEngine {
     error?: string;
   }> {
     const startedAt = this.deps.clock.now();
-    const driver = providerToChatDriver(params.provider);
+    const driver = scribeUsageDriverFor(params.provider);
     const tracker = new RunUsageTracker(driver);
     const samples: UsageSample[] = [];
     const openTurnTokens = new Map<string, number>();
@@ -1891,12 +1891,6 @@ function withJudgeCreationMutex<T>(fn: () => Promise<T>): Promise<T> {
   const run = judgeCreationMutex.then(fn, fn);
   judgeCreationMutex = run.then((): void => undefined, (): void => undefined);
   return run;
-}
-
-function providerToChatDriver(provider: string): ChatDriverId {
-  if (provider === 'codex-cli') return 'codex_app_server';
-  if (provider === 'github-copilot') return 'copilot_sdk';
-  return 'claude_agent_sdk';
 }
 
 function defaultEnabledProviders(): string[] {

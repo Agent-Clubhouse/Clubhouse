@@ -9,6 +9,7 @@ import {
 import { AUTO_LEVELS, isAutoCandidateProvider, type AutoLevel } from '../../../../shared/helper-routing';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
 import { Button } from '../../../components/Button';
+import { Toggle } from '../../../components/Toggle';
 import { Field, SectionHeading, selectClass } from '../agentSettingsUi';
 
 const LEVEL_LABELS: Readonly<Record<AutoLevel, string>> = {
@@ -187,16 +188,13 @@ export function AutoRoutingSection({
         htmlFor="agent-settings-auto-routing-enabled"
         help="Off by default. Pinned provider and model settings stay saved."
       >
-        <label className="inline-flex items-center gap-2 text-xs text-ctp-text cursor-pointer">
-          <input
-            id="agent-settings-auto-routing-enabled"
-            type="checkbox"
-            checked={enabled}
-            disabled={locked}
-            onChange={toggleEnabled}
-          />
-          <span>Enable Auto provider routing</span>
-        </label>
+        <Toggle
+          id="agent-settings-auto-routing-enabled"
+          checked={enabled}
+          disabled={locked}
+          onChange={() => toggleEnabled()}
+          aria-label="Auto provider routing"
+        />
       </Field>
       {enabled && (
         <>
@@ -205,16 +203,13 @@ export function AutoRoutingSection({
             htmlFor="agent-settings-auto-routing-paused"
             help="Hold automatic switches without losing your provider order."
           >
-            <label className="inline-flex items-center gap-2 text-xs text-ctp-text cursor-pointer">
-              <input
-                id="agent-settings-auto-routing-paused"
-                type="checkbox"
-                checked={paused}
-                disabled={locked}
-                onChange={togglePaused}
-              />
-              <span>Pause Auto switching</span>
-            </label>
+            <Toggle
+              id="agent-settings-auto-routing-paused"
+              checked={paused}
+              disabled={locked}
+              onChange={() => togglePaused()}
+              aria-label="Pause switching"
+            />
           </Field>
           <Field
             label="Preset level"
@@ -247,34 +242,31 @@ export function AutoRoutingSection({
                   >
                     <span>{idx + 1}. {name}</span>
                     <span className="flex items-center gap-1">
-                      <button
-                        type="button"
+                      <Button
+                        kind="quiet"
                         aria-label={`Move ${name} up`}
                         disabled={locked || idx === 0}
                         onClick={() => moveProvider(idx, -1)}
-                        className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                       >
                         Up
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        kind="quiet"
                         aria-label={`Move ${name} down`}
                         disabled={locked || idx === order.length - 1}
                         onClick={() => moveProvider(idx, 1)}
-                        className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                       >
                         Down
-                      </button>
+                      </Button>
                       {order.length > 1 && (
-                        <button
-                          type="button"
+                        <Button
+                          kind="quiet"
                           aria-label={`Remove ${name}`}
                           disabled={locked}
                           onClick={() => removeProvider(id)}
-                          className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                         >
                           Remove
-                        </button>
+                        </Button>
                       )}
                     </span>
                   </div>
@@ -295,14 +287,13 @@ export function AutoRoutingSection({
                 </select>
               )}
               <div className="pt-1">
-                <button
-                  type="button"
+                <Button
+                  kind="quiet"
                   disabled={locked}
                   onClick={pinProvider}
-                  className="text-xs text-ctp-subtext0 hover:text-ctp-text underline"
                 >
                   Pin provider
-                </button>
+                </Button>
               </div>
             </div>
           </Field>

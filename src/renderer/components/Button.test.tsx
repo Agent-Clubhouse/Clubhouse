@@ -19,12 +19,17 @@ describe('Button', () => {
     ['ghost', 'border-surface-1', 'text-ctp-subtext1'],
     ['quiet', 'border-transparent', 'text-ctp-subtext1'],
     ['danger', 'border-surface-1', 'text-ctp-red'],
-    ['danger-solid', 'bg-ctp-red', 'text-ctp-crust'],
+    ['danger-solid', 'bg-ctp-error', 'text-ctp-base'],
   ] as const)('styles the %s kind', (kind, a, b) => {
     render(<Button kind={kind}>Go</Button>);
     const el = screen.getByRole('button');
     expect(el.className).toContain(a);
     expect(el.className).toContain(b);
+  });
+
+  it('fills the danger kind with surface0 on hover, the fill themes.test.ts checks its text against (#5826)', () => {
+    render(<Button kind="danger">Delete</Button>);
+    expect(screen.getByRole('button').className).toContain('enabled:hover:bg-surface-0');
   });
 
   it('is square when it has only an icon', () => {

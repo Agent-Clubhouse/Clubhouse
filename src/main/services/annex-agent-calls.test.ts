@@ -137,6 +137,120 @@ function nextRetry(ms = 3_600_000): void {
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
 }
 
+describe('main-only causal selection at the forwarding clone boundary', () => {
+  it.each(['ordinary', 'wake'] as const)('selects %s ancestry using an independent clone for every invocation', async (entry) => {
+    useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const input = { message: 'synthetic clone boundary', nested: { value: 'synthetic' } };
+    const selections: Record<string, unknown>[] = [];
+    const cause = vi.fn((_caller: string, args?: Record<string, unknown>) => {
+      if (!args) throw new Error('Missing current arguments');
+      selections.push(args);
+      expect(args).not.toBe(input);
+      expect(args.nested).not.toBe(input.nested);
+      expect(args).toEqual(input);
+      return undefined; // Known-empty ancestry remains a valid ordinary operation.
+    });
+    const restore = setFederationRequestRouter({ cause, before: async () => {}, allowed: () => true, offer: async () => ok('unused') });
+    try {
+      const send = () => entry === 'ordinary'
+        ? forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', input)
+        : forwardWakeAgentCall('here', `there@${OTHER}`, 'Synthetic target', input, { authorize: () => true, current: () => true });
+      expect((await send()).isError).toBeFalsy();
+      expect((await send()).isError).toBeFalsy();
+      expect(selections).toHaveLength(2);
+      expect(selections[0]).not.toBe(selections[1]);
+      expect(selections[0]).toEqual(selections[1]);
+      expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(2);
+      expect(input).toEqual({ message: 'synthetic clone boundary', nested: { value: 'synthetic' } });
+    } finally { restore(); }
+  });
+
+  it.each(['ordinary', 'wake'] as const)('refuses unavailable %s selection before any durable or transport effect', async (entry) => {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const before = vi.fn(async () => {});
+    const restore = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+      cause: () => { throw new Error('Synthetic unavailable ancestry'); },
+    });
+    try {
+      const prior = structuredClone(store.get());
+      const result = entry === 'ordinary'
+        ? await forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', { message: 'synthetic refusal' })
+        : await forwardWakeAgentCall('here', `there@${OTHER}`, 'Synthetic target', { message: 'synthetic refusal' }, { authorize: () => true, current: () => true });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('Synthetic unavailable ancestry');
+      expect(before).not.toHaveBeenCalled();
+      expect(posts).toEqual([]);
+      expect(store.get()).toEqual(prior);
+    } finally { restore(); }
+  });
+
+  it('retains compatibility with a zero-argument main-only resolver', async () => {
+    useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const resolver = vi.fn(() => undefined);
+    expect((await forwardPreparedAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message',
+      { message: 'synthetic zero-argument caller' }, now, undefined, undefined, undefined, resolver)).isError).toBeFalsy();
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(1);
+  });
+
+  it('carries the exact selected clone to before and refuses a stale selection before news or transport', async () => {
+    const store = useMemoryDeliveryStore();
+    let generation = 0, changeDuringDescribe = false;
+    stop();
+    stop = startFixture(store, { describeLocalAgent: async () => {
+      if (changeDuringDescribe) generation++;
+      return { name: 'Synthetic sender' };
+    } });
+    const restoreLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const proofs = new WeakMap<object, number>();
+    const selections: Record<string, unknown>[] = [];
+    const newsWrites = vi.fn();
+    const before = vi.fn(async (_caller: string, _machine: string, _target: string,
+      _cause: import('../../shared/annex-delivery').AnnexCallContext | undefined, args: Record<string, unknown>) => {
+      if (!proofs.has(args) || proofs.get(args) !== generation) throw new Error('Synthetic stale causal selection');
+      newsWrites();
+    });
+    const restoreRouter = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+      cause: (_caller, args) => {
+        if (!args) throw new Error('Missing current arguments');
+        proofs.set(args, generation); selections.push(args); return undefined;
+      },
+    });
+    const input = { message: 'identical synthetic news' };
+    const send = () => forwardAgentCall('here', `there@${OTHER}`, 'Synthetic controller', 'send_message', input);
+    try {
+      expect((await send()).isError).toBeFalsy();
+      expect(newsWrites).toHaveBeenCalledTimes(1);
+      const writes = posts.length, ledger = structuredClone(store.get());
+      changeDuringDescribe = true;
+      const refused = await send();
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain('Synthetic stale causal selection');
+      expect(newsWrites).toHaveBeenCalledTimes(1);
+      expect(posts).toHaveLength(writes);
+      expect(store.get()).toEqual(ledger);
+      expect(selections).toHaveLength(2);
+      expect(selections[0]).not.toBe(input);
+      expect(selections[1]).not.toBe(input);
+      expect(selections[0]).not.toBe(selections[1]);
+      expect(selections[0]).toEqual(selections[1]);
+      expect(before.mock.calls[0][4]).toBe(selections[0]);
+      expect(before.mock.calls[1][4]).toBe(selections[1]);
+      // Equal content is insufficient: the first call's proof cannot authorize
+      // another independently cloned operation that never selected a cause.
+      await expect(before('here', OTHER, 'there', undefined, structuredClone(input)))
+        .rejects.toThrow('Synthetic stale causal selection');
+      changeDuringDescribe = false;
+      expect((await send()).isError).toBeFalsy();
+      expect(newsWrites).toHaveBeenCalledTimes(2);
+      expect(posts).toHaveLength(writes + 1);
+    } finally { restoreRouter(); restoreLookup(); }
+  });
+});
+
 describe('ordinary remote wake continuations', () => {
   const target = `there@${OTHER}`;
   const input = { message: 'first prompt' };

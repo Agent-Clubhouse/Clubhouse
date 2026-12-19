@@ -825,7 +825,7 @@ describe('reads change nothing', () => {
     await readSettings(dispatcher, { select, project: 'pc', agentIds: ['c1'] });
     await readSettings(dispatcher, { select, allProjects: true, agentIds: ['c1', 'c2', 'a1'] });
     await readSettings(ordinary(), { select: select.filter((s) => s !== 'app.system') });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await agentConfig.flushAllAgentConfigs();
     expect(snapshot(root)).toEqual(before);
 
     // The fixture is one the loading read would have changed, so the check above means something.

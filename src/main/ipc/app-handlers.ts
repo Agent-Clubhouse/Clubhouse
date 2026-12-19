@@ -41,7 +41,7 @@ import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../serv
 import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
 
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
-import { syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
+import { getActiveThemeDefinition, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
 import { consumePendingProtocolAction } from '../services/protocol-service';
 import { flushBeforeExit } from '../telemetry/facade';
@@ -55,6 +55,7 @@ import { newChromeEnabled, usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
 import type { WelcomeTourState } from '../../shared/welcome-tour';
+import { loadGroupService, loadVoiceSession } from '../services/voice-loaders';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 
@@ -79,13 +80,26 @@ export async function runExperimentalSettingsFollowUps(): Promise<void> {
   // Loaded on use: the service pulls in the agent system.
   await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
   // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
-  await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+  await followUp('voice', async () => (await loadVoiceSession()).onVoiceSettingsChanged());
   // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
   await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
   // A group call ends if voice or group calls were turned off (a no-op when no group call was ever made).
-  await followUp('voice-group', async () => (await import('../services/voice/group/group-call-service')).onGroupCallSettingsChanged());
+  await followUp('voice-group', async () => (await loadGroupService()).onGroupCallSettingsChanged());
   await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED,
     !experimentalSettings.savedSettingsUnreadable() && isGraduatedFlagOn(experimentalSettings.getSettings(), VOICE_DISPATCHER_FLAG)));
+}
+
+const THEME_GRADIENTS_FLAG = 'themeGradients';
+
+/**
+ * Tell every window but one that the theme changed. A window that pushed the
+ * theme itself is skipped: it already applied it, and re-reading before its own
+ * save lands would put the old one back (#5635).
+ */
+function notifyOtherWindowsThemeChanged(senderId: number): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && win.webContents.id !== senderId) win.webContents.send(IPC.APP.THEME_CHANGED);
+  }
 }
 
 export function registerAppHandlers(): void {
@@ -147,9 +161,10 @@ export function registerAppHandlers(): void {
   ));
 
   ipcMain.handle(IPC.APP.SEND_NOTIFICATION, withHostValidatedArgs(
-    [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true })],
-    (_event, title, body, silent, agentId, projectId) => {
-      notificationService.sendNotification(title, body, silent, agentId, projectId);
+    [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true }), stringArg({ optional: true })],
+    (_event, title, body, silent, agentId, projectId, requestKey) => {
+      if (requestKey === undefined) notificationService.sendNotification(title, body, silent, agentId, projectId);
+      else notificationService.sendNotification(title, body, silent, agentId, projectId, requestKey);
     }, IPC.APP.SEND_NOTIFICATION,
   ));
 
@@ -161,7 +176,11 @@ export function registerAppHandlers(): void {
   ));
 
   ipcMain.handle(IPC.APP.GET_THEME, withHostSender(() => {
-    return themeService.getSettings();
+    const settings = themeService.getSettings();
+    // Plugin and custom themes live only in the main window's registry, so a
+    // pop-out can't look them up: it gets the full theme the main window synced (#5635).
+    const activeTheme = getActiveThemeDefinition(settings.themeId);
+    return activeTheme ? { ...settings, activeTheme } : settings;
   }, IPC.APP.GET_THEME));
 
   ipcMain.handle(IPC.APP.SAVE_THEME, withHostValidatedArgs(
@@ -209,12 +228,16 @@ export function registerAppHandlers(): void {
         }
       },
     })],
-    (_event, theme) => {
+    (event, theme) => {
       const changed = syncActiveTheme(theme);
       // SAVE_THEME broadcasts a newly selected theme; this covers colors that
       // change under the same id (a plugin pack update, a late registration).
       if (changed && theme.id === themeService.getSettings().themeId) {
         annexServer.broadcastThemeChanged();
+        // A pop-out that read the theme before this landed fell back to Mocha (or showed the
+        // old colors): it reads again. Not the sender, which re-applies nothing new, so
+        // the sync can't loop: its repeat is unchanged and stops here (#5635).
+        notifyOtherWindowsThemeChanged(event.sender.id);
       }
     }, IPC.APP.SYNC_ACTIVE_THEME,
   ));
@@ -530,8 +553,14 @@ export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, withHostValidatedArgs(
     [objectArg<ExperimentalSettings>()],
     async (_event, settings) => {
+      const gradientsWereOn = isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG);
       await experimentalSettings.saveSettings(settings);
       settingsChanged('experimental');
+      // Windows that apply themes themselves read the flag again, so open pop-outs follow
+      // "Theme gradients & fonts". Sent after the save commits, so none reads the old value (#5635).
+      if (isGraduatedFlagOn(experimentalSettings.getSettings(), THEME_GRADIENTS_FLAG) !== gradientsWereOn) {
+        broadcastToAllWindows(IPC.APP.THEME_CHANGED);
+      }
       // The save is committed: a follow-up that fails is logged, not thrown.
       await runExperimentalSettingsFollowUps();
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
@@ -540,7 +569,9 @@ export function registerAppHandlers(): void {
   // --- Session resume on update ---
 
   ipcMain.handle(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, withHostSender(() => {
-    return getLiveAgentsForUpdate();
+    // Pending work counts, as in the remote restart's check (#4703): a chat whose CLI took a
+    // message but hasn't started the turn reads idle, and Restart would cut that message off.
+    return getLiveAgentsForUpdate({ includePendingWork: true });
   }, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE));
 
   ipcMain.handle(IPC.APP.GET_PENDING_RESUMES, withHostSender(async () => {

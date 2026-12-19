@@ -43,12 +43,13 @@ import { lastSleepReason } from '../agent-runtime/last-sleep-reason';
 import { listPendingForAgent } from '../annex-permission-queue';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
+import { persistedBindingsRestored } from '../persisted-bindings';
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { canonicalActionReference, remoteActionAgent, remoteMessageRefusal, sendRemoteActionMessage, currentRemoteReceipt } from './remote-targets';
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from '../clubhouse-mcp/orchestration-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
-import { sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
+import { agentInputReadiness, sleepAgent, wakeWiredAgent } from '../clubhouse-mcp/tools/agent-lifecycle';
 import { deliverToDispatcher, dispatcherInboxId } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from '../dispatcher/dispatcher-usage';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherAgentId, isDispatcherIdentityAgentId, isDispatcherPath } from '../dispatcher/dispatcher-service';
@@ -117,6 +118,12 @@ function safeIsDispatcherHelpersPath(projectPath: string | undefined | null): bo
   }
 }
 
+/**
+ * GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, the binding source of group-project members. Spelled out so
+ * Actions don't load the membership service and everything it imports.
+ */
+const MEMBERSHIP_SOURCE_ID = 'group-project-membership';
+
 const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWorktree(id: string): string | undefined } = {
   boardLatestActivity: async (id) => {
     const project = groupProjectRegistry.getSync(id);
@@ -160,6 +167,17 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     }
     return { projectId: projectIdForPath(repoPath) };
   },
+  // Membership is the group-project binding, as for a group project's own rights and the events (#5627).
+  // Bindings live in memory and are rebuilt after launch, so before the membership source's first
+  // complete rebuild nobody reads as bound: membership is unknown then, and the wait runs.
+  isGroupMember: (groupProjectId, memberAddress) => !persistedBindingsRestored(MEMBERSHIP_SOURCE_ID) ? undefined
+    : bindingManager.getAllBindings()
+      .some((binding) => binding.targetKind === 'group-project' && binding.targetId === groupProjectId && binding.agentId === memberAddress),
+  // Refreshed before a project event reaches the engine, so it matches the event's list (#5627).
+  projectExists: (id) => !!projectById(id),
+  // Null when detached, not a repo, or git can't say: the engine then keeps the event's answer.
+  // Loaded on first use, as in managed-agents, so the git service's listeners don't load with Actions.
+  currentBranch: async (repoPath) => (await import('../git-service')).getCheckedOutBranch(repoPath),
   parentOf: (id) => knownAgent(id)?.parentAgentId,
   agentWorktree: (id) => knownAgent(id)?.worktreePath,
   dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
@@ -400,6 +418,7 @@ function createEngine(): ActionsEngine {
     agentName: facts.agentName,
     agentWorktree: facts.agentWorktree,
     isRunning: facts.isRunning,
+    inputReadiness: agentInputReadiness,
     project: (id) => {
       const p = projectById(id);
       return p ? { id: p.id, path: p.path, ...(p.orchestrator && { orchestrator: p.orchestrator }), name: projectLabel(p) } : undefined;

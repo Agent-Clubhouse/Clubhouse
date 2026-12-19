@@ -333,7 +333,7 @@ describe('DispatcherView', () => {
     clearChat.mockRestore();
   });
 
-  it('offers Restart Dispatcher in its menu, keeping the chat or starting it over too, and keeping everything else (#3240)', async () => {
+  it('offers one Restart Dispatcher in its menu and keeps the chat and other saved state', async () => {
     const startFresh = vi.spyOn(window.clubhouse.dispatcher, 'startFresh').mockResolvedValue({ work: 'next_start' });
     await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher() } }); });
     await renderSettled(<><DispatcherView /><StartFreshHost /></>);
@@ -341,21 +341,22 @@ describe('DispatcherView', () => {
     await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh')); });
     const confirm = await waitFor(() => screen.getByTestId('dispatcher-start-fresh-confirm'));
     expect(screen.getByRole('dialog', { name: 'Restart Dispatcher?' })).toBe(confirm);
-    expect(confirm.textContent).toContain('Anything it is handling or has queued stops');
-    expect(confirm.textContent).toContain('Work it already gave to other agents keeps going and is not undone.');
-    expect(confirm.textContent).toContain('Memory, agents, connections, Actions and settings stay as they are either way.');
-    expect(confirm.textContent).toContain('If Dispatcher is asleep, the restart happens when it next wakes.');
+    expect(confirm.textContent).toContain('Your chat and its context stay.');
+    expect(confirm.textContent).toContain('Work already given to other agents keeps going.');
+    expect(confirm.textContent).toContain('Memory, agents, connections, Actions and settings stay.');
+    expect(confirm.textContent).toContain('If Dispatcher is asleep, it stays asleep until its next wake.');
     expect(confirm.textContent).not.toMatch(/controller|both conversations/i);
-    expect(confirm).toHaveAccessibleDescription(/Anything it is handling or has queued stops/);
+    expect(confirm).toHaveAccessibleDescription(/Queued messages continue only if their sender is still allowed and Restart succeeds within 30 minutes/);
     expect(startFresh).not.toHaveBeenCalled();
-    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Restart, keep chat' })); });
+    expect(within(confirm).queryByRole('button', { name: 'Restart and start new chat' })).toBeNull();
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Restart' })); });
     await waitFor(() => expect(screen.queryByTestId('dispatcher-start-fresh-confirm')).toBeNull());
     expect(startFresh).toHaveBeenCalledWith('work');
 
     await act(async () => { fireEvent.click(screen.getByTestId('sleeping-more')); });
     await act(async () => { fireEvent.click(within(screen.getByTestId('agent-context-menu')).getByTestId('ctx-start-fresh')); });
-    await act(async () => { fireEvent.click(await waitFor(() => screen.getByTestId('dispatcher-start-fresh-both'))); });
-    await waitFor(() => expect(startFresh).toHaveBeenCalledWith('both'));
+    await act(async () => { fireEvent.click(await waitFor(() => screen.getByTestId('dispatcher-start-fresh-work'))); });
+    await waitFor(() => expect(startFresh).toHaveBeenCalledTimes(2));
     startFresh.mockRestore();
   });
 

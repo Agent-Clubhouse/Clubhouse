@@ -1,3 +1,4 @@
+import { IPC } from '../../../../shared/ipc-channels';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
@@ -35,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   readPreservedQueue: vi.fn(),
   removePreservedQueueMessages: vi.fn(),
   clearPreservedQueue: vi.fn(),
+  readMoveHandoff: vi.fn(),
+  clearMoveHandoff: vi.fn(),
 }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet } }));
 vi.mock('../../agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime, terminalProcessIdentity: () => undefined }));
@@ -58,11 +61,16 @@ vi.mock('../../provider-move-bootstrap', () => ({
   removePreservedQueueMessages: mocks.removePreservedQueueMessages,
   clearPreservedQueue: mocks.clearPreservedQueue,
 }));
+vi.mock('../../provider-move-handoff', () => ({
+  readMoveHandoff: mocks.readMoveHandoff,
+  clearMoveHandoff: mocks.clearMoveHandoff,
+}));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
 vi.mock('../../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: mocks.broadcast }));
 vi.mock('../binding-manager', () => ({ bindingManager: { getBindingsForAgent: mocks.getBindingsForAgent } }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
+import { sessionCaptureFor, whenSessionCapturesSettled } from '../../session-capture-barrier';
 import { agentInputReadiness, sleepAgent, wakeWiredAgent } from './agent-lifecycle';
 
 const request = { callerId: 'dispatcher', targetId: 'target', targetName: 'boss' };
@@ -99,6 +107,8 @@ describe('agent-lifecycle', () => {
     mocks.savePreservedQueue.mockImplementation(async (_id: string, items: unknown[]) => items.length);
     mocks.removePreservedQueueMessages.mockResolvedValue(0);
     mocks.clearPreservedQueue.mockResolvedValue(undefined);
+    mocks.readMoveHandoff.mockResolvedValue(null);
+    mocks.clearMoveHandoff.mockResolvedValue(undefined);
     mocks.buildProviderMoveBootstrap.mockResolvedValue({
       text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\nNotice: native session continuity was reset.',
       routedSummary: 'Provider moved from claude-code to codex-cli.',
@@ -305,6 +315,14 @@ describe('agent-lifecycle', () => {
       expect(agentInputReadiness('target')).toBe('sleeping');
     });
 
+    it('reports starting while a live agent still has a pending launch command, then running once flushed (#5341)', () => {
+      running = true;
+      system.isAgentStarting.mockReturnValue(true);
+      expect(agentInputReadiness('target')).toBe('starting');
+      system.isAgentStarting.mockReturnValue(false);
+      expect(agentInputReadiness('target')).toBe('running');
+    });
+
     it('MCP05 refuses a replacement project resolved after the approved target lookup', async () => {
       const agentConfig = (await mocks.listDurable('/proj'))[0];
       const result = await wakeWiredAgent({ ...request, locate: async () => ({ projectPath: '/replacement', agentConfig }),
@@ -478,6 +496,49 @@ describe('agent-lifecycle', () => {
       const result = await wakeWiredAgent({ ...request, mission: 'go', missionRouted, taskId: 'bound-task' });
       expect(parsed(result)).toMatchObject({ status: 'already_running', messageDelivered: true });
       expect(mocks.deliverNow).toHaveBeenCalledWith('target', 'go', missionRouted, 'bound-task');
+    });
+
+    it('returns starting without delivering for a live unready PTY, then delivers once ready (#5341)', async () => {
+      running = true;
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'pty' });
+      system.isAgentStarting.mockReturnValue(true);
+      const pendingResult = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(pendingResult)).toMatchObject({ status: 'starting', messageDelivered: false });
+      expect(mocks.deliverNow).not.toHaveBeenCalled();
+      expect(system.spawnAgent).not.toHaveBeenCalled();
+
+      system.isAgentStarting.mockReturnValue(false);
+      const readyResult = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(readyResult)).toMatchObject({ status: 'already_running', messageDelivered: true });
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns starting without delivering when an unready native PTY becomes live during wake awaits (#5341)', async () => {
+      running = false;
+      mocks.getAgentRuntime.mockReturnValue({ kind: 'pty' });
+      const result = await wakeWiredAgent({
+        ...request,
+        mission: 'go',
+        authorize: async () => {
+          running = true;
+          system.isAgentStarting.mockReturnValue(true);
+        },
+      });
+      expect(parsed(result)).toMatchObject({ status: 'starting', messageDelivered: false });
+      expect(mocks.deliverNow).not.toHaveBeenCalled();
+      expect(system.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['chat', { kind: 'chat', getState: () => 'idle' }],
+      ['non-PTY', undefined],
+    ])('keeps already_running delivery unchanged for %s runtimes when isAgentStarting is true (#5341)', async (_label, runtime) => {
+      running = true;
+      system.isAgentStarting.mockReturnValue(true);
+      mocks.getAgentRuntime.mockReturnValue(runtime);
+      const result = await wakeWiredAgent({ ...request, mission: 'go' });
+      expect(parsed(result)).toMatchObject({ status: 'already_running', messageDelivered: true });
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
     });
 
     it('waits for a stopping agent, then wakes it, reading the session its exit saved', async () => {
@@ -841,6 +902,45 @@ describe('agent-lifecycle', () => {
       });
     });
 
+    it('saves an unknown chunk removal before wake finishes or quit settles, leaving its tail in order', async () => {
+      running = false;
+      let stored = ['q1', 'q2', 'q3'].map((messageId, index) => ({ messageId, source: 'mcp', queuedAt: index, text: messageId }));
+      mocks.readPreservedQueue.mockImplementation(async () => [...stored]);
+      mocks.formatPreservedQueueChunk.mockImplementation((items: typeof stored) => ({ text: items[0].text, deliveredIds: [items[0].messageId], remainingCount: items.length - 1, truncated: items.length > 1 }));
+      system.spawnAgent.mockImplementation(async (params: { onOutcome?: (outcome: unknown) => void }) => { running = true; params.onOutcome?.({ runtime: 'chat', resumed: false }); });
+      let save!: () => void;
+      const saved = new Promise<void>(resolve => { save = resolve; });
+      mocks.removePreservedQueueMessages.mockImplementation(async (_id: string, ids: string[]) => {
+        if (ids.includes('q2')) await saved;
+        stored = stored.filter(item => !ids.includes(item.messageId)); return stored.length;
+      });
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      mocks.deliverNow.mockRejectedValueOnce(unknown);
+      let finished = false;
+      const result = wakeWiredAgent(request).then(value => { finished = true; return value; }, error => { finished = true; return error; });
+      await vi.waitFor(() => expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q2']));
+      expect(sessionCaptureFor('target')).toBeDefined();
+      let quitReady = false; const quit = whenSessionCapturesSettled().then(() => { quitReady = true; });
+      await Promise.resolve(); expect(finished).toBe(false); expect(quitReady).toBe(false);
+      expect(parsed(await wakeWiredAgent(request)).status).toBe('starting');
+      save(); expect(await result).toBe(unknown); await quit;
+      expect(stored.map(item => item.messageId)).toEqual(['q3']);
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+      running = false; await wakeWiredAgent(request);
+      expect(system.spawnAgent.mock.calls.map(([params]) => params.mission)).toEqual(['q1', 'q3']);
+      expect(stored).toEqual([]); expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports an initial wake prompt as unknown and removes only its attempted preserved chunk', async () => {
+      running = false;
+      mocks.readPreservedQueue.mockResolvedValue([{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'initial chunk' }]);
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      system.spawnAgent.mockRejectedValueOnce(unknown);
+      await expect(wakeWiredAgent({ ...request, mission: 'new prompt' })).rejects.toBe(unknown);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledExactlyOnceWith('target', ['q1']);
+      expect(mocks.broadcast.mock.calls.some(call => call[0] === IPC.AGENT.AGENT_WAKE_FAILED)).toBe(false);
+    });
+
     it('QA4836 delivers remaining preserved queue chunks via deliverNow and removes only each delivered chunk (M2)', async () => {
       running = false;
       const move = {
@@ -886,6 +986,127 @@ describe('agent-lifecycle', () => {
         bootstrap: { preservedQueuedCount: 2 },
       });
       expect((parsed(result).bootstrap as Record<string, unknown>).preservedQueuedRemaining).toBeUndefined();
+    });
+
+    it('delivers verified move handoff on wake and clears bootstrapPending + handoff only after confirmed delivery (#5886)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'manual_handoff',
+        movedAt: '2026-12-16T12:00:00.000Z',
+        transcriptSessionId: 'sess-prev',
+        handoffId: 'handoff-abc',
+        bootstrapPending: true,
+      };
+      const handoff = {
+        version: 1 as const,
+        handoffId: 'handoff-abc',
+        agentId: 'target',
+        projectPath: '/proj',
+        writtenAt: '2026-12-16T11:59:00.000Z',
+        fromProvider: 'claude-code' as const,
+        summary: 'In-flight summary with helper inventory.',
+        helpers: [
+          {
+            helperId: 'h1',
+            name: 'impl-helper',
+            project: 'Main',
+            status: 'running',
+            branch: 'feat/h1',
+            provider: 'codex-cli',
+            model: 'gpt-5.4',
+            dirty: 1,
+            ahead: 1,
+            behind: 0,
+          },
+        ],
+        digest: 'a'.repeat(64),
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'codex-cli', worktreePath: '/proj/wt', freeAgentMode: false, providerMove: move,
+      }]);
+      mocks.readMoveHandoff.mockResolvedValue(handoff);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\n## Self-Handoff Written Before Provider Move\nIn-flight summary with helper inventory.\n- impl-helper (h1)',
+        routedSummary: 'Provider moved from claude-code to codex-cli with your saved move handoff.',
+        sessionId: 'sess-prev',
+        handoffId: 'handoff-abc',
+        handoffIncluded: true,
+        itemCount: 2,
+        preservedQueuedCount: 0,
+        deliveredQueuedIds: [],
+        remainingQueuedCount: 0,
+        truncated: false,
+      });
+
+      // First wake fails -> neither bootstrapPending nor move handoff is cleared.
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        params.onOutcome?.({ runtime: 'not_started', notStarted: 'start_failed', failure: 'cli unavailable', resumed: false });
+      });
+      const failed = await wakeWiredAgent(request);
+      expect(failed.isError).toBe(true);
+      expect(mocks.updateDurableConfig).not.toHaveBeenCalled();
+      expect(mocks.clearMoveHandoff).not.toHaveBeenCalled();
+
+      // Retry wake succeeds -> delivers handoff + clears bootstrapPending and move handoff.
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const ok = await wakeWiredAgent(request);
+      expect(ok.isError).toBeFalsy();
+      expect(mocks.buildProviderMoveBootstrap).toHaveBeenLastCalledWith('target', move, [], { moveHandoff: handoff });
+      expect(system.spawnAgent.mock.calls[1][0].mission).toContain('In-flight summary with helper inventory.');
+      expect(system.spawnAgent.mock.calls[1][0].mission).toContain('impl-helper (h1)');
+      expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
+        providerMove: { ...move, bootstrapPending: false },
+      });
+      expect(mocks.clearMoveHandoff).toHaveBeenCalledExactlyOnceWith('target', 'handoff-abc');
+      expect(parsed(ok)).toMatchObject({
+        status: 'running',
+        resumed: false,
+        bootstrapDelivered: true,
+        bootstrap: {
+          handoffDelivered: true,
+          handoffId: 'handoff-abc',
+        },
+      });
+    });
+
+    it('ignores and does not delete a mismatched move handoff on disk during wake (#5886)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'manual_handoff',
+        movedAt: '2026-12-16T12:00:00.000Z',
+        handoffId: 'handoff-expected',
+        bootstrapPending: true,
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'codex-cli', worktreePath: '/proj/wt', freeAgentMode: false, providerMove: move,
+      }]);
+      mocks.readMoveHandoff.mockResolvedValue({
+        version: 1,
+        handoffId: 'handoff-other',
+        agentId: 'target',
+        projectPath: '/proj',
+        writtenAt: '2026-12-16T12:01:00.000Z',
+        fromProvider: 'claude-code',
+        summary: 'Different handoff',
+        helpers: [],
+        digest: 'b'.repeat(64),
+      });
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+
+      const ok = await wakeWiredAgent(request);
+      expect(ok.isError).toBeFalsy();
+      expect(mocks.buildProviderMoveBootstrap).toHaveBeenCalledWith('target', move, [], { moveHandoff: null });
+      expect(mocks.clearMoveHandoff).not.toHaveBeenCalled();
     });
   });
 });

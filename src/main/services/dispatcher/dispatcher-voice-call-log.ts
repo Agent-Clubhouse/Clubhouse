@@ -23,9 +23,11 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { VOICE_CALL_CARD_CODE, type CallLogRead, type VoiceCallCard } from '../../../shared/chat/events';
+import type { VoiceCallContext } from '../agent-runtime/voice-call-transcript';
 import { appLog } from '../log-service';
 import { boundedMemoryText, resolveMemoryPage, MemoryReadError } from './dispatcher-memory-reader';
 import { memoryPaths, readIfExists, writeFileAtomic } from './dispatcher-memory';
+import { getRequests } from './dispatcher-requests';
 import { setVoiceCallJournal } from '../voice/voice-call-log';
 import { isVoiceEnabled } from '../voice/voice-credentials';
 import { onVoiceCallLog, redactCallLog, redactTranscriptText, type VoiceCallLog } from '../voice/voice-call-log';
@@ -65,7 +67,9 @@ export interface CallLogDeps {
   summarize: CallSummarizer;
   /** Show (or replace) a call's card in the Dispatcher chat. Display only. */
   postCard(card: VoiceCallCard): Promise<void>;
-  postContext(call: { callId: string; page?: string; summary?: string }, updateOnly?: boolean): Promise<void>;
+  postContext(call: VoiceCallContext, updateOnly?: boolean): Promise<void>;
+  /** Open Controller request IDs to merge into the end-of-call handoff. */
+  openRequestIds?(): string[];
 }
 
 const defaultSummarize: CallSummarizer = async (request) => {
@@ -97,7 +101,25 @@ const defaultPostContext: CallLogDeps['postContext'] = async (call, updateOnly) 
   if (runtime?.kind === 'chat') runtime.addVoiceCallContext?.(call, updateOnly);
 };
 
-const defaultDeps: CallLogDeps = { enabled: isVoiceEnabled, memoryRoot: () => undefined, summarize: defaultSummarize, postCard: defaultPostCard, postContext: defaultPostContext };
+const defaultOpenRequestIds = (): string[] => {
+  try {
+    return getRequests()
+      .filter((r) => r.status === 'under_way' || r.status === 'waiting_user')
+      .map((r) => r.id);
+  } catch {
+    // telemetry-exempt: unreadable request store cannot prevent storing the call log
+    return [];
+  }
+};
+
+const defaultDeps: CallLogDeps = {
+  enabled: isVoiceEnabled,
+  memoryRoot: () => undefined,
+  summarize: defaultSummarize,
+  postCard: defaultPostCard,
+  postContext: defaultPostContext,
+  openRequestIds: defaultOpenRequestIds,
+};
 let deps: CallLogDeps = defaultDeps;
 
 /** For tests: replace any of the dependencies; null restores them. */
@@ -151,12 +173,19 @@ async function postCard(card: VoiceCallCard): Promise<void> {
 }
 
 /** Insert only from the call-end path; async results can only update pending context. */
-async function postContext(call: { callId: string; page?: string; summary?: string }, updateOnly = false): Promise<void> {
+async function postContext(call: VoiceCallContext, updateOnly = false): Promise<void> {
   try {
     await deps.postContext(call, updateOnly);
   } catch {
     // A missing chat runtime cannot prevent storing or displaying the call.
   }
+}
+
+function mergeOpenRequestIds(fromCall: readonly string[] | undefined, liveOpen: readonly string[] | undefined): string[] {
+  const merged = new Set<string>();
+  for (const id of fromCall ?? []) merged.add(id);
+  for (const id of liveOpen ?? []) merged.add(id);
+  return [...merged];
 }
 
 async function summarizeInto(page: string, log: CallLog, root: string | undefined, updateContext = false): Promise<void> {
@@ -194,11 +223,19 @@ export async function storeCallLog(
   log: VoiceCallLog, options: { skipIfStored?: boolean } = {},
 ): Promise<{ page: string; summary: Promise<void> } | null> {
   if (!deps.enabled() || journalDone.has(log.callId)) return null;
-  if (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates) return null;
+  if (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates && !log.openRequestIds?.length && !log.unspokenTellUserUpdates?.length) return null;
   const root = deps.memoryRoot();
   const redacted = redactCallLog(log);
   // A recovered call that was stored before the crash keeps its page.
   if (options.skipIfStored && (await readIfExists(path.join(memoryPaths(root).root, callLogPage(redacted)))) !== null) return null;
+  const transcript = renderTranscriptLines(redacted.turns).join('\n');
+  const openRequestIds = mergeOpenRequestIds(redacted.openRequestIds, deps.openRequestIds?.());
+  const unspokenUpdates = redacted.unspokenTellUserUpdates;
+  const handoffExtras = {
+    ...(transcript && { transcript }),
+    ...(openRequestIds.length > 0 && { openRequestIds }),
+    ...(unspokenUpdates?.length && { unspokenUpdates }),
+  };
   // The page and its timeline line (the pointer the Dispatcher reads) are written first, then the card.
   let page: string;
   try {
@@ -206,7 +243,7 @@ export async function storeCallLog(
   } catch (error) {
     // Preserve the journal for recovery. Still offer a bounded call reference;
     // No card is shown without a real saved page for View transcript.
-    await postContext({ callId: redacted.callId });
+    await postContext({ callId: redacted.callId, ...handoffExtras });
     void deps.summarize({ callId: redacted.callId, prompt: callSummaryPrompt(redacted) })
       .then(async outcome => {
         const summary = cleanSummary(outcome);
@@ -214,7 +251,7 @@ export async function storeCallLog(
       }).catch((): void => undefined);
     throw error;
   }
-  await postContext({ callId: redacted.callId, page });
+  await postContext({ callId: redacted.callId, page, ...handoffExtras });
   await postCard({ callId: redacted.callId, page, title: callTitle(redacted), state: 'pending' });
   const summary = summarizeInto(page, redacted, root, true).catch((err: unknown) => {
     appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });

@@ -45,6 +45,7 @@ vi.mock('../services/voice/voice-session-service', () => ({
 }));
 
 import { ipcMain } from 'electron';
+import * as loaders from '../services/voice-loaders';
 import { _setVoiceCallLogDepsForTesting, followCall } from '../services/voice/voice-call-log';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceStartResult } from '../../shared/voice';
@@ -199,6 +200,23 @@ describe('voice:get-usage', () => {
 });
 
 describe('voice:start-session', () => {
+  it('releases the owner after a rejected load so another window can retry', async () => {
+    const load = vi.spyOn(loaders, 'loadVoiceSession').mockRejectedValueOnce(new Error('chunk unavailable'));
+    const start = handlers.get(IPC.VOICE.START_SESSION)!;
+    try {
+      const first = createMockHostEvent({ id: 31 });
+      expect(await start(first, MEDIA)).toEqual({ ok: false, code: 'failed', message: "Voice couldn't start." });
+      expect(svc.start).not.toHaveBeenCalled();
+      svc.start.mockResolvedValue({ sessionId: 'retry', answerSdp: ANSWER });
+      expect(await start(createMockHostEvent({ id: 32 }), MEDIA)).toEqual({ ok: true, sessionId: 'retry', answerSdp: ANSWER });
+      expect(group.lookup?.('retry')).toBe(32);
+      expect(svc.start).toHaveBeenCalledTimes(1);
+      emitEnded('retry', 'stopped');
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   it('passes the offer alone to the service and answers only the SDP answer and session id', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER, extra: KEY });
     const { event } = senderEvent();

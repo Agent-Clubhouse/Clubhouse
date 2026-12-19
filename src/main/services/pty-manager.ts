@@ -24,6 +24,8 @@ import { altScreenAfter, replayStart, type PtyBufferSnapshot, type PtySnapshotSi
 import { PtyInputModeTracker } from '../../shared/pty-input-modes';
 import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
 import { assertAgentWorkOpen } from './launch-gate';
+import { registerShellSessionLookup } from './pty-shell-sessions';
+import { publishAgentInputReady } from './agent-input-ready';
 
 /** Pattern matching common API key environment variable names. */
 const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AZURE_OPENAI_API_KEY|MISTRAL_API_KEY|COHERE_API_KEY|HUGGING_FACE_TOKEN|HF_TOKEN)$/;
@@ -169,6 +171,8 @@ export async function validateSpawnCwd(cwd: string): Promise<string> {
 }
 
 const sessions = new Map<string, ManagedSession>();
+// A shell's id is never an agent's terminal, whatever it is named.
+registerShellSessionLookup((id) => sessions.get(id)?.shellCwd !== undefined);
 
 /** Raw output scanned for an exit's last output; wider than the kept tail since escapes are stripped from it. */
 const EXIT_SCAN_CHARS = 4000;
@@ -234,6 +238,7 @@ function flushPendingCommand(session: ManagedSession): boolean {
     // prompt echo of the exec command are wiped before the agent starts.
     session.process.write(`printf '\\033[2J\\033[H'; ${cmd}\n`);
   }
+  publishAgentInputReady(session.agentId);
   return true;
 }
 
@@ -395,7 +400,7 @@ annexEventBus.onActiveChange((active) => {
     // Agent mirrors already parse output while Annex is off for prompt detection.
     if (agentRegistry.get(session.agentId)?.runtime === 'pty' && headlessTerminal.getSize(session.agentId)) continue;
     const snapshot = getBufferSnapshot(session.agentId);
-    if (snapshot.data) mirrorOutput(session, snapshot.data, snapshot.seq);
+    if (snapshot.data) mirrorOutput(session, snapshot.data, snapshot.seq, snapshot);
   }
 });
 
@@ -412,11 +417,17 @@ function currentSize(session: ManagedSession): { cols: number; rows: number } {
   return { cols, rows };
 }
 
-function mirrorOutput(session: ManagedSession, data: string, seq = session.outputSeq): void {
-  headlessTerminal.ensure(session.agentId, { ...currentSize(session), windowsPty: localWindowsPty });
+/**
+ * `backfill` is the whole history at once (Annex turning on): the mirror is
+ * rebuilt from it, each part at the PTY size it was drawn at (#2381).
+ */
+function mirrorOutput(session: ManagedSession, data: string, seq = session.outputSeq, backfill?: PtyBufferSnapshot): void {
+  const size = { ...currentSize(session), windowsPty: localWindowsPty };
+  if (!backfill) headlessTerminal.ensure(session.agentId, size);
   const reg = agentRegistry.get(session.agentId);
   if (reg?.runtime !== 'pty') {
-    headlessTerminal.feedData(session.agentId, data, seq);
+    if (backfill) headlessTerminal.feedSnapshot(session.agentId, backfill, size);
+    else headlessTerminal.feedData(session.agentId, data, seq);
     return;
   }
   const report = (status: AgentDetailedStatus) => {
@@ -428,11 +439,13 @@ function mirrorOutput(session: ManagedSession, data: string, seq = session.outpu
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
     annexEventBus.emitHookEvent(session.agentId, event);
   };
-  headlessTerminal.feedData(session.agentId, data, seq, (screen) => {
+  const onScreen = (screen: string) => {
     if (sessions.get(session.agentId) !== session) return;
     const status = terminalPromptState.observe(session.agentId, reg.orchestrator, screen, report);
     if (status) report(status);
-  });
+  };
+  if (backfill) headlessTerminal.feedSnapshot(session.agentId, backfill, { ...size, onScreen });
+  else headlessTerminal.feedData(session.agentId, data, seq, onScreen);
 }
 
 /** Get the last activity timestamp for an agent's PTY session, or null if no session exists. */
@@ -511,6 +524,12 @@ export function stopCreatedProcessIfCurrent(agentId: string, identity: string): 
 /** Whether an agent's PTY is still alive after a graceful kill began. */
 export function isStopping(agentId: string): boolean {
   return sessions.get(agentId)?.killing === true;
+}
+
+/** Whether an agent's PTY shell is still waiting to launch its CLI command. */
+export function hasPendingCommand(agentId: string): boolean {
+  const session = sessions.get(agentId);
+  return !!session && !session.killing && !!session.pendingCommand;
 }
 
 function cleanupSession(agentId: string): void {
@@ -681,7 +700,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
  * `beforeSpawn`: checked after the cwd check, the last await, just before
  * anything is replaced or spawned; throwing stops it there (#3613).
  */
-export async function spawnShell(id: string, projectPath: string, opts: { beforeSpawn?: () => void } = {}): Promise<void> {
+export async function spawnShell(id: string, projectPath: string, opts: { beforeSpawn?: () => void; onReplace?: () => void } = {}): Promise<void> {
   const envLoading = waitForShellEnvironment();
   const unresolvedEnv = envLoading ? await envLoading : null;
   await validateSpawnCwd(projectPath);
@@ -691,6 +710,8 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
     const existing = sessions.get(id)!;
     try { existing.process.kill(); } catch {}
     cleanupSession(id);
+    // Before the new shell's first output: whoever held the old one is told now, not after.
+    opts.onReplace?.();
   }
 
   const isWin = process.platform === 'win32';

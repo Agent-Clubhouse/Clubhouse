@@ -66,13 +66,17 @@ describe('fetchLeftOutIcons (#3649)', () => {
     const snapshot = snap({ agents: { p1: agents } as never, agentIcons: {}, projects: [] });
     let live = 0;
     let peak = 0;
+    let releaseFetches!: () => void;
+    const fetchesMayFinish = new Promise<void>((resolve) => { releaseFetches = resolve; });
     const fetchIcon = async (): Promise<IconFetchResult> => {
       live++; peak = Math.max(peak, live);
-      await new Promise((r) => setTimeout(r, 1));
+      await fetchesMayFinish;
       live--;
       return ok('x');
     };
-    await fetchLeftOutIcons(newRemoteIconState(), () => snapshot, fetchIcon, () => {});
+    const fetching = fetchLeftOutIcons(newRemoteIconState(), () => snapshot, fetchIcon, () => {});
+    releaseFetches();
+    await fetching;
     expect(peak).toBeLessThanOrEqual(ICON_FETCH_CONCURRENCY);
     expect(peak).toBeGreaterThan(1);
   });

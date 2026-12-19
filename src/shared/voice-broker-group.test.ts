@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  VOICE_BROKER_GROUP_CONTROL_ACTIONS, parseVoiceBrokerGroupAdd, parseVoiceBrokerGroupControl, parseVoiceBrokerGroupPrepareAdd,
+  VOICE_BROKER_GROUP_CONTROL_ACTIONS, parseVoiceBrokerGroupAdd, parseVoiceBrokerGroupControl, parseVoiceBrokerGroupCue, parseVoiceBrokerGroupPrepareAdd,
   voiceBrokerGroupRefusalStatus,
 } from './voice-broker';
 import { VOICE_OFFER_MAX_CHARS } from './voice';
@@ -89,5 +89,29 @@ describe('group refusal status', () => {
     expect(voiceBrokerGroupRefusalStatus('unknown_host')).toBe(404);
     expect(voiceBrokerGroupRefusalStatus('not_active')).toBe(410);
     for (const code of GROUP_CALL_ERROR_CODES) expect([400, 403, 404, 409, 410]).toContain(voiceBrokerGroupRefusalStatus(code));
+  });
+});
+
+describe('cue body (#5640 D2 hand-off, voice-group-v1 §21)', () => {
+  it('takes exactly { callId, cueSeq, from }', () => {
+    expect(parseVoiceBrokerGroupCue({ callId: 'call-1', cueSeq: 1, from: 'Atlas' })).toEqual({ callId: 'call-1', cueSeq: 1, from: 'Atlas' });
+    expect(parseVoiceBrokerGroupCue({ callId: 'call-1', cueSeq: 7, from: 'x'.repeat(64) })).not.toBeNull();
+  });
+
+  it.each([
+    [null], [[]], ['x'], [{}],
+    [{ callId: 'call-1', cueSeq: 1 }],
+    [{ callId: 'call-1', cueSeq: 1, from: 'Atlas', extra: 1 }],
+    [{ callId: 'call-1', cueSeq: 0, from: 'Atlas' }],
+    [{ callId: 'call-1', cueSeq: -1, from: 'Atlas' }],
+    [{ callId: 'call-1', cueSeq: 1.5, from: 'Atlas' }],
+    [{ callId: 'call-1', cueSeq: '1', from: 'Atlas' }],
+    [{ callId: 'call-1', cueSeq: Number.MAX_SAFE_INTEGER + 1, from: 'Atlas' }],
+    [{ callId: 'call-1', cueSeq: 1, from: '' }],
+    [{ callId: 'call-1', cueSeq: 1, from: '  ' }],
+    [{ callId: 'call-1', cueSeq: 1, from: 'x'.repeat(65) }],
+    [{ callId: 'a b', cueSeq: 1, from: 'Atlas' }],
+  ])('refuses %j', (body) => {
+    expect(parseVoiceBrokerGroupCue(body)).toBeNull();
   });
 });

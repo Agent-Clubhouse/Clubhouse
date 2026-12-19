@@ -10,6 +10,20 @@ describe('Copilot diagnostic stderr tail', () => {
   // The fake child's PID is not ours: never signal a real process group for it.
   beforeEach(() => { vi.spyOn(process, 'kill').mockImplementation(() => true); });
 
+  it('confirms child exit separately from transport completion', async () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null, signalCode: null, kill: vi.fn(), pid: 123 });
+    vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+    const opened = launchCopilotServer({ binary: 'fake', timeoutMs: 3000 });
+    child.stdout.emit('data', Buffer.from('listening on port 1234'));
+    const server = await opened;
+    expect(server.exitConfirmed!()).toBe(false);
+    child.emit('error', new Error('synthetic transport error'));
+    await server.exited;
+    expect(server.exitConfirmed!()).toBe(false);
+    child.emit('exit', null, 'SIGTERM');
+    expect(server.exitConfirmed!()).toBe(true);
+  });
+
   it('keeps startup content registered until the failed startup settles', async () => {
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), exitCode: null, kill: vi.fn(), pid: 123 });
     vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);

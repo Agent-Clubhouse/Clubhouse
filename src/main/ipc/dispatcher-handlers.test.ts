@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
 const ON = { enabled: true, flagOn: true, agentId: 'disp', path: 'dispatcher-folder', config: null, behavior: { level: 'standard', provider: 'claude-code', auto: { ready: true } } } as unknown as DispatcherState;
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
   getDispatcherState: vi.fn(() => ON),
+  getDispatcherChatAgentId: () => null,
   setDispatcherEnabled: vi.fn(async (on: boolean) => ({ ...ON, enabled: on })),
   setDispatcherBehavior: vi.fn(async (level: string) => ({ ...ON, behavior: { ...ON.behavior, level } })),
   setDispatcherModels: vi.fn(async () => ON),
@@ -108,6 +109,15 @@ describe('dispatcher handlers', () => {
     h.listener!(ON);
     h.listener!({ ...ON, behavior: { ...ON.behavior, level: 'light' } });
     expect(broadcastToAllWindows).toHaveBeenCalledTimes(2);
+    expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
+  });
+
+  it('a voiceCallActive transition broadcasts to windows without rebuilding wires (#5929)', () => {
+    h.listener!({ ...ON, voiceCallActive: false });
+    h.listener!({ ...ON, voiceCallActive: true });
+    h.listener!({ ...ON, voiceCallActive: false });
+    expect(broadcastToAllWindows).toHaveBeenCalledTimes(3);
+    expect(broadcastToAllWindows).toHaveBeenNthCalledWith(2, IPC.DISPATCHER.CHANGED, expect.objectContaining({ voiceCallActive: true }));
     expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
   });
 

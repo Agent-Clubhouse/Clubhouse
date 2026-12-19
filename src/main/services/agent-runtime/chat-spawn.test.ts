@@ -2,6 +2,9 @@ import { captureRemoteManagementAuthority, RemoteManagementAuthorityError, withR
 import * as providerRecoveryState from '../provider-recovery';
 import { getProviderRecovery } from '../provider-recovery';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Query } from '@anthropic-ai/claude-agent-sdk';
+import { InstallationDelivery, installationDelivery, installationOf } from '../mcp-installations/launch-plan';
+import type { InstallationRef } from '../../../shared/mcp-installation';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -9,6 +12,12 @@ import type { ChatDriver, ChatDriverSession, ChatDriverStartOptions, ChatEvent }
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../../util/__fixtures__/host-session-env';
 
+// A delivery host connects once. Give each launch-origin case its own real issuer.
+const launchHost = vi.hoisted(() => ({ current: undefined as InstallationDelivery | undefined }));
+vi.mock('../mcp-installations/launch-plan', async importOriginal => {
+  const actual = await importOriginal<typeof import('../mcp-installations/launch-plan')>();
+  return { ...actual, get installationDelivery() { return launchHost.current ?? actual.installationDelivery; } };
+});
 const checkCopilotHooks = vi.hoisted(() => vi.fn(async (_cwd: string) => {}));
 vi.mock('../../orchestrators/copilot-hooks-config', () => ({ assertNoCopilotTerminalHooksForChat: checkCopilotHooks }));
 const mode = vi.hoisted(() => ({ value: { mode: 'chat' } as { mode: 'chat' | 'terminal'; driver?: string } }));
@@ -56,7 +65,7 @@ vi.mock('../clubhouse-mcp/injection', () => ({
   isInjectedClubhouseBridge: vi.fn(() => false),
 }));
 vi.mock('../agent-mcp-servers', () => ({ resolveAgentMcpServers: vi.fn(async () => ({})) }));
-const agentConfig = vi.hoisted(() => ({ touchSessionEntry: vi.fn(async () => {}), updateDurableConfig: vi.fn(async () => {}) }));
+const agentConfig = vi.hoisted(() => ({ touchSessionEntry: vi.fn(async (_path: string, _agentId: string, _sessionId: string, _provider?: string) => {}), updateDurableConfig: vi.fn(async () => {}) }));
 vi.mock('../agent-config', () => agentConfig);
 const exitBroadcast = vi.hoisted(() => ({ broadcastAgentExit: vi.fn() }));
 vi.mock('../agent-exit-broadcast', () => exitBroadcast);
@@ -76,7 +85,7 @@ import { appLog } from '../log-service';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
 import { getAgentRuntime, clearChatRuntimes, isChatAgent, registerChatRuntime } from './index';
 import { FakeChatDriver } from './fake-chat-driver';
-import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
+import { ChatAgentRuntime, ChatStartCancelledError, RESTART_OPEN_EXIT_WAIT_MS, type ChatAgentRuntimeOptions } from './chat-runtime';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { chatIdleTimeoutMs, clearAgentIdleSleep, setAgentIdleSleep } from '../chat-idle-settings';
 import { clearHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../helper-activity';
@@ -99,6 +108,12 @@ import { ClaudeChatDriver } from '../../chat/claude/driver';
 import { ClaudeSdkTransport, SDK_INIT_TIMEOUT_MS } from '../../chat/claude/sdk-transport';
 import { ClaudeStartupTimeoutError } from '../../chat/claude/transport';
 import * as codexFixture from '../../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
+
+async function flushMicrotasks(turns = 16): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
 
 const provider = {
   id: 'claude-code',
@@ -125,6 +140,107 @@ beforeEach(() => {
   vi.mocked(getShellEnvironment).mockReturnValue({
     PATH: '/shell/bin', HOME: '/shell/home', SHELL_ONLY: 'preserved',
     CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli',
+  });
+});
+
+describe('chat spawn permission origin', () => {
+  const agentId = 'installed-agent';
+  const ref = <K extends string>(kind: K, value: string = kind) => value as InstallationRef<K>;
+  const config: DurableAgentConfig = {
+    id: agentId, name: 'Fixture', color: 'red', createdAt: '',
+    managed: { version: 1, blocks: [], skills: [], mcps: ['part'] },
+  };
+  const route = () => ({ kind: params.kind, projectPath: params.projectPath, managed: true,
+    provider: provider.id, mode: 'chat', driver: 'claude_agent_sdk' });
+  let driver: FakeChatDriver;
+  let generation: number;
+
+  beforeEach(() => {
+    driver = new FakeChatDriver('claude_agent_sdk');
+    registerChatDriver(driver);
+    mode.value = { mode: 'chat', driver: driver.id };
+    generation = 7;
+    launchHost.current = new InstallationDelivery();
+    launchHost.current.connect({
+      read: id => id !== agentId ? { kind: 'never' } : {
+        kind: 'applied', alias: 'fixture', tools: ['lookup'],
+        inventory: { native: [], project: [], agent: [], global: [], plugin: [], file: [], sdk: [], wrapper: [] },
+        receipt: { launch: ref('launch'), session: ref('session'), plan: {
+          version: 1, provider: ref('provider', provider.id), driver: ref('driver', driver.id), mode: 'chat', adapterBuild: ref('build'),
+          launchPolicyRevision: 1, epoch: { boot: ref('boot'), policy: 1, authorization: 1 },
+          entries: [{ hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'owner',
+            partId: 'part', partRevision: 2, installationId: ref('installation'), revision: 3, generation,
+            appliedRevision: 4, enabled: true, brokerPolicyVersion: 1, profileRevision: 1 }],
+        } },
+      },
+      owns: (id, project) => id === agentId && project === params.projectPath,
+      enabled: () => true, admitted: () => true, binaryIdentity: () => 'binary',
+      evidence: receipt => ({ receipt, identity: 'binary', binaryPath: provider.getBinaryPath!(),
+        expiresAt: performance.now() + 60_000, result: { handshakeOk: true, cliVersion: '2.1.316' } }),
+      open: () => ({} as Query), retire: vi.fn(),
+    });
+  });
+
+  afterEach(async () => {
+    try {
+      await getAgentRuntime(agentId)?.stop();
+      await getAgentRuntime(params.agentId)?.stop();
+      await whenSessionCapturesSettled();
+    } finally { launchHost.current = undefined; }
+  });
+
+  function optionsFor(id: string) {
+    const runtime = getAgentRuntime(id);
+    expect(runtime).toBeInstanceOf(ChatAgentRuntime);
+    return (runtime as unknown as { opts: ChatAgentRuntimeOptions }).opts;
+  }
+
+  it('positively identifies an ordinary launch on the same SDK driver', async () => {
+    expect(await tryStartChatAgent(params, provider, undefined, null)).toBe('chat');
+    const options = optionsFor(params.agentId);
+    expect(options.permissionLaunch).toStrictEqual({ kind: 'ordinary', agentId: params.agentId });
+    expect(Object.isFrozen(options.permissionLaunch)).toBe(true);
+    expect(options).not.toHaveProperty('installationOwnsOutput');
+  });
+
+  it('binds installation permissions and output to the same issued launch and receipt generation', async () => {
+    const installation = installationDelivery.plan(agentId, route)!;
+    expect(installation).toBeDefined();
+    try {
+      expect(await tryStartChatAgent({ ...params, agentId, installation }, provider, undefined, config)).toBe('chat');
+      const { permissionLaunch, installationOwnsOutput } = optionsFor(agentId);
+      expect(permissionLaunch).toStrictEqual({ kind: 'installation', agentId, installation });
+      expect(Object.isFrozen(permissionLaunch)).toBe(true);
+      const issued = permissionLaunch?.kind === 'installation' ? permissionLaunch.installation : undefined;
+      expect(issued).toBe(installation);
+      expect(issued?.receipt).toBe(installation.receipt);
+      expect(issued?.receipt).toMatchObject({ launch: 'launch', session: 'session',
+        plan: { entries: [{ installationId: 'installation', generation: 7 }] } });
+      expect(installationOwnsOutput).toBe(installation.ownsOutput);
+
+      const start = driver.last.startOptions!;
+      const carried = installationOf(start)!;
+      expect(carried).toBe(installation);
+      expect(installationOwnsOutput!()).toBe(false);
+      carried.open({ query: vi.fn() }, (async function* () {})(), { pathToClaudeCodeExecutable: start.binaryPath });
+      expect(installationOwnsOutput!()).toBe(true);
+      generation++;
+      expect(installationOwnsOutput!()).toBe(false);
+      expect(installation.receipt.plan.entries[0].generation).toBe(7);
+    } finally { installation.close(); }
+  });
+
+  it.each(['missing', 'wrong agent'])('refuses an installation plan mismatch (%s) before driver start', async mismatch => {
+    const installation = mismatch === 'missing' ? undefined : installationDelivery.plan(agentId, route);
+    const id = mismatch === 'missing' ? agentId : params.agentId;
+    const beforeCreate = vi.fn();
+    try {
+      await expect(tryStartChatAgent({ ...params, agentId: id, installation, beforeCreate }, provider, undefined,
+        { ...config, id })).rejects.toThrow('MCP installation unavailable for this launch');
+      expect(beforeCreate).not.toHaveBeenCalled();
+      expect(getAgentRuntime(id)).toBeUndefined();
+      expect(driver.sessions).toHaveLength(0);
+    } finally { installation?.close(); }
   });
 });
 
@@ -664,7 +780,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(driver.last.closed).toBe(true);
     expect(registry.setRuntime).toHaveBeenLastCalledWith('agent-1', 'pty');
     expect(getAgentRuntime('agent-1')).toBeUndefined();
-    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
     expect(exitBroadcast.broadcastAgentExit).not.toHaveBeenCalled();
   });
 
@@ -692,6 +808,22 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(isChatAgent('agent-1')).toBe(true);
     // Into session history (the Sessions picker), not just lastSessionId.
     expect(agentConfig.touchSessionEntry).toHaveBeenCalledWith('/p', 'agent-1', 'native-1', 'claude-code');
+  });
+
+  it('does not inject the bridge into the MCP config until its snapshot has resolved (#4475)', async () => {
+    const configPipeline = await import('../config-pipeline');
+    let release!: () => void;
+    vi.mocked(configPipeline.snapshotFile).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    registerChatDriver(new FakeChatDriver());
+    const started = tryStartChatAgent(params, provider, undefined, null);
+    await flushMicrotasks();
+    expect(configPipeline.snapshotFile).toHaveBeenCalledWith('agent-1', path.join('/p/wt', '.mcp.json'));
+    expect(vi.mocked(injectClubhouseMcp)).not.toHaveBeenCalled();
+    release();
+    expect(await started).toBe('chat');
+    expect(vi.mocked(injectClubhouseMcp)).toHaveBeenCalledWith('/p/wt', 'agent-1', 4321, provider.conventions);
+    expect(vi.mocked(configPipeline.snapshotFile).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(injectClubhouseMcp).mock.invocationCallOrder[0]);
   });
 
   it.each([
@@ -723,6 +855,18 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(opts.env).toMatchObject({ CLUBHOUSE_AGENT_ID: 'agent-1' });
     expect(opts.mcpServers).not.toHaveProperty('clubhouse');
     expect(opts.mcpHttpEndpoints).toEqual({});
+  });
+
+  it('refuses with managed_mcp_unavailable under strictManagedMcp when the bridge fails or returns port 0 (#5886)', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    vi.mocked(waitMcpBridgeReady).mockRejectedValueOnce(new Error('MCP bridge server not started'));
+    await expect(tryStartChatAgent({ ...params, strictManagedMcp: true }, provider, undefined, null)).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+    expect(driver.sessions).toHaveLength(0);
+
+    vi.mocked(waitMcpBridgeReady).mockResolvedValueOnce(0);
+    await expect(tryStartChatAgent({ ...params, strictManagedMcp: true }, provider, undefined, null)).rejects.toMatchObject({ code: 'managed_mcp_unavailable' });
+    expect(driver.sessions).toHaveLength(0);
   });
 
   it('with a bridge, the agent gets the bridge\'s port over one from its base env (#2620)', async () => {
@@ -897,6 +1041,23 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       registerChatDriver(driver);
       expect(await tryStartChatAgent({ ...params, resume: true, sessionId: 'n9' }, provider, undefined, null)).toBe('terminal');
       expect(recorded('clubhouse.agent.resume_outcome')).toEqual([]);
+    });
+
+    it('retains the previous session for an explicit resume after a failed clear (#5580)', async () => {
+      const driver = new FakeChatDriver();
+      registerChatDriver(driver);
+      const start = { ...params, mission: undefined };
+      expect(await tryStartChatAgent(start, provider, undefined, null)).toBe('chat');
+      const previous = driver.last.nativeSessionId!;
+      vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error('replacement failed'));
+      await expect(getAgentRuntime(params.agentId)!.clearContext()).rejects.toThrow('replacement failed');
+      expect(recorded('clubhouse.agent.session_capture')).toEqual([
+        expect.objectContaining({ 'clubhouse.session.capture.result': 'kept_previous', 'process.exit.code': 1 }),
+      ]);
+      expect(agentConfig.touchSessionEntry).toHaveBeenCalledExactlyOnceWith('/p', params.agentId, previous, provider.id);
+      expect(await tryStartChatAgent({ ...start, resume: true, sessionId: previous }, provider, undefined, null)).toBe('chat');
+      expect(driver.last.startOptions?.resumeNativeSessionId).toBe(previous);
+      await getAgentRuntime(params.agentId)!.stop();
     });
 
     it('a fresh start records no resume outcome; its end records the provider-reported capture', async () => {
@@ -1552,7 +1713,6 @@ describe('overlapping chat starts (#2087)', () => {
   const resumeParams = { ...params, resume: true, sessionId: '88618d97' };
   const fallbackNotices = () => vi.mocked(broadcastToAllWindows).mock.calls
     .filter(([channel, , notice]) => channel === IPC.CHAT.RUNTIME_NOTICE && (notice as { code: string }).code === 'fallback');
-  const settle = () => new Promise((r) => setTimeout(r, 0));
 
   it('a runtime switch (kill, then respawn) during a start cancels it; its later timeout opens nothing', async () => {
     const driver = new HangingDriver();
@@ -1646,7 +1806,7 @@ describe('overlapping chat starts (#2087)', () => {
     await getAgentRuntime('agent-1')?.stop();
   });
 
-  it('a kill during the driver probe untracks the agent and starts nothing', async () => {
+  it('a kill during the driver probe tracks the sleep write and immediately publishes the same exit (#5731)', async () => {
     const driver = new FakeChatDriver();
     let finishProbe!: () => void;
     vi.spyOn(driver, 'probe').mockImplementation(() => new Promise((resolve) => {
@@ -1657,16 +1817,27 @@ describe('overlapping chat starts (#2087)', () => {
     const started = tryStartChatAgent(params, provider, undefined, null);
     await vi.waitFor(() => expect(finishProbe).toBeDefined());
 
+    await whenSessionCapturesSettled();
+    let finishWrite!: () => void;
+    const write = new Promise<void>(resolve => { finishWrite = resolve; });
+    agentConfig.updateDurableConfig.mockReturnValueOnce(write);
     noteKillRequest('agent-1', { trigger: 'user' });
-    expect(await cancelChatStart('agent-1')).toBe(true);
+    try {
+      expect(await cancelChatStart('agent-1')).toBe(true);
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
+      expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'user', at: expect.any(String) } });
+      expect(sessionCaptureFor('agent-1')).toBeDefined();
+    } finally {
+      finishWrite();
+      finishProbe();
+      await whenSessionCapturesSettled();
+    }
     expect(untrackAgent).toHaveBeenCalledWith('agent-1');
-    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
     // The reason goes out before the exit, so the renderer shows Sleeping, not "couldn't start" (#2127).
     const reasonAt = vi.mocked(broadcastToAllWindows).mock.invocationCallOrder[
       vi.mocked(broadcastToAllWindows).mock.calls.findIndex((c) => c[0] === IPC.AGENT.AGENT_SLEEP_REASON)];
     expect(vi.mocked(broadcastToAllWindows)).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'agent-1', expect.objectContaining({ reason: 'user' }));
     expect(reasonAt).toBeLessThan(exitBroadcast.broadcastAgentExit.mock.invocationCallOrder.at(-1)!);
-    finishProbe();
     expect(await started).toBe('cancelled');
     expect(start).not.toHaveBeenCalled();
     expect(fallbackNotices()).toEqual([]);
@@ -1681,9 +1852,55 @@ describe('overlapping chat starts (#2087)', () => {
     await cancelChatStart('agent-1');
     driver.starts[0].resolve();
     expect(await started).toBe('cancelled');
-    await settle();
+    await flushMicrotasks();
     expect(driver.last.closed).toBe(true);
     expect(getAgentRuntime('agent-1')).toBeUndefined();
+  });
+
+  it('Restart cancels a hung opening and keeps its exact source until its late process exit is proven', async () => {
+    const driver = new HangingDriver(); registerChatDriver(driver);
+    const started = tryStartChatAgent({ ...params, mission: undefined }, provider, undefined, null);
+    await vi.waitFor(() => expect(driver.starts).toHaveLength(1));
+    const original = getAgentRuntime('agent-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopping = cancelChatStart('agent-1', { confirmRestartExit: true });
+      const refused = expect(stopping).rejects.toThrow('not confirmed exit');
+      await vi.advanceTimersByTimeAsync(RESTART_OPEN_EXIT_WAIT_MS); await refused;
+    } finally { vi.useRealTimers(); }
+    expect(driver.starts[0].opts.signal?.aborted).toBe(true);
+    expect(getAgentRuntime('agent-1')).toBe(original);
+    expect(hasChatStartInFlight('agent-1')).toBe(true);
+    driver.starts[0].resolve();
+    const close = driver.last.close.bind(driver.last);
+    const stop = vi.fn(async () => { await close(); return { exitConfirmed: true }; });
+    Object.assign(driver.last, { close: vi.fn(async () => {}), stopForRestart: stop, hasExited: () => driver.last.closed });
+    await flushMicrotasks();
+    expect(await cancelChatStart('agent-1', { confirmRestartExit: true })).toBe(true);
+    expect(await started).toBe('cancelled');
+    expect(stop).toHaveBeenCalled();
+    expect(hasChatStartInFlight('agent-1')).toBe(false);
+    expect(getAgentRuntime('agent-1')).toBeUndefined();
+    expect(fallbackNotices()).toEqual([]);
+  });
+
+  it('preserves an unknown initial prompt through Restart cancellation rather than reporting not started', async () => {
+    class PendingMissionDriver extends FakeChatDriver {
+      entered = false;
+      override async start(opts: ChatDriverStartOptions): Promise<ChatDriverSession> {
+        const session = await super.start(opts);
+        session.send = async () => { this.entered = true; return new Promise<never>(() => {}); };
+        Object.assign(session, { stopForRestart: async () => { await session.close(); return { exitConfirmed: true }; }, hasExited: () => this.last.closed });
+        return session;
+      }
+    }
+    const driver = new PendingMissionDriver(); registerChatDriver(driver);
+    const started = tryStartChatAgent({ ...params, mission: 'synthetic initial prompt' }, provider, undefined, null);
+    const unknown = expect(started).rejects.toMatchObject({ code: 'chat_input_outcome_unknown' });
+    await vi.waitFor(() => expect(driver.entered).toBe(true));
+    await getAgentRuntime('agent-1')?.takeQueueForRestart?.({});
+    expect(await cancelChatStart('agent-1', { confirmRestartExit: true })).toBe(true);
+    await unknown; expect(fallbackNotices()).toEqual([]); expect(driver.sessions).toHaveLength(1);
   });
 
   it('reports no start in flight when there is nothing to cancel', async () => {
@@ -1710,22 +1927,45 @@ describe('stopAllChatAgents (#2053)', () => {
     const starting = tryStartChatAgent({ ...params, agentId: 'agent-2' }, provider, undefined, null);
     await vi.waitFor(() => expect(driver.pending).toHaveLength(1));
 
-    // The native-id write on session end lands late.
+    await whenSessionCapturesSettled();
     const written: string[] = [];
+    let releaseWrite!: () => void;
+    let signalWriteEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const entered = new Promise<void>((resolve) => { signalWriteEntered = resolve; });
+    let writeEntered = false;
     agentConfig.touchSessionEntry.mockImplementation(async (_p: string, agentId: string, id: string) => {
-      await new Promise((r) => setTimeout(r, 20));
+      writeEntered = true;
+      signalWriteEntered();
+      await gate;
       written.push(`${agentId}:${id}`);
     });
 
-    await stopAllChatAgents();
-    expect(driver.sessions[0].closed).toBe(true);
-    expect(getAgentRuntime('agent-1')).toBeUndefined();
-    expect(driver.pending[0].signal?.aborted).toBe(true);
-    expect(await starting).toBe('cancelled');
-    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-2', 0);
+    const stop = stopAllChatAgents();
+    let snapshot: Promise<string[]> | undefined;
+    try {
+      await Promise.race([entered, stop]);
+      expect(writeEntered).toBe(true);
+      expect(sessionCaptureFor('agent-1')).toBeDefined();
+      expect(written).toEqual([]);
+      snapshot = whenSessionCapturesSettled().then(() => written.slice());
+      void Promise.allSettled([snapshot]);
 
-    await whenSessionCapturesSettled();
-    expect(written).toContain('agent-1:native-1');
+      releaseWrite();
+      await stop;
+      expect(driver.sessions[0].closed).toBe(true);
+      expect(getAgentRuntime('agent-1')).toBeUndefined();
+      expect(driver.pending[0].signal?.aborted).toBe(true);
+      expect(await starting).toBe('cancelled');
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-2', 0);
+
+      await whenSessionCapturesSettled();
+      expect(written).toContain('agent-1:native-1');
+      expect(await snapshot).toContain('agent-1:native-1');
+    } finally {
+      releaseWrite();
+      await Promise.allSettled([stop, starting, snapshot]);
+    }
   });
 
   it('settles even when a driver close fails', async () => {

@@ -68,6 +68,7 @@ global:sleep_helper readOnly=false destructive=true openWorld=false
 global:wake_helper readOnly=false destructive=false openWorld=false
 global:list_projects readOnly=true destructive=false openWorld=false
 global:message_parent readOnly=false destructive=false openWorld=false
+global:transfer_helper readOnly=false destructive=false openWorld=false
 global:list_models readOnly=true destructive=false openWorld=true
 global:list_agents readOnly=true destructive=false openWorld=false
 global:inspect_helper readOnly=true destructive=false openWorld=false
@@ -77,6 +78,7 @@ global:write_memory readOnly=false destructive=false openWorld=false
 global:list_abilities readOnly=true destructive=false openWorld=false
 global:tell_user readOnly=false destructive=false openWorld=false
 global:voice_call_context readOnly=false destructive=false openWorld=false
+global:voice_offer_floor readOnly=false destructive=false openWorld=false
 global:search_memory readOnly=true destructive=false openWorld=false
 global:update_project readOnly=false destructive=false openWorld=false
 global:update_agent readOnly=false destructive=false openWorld=false
@@ -108,6 +110,14 @@ global:delete_agent_template readOnly=false destructive=true openWorld=false
 global:create_managed_agent readOnly=false destructive=false openWorld=false
 global:restart_agent readOnly=false destructive=true openWorld=false
 global:delete_agent readOnly=false destructive=true openWorld=false
+global:list_mcp_installations readOnly=true destructive=false openWorld=false
+global:get_mcp_install_status readOnly=true destructive=false openWorld=false
+global:propose_mcp_install readOnly=false destructive=false openWorld=false
+global:apply_mcp_install readOnly=false destructive=true openWorld=true
+global:check_mcp_install_loaded readOnly=true destructive=false openWorld=false
+global:verify_mcp_install readOnly=false destructive=false openWorld=true
+global:disconnect_mcp_install readOnly=false destructive=true openWorld=true
+global:reload_mcp_install readOnly=false destructive=true openWorld=false
 global:answer_helper_question readOnly=false destructive=false openWorld=false
 global:preview_group_project_create readOnly=true destructive=false openWorld=false
 global:create_group_project readOnly=false destructive=false openWorld=false
@@ -186,6 +196,8 @@ global:get_annex_peer_report_cached readOnly=true destructive=false openWorld=fa
 global:set_theme readOnly=false destructive=false openWorld=false
 global:get_voice_settings readOnly=true destructive=false openWorld=false
 global:update_voice_settings readOnly=false destructive=false openWorld=false
+global:get_telemetry_export readOnly=true destructive=false openWorld=false
+global:update_telemetry_export readOnly=false destructive=false openWorld=true
 global:scribe_record_episode readOnly=false destructive=false openWorld=false
 global:scribe_emit_finding readOnly=false destructive=false openWorld=false
 global:scribe_update_finding readOnly=false destructive=false openWorld=false
@@ -200,5 +212,6 @@ global:stop_scribe readOnly=false destructive=false openWorld=false
 global:list_scribes readOnly=true destructive=false openWorld=false
 global:scribe_calibration_summary readOnly=true destructive=false openWorld=false
 global:scribe_run_synthesis readOnly=false destructive=false openWorld=false
-global:scribe_run_shadow readOnly=false destructive=false openWorld=false"
+global:scribe_run_shadow readOnly=false destructive=false openWorld=false
+global:write_move_handoff readOnly=false destructive=false openWorld=false"
 `;

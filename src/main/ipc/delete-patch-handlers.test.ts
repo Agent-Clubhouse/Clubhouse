@@ -73,6 +73,22 @@ it('withholds private read results after original window retirement during a rea
   const pending = handle(IPC.AGENT.READ_RECOVERED_PATCH)(e, artifact.id, 0, 1); e.sender.emit('destroyed');
   part.resolve({ artifact, data: bytes, offset: 0, eof: true }); await expect(pending).rejects.toThrow('recovered_patch_human_window_required');
 });
+it('maps only actual retired human window errors to recovered_patch_human_window_required, not plain Errors with that message', async () => {
+  const e = event();
+  mocks.list.mockRejectedValueOnce(new Error('recovered_patch_human_window_required'));
+  await expect(handle(IPC.AGENT.LIST_RECOVERED_PATCHES)(e)).rejects.toThrow('recovered_patch_unavailable');
+
+  vi.mocked(dialog.showSaveDialog).mockRejectedValueOnce(new Error('recovered_patch_human_window_required'));
+  expect(await handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact)).toEqual({ state: 'failed', reason: 'recovered_patch_unavailable' });
+
+  const picked = deferred<{ canceled: boolean; filePath: string }>();
+  vi.mocked(dialog.showSaveDialog).mockReturnValueOnce(picked.promise);
+  const pending = handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact);
+  await vi.waitFor(() => expect(dialog.showSaveDialog).toHaveBeenCalledTimes(2));
+  e.sender.emit('destroyed');
+  picked.resolve({ canceled: false, filePath: '/chosen-by-person/recovery.patch' });
+  expect(await pending).toEqual({ state: 'failed', reason: 'recovered_patch_human_window_required' });
+});
 it('serializes duplicate Save submissions while preserving the original operation', async () => {
   const e = event(), picked = deferred<{ canceled: boolean; filePath: string }>(); vi.mocked(dialog.showSaveDialog).mockReturnValueOnce(picked.promise);
   const pending = handle(IPC.AGENT.SAVE_RECOVERED_PATCH)(e, artifact); await vi.waitFor(() => expect(dialog.showSaveDialog).toHaveBeenCalledOnce());

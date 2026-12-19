@@ -34,6 +34,7 @@ vi.mock('../orchestration-policy', () => ({
 }));
 vi.mock('../agent-grants-store', () => ({
   getAgentGrantChanges: (id: string) => mocks.changes.get(id),
+  readAgentGrantChangesForDisplay: (id: string) => ({ state: 'ok', value: mocks.changes.get(id), inputs: [] }),
   updateAgentGrantChanges: vi.fn(async (id: string, fn: (c: unknown) => unknown) => { mocks.changes.set(id, fn(mocks.changes.get(id))); }),
 }));
 vi.mock('../grant-telemetry', () => ({ recordGrantChange: () => {} }));
@@ -86,7 +87,9 @@ describe('readDispatcherAbilities follows the Dispatcher\'s live grants', () => 
     expect(line(groups, 'projects', 'Change app settings')).toBe('Change app settings, after asking you');
     expect(capabilitiesText(groups)).not.toContain('permissions of');
     expect(line(groups, 'agents', 'Edit the setup')).toBe('Edit the setup of any agent, after asking you');
-    expect(line(groups, 'new', 'connections for any')).toBe('Make and remove connections for any agent, after asking you');
+    const connections = groups.find(g => g.id === 'new')?.lines;
+    expect(connections?.find(l => l.text.startsWith('View connections for any agent'))?.text).toBe('View connections for any agent, after asking you');
+    expect(connections?.find(l => l.text.startsWith('Make and remove connections for any agent'))?.text).toBe('Make and remove connections for any agent, after asking you');
   });
 
   it('changes when a grant is changed on its permissions page', async () => {
@@ -113,6 +116,13 @@ describe('readDispatcherAbilities follows the Dispatcher\'s live grants', () => 
 });
 
 describe('readDispatcherAbilities offers only what a tool can do (#3238)', () => {
+  it.each([DISPATCHER, '/another-project'])('uses its real project for an explicit view Off on %s', async projectPath => {
+    expect(line(await readDispatcherAbilities(), 'new', 'View my own connections')).toBe('View my own connections');
+    await setAgentGrant(DISPATCHER, 'disp', { action: 'connection.read', target: { kind: 'project', project: { path: projectPath } }, mode: 'off' });
+    const on = (await readDispatcherAbilities()).filter(g => g.id !== 'off');
+    expect(line(on, 'new', 'View my own connections')).toBe(projectPath === DISPATCHER ? undefined : 'View my own connections');
+  });
+
   it('leaves out a grant no registered tool uses, whatever its mode', async () => {
     mocks.callable = new Set(['agent.read', 'agent.message', 'project.read']);
     await setAgentGrant(DISPATCHER, 'disp', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' });
@@ -120,6 +130,16 @@ describe('readDispatcherAbilities offers only what a tool can do (#3238)', () =>
     const actions = groups.flatMap((g) => g.lines).flatMap((l) => l.actions);
     expect(new Set(actions)).toEqual(new Set(['agent.read', 'agent.message', 'project.read']));
     expect(capabilitiesText(groups)).not.toMatch(/add or open projects|app settings/i);
+  });
+
+  it('keeps view decisions before filtering callable actions', async () => {
+    mocks.callable = new Set(['connection.read']);
+    const viewOnly = await readDispatcherAbilities();
+    expect(viewOnly.flatMap(g => g.lines.flatMap(l => l.actions))).toContain('connection.read');
+    expect(capabilitiesText(viewOnly)).toContain('View connections for agents connected to me');
+    mocks.callable = new Set(['connection.manage']);
+    const changeOnly = await readDispatcherAbilities();
+    expect(changeOnly.flatMap(g => g.lines.flatMap(l => l.actions))).not.toContain('connection.read');
   });
 
   it('offers adding projects, after asking, when add_project is registered', async () => {

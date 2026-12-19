@@ -3,6 +3,7 @@
  * running agents need: which setup each session started with, whether it has
  * changed since, and restarting so it picks the change up.
  */
+import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { readSelectedDeliveryForDisplay } from './delivery-display-evidence';
 import { agentDisplayInput, type DisplayReceipt, type DisplayValue } from '../display-settings';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
@@ -144,7 +145,8 @@ export function recordMcpStartProblems(agentId: string, problems: ManagedMcpProb
 }
 
 /** Spawn path: write the setup into the agent's folder and remember what this session got. */
-export async function deliverForSpawn(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider): Promise<void> {
+export async function deliverForSpawn(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, installation?: InstallationLaunch): Promise<void> {
+  installationDelivery.require(agent.id, installation);
   if (!agent.managed) {
     delivered.delete(agent.id);
     failedDeliveries.delete(agent.id);
@@ -158,6 +160,7 @@ export async function deliverForSpawn(projectPath: string, agent: DurableAgentCo
     await keepInstructionsAtFirstStart(agent, provider);
     record = await deliverManagedSetup({
       service: managedAgents(), projectPath, agent, provider,
+      installation,
       backupRoot: path.join(managedStateDir(), 'replaced-skills', agent.id),
     });
   } catch (err) {
@@ -211,9 +214,11 @@ export async function quickLaunchFor(
   return provider.buildMcpArgs ? launch : { ...launch, servers: {} };
 }
 
-export async function managedMcpServersFor(agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
+export async function managedMcpServersFor(agent: DurableAgentConfig, installation?: InstallationLaunch): Promise<Record<string, McpServerDef>> {
   if (!agent.managed) return {};
-  return mcpServersOf(await resolveManagedSetup(managedAgents(), agent.managed, agent));
+  const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
+  installationDelivery.require(agent.id, installation);
+  return mcpServersOf(resolved, installation);
 }
 
 /** `libraryHeads` lets a batch read the library's index once (#5445). */
@@ -496,6 +501,7 @@ export async function isAgentWorking(agentId: string): Promise<boolean> {
  * start, and starting it here would wake it outside the wake rules.
  */
 export async function restartManagedAgent(projectPath: string, agentId: string, options: { fresh?: boolean; whenTurnEnds?: boolean; authorize?: () => Promise<RestartAuthorization> } = {}): Promise<{ resumed: boolean; noSession?: boolean }> {
+  const checkInstallation = installationDelivery.restart(agentId, !!options.fresh);
   const originalRuntime = restartRuntimeIdentity(agentId);
   const originalProvider = agentRegistry.get(agentId)?.orchestrator;
   const target = await agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true });
@@ -534,6 +540,7 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
           try { assertRestartConfig(projectPath, agentId, before.agent); }
           catch (err) { throw err instanceof RestartConfigUnloadedError ? new ReloadedBeforeStopError(err.message) : err; }
           assertOriginal();
+          checkInstallation('stop');
           // Waiting for the turn end promised not to cut one off: a turn that began while this prepared is waited out too.
           if (options.whenTurnEnds && busy(agentId)) throw new TurnStartedError('A turn started before the stop.');
         };
@@ -562,6 +569,7 @@ export async function restartManagedAgent(projectPath: string, agentId: string, 
             }
             assertRestartConfig(projectPath, agentId, agent);
             assertStopped(candidate);
+            checkInstallation('start');
             createdChat = candidate;
           };
           beforeCreate();

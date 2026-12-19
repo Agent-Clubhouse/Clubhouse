@@ -63,7 +63,9 @@ class FakeChild extends EventEmitter {
 }
 
 const COMMAND = { binary: 'acp-agent', args: [] as string[] };
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function tick(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 
 function connect() {
   const ends: AcpTransportEnd[] = [];
@@ -74,6 +76,36 @@ function connect() {
 beforeEach(() => { spawned.length = 0; onSpawn = undefined; });
 
 describe('stdio connector guard (deterministic)', () => {
+  it('confirms a restart stop from child exit evidence and permits retry', async () => {
+    const { transport, child } = connect();
+    child.kill.mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      const stopping = transport.stopForRestart!();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await stopping).toEqual({ exitConfirmed: false });
+      expect(transport.hasExited!()).toBe(false);
+      child.kill.mockImplementation(() => { child.emit('exit', null, 'SIGTERM'); return true; });
+      const calls = child.kill.mock.calls.length;
+      const retry = transport.stopForRestart!();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await retry).toEqual({ exitConfirmed: true });
+      expect(child.kill.mock.calls.length).toBeGreaterThan(calls);
+      expect(transport.hasExited!()).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('ordinary Stop is bounded after an unconfirmed Restart stop', async () => {
+    const { transport, child, ends } = connect(); child.kill.mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      const strict = transport.stopForRestart!(); await vi.advanceTimersByTimeAsync(10_000);
+      expect(await strict).toEqual({ exitConfirmed: false });
+      const close = transport.close(); await vi.advanceTimersByTimeAsync(10_000); await close;
+      expect(ends).toHaveLength(1); expect(transport.hasExited!()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('refuses a message while stdin is not writable, before the transport has ended, and writes nothing', () => {
     const { transport, ends, child } = connect();
     child.stdin.writable = false;

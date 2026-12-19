@@ -112,9 +112,31 @@ describe('safe-mode', () => {
       expect(fs.unlinkSync).toHaveBeenCalledWith(MARKER_PATH);
     });
 
-    it('does not throw when file does not exist', () => {
-      vi.mocked(fs.unlinkSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    it('stays silent and does not throw when the marker is already gone', () => {
+      vi.mocked(fs.unlinkSync).mockImplementationOnce(() => { throw Object.assign(new Error(`ENOENT: ${MARKER_PATH}`), { code: 'ENOENT' }); });
       expect(() => clearMarker()).not.toThrow();
+      expect(appLog).not.toHaveBeenCalled();
+      expect(telEvent).not.toHaveBeenCalled();
+    });
+
+    it.each(['EPERM', 'EBUSY', 'EACCES'])('logs one diagnostic with only the %s code and does not throw', (code) => {
+      vi.mocked(fs.unlinkSync).mockImplementationOnce(() => { throw Object.assign(new Error(`${code}: ${MARKER_PATH}`), { code }); });
+      expect(() => clearMarker()).not.toThrow();
+      expect(appLog).toHaveBeenCalledTimes(1);
+      expect(appLog).toHaveBeenCalledWith('core:safe-mode', 'warn', 'Could not remove the startup marker', { meta: { code } });
+      expect(telEvent).not.toHaveBeenCalled();
+    });
+
+    it('logs an unrecognised or missing code as unknown, never the raw message or path', () => {
+      vi.mocked(fs.unlinkSync).mockImplementationOnce(() => { throw Object.assign(new Error(`secret ${MARKER_PATH}`), { code: `E_${MARKER_PATH}` }); });
+      expect(() => clearMarker()).not.toThrow();
+      vi.mocked(fs.unlinkSync).mockImplementationOnce(() => { throw new Error(`secret ${MARKER_PATH}`); });
+      expect(() => clearMarker()).not.toThrow();
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['core:safe-mode', 'warn', 'Could not remove the startup marker', { meta: { code: 'unknown' } }],
+        ['core:safe-mode', 'warn', 'Could not remove the startup marker', { meta: { code: 'unknown' } }],
+      ]);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(MARKER_PATH);
     });
   });
 

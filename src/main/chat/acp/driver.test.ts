@@ -79,9 +79,27 @@ async function open(agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDri
   return { agent, driver, session, drafts: new Drafts(session) };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function settle(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 // ChatDriverSession.isClosed comes with the #3804 contract; read it structurally until then.
 const closed = (session: ChatDriverSession) => (session as { isClosed?(): boolean }).isClosed?.();
+
+describe('ACP restart stop retries', () => {
+  it('ordinary Stop still closes the transport after a failed strict stop', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const close = vi.fn(); const strict = vi.fn(async () => ({ exitConfirmed: false }));
+    const driver = createAcpChatDriver(SPEC, { connect: () => handlers => {
+      const transport = agent.connector(handlers);
+      return { ...transport, stopForRestart: strict, close: async () => { close(); await transport.close(); } };
+    }, clientVersion: '9.9.9' });
+    const session = await driver.start(START);
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: false });
+    expect(await session.stopForRestart!()).toEqual({ exitConfirmed: false });
+    expect(strict).toHaveBeenCalledTimes(2);
+    await session.close(); expect(close).toHaveBeenCalledOnce();
+  });
+});
 
 describe('ACP driver: negotiation', () => {
   it('checks scoped authority at prompt publication without fencing local sends', async () => {
@@ -174,6 +192,27 @@ describe('ACP driver: negotiation', () => {
       },
     });
     expect(await driver.probe('/bin/agent')).toMatchObject({ handshakeOk: false, errorCode: 'process_exited' });
+  });
+
+  it('classifies protocol version mismatch as protocol_error by type, not message text', async () => {
+    const mismatchAgent = new ScriptedAcpAgent({ initialize: { protocolVersion: 2 } });
+    const mismatchDriver = createAcpChatDriver(SPEC, { connect: () => mismatchAgent.connector });
+    expect(await mismatchDriver.probe('/bin/agent')).toMatchObject({
+      handshakeOk: false,
+      errorCode: 'protocol_error',
+      error: 'ACP agent answered protocol version 2; Clubhouse speaks 1',
+    });
+
+    const plainErrorDriver = createAcpChatDriver(SPEC, {
+      connect: () => {
+        throw new Error('ACP agent answered protocol version 2; Clubhouse speaks 1');
+      },
+    });
+    expect(await plainErrorDriver.probe('/bin/agent')).toMatchObject({
+      handshakeOk: false,
+      errorCode: 'unknown',
+      error: 'ACP agent answered protocol version 2; Clubhouse speaks 1',
+    });
   });
 });
 
@@ -312,6 +351,130 @@ describe('ACP driver: permissions and questions', () => {
     await expect(session.respondPermission(request.requestId, 'allow')).rejects.toThrow(/No open permission/);
     // The runtime writes permission_resolved for its own answer.
     expect(drafts.of('permission_resolved')).toEqual([]);
+  });
+
+  it('passes a title-only ACP request without a completeness claim', async () => {
+    const { agent, session, drafts } = await open();
+    await session.send([{ type: 'text', text: 'Synthetic request' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    const asked = agent.requestPermission(prompt.sessionId, { toolCallId: '', title: 'Run the chosen action' });
+    try {
+      await drafts.untilType('permission_request');
+      const request = drafts.of('permission_request')[0].data;
+      expect(request).toMatchObject({ title: 'Run the chosen action', contentUnavailable: false });
+      expect(request.toolCallId).toBeUndefined();
+      await session.respondPermission(request.requestId, 'allow');
+      expect((await asked.response).result).toMatchObject({ outcome: { optionId: 'allow' } });
+    } finally { await session.interrupt(); await asked.response; prompt.end('end_turn'); await session.close(); }
+  });
+
+  it.each(['never', 'start', 'update'] as const)('carries its own kind and the session call record (%s)', async (reported) => {
+    const { agent, session, drafts } = await open();
+    await session.send([{ type: 'text', text: 'Synthetic request' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    if (reported === 'start') agent.update(prompt.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'earlier', kind: 'execute', title: 'Earlier action', status: 'pending' });
+    if (reported === 'update') agent.update(prompt.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'earlier', status: 'in_progress' });
+    const asked = agent.requestPermission(prompt.sessionId, { toolCallId: 'earlier', kind: 'execute', title: 'Synthetic action' });
+    try {
+      await drafts.untilType('permission_request');
+      expect(drafts.of('permission_request')[0].data).toMatchObject({ toolKind: 'execute', toolCallReported: reported === 'start' ? true : reported === 'update' ? 'update' : false });
+    } finally { await session.interrupt(); await asked.response; prompt.end('end_turn'); await session.close(); }
+  });
+
+  it('includes the entire inline ACP proposal, including locations', async () => {
+    const { agent, session, drafts } = await open();
+    await session.send([{ type: 'text', text: 'Synthetic request' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    const asked = agent.requestPermission(prompt.sessionId, { toolCallId: 'inline', title: 'Update the selected file', content: [{ type: 'diff', path: '/synthetic/a', oldText: 'old', newText: 'new' }], locations: [null, { path: '/synthetic/a', line: 3 }] as never });
+    try {
+      await drafts.untilType('permission_request');
+      expect(drafts.of('permission_request')[0].data).toMatchObject({ contentUnavailable: false, content: [{ type: 'diff', path: '/synthetic/a', oldText: 'old', newText: 'new' }], locations: [{ path: '/synthetic/a', line: 3 }] });
+    } finally { await session.interrupt(); await asked.response; await session.close(); }
+  });
+
+  it.each([
+    ['image', [{ type: 'content', content: { type: 'image', data: 'synthetic', mimeType: 'image/png' } }], true, []],
+    ['resource text', [{ type: 'content', content: { type: 'resource', resource: { uri: 'synthetic:test', text: 'Visible resource text' } } }], false, [{ type: 'text', text: 'synthetic:test\nVisible resource text' }]],
+    ['resource blob', [{ type: 'content', content: { type: 'resource', resource: { uri: 'synthetic:test', blob: 'synthetic' } } }], true, []],
+    ['terminal', [{ type: 'terminal', terminalId: 'synthetic-terminal' }], true, []],
+  ])('marks unshown ACP %s content without losing resource text', async (_name, content, unavailable, shown) => {
+    const { agent, session, drafts } = await open();
+    await session.send([{ type: 'text', text: 'Synthetic request' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    const asked = agent.requestPermission(prompt.sessionId, { toolCallId: 'inline', title: 'Synthetic action', content: content as never });
+    try {
+      await drafts.untilType('permission_request');
+      expect(drafts.of('permission_request')[0].data).toMatchObject({ contentUnavailable: unavailable, content: shown });
+    } finally { await session.interrupt(); await asked.response; prompt.end('end_turn'); await session.close(); }
+  });
+
+  it.each(['resume', 'new driver'] as const)('refuses old cards after %s of the same session', async (replacement) => {
+    for (const kind of ['permission', 'question'] as const) {
+      const agents = [new ScriptedAcpAgent({ initialize: FULL_INIT, sessions: { shared: [] } }), new ScriptedAcpAgent({ initialize: FULL_INIT, sessions: { shared: [] } })];
+      let index = 0;
+      const create = () => createAcpChatDriver(SPEC, { connect: () => agents[index++].connector });
+      const driver = create();
+      const raise = async (session: ChatDriverSession, agent: ScriptedAcpAgent) => {
+        const drafts = new Drafts(session);
+        await session.send([{ type: 'text', text: 'Synthetic request' }], 'prompt');
+        const prompt = await agent.nextPrompt();
+        const asked = kind === 'permission' ? agent.requestPermission(prompt.sessionId, { toolCallId: 'same', title: 'Synthetic action' })
+          : agent.elicit({ mode: 'form', sessionId: prompt.sessionId, message: 'Synthetic choice?', requestedSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } });
+        let answered = false;
+        const response = asked.response.then((result) => { answered = true; return result; });
+        await drafts.untilType(kind === 'permission' ? 'permission_request' : 'question');
+        const requestId = kind === 'permission' ? drafts.of('permission_request')[0].data.requestId : drafts.of('question')[0].data.requestId;
+        return { drafts, requestId, response, answered: () => answered };
+      };
+      const first = await driver.start({ ...START, resumeNativeSessionId: 'shared' });
+      const old = await raise(first, agents[0]);
+      await first.interrupt();
+      await old.response;
+      await first.close();
+      const next = await (replacement === 'resume' ? driver : create()).start({ ...START, resumeNativeSessionId: 'shared' });
+      const current = await raise(next, agents[1]);
+      try {
+        expect(next.nativeSessionId).toBe('shared');
+        expect(current.requestId).not.toBe(old.requestId);
+        if (kind === 'permission') await expect(next.respondPermission(old.requestId, 'allow')).rejects.toThrow(/No open/);
+        else await expect(next.answerQuestion(old.requestId, { answer: 'Yes' })).rejects.toThrow(/No open/);
+        expect(current.answered()).toBe(false);
+        expect(agents[1].answers).toBe(0);
+        expect(current.drafts.of(kind === 'permission' ? 'permission_resolved' : 'question_resolved')).toEqual([]);
+        if (kind === 'permission') await next.respondPermission(current.requestId, 'allow');
+        else await next.answerQuestion(current.requestId, { answer: 'Yes' });
+        const response = await current.response;
+        expect(response.result).toMatchObject(kind === 'permission' ? { outcome: { optionId: 'allow' } } : { action: 'accept', content: { answer: 'Yes' } });
+      } finally { await next.interrupt(); await current.response; await next.close(); }
+    }
+  });
+
+  it('gives each run its own request ids', async () => {
+    const ask = async () => {
+      const { agent, session, drafts } = await open();
+      await session.send([{ type: 'text', text: 'x' }], 'prompt');
+      const prompt = await agent.nextPrompt();
+      const asked = agent.requestPermission(prompt.sessionId, { toolCallId: 't1', title: 'Run ls' });
+      await drafts.untilType('permission_request');
+      return { session, asked, prompt, requestId: drafts.of('permission_request')[0].data.requestId };
+    };
+    const first = await ask();
+    const second = await ask();
+    try {
+      expect(second.requestId).not.toBe(first.requestId);
+      await expect(second.session.respondPermission(first.requestId, 'allow')).rejects.toThrow(/No open permission/);
+      await second.session.respondPermission(second.requestId, 'allow');
+      expect((await second.asked.response).result).toMatchObject({ outcome: { optionId: 'allow' } });
+    } finally {
+      await first.session.interrupt();
+      await second.session.interrupt();
+      await first.asked.response;
+      await second.asked.response;
+      first.prompt.end('end_turn');
+      second.prompt.end('end_turn');
+      await first.session.close();
+      await second.session.close();
+    }
   });
 
   it('reports a request the agent withdrew as cancelled by the agent', async () => {

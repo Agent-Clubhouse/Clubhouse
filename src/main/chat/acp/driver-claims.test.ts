@@ -30,7 +30,9 @@ const MODES: SessionModeState = {
 };
 const LEVELS: AcpLaunchSpec = { ...BASE, levels: POLICY, args: ({ extraArgs, level }) => ['acp', ...(level === 'full_access' ? ['--skip'] : []), ...extraArgs] };
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
+async function tick(): Promise<void> {
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+}
 
 async function open(spec: AcpLaunchSpec, agentOpts: ScriptedAgentOptions = {}, start: Partial<ChatDriverStartOptions> = {}) {
   const agent = new ScriptedAcpAgent({ initialize: INIT, ...agentOpts });
@@ -38,9 +40,9 @@ async function open(spec: AcpLaunchSpec, agentOpts: ScriptedAgentOptions = {}, s
   const driver = createAcpChatDriver(spec, { connect: (command) => { args = command.args; return agent.connector; } });
   const session = await driver.start({ ...START, ...start });
   const drafts: ChatEventDraft[] = [];
-  void (async () => { for await (const d of session.events) drafts.push(d); })();
+  const ended = (async () => { for await (const d of session.events) drafts.push(d); })();
   const of = <T extends ChatEventDraft['type']>(type: T) => drafts.filter((d): d is Extract<ChatEventDraft, { type: T }> => d.type === type);
-  return { agent, session, drafts, of, args: () => args };
+  return { agent, session, drafts, ended, of, args: () => args };
 }
 
 const text = (t: string) => [{ type: 'text' as const, text: t }];
@@ -130,11 +132,10 @@ describe('steer claim', () => {
   });
 
   it('a disconnect with two prompts unanswered settles nothing', async () => {
-    const { session, agent, of, drafts } = await open(STEER);
+    const { session, agent, of, drafts, ended } = await open(STEER);
     await steered(session, agent);
     agent.disconnect({ code: 1, signal: null });
-    await tick();
-    await tick();
+    await ended;
     expect(of('turn_ended')).toHaveLength(0);
     expect(of('notice')).toHaveLength(0);
     expect(drafts[drafts.length - 1]).toMatchObject({ type: 'error', data: { code: 'process_exited', fatal: true } });

@@ -14,6 +14,8 @@
  *   `session` lines;
  * - an event's `detail` (local only, §6.13). Its ids were hashed before they
  *   were written (`detailIds` included);
+ * - events without an explicit exportable instance policy, including legacy
+ *   unmarked events: any event name could have been produced with localOnly;
  * - attributes only the developer destination may get (`FRAMEBRIAR_ONLY_ATTRIBUTES`,
  *   such as the feedback report id), unless the caller says this is for it;
  * - any name or attribute the registry doesn't know, or whose value its format
@@ -29,8 +31,8 @@
  * Imports OpenTelemetry: load it lazily (lazy-chunks.js), never from the main bundle.
  *
  * Format versions: v4 session lines say the instrumentation scope and metric
- * temporality they were recorded with. v3 lines don't, and are converted on the
- * documented assumption that holds for every v3 file Clubhouse wrote: scope
+ * temporality they were recorded with. v5 adds per-event export policy. v3 lines
+ * don't, and are converted on the documented assumption for every v3 file: scope
  * `clubhouse` with no version, and per-window (delta) metric aggregates. Any
  * other version isn't replayed.
  */
@@ -44,6 +46,7 @@ import { AggregationTemporality, DataPointType, type MetricData, type ResourceMe
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { METRICS, SDK_ATTRIBUTE_KEYS, SPANS, isKnownEvent, isKnownMetric, isKnownSpan, type MetricDef } from '../../shared/telemetry/attributes';
 import { FRAMEBRIAR_ONLY_ATTRIBUTES } from './destinations/framebriar-source';
+import { isExportableEventPolicy } from './event-policy';
 import { sanitizeAttribute } from './redaction';
 import type { Scrubber } from './scrubber';
 
@@ -91,7 +94,7 @@ export interface ReplayResult {
   spans: ReadableSpan[];
   logs: ReadableLogRecord[];
   metrics: ResourceMetrics;
-  /** Lines that were left out: diag, bookkeeping, unknown names, or unreadable. */
+  /** Lines left out: policy withheld, diag, bookkeeping, unknown names, or unreadable. */
   skipped: number;
 }
 
@@ -136,8 +139,8 @@ function contextOf(traceId: unknown, spanId: unknown): SpanContext | undefined {
     : undefined;
 }
 
-/** The record formats this converter replays: v3 on the documented assumption, v4 as it says. */
-const REPLAYABLE_VERSIONS = [3, 4];
+/** v3/v4 retain their non-event signals; v5 also records event-instance policy. */
+const REPLAYABLE_VERSIONS = [3, 4, 5];
 
 function runOf(session: Line): RecordedRun {
   const str = (v: unknown) => (typeof v === 'string' && v.length <= 128 ? v : undefined);
@@ -288,6 +291,7 @@ function eventOf(line: Line, opts: ReplayOptions, scope: { name: string }, resou
   const name = line.name;
   // The detail (`line.detail`) is local only and is never read here.
   if (typeof name !== 'string' || !isKnownEvent(name) || name === 'clubhouse.exception') return undefined;
+  if (!isExportableEventPolicy(line.exportPolicy)) return undefined;
   const attributes = { ...attributesOf(line.attrs, opts), ...opts.itemAttributes, [SDK_ATTRIBUTE_KEYS.customEventName]: name };
   return logOf(line, resource, scope, name, attributes, severityOf(line.severity));
 }

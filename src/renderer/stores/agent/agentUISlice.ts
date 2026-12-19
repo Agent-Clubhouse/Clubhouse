@@ -8,7 +8,6 @@ export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISl
     activeAgentId: null,
     agentSettingsOpenFor: null,
     deleteDialogAgent: null,
-    sessionNamePromptFor: null,
     projectActiveAgent: {},
     agentSelectionSeq: 0,
 
@@ -59,7 +58,5 @@ export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISl
     openDeleteDialog: (agentId) => set({ deleteDialogAgent: agentId }),
 
     closeDeleteDialog: () => set({ deleteDialogAgent: null }),
-
-    setSessionNamePrompt: (agentId) => set({ sessionNamePromptFor: agentId }),
   };
 }

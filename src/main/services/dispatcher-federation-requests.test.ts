@@ -616,6 +616,39 @@ describe('federated request delivery and explicit outcomes (#3347, #3346)', () =
     const human = await f.b.api.offer(f.b.self.agentId, 'Desktop', f.a.self.agentId, 'human', 'Human work');
     expect(human.cause.depth).toBe(0);
   });
+  it('recovers ordinary causal reads at exact authority expiry but never selects the expired parent', async () => {
+    const f = fixture();
+    const parent = await f.a.api.news(f.b.self, f.a.self.agentId, { rootId: 'synthetic-expiring-root', depth: 2 }, { message: 'synthetic input' });
+    if (!parent) throw new Error('Synthetic news fixture did not create a parent');
+    const now = f.a.deps.now();
+    f.a.context.unknownInputOwnership();
+    f.a.context.prepare({ ...parent, id: 'synthetic-first-expiry', expiresAt: now + 100 }).accepted('prompt');
+    f.a.context.prepare({ ...parent, id: 'synthetic-second-expiry', expiresAt: now + 200 }, 'queued', true).accepted('queued');
+    f.a.context.start(); f.a.context.end();
+    f.a.deps.inputs = () => {
+      if (!f.a.context.ancestryKnown()) throw new Error('Causal input ancestry is unknown');
+      return f.a.context.inputs();
+    };
+    f.advance(99);
+    expect(() => f.a.api.cause(f.a.self.agentId)).toThrow('Causal input ancestry is unknown');
+    f.advance(1);
+    expect(() => f.a.api.cause(f.a.self.agentId)).toThrow('Causal input ancestry is unknown');
+    f.advance(99);
+    expect(() => f.a.api.cause(f.a.self.agentId)).toThrow('Causal input ancestry is unknown');
+    f.advance(1);
+    expect(f.a.api.cause(f.a.self.agentId)).toBeUndefined();
+    for (const id of ['synthetic-first-expiry', 'synthetic-second-expiry']) {
+      expect(() => f.a.api.cause(f.a.self.agentId, undefined, id)).toThrow('authorized input delivered into this turn');
+      await expect(f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, `synthetic-selector-${id}`, 'Synthetic work', id))
+        .rejects.toThrow('authorized input delivered into this turn');
+    }
+    expect(f.queue).toEqual([]);
+    expect(f.a.file().requests).toEqual([]);
+    const fresh = await f.a.api.offer(f.a.self.agentId, 'Laptop', f.b.self.agentId, 'synthetic-independent-after-expiry', 'Synthetic independent work');
+    expect(fresh.cause.depth).toBe(0);
+    expect(f.queue).toHaveLength(1);
+  });
+
   it('selects only among authorized delivered inputs, otherwise using the deepest in this turn', async () => {
     const f = fixture();
     const low = await f.b.api.news(f.a.self, f.b.self.agentId, { rootId: 'low', depth: 1 }, { message: 'low' });

@@ -27,7 +27,7 @@ function fakeRuntime(): TelemetryRuntime {
 }
 
 let rt: TelemetryRuntime;
-const publish = (events: ChatEvent[]) => events.forEach(publishChatEvent);
+const publish = (events: ChatEvent[]) => events.forEach(event => publishChatEvent(event));
 const spans = (name: string): ReplaySpan[] =>
   vi.mocked(rt.replaySpan).mock.calls.map((c) => c[0]).filter((s) => s.name === name);
 const counts = (name: string): Array<{ value: number; attrs: TelAttr[] }> =>
@@ -339,4 +339,19 @@ describe('review fixes', () => {
     expect(counts('clubhouse.agent.tool_calls')).toHaveLength(1);
     expect(attr(spans('clubhouse.agent.turn')[0].attrs, 'clubhouse.turn.tool_calls')).toBe(1);
   });
+});
+
+// Exercise model evidence through the installed chat bus subscriber and real turn recorder.
+it.each(['gpt-6.1-sol', null])('clears replaced context through chat telemetry (%s)', model => {
+  const base = chatFixture('codex', 'conversation')[0];
+  const emit = (type: string, data: unknown) => publishChatEvent({ ...base, type, data, turnId: 'model-test' } as ChatEvent);
+  emit('session_started', { driver: PROFILES.codex.driver, provider: PROFILES.codex.provider, model: 'gpt-6-luna' });
+  emit('turn_started', {});
+  emit('usage', { scope: 'turn', context: { used: 1200, size: 200000 } });
+  emit('session_info', { model });
+  emit('turn_ended', { stopReason: 'end_turn', usage: { input: 100 } });
+  const [record] = spans('clubhouse.agent.turn');
+  expect(attr(record.attrs, 'clubhouse.model.exact')).toBe(model ?? 'default');
+  expect(attr(record.attrs, 'clubhouse.turn.context_tokens')).toBeUndefined();
+  expect(attr(record.attrs, 'clubhouse.turn.context_limit')).toBeUndefined();
 });

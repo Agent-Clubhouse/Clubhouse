@@ -163,6 +163,8 @@ export interface PermissionItem extends ChatItemBase {
   kind: 'permission';
   request: PendingPermission;
   decision?: ChatEventDataMap['permission_resolved']['decision'];
+  /** Who answered it: 'voice' is a spoken approval on a call (#5680). */
+  by?: ChatEventDataMap['permission_resolved']['by'];
 }
 
 /** A question the agent asked, kept in the transcript with its answer once given. */
@@ -1059,7 +1061,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'permission_resolved': {
       // Its row, by id: every item belongs to the current session (a new one starts the items over).
       const row = findItemIndex(state.items, `permission:${sid}:${event.data.requestId}`);
-      if (row !== -1) state = { ...state, items: setItem(state.items, row, { ...(state.items[row] as PermissionItem), decision: event.data.decision }) };
+      if (row !== -1) state = { ...state, items: setItem(state.items, row, { ...(state.items[row] as PermissionItem), decision: event.data.decision, ...(event.data.by !== undefined && { by: event.data.by }) }) };
       const resolved = state.pendingPermissions.find((p) => p.requestId === event.data.requestId);
       const pendingPermissions = state.pendingPermissions.filter((p) => p.requestId !== event.data.requestId);
       // A plan approval (or denial) settles the plan card for that tool call.
@@ -1246,8 +1248,9 @@ interface ChatStoreState {
 
   /** Record what main said about whether a chat runtime runs the agent. */
   setRuntimeLive: (agentId: string, live: boolean) => void;
+  settleLocalView: (agentId: string, state: 'ended' | 'sleeping' | 'error') => void;
 
-  loadTranscript: (agentId: string, tail?: number) => Promise<void>;
+  loadTranscript: (agentId: string, tail?: number, refresh?: 'scoped-remount') => Promise<void>;
   applyEvent: (event: ChatEvent) => void;
   reset: (agentId: string) => void;
 
@@ -1500,12 +1503,37 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       set((s) => ({ live: { ...s.live, [agentId]: live } }));
     },
 
-    loadTranscript: async (agentId, tail) => {
-      if (get().loading[agentId]) return;
+    settleLocalView: (agentId, terminal) => {
+      // Invalidate the stale read, but keep live events already delivered to this
+      // window. Fold them once, with the usual session/seq dedupe, before settling.
+      const buffered = pendingLive.get(agentId) ?? [];
+      pendingLive.delete(agentId);
+      set(s => {
+        const loading = { ...s.loading };
+        delete loading[agentId];
+        const previous = foldChatEvents(s.agents[agentId], agentId, buffered);
+        const settled = settleDeadSession(settleCompaction(previous));
+        const state: ChatSessionState = terminal === 'error' ? 'error' : 'sleeping';
+        return {
+          loading, live: { ...s.live, [agentId]: false },
+          agents: { ...s.agents, [agentId]: { ...settled, state, items: stopStreaming(settled.items, undefined) } },
+        };
+      });
+    },
+
+    loadTranscript: async (agentId, tail, refresh) => {
+      if (get().loading[agentId] && !refresh) return;
       lastLoadTail.set(agentId, tail);
+      // A read begun before the view left may still report a running turn.
+      // Preserve its deliveries in the cache, then give the new read its own
+      // buffer. Only events after this point can supersede its runtime query.
+      const prior = refresh && pendingLive.get(agentId);
       const pending: ChatEvent[] = [];
       pendingLive.set(agentId, pending);
-      set((s) => ({ loading: { ...s.loading, [agentId]: true } }));
+      set((s) => ({
+        loading: { ...s.loading, [agentId]: true },
+        ...(prior?.length ? { agents: { ...s.agents, [agentId]: foldChatEvents(s.agents[agentId], agentId, prior) } } : {}),
+      }));
       let events: ChatEvent[] | null = null;
       // An agent on another desktop is read from there (#2390), never from this machine's chat runtime.
       const remote = remoteChatTarget(agentId);
@@ -1549,6 +1577,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       const refreshPending = remote !== null && remoteTranscriptRevisions.get(agentId) !== remoteRevision;
       const buffered = pending;
       pendingLive.delete(agentId);
+      // Even if history is unreadable, an authoritative stopped runtime can
+      // settle the scoped cache unless newer live output arrived during the read.
+      if (refresh && events === null && runtimeLive === false && !buffered.length) {
+        get().settleLocalView(agentId, 'sleeping');
+        return;
+      }
       // Live events that arrived during the read are newer than main's answer.
       if (runtimeLive !== undefined && buffered.length === 0) get().setRuntimeLive(agentId, runtimeLive);
       if (events === null) {
@@ -1674,13 +1708,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         ? window.clubhouse.chat.removeQueued(agentId, messageIds)
         : window.clubhouse.chat.removeQueued(agentId)),
     respondPermission: (agentId, requestId, optionId, extras) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
-        : window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras))),
+      answerOnce(agentId, requestId, async () => {
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.respondPermission(agentId, get().agents[agentId]?.sessionId, requestId, optionId, undefined, extras)
+          : await window.clubhouse.chat.respondPermission(agentId, requestId, optionId, extras);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     answerQuestion: (agentId, requestId, answers) =>
-      answerOnce(agentId, requestId, () => (remoteChatTarget(agentId)
-        ? remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
-        : window.clubhouse.chat.answerQuestion(agentId, requestId, answers))),
+      answerOnce(agentId, requestId, async () => {
+        const result = remoteChatTarget(agentId)
+          ? await remoteChat.answerQuestion(agentId, get().agents[agentId]?.sessionId, requestId, answers)
+          : await window.clubhouse.chat.answerQuestion(agentId, requestId, answers);
+        if (result && result.status === 'rejected') throw new Error(result.message);
+      }),
     setLevel: (agentId, level, expectedSessionId) => (remoteChatTarget(agentId)
       ? remoteChat.setLevel(agentId, expectedSessionId ?? get().agents[agentId]?.sessionId, level)
       : expectedSessionId === undefined ? window.clubhouse.chat.setLevel(agentId, level)

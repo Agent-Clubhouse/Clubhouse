@@ -106,6 +106,7 @@ export function createBridgeMock() {
       getGrantTools: async () => ({}),
       setGrant: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
       resetGrants: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
+      undoGrantChange: async () => ({ rows: [], helper: false, dispatcher: false, orchestrates: false }),
       onConfigsChanged: () => noop,
       listDurable: async () => [],
       getRunningStatuses: async () => [],
@@ -505,6 +506,7 @@ export function createBridgeMock() {
       agentUpdateSessionName: asyncNoop,
       agentSetGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
       agentResetGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
+      agentUndoGrantChange: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
       agentRestoreFromBackup: vi.fn(async () => ({ restoredCount: 0, agents: [] })),
       appGetLoggingSettings: vi.fn(async () => ({
         settings: { enabled: true, namespaces: {}, retention: 'medium' as const, minLogLevel: 'info' as const },
@@ -1123,6 +1125,12 @@ export function createBridgeMock() {
     hookServer: {
       onAgentsNeedRestart: () => noop,
     },
+    mcpInstall: {
+      list: async () => [],
+      answer: async () => 'stale',
+      enter: async () => 'unavailable',
+      onChanged: () => noop,
+    },
     legacyDefaults: {
       describe: async () => ({
         hasValues: false, instructions: '', pluginInstructions: [], permissions: { allow: [], deny: [] },
@@ -1279,6 +1287,7 @@ export function createBridgeMock() {
       backfillDismiss: async () => {},
     },
     chat: {
+      mountView: () => noop,
       readTranscript: async () => [],
       listSessions: async () => [],
       sendMessage: async () => ({ delivery: 'prompt' }),
@@ -1296,6 +1305,7 @@ export function createBridgeMock() {
       getRuntimeSettings: async () => ({}),
       saveRuntimeSettings: asyncNoop,
       getAgentRuntime: async () => ({ chat: false, chatAvailable: false }),
+      getPendingAsks: async () => undefined,
       listCheckpoints: async () => [],
       getChanges: async () => ({ available: false, files: [] }),
       revertTurn: async () => ({ reverted: [], conflicts: [], skipped: [] }),

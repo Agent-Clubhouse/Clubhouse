@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent, screen } from '@testing-library/react';
 import { FileViewer, clearFileCache, fileKey } from './FileViewer';
 import { disposeAllModels, getModelContent, isModelDirty } from './MonacoEditor';
 import { fileState } from './state';
@@ -41,6 +41,7 @@ vi.mock('./monaco-theme', () => {
           getModel: () => options.model,
           onDidChangeModelContent: (listener: () => void) => { listeners.push(listener); return { dispose: noop }; },
           onDidChangeCursorPosition: subscription,
+          getSelections: () => null,
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           getScrollTop: () => 0,
           getScrollLeft: () => 0,
@@ -141,4 +142,54 @@ it('settles after a save', async () => {
   await waitFor(() => expect(api.files.writeFile).toHaveBeenCalledWith('a.ts', 'EDITED'));
   await waitFor(() => expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(false));
   expect(scroll.saves).toBe(0);
+});
+
+async function openMixedFile() {
+  const api = createMockAPI({
+    files: {
+      ...createMockAPI().files,
+      readFile: vi.fn(async () => '\uFEFFone\r\ntwo\n'),
+      writeFile: vi.fn(async () => {}),
+      stat: vi.fn(async () => ({ size: 12, isDirectory: false, isFile: true, modifiedAt: 1 })),
+      watch: vi.fn(() => ({ dispose: () => {} })),
+    },
+    ui: { ...createMockAPI().ui, showConfirm: vi.fn(async () => false) },
+    context: { mode: 'project', projectId: 'p1', projectPath: '/project' },
+  });
+  render(<FileViewer api={api} />);
+  act(() => { fileState.openTab('a.ts', { preview: false }); });
+  await waitFor(() => expect(fake.editors).toHaveLength(1));
+  return api;
+}
+
+it('preserves the BOM and mixed line endings when saving through the close dialog', async () => {
+  const api = await openMixedFile();
+  act(() => fake.editors[0].type('edited\ntwo\n'));
+  fireEvent.click(screen.getByTitle('Close tab'));
+  await act(async () => { fireEvent.click(screen.getByText('Save')); });
+  expect(api.files.writeFile).toHaveBeenCalledWith('a.ts', '\uFEFFedited\r\ntwo\n');
+  expect(api.ui.showConfirm).not.toHaveBeenCalled();
+  expect(fileState.getTabByPath('a.ts')).toBeUndefined();
+});
+
+it.each(['shortcut', 'close dialog'])('asks before converting mixed endings after adding lines via %s', async (via) => {
+  const api = await openMixedFile();
+  act(() => fake.editors[0].type('one\nadded\ntwo\n'));
+  const save = async () => {
+    if (via === 'shortcut') {
+      await act(async () => { fake.editors[0].commands.get(0x0800 | 49)!(); });
+    } else {
+      fireEvent.click(screen.getByTitle('Close tab'));
+      await act(async () => { fireEvent.click(screen.getByText('Save')); });
+    }
+  };
+  await save();
+  expect(api.ui.showConfirm).toHaveBeenCalledWith(expect.stringContaining('convert them to LF'), expect.anything());
+  expect(api.files.writeFile).not.toHaveBeenCalled();
+  expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(true);
+
+  vi.mocked(api.ui.showConfirm).mockResolvedValueOnce(true);
+  await save();
+  expect(api.files.writeFile).toHaveBeenCalledExactlyOnceWith('a.ts', '\uFEFFone\nadded\ntwo\n');
+  expect(fileState.getTabByPath('a.ts')?.isDirty).toBeFalsy();
 });

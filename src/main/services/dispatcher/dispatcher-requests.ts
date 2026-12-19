@@ -45,6 +45,14 @@ export type RequestEnding = 'failed' | 'cancelled' | 'timed_out';
 export type RequestTurn = 'sending' | 'awaiting' | 'in_turn' | 'past';
 
 export interface DispatcherRequest {
+  /** Accepted by a replaced process; never silently replayed or withdrawn as unsent. */
+  outcomeUnknown?: true;
+  /** Its queued input is held in this app until a successful Restart. */
+  recoveryHeld?: true;
+  /** The host proved this held request had not reached the provider. */
+  recoveryUnsent?: true;
+  /** A relaunch must tell the person about input that was held in memory. */
+  recoveryNoticePending?: true;
   /** Main-only lineage captured when local work is created, never accepted from tool args. */
   federationInputs?: FederatedRequest[];
   id: string;
@@ -91,7 +99,7 @@ export function sameRequestKey(text: string): string {
 
 /** When a request under way times out, or null for one that isn't. */
 export function requestDeadline(r: DispatcherRequest): number | null {
-  if (r.status !== 'under_way') return null;
+  if (r.status !== 'under_way' || r.recoveryHeld) return null;
   if (r.turn === 'past' && r.agents.length === 0) return (r.turnEndedAt ?? r.handedOffAt) + QUIET_TIMEOUT_MS;
   return r.handedOffAt + REQUEST_TIMEOUT_MS;
 }
@@ -152,6 +160,7 @@ const listeners = new Set<() => void>();
 
 export type RequestEndedHandler = (request: DispatcherRequest, ending: RequestEnding, detail?: string) => void;
 let endedHandler: RequestEndedHandler | null = null;
+let recoveringWork = false;
 
 export function getRequestsPath(): string {
   return path.join(getBaseDirPath(), 'dispatcher-requests.json');
@@ -175,6 +184,16 @@ function load(now = Date.now()): DispatcherRequest[] {
   requests = saved.filter((r) => now - r.handedOffAt < REQUEST_TTL_MS).map((r) => {
     // The turns it waited on ended with the last run. One that ran out meanwhile is too stale to tell the user about.
     const next: DispatcherRequest = { ...r, agents: r.agents.filter((a) => typeof a === 'string') };
+    if (next.recoveryHeld) {
+      // Held queued input lives only in the old app process. A relaunch cannot
+      // claim it still has that input or silently submit it again.
+      delete next.recoveryHeld;
+      next.status = 'failed';
+      if (!next.recoveryUnsent) next.outcomeUnknown = true;
+      else delete next.outcomeUnknown;
+      next.recoveryNoticePending = true;
+      next.endedAt = now;
+    }
     if (Array.isArray(r.done)) next.done = r.done.filter((d) => typeof d === 'string');
     else delete next.done;
     if (r.reachedAt && typeof r.reachedAt === 'object') {
@@ -193,6 +212,7 @@ function load(now = Date.now()): DispatcherRequest[] {
     }
     return next;
   });
+  if (requests.some(request => request.recoveryNoticePending)) save();
   schedule();
   return requests;
 }
@@ -300,27 +320,37 @@ function reopen(r: DispatcherRequest, now: number): BeginResult {
   r.handedOffAt = now;
   delete r.endedAt;
   delete r.turnEndedAt;
+  delete r.outcomeUnknown;
+  delete r.recoveryUnsent;
+  delete r.recoveryNoticePending;
   changed(now);
   return { kind: 'again', request: copy(r), previous };
 }
 
 /**
- * The chat hands a request off. With an id, that request is handed off again.
- * Without one, the same words as a request under way are that request, and
- * the same words as one that ended without an answer retry it.
+ * The chat or voice front end hands a request off. With an id, that request is
+ * handed off again. Without one, the same words as a request under way are that
+ * request, and the same words as one that ended without an answer retry it.
+ * With `allowRepeat`, live spoken requests still honor any `recoveryHeld` entry
+ * but otherwise start a fresh request even if identical words were asked earlier.
  */
-export function beginRequest(text: string, now = Date.now(), id?: string): BeginResult {
+export function beginRequest(text: string, now = Date.now(), id?: string, options: { allowRepeat?: boolean } = {}): BeginResult {
   const all = load(now);
   if (id) {
     const named = all.find((r) => r.id === id);
+    if (named?.recoveryHeld) return { kind: 'already', request: copy(named) };
     return named ? reopen(named, now) : { kind: 'unknown' };
   }
   const key = sameRequestKey(text);
   const same = all.filter((r) => sameRequestKey(r.text) === key);
-  const underWay = same.find((r) => r.status === 'under_way');
-  if (underWay) return { kind: 'already', request: copy(underWay) };
-  const ended = same.filter((r) => r.status === 'failed' || r.status === 'cancelled' || r.status === 'timed_out').pop();
-  if (ended) return reopen(ended, now);
+  const held = same.find(request => request.recoveryHeld);
+  if (held) return { kind: 'already', request: copy(held) };
+  if (!options.allowRepeat) {
+    const underWay = same.find((r) => r.status === 'under_way');
+    if (underWay) return { kind: 'already', request: copy(underWay) };
+    const ended = same.filter((r) => r.status === 'failed' || r.status === 'cancelled' || r.status === 'timed_out').pop();
+    if (ended) return reopen(ended, now);
+  }
   const request: DispatcherRequest = {
     ...(localCallInputs().length && { federationInputs: structuredClone(localCallInputs()) }),
     id: newId(now), text: text.slice(0, TEXT_MAX), at: now, handedOffAt: now, status: 'under_way', turn: 'sending', agents: [],
@@ -336,8 +366,19 @@ export function withdrawRequest(begun: BeginResult, now = Date.now()): void {
   const all = load(now);
   const i = all.findIndex((r) => r.id === begun.request.id);
   if (i < 0) return;
+  if (all[i].outcomeUnknown) return;
   if (begun.kind === 'new') all.splice(i, 1);
   else all[i] = copy(begun.previous);
+  changed(now);
+}
+
+/** An exact Restart signal says this attempt may have reached the old provider. */
+export function markRequestOutcomeUnknown(id: string, now = Date.now()): void {
+  const request = find(id);
+  if (!request || request.outcomeUnknown || request.status === 'done') return;
+  request.outcomeUnknown = true; request.status = 'failed'; request.turn = 'past'; request.endedAt = now;
+  delete request.recoveryUnsent;
+  if (recoveringWork) request.recoveryHeld = true;
   changed(now);
 }
 
@@ -389,6 +430,8 @@ function afterTurn(r: DispatcherRequest, ending: RequestEnding | null, now: numb
 export function noteHandedOff(id: string, delivery: MessageDelivery | 'woke', mark: TurnMark, now = Date.now()): void {
   const r = find(id);
   if (!r || r.turn !== 'sending') return;
+  if (r.recoveryHeld) { delete r.recoveryHeld; r.handedOffAt = now; }
+  delete r.recoveryUnsent;
   // A turn still running wins over one that ended: a hand-off that waited behind another (deliveries go one at a
   // time) can see that one's turn start and end before its own starts, or before the turn it steered into ends.
   const last = turns.last;
@@ -409,6 +452,9 @@ export function noteHandedOff(id: string, delivery: MessageDelivery | 'woke', ma
 
 /** One of the Dispatcher's own chat events. The caller filters to its agent. */
 export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
+  // The replacement owns the old session's outcomes. Its stop/turn events must
+  // neither cancel unsent requests nor generate one chat update per request.
+  if (recoveringWork) return;
   const all = load(now);
   switch (event.type) {
     case 'turn_started': {
@@ -418,7 +464,7 @@ export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
       turns.error = undefined;
       let moved = false;
       for (const r of all) {
-        if (r.status === 'under_way' && r.turn === 'awaiting') { r.turn = 'in_turn'; moved = true; }
+        if (r.status === 'under_way' && r.turn === 'awaiting' && !r.recoveryHeld) { r.turn = 'in_turn'; delete r.recoveryUnsent; moved = true; }
       }
       if (moved) changed(now);
       return;
@@ -448,7 +494,7 @@ export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
       }
       const ending: RequestEnding = event.type === 'session_ended' && event.data.reason === 'stopped' ? 'cancelled' : 'failed';
       const detail = turns.error ?? (event.type === 'session_ended' ? event.data.message : undefined);
-      const waiting = all.filter((r) => r.status === 'under_way' && (r.turn === 'awaiting' || r.turn === 'in_turn'));
+      const waiting = all.filter((r) => r.status === 'under_way' && !r.recoveryHeld && (r.turn === 'awaiting' || r.turn === 'in_turn'));
       for (const r of waiting) end(r, ending, now, detail);
       turns.error = undefined;
       if (waiting.length) changed(now);
@@ -457,6 +503,120 @@ export function noteWorkEvent(event: ChatEvent, now = Date.now()): void {
     default:
       return;
   }
+}
+
+/** Hold request accounting while the runtime replaces its process and retains unsent input. */
+export function beginWorkRequestRecovery(startNow = Date.now()): {
+  finish(restoredTaskIds: readonly string[], unknownTaskIds: readonly string[], provenUnsentTaskIds?: readonly string[], finishNow?: number): string[];
+  abort(): void;
+} {
+  if (recoveringWork) throw new Error('Work recovery is already under way.');
+  recoveringWork = true;
+  const waiting = waitingRequests(startNow);
+  const priorRequests = new Map(load(startNow).map(request => [request.id, copy(request)]));
+  const priorHeld = new Map(load(startNow).map(request => [request.id, { held: request.recoveryHeld, unsent: request.recoveryUnsent }]));
+  for (const request of load(startNow)) if (request.status === 'under_way' && request.turn !== 'past') {
+    request.recoveryHeld = true;
+  }
+  changed(startNow);
+  let finished = false;
+  return {
+    finish(restoredTaskIds, unknownTaskIds, provenUnsentTaskIds = [], now = startNow) {
+      if (finished) return [];
+      finished = true;
+      const restored = new Set(restoredTaskIds);
+      const unsent = new Set(provenUnsentTaskIds);
+      for (const id of unknownTaskIds) { unsent.delete(id); restored.delete(id); }
+      const unknown = new Set([...waiting.ids, ...unknownTaskIds].filter(id => !unsent.has(id)));
+      const ended: string[] = [];
+      const all = load(now);
+      for (const id of unsent) if (!all.some(request => request.id === id) && priorRequests.has(id)) all.push(copy(priorRequests.get(id)!));
+      for (const r of all) {
+        if (r.outcomeUnknown) {
+          if (r.status === 'failed' && r.recoveryHeld) { delete r.recoveryHeld; ended.push(r.id); }
+          continue;
+        }
+        if (unsent.has(r.id) && !restored.has(r.id)) {
+          r.status = 'failed'; r.turn = 'past'; r.endedAt = now; r.recoveryUnsent = true;
+          delete r.outcomeUnknown; delete r.recoveryHeld; continue;
+        }
+        if (r.status !== 'under_way' && !(r.status === 'waiting_user' && unknown.has(r.id))) continue;
+        if (restored.has(r.id)) {
+          r.turn = 'awaiting';
+          r.handedOffAt = now;
+          delete r.recoveryHeld;
+          delete r.recoveryUnsent;
+          delete r.turnEndedAt;
+        } else if (unknown.has(r.id)) {
+          // No automatic retry, and no claim that an accepted action did not run.
+          r.status = 'failed';
+          r.outcomeUnknown = true;
+          delete r.recoveryUnsent;
+          delete r.recoveryHeld;
+          r.turn = 'past';
+          r.endedAt = now;
+          ended.push(r.id);
+        }
+      }
+      turns.open = false;
+      turns.error = undefined;
+      recoveringWork = false;
+      changed(now);
+      return ended;
+    },
+    abort() {
+      if (finished) return;
+      finished = true; recoveringWork = false;
+      for (const request of load(startNow)) {
+        const prior = priorHeld.get(request.id);
+        if (!prior) { delete request.recoveryHeld; delete request.recoveryUnsent; continue; }
+        if (prior.held) request.recoveryHeld = true; else delete request.recoveryHeld;
+        if (prior.unsent) request.recoveryUnsent = true; else delete request.recoveryUnsent;
+      }
+      changed(startNow);
+    },
+  };
+}
+
+/** End only input the runtime proved was still unsent when the hold expired. */
+export function endHeldRequestsNotSent(ids: readonly string[], now = Date.now()): void {
+  const wanted = new Set(ids);
+  for (const request of load(now)) {
+    if (!wanted.has(request.id) || request.outcomeUnknown || request.status === 'done') continue;
+    request.status = 'failed'; request.turn = 'past'; request.endedAt = now;
+    request.recoveryUnsent = true;
+    delete request.recoveryHeld;
+  }
+  changed(now);
+}
+
+/** Held requests wait for Restart or its hold limit, without inviting a duplicate retry. */
+export function holdQueuedRequestsForRecovery(provenUnsentTaskIds: readonly string[] = [], attemptedTaskIds?: readonly string[], now = Date.now()): void {
+  const unsent = new Set(provenUnsentTaskIds);
+  const attempted = new Set(attemptedTaskIds);
+  let moved = false;
+  for (const request of load(now)) {
+    if (request.status === 'under_way' && (request.turn === 'awaiting' || request.turn === 'sending' || request.turn === 'in_turn')) {
+      if (!request.recoveryHeld) { request.recoveryHeld = true; moved = true; }
+      if (attempted.has(request.id)) {
+        if (request.recoveryUnsent) { delete request.recoveryUnsent; moved = true; }
+      } else if ((unsent.has(request.id) || attemptedTaskIds !== undefined && request.turn === 'sending') && !request.recoveryUnsent) {
+        request.recoveryUnsent = true; moved = true;
+      }
+    }
+  }
+  if (moved) changed(now);
+}
+
+
+/** Relauch notices contain ids and outcomes, never a replay of saved input. */
+export function pendingRestartRequestNotice(): DispatcherRequest[] {
+  return load().filter(request => request.recoveryNoticePending).map(copy);
+}
+export function acknowledgeRestartRequestNotice(ids: readonly string[]): void {
+  const wanted = new Set(ids);
+  for (const request of load()) if (wanted.has(request.id)) delete request.recoveryNoticePending;
+  changed();
 }
 
 /** The requests a controller conversation owes an outcome, taken before Start fresh replaces it (#3240). */
@@ -567,6 +727,7 @@ export function settleRequest(id: string, reason: 'answer' | 'needs_user', now =
   const previous = copy(r);
   if (reason === 'answer' && r.status !== 'done') {
     r.status = 'done';
+    delete r.recoveryHeld;
     r.endedAt = now;
   } else if (reason === 'needs_user' && r.status === 'under_way') {
     r.status = 'waiting_user';
@@ -588,6 +749,7 @@ export function restoreRequest(previous: DispatcherRequest, now = Date.now()): v
 
 /** End the requests that ran out of time. The timer calls this; tests may too. */
 export function checkRequestTimeouts(now = Date.now()): void {
+  if (recoveringWork) return;
   const due = load(now).filter((r) => {
     const deadline = requestDeadline(r);
     return deadline !== null && deadline <= now;
@@ -600,7 +762,7 @@ export function checkRequestTimeouts(now = Date.now()): void {
 function schedule(): void {
   if (timer) clearTimeout(timer);
   timer = null;
-  if (!endedHandler) return;
+  if (!endedHandler || recoveringWork) return;
   const deadlines = (requests ?? []).map(requestDeadline).filter((d): d is number => d !== null);
   if (!deadlines.length) return;
   const delay = Math.min(Math.max(0, Math.min(...deadlines) - Date.now()), 2 ** 31 - 1);
@@ -617,8 +779,12 @@ export async function _resetDispatcherRequestsForTesting(): Promise<void> {
   saving = Promise.resolve();
   listeners.clear();
   endedHandler = null;
+  recoveringWork = false;
   Object.assign(turns, { started: 0, ended: 0, open: false, openSeq: 0, error: undefined, last: null });
 }
+
+/** Wait for request outcomes and held-input classifications to reach their saved record. */
+export function whenRequestsSaved(): Promise<void> { return saving; }
 
 /** For tests: wait for the file to be written. */
 export function _whenRequestsSavedForTesting(): Promise<void> {

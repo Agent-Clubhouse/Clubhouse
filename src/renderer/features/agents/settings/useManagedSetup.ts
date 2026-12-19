@@ -19,7 +19,7 @@ export function useManagedSetup({ agent, projectPath, readConfig }: {
     const load = () => {
       readConfig(projectPath, agent.id)
         .then((c) => { if (!cancelled) { setSetup(c?.managed ?? null); setClubhouseFeatures(c?.clubhouseFeatures !== false); setLoadedFor(agent.id); } })
-        .catch(() => { /* telemetry-exempt: the General page shows the agent as unmanaged until a read works */ });
+        .catch(() => { /* telemetry-exempt: A failed first read leaves the default unmanaged view. A failed refresh keeps the last successful read. */ });
     };
     load();
     const off = window.clubhouse.managed.onChanged(load);

@@ -44,7 +44,10 @@ beforeEach(() => {
   // Ending a chat session starts its native-id write, as chat-spawn's cleanup does.
   mocks.stopAllChat.mockImplementation(async () => {
     events.push('chat-stopped');
-    trackSessionCapture('chat-agent', new Promise<void>((r) => setTimeout(r, 20)).then(() => { events.push('chat-session-saved'); }));
+    trackSessionCapture('chat-agent', (async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      events.push('chat-session-saved');
+    })());
   });
   mocks.flushTranscripts.mockImplementation(step('transcripts-flushed'));
   mocks.checkpointsIdle.mockImplementation(step('checkpoints-idle'));
@@ -149,14 +152,29 @@ describe('app shutdown (#2053)', () => {
     expect(launchesOpen()).toBe(true);
   });
 
-  it('a spawn that was in flight is stopped too: the stop waits for it', async () => {
-    let finishSpawn!: () => void;
-    mocks.spawnsSettled.mockImplementation(() => new Promise<void>((r) => { finishSpawn = () => { events.push('late-spawn-started'); r(); }; }));
-    const run = runAppShutdown('quit');
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mocks.killAll).not.toHaveBeenCalled();
-    finishSpawn();
+  it('the coordinator waits for pre-existing mocked spawn settlement before stopping terminals', async () => {
+    let releaseSpawn!: () => void;
+    const spawnSettlement = new Promise<void>((resolve) => { releaseSpawn = resolve; })
+      .then(() => { events.push('late-spawn-started'); });
+    let run: Promise<void> | undefined;
+    try {
+      // Every drain call observes the same work, created before shutdown starts.
+      mocks.spawnsSettled.mockReturnValue(spawnSettlement);
+      run = runAppShutdown('quit');
+      // The drain has entered, but its in-flight spawn is still held.
+      await vi.waitFor(() => expect(mocks.spawnsSettled).toHaveBeenCalledOnce());
+      expect(events).toEqual(['chat-starts-cancelled']);
+      expect(mocks.killAll).not.toHaveBeenCalled();
+    } finally {
+      releaseSpawn();
+      // runTask races its work against a timeout; joining run alone cannot join
+      // a losing settlement operation. Drain both, without masking an assertion.
+      await Promise.allSettled([spawnSettlement, ...(run ? [run] : [])]);
+    }
     await run;
+    expect(mocks.killAll).toHaveBeenCalledOnce();
+    expect(events).toContain('late-spawn-started');
+    expect(events).toContain('pty-stopped');
     expect(events.indexOf('late-spawn-started')).toBeLessThan(events.indexOf('pty-stopped'));
   });
 

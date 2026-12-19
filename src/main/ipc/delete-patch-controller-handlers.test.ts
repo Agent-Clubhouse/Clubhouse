@@ -6,7 +6,7 @@ import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electro
 import * as fs from 'node:fs/promises';
 import { IPC } from '../../shared/ipc-channels';
 import { DELETE_PATCH_CAPABILITY, DELETE_PATCH_OUTCOME_PATH, DELETE_PATCH_REVIEW_PATH } from '../../shared/delete-patch-wire';
-import { RemoteDeletePatchClient } from '../services/remote-delete-patch-client';
+import { DeletePatchUpdateSelectedHostError, RemoteDeletePatchClient } from '../services/remote-delete-patch-client';
 import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
 import { peerAgreedFeature } from '../services/annex-control';
 import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
@@ -110,6 +110,22 @@ it.each(['release', 'agreement'] as const)('does not request host capabilities w
   else vi.mocked(peerAgreedFeature).mockReturnValue(false);
   expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'update_selected_host' });
   expect(f.capture).toHaveBeenCalledTimes(gate === 'release' ? 0 : 1); expect(h.request).not.toHaveBeenCalled(); expect(e.sender.eventNames()).toEqual([]);
+});
+
+it('maps DeletePatchUpdateSelectedHostError to update_selected_host and plain Error with same message to unavailable', async () => {
+  const h = host(), e = event();
+  h.request.mockResolvedValueOnce(reply({ epoch: 'host-epoch', controlAvailable: true, commands: [] }));
+  expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'update_selected_host' });
+  f.capture.mockImplementationOnce((_host, human) => {
+    human();
+    return { host: 'selected-host', pairing: {}, client: { support: async () => { throw new DeletePatchUpdateSelectedHostError(); }, assertCurrent: () => {} } };
+  });
+  expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'update_selected_host' });
+  f.capture.mockImplementationOnce((_host, human) => {
+    human();
+    return { host: 'selected-host', pairing: {}, client: { support: async () => { throw new Error('delete_patch_update_selected_host'); }, assertCurrent: () => {} } };
+  });
+  expect(await handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).toEqual({ supported: false, reason: 'unavailable' });
 });
 
 it.each([-86400000, 86400000])('projects actual held review budget at final IPC publication despite host skew %i, with no renewal/status loss', async skew => {

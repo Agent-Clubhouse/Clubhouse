@@ -1,3 +1,5 @@
+import { randomUUID } from 'crypto';
+import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { CLAUDE_WORKING_WINDOW_NOTE, type ContextLimits } from '../../../shared/context-window';
 import * as fsp from 'fs/promises';
@@ -310,7 +312,7 @@ export function claudeTurnErrorCode(apiError: string | undefined, terminalReason
 
 /** Kinds that only occur inside a turn; one arriving while idle means a queued message started a turn. */
 const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
-  'message_chunk', 'thought_chunk', 'message', 'thought', 'tool_call', 'tool_call_update', 'permission_request', 'turn_ended',
+  'input_receipt', 'message_chunk', 'thought_chunk', 'message', 'thought', 'tool_call', 'tool_call_update', 'permission_request', 'turn_ended',
 ]);
 
 // ── Images ──────────────────────────────────────────────────────────────────
@@ -472,6 +474,7 @@ export function contextLimitsFromUsage(reply: unknown): ContextLimits | undefine
 }
 
 /** How long an mcp_status read may take; it's best-effort and never holds a turn up. */
+export const CLAUDE_RESTART_DRAIN_MS = 1_000;
 export const MCP_STATUS_TIMEOUT_MS = 5_000;
 
 /**
@@ -567,6 +570,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** Open tools already reported running (from tool_progress), and tools that finished this turn, so progress never reopens one. */
   private readonly runningTools = new Set<string>();
   private readonly finishedTools = new Set<string>();
+  private readonly sentInputIds = new Set<string>();
+  private readonly inputReceiptListeners = new Set<(receipt: import('../../../shared/chat/runtime').ChatTurnInputReceipt) => void>();
+  private readonly inputReceiptHistory = new Map<string, import('../../../shared/chat/runtime').ChatTurnInputReceipt>();
+  private readonly invalidReceiptTurns = new Set<string>();
+  private readonly inputTurnOwners = new Map<string, string>();
   private turn = 0;
   private turnRunning = false;
   private interrupting = false;
@@ -781,6 +789,39 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
+  onTurnInputReceipt(listener: (receipt: import('../../../shared/chat/runtime').ChatTurnInputReceipt) => void): () => void {
+    this.inputReceiptListeners.add(listener);
+    for (const receipt of this.inputReceiptHistory.values()) listener(receipt);
+    return () => { this.inputReceiptListeners.delete(listener); };
+  }
+
+  private consumeInputReceipt(value: unknown): void {
+    const turnId = this.turnId;
+    if (!turnId || !this.turnRunning) return;
+    // The list is capped by the CLI at 64, so a full-cap list cannot prove
+    // completeness. Scalar echoes do not account for coalesced siblings.
+    const previous = this.inputReceiptHistory.get(turnId)?.inputIds;
+    const valid = Array.isArray(value) && value.length > 0 && value.length < 64
+      && value.every(id => typeof id === 'string' && this.sentInputIds.has(id)
+        && (!this.inputTurnOwners.has(id) || this.inputTurnOwners.get(id) === turnId))
+      && new Set(value).size === value.length
+      && (!previous || previous.every((id, index) => value[index] === id));
+    const contradiction = Array.isArray(value) && value.length > 0 && value.length < 64
+      && value.every(id => typeof id === 'string')
+      && (value.some(id => !this.sentInputIds.has(id) || this.inputTurnOwners.has(id) && this.inputTurnOwners.get(id) !== turnId)
+        || !!previous && !previous.every((id, index) => value[index] === id));
+    if (!valid) this.invalidReceiptTurns.add(turnId);
+    const inputIds = valid && !this.invalidReceiptTurns.has(turnId) ? [...value] as string[] : undefined;
+    if (inputIds) for (const id of inputIds) this.inputTurnOwners.set(id, turnId);
+    const receipt = { turnId, ...(inputIds ? { inputIds } : { invalid: true, ...(contradiction && { contradiction: true }) }) };
+    this.inputReceiptHistory.set(turnId, receipt);
+    while (this.inputReceiptHistory.size > 128) {
+      const oldest = this.inputReceiptHistory.keys().next().value!;
+      this.inputReceiptHistory.delete(oldest); this.invalidReceiptTurns.delete(oldest);
+    }
+    for (const listener of this.inputReceiptListeners) listener(receipt);
+  }
+
   async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
     const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
@@ -810,16 +851,23 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
     // Idle: whatever was asked, the message starts a turn.
     const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
+    const inputId = options?.inputId ?? randomUUID();
     let handoffEntered = false;
     const markHandoff = () => {
       if (handoffEntered) return;
       handoffEntered = true;
+      this.sentInputIds.add(inputId);
+      while (this.sentInputIds.size > 4096) {
+        const oldest = this.sentInputIds.values().next().value!;
+        this.sentInputIds.delete(oldest); this.inputTurnOwners.delete(oldest);
+      }
       options?.onHandoffEntered?.();
     };
     try {
       this.transport.send(
         {
           text,
+          uuid: inputId,
           images: images.length ? images : undefined,
           // 'next' folds the message into the running turn at the next tool boundary.
           // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
@@ -1052,6 +1100,19 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.transport.send({ text: '/compact' });
   }
 
+  hasExited(): boolean { return this.transport.hasExited?.() === true; }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    this.closing = true;
+    const result = await this.transport.stopForRestart?.() ?? { exitConfirmed: false };
+    if (result.exitConfirmed) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { await Promise.race([this.pump, new Promise<void>(resolve => { timer = setTimeout(resolve, CLAUDE_RESTART_DRAIN_MS); })]); }
+      finally { if (timer) clearTimeout(timer); }
+    }
+    return result;
+  }
+
   async close(): Promise<void> {
     this.closing = true;
     try {
@@ -1101,6 +1162,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     if (TURN_OPENING_KINDS.has(ev.kind) && !this.turnRunning) this.beginTurn('queued');
 
     switch (ev.kind) {
+      case 'input_receipt':
+        this.consumeInputReceipt(ev.inputIds);
+        return;
       case 'initialized': {
         const cliVersion = str(ev.raw.claude_code_version);
         const mode = str(ev.raw.current_permission_mode);
@@ -1133,9 +1197,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
           const error = s.error ? safeMcpErrorLine(s.error) : undefined;
           return { name: s.name, status: claudeMcpStatus(s.status), ...(error && { error }) };
         });
+        const installation = installationOf(this.opts);
         const inventory: ChatProviderInventory | undefined = ev.sessionId && ev.sessionId.length <= 512 ? {
           provider: 'claude-code', driver: this.driverId, source: 'system/init' as const,
-          nativeSessionId: ev.sessionId, skills: ev.skills ?? null, mcpTools: ev.mcpTools ?? null,
+          nativeSessionId: ev.sessionId, skills: ev.skills ?? null,
+          mcpTools: installation ? installation.inventory(ev.sessionId, ev.mcpTools ?? null) : ev.mcpTools ?? null,
         } : undefined;
         const inventoryKey = inventory && JSON.stringify(inventory);
         const inventoryChanged = !!inventoryKey && inventoryKey !== this.inventoryKey;
@@ -1542,6 +1608,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
 export function claudeTransportOptions(opts: ChatDriverStartOptions, log?: ClaudeTransportLog): ClaudeTransportOptions {
   if (opts.extraArgs?.length) log?.('warn', '[claude-chat] extraArgs are not supported by the Claude transports', { extraArgs: opts.extraArgs });
   return {
+    ...carryInstallation(installationOf(opts)),
     binary: opts.binaryPath,
     cwd: opts.cwd,
     env: opts.env,
@@ -1623,6 +1690,9 @@ export class ClaudeChatDriver implements ChatDriver {
 
   async start(opts: ChatDriverStartOptions): Promise<ClaudeChatDriverSession> {
     throwIfStartAborted(opts.signal);
+    const installation = installationOf(opts);
+    installationDelivery.require(opts.agentId, installation);
+    installation?.route(opts.provider, { mode: 'chat', driver: this.id }, !!(opts.resumeNativeSessionId || opts.commandPrefix));
     const transport = this.createTransport(claudeTransportOptions(opts, this.deps.log));
     const session = new ClaudeChatDriverSession(this.id, transport, opts, this.deps.log);
     try {

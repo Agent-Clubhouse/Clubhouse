@@ -62,6 +62,22 @@ it('goes on to later terminal records when one staging folder cannot be removed 
   expect(fs.existsSync(path.join(root, later.id))).toBe(false);
   expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
 });
+it('retries staging cleanup on each sweep but warns once per failure class (#5626)', async () => {
+  const f = fixture();
+  await f.worker.run(f.id);
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const remove = vi.spyOn(fs.promises, 'rm')
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EPERM' });
+  for (let i = 0; i < 4; i++) await f.worker.flush();
+  expect(remove).toHaveBeenCalledTimes(4);
+  expect(remove).toHaveBeenCalledWith(path.join(root, f.id), {
+    recursive: true, force: true, maxRetries: 2, retryDelay: 100,
+  });
+  expect(log).toHaveBeenCalledTimes(2);
+  expect(log).toHaveBeenLastCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'permission' } });
+});
 it('does not apply or wake after a receiver-side hash or secret failure', async () => {
   const f = fixture(); vi.mocked(f.options.receive!).mockRejectedValue(new HandoffSnapshotError('secret_blocked', 'fixture.txt'));
   await f.worker.run(f.id);
@@ -142,6 +158,44 @@ it('bounds shutdown of a stuck continuation and prevents another attempt after s
   await running;
   expect(f.options.apply).not.toHaveBeenCalled(); expect(f.options.wake).not.toHaveBeenCalled();
 });
+it('does not expire a resumable transfer after the shutdown deadline (#5729)', async () => {
+  vi.useFakeTimers(); const f = fixture();
+  vi.mocked(f.options.resolve).mockImplementationOnce(() => new Promise(() => {}));
+  const running = f.worker.run(f.id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.options.resolve).toHaveBeenCalledOnce();
+  const stopping = f.worker.stop();
+  await vi.advanceTimersByTimeAsync(2_000); await stopping;
+  await vi.advanceTimersByTimeAsync(5 * 60_000); await running;
+  expect(f.options.advance).not.toHaveBeenCalled();
+  expect(f.current().state).toBe('accepted');
+});
+
+it('drains an expiry write even after the timed-out work settles (#5729)', async () => {
+  vi.useFakeTimers(); const f = fixture(); f.options.timeoutMs = 50;
+  let releaseResolver!: () => void;
+  const held = new Promise<void>((resolve) => { releaseResolver = resolve; });
+  vi.mocked(f.options.resolve).mockImplementationOnce(async () => {
+    await held;
+    return { projectId: 'registered', projectRoot: root, bounds: HANDOFF_TRANSFER_DEFAULTS };
+  });
+  let releaseWrite!: () => void;
+  const writing = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  const advance = vi.mocked(f.options.advance).getMockImplementation()!;
+  vi.mocked(f.options.advance).mockImplementationOnce(async (...args) => { await writing; return advance(...args); });
+  const running = f.worker.run(f.id);
+  await vi.advanceTimersByTimeAsync(50); await running;
+  expect(f.options.advance).toHaveBeenCalledOnce();
+  releaseResolver(); await vi.advanceTimersByTimeAsync(0);
+  let stopped = false;
+  const stopping = f.worker.stop().then(() => { stopped = true; });
+  try {
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(stopped).toBe(false);
+  } finally { releaseWrite(); await stopping; }
+  expect(f.current().state).toBe('failed');
+  expect(f.options.advance).toHaveBeenCalledOnce();
+});
 it('awaits an in-flight staging cleanup when stopped', async () => {
   const f = fixture();
   let release!: () => void;
@@ -216,6 +270,20 @@ describe('deadlines after acceptance (#4428)', () => {
     await vi.advanceTimersByTimeAsync(1); await running;
     expect(f.current()).toMatchObject({ state: 'failed', failure: { step: 'transfer', code: 'transfer_failed' } });
     expect(f.current().history.at(-1)?.reason).toBe('Handoff expired: no progress for 5 minutes while copying the files.');
+  });
+
+  it('counts verification reads as progress and still expires a stalled verification (#5573)', async () => {
+    const f = fixture();
+    vi.mocked(f.options.receive!).mockImplementation(async (input) => {
+      for (let i = 0; i < 3; i++) { await pause(minutes(4)); input.verificationProgress?.(); }
+      return new Promise<never>(() => {});
+    });
+    const running = f.worker.run(f.id);
+    await vi.advanceTimersByTimeAsync(minutes(17) - 1);
+    expect(f.current().state).toBe('transferring');
+    await vi.advanceTimersByTimeAsync(1); await running;
+    expect(f.current()).toMatchObject({ state: 'failed', failure: { step: 'verification' } });
+    expect(f.options.apply).not.toHaveBeenCalled();
   });
 
   it('never expires a long handoff that keeps making progress', async () => {

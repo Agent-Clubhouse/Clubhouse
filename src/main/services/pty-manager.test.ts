@@ -68,6 +68,7 @@ vi.mock('./pty-headless-terminal', () => ({
   ensure: vi.fn(),
   getSize: vi.fn(),
   feedData: vi.fn(),
+  feedSnapshot: vi.fn(),
   resize: vi.fn(),
   serialize: vi.fn().mockReturnValue(''),
   snapshot: vi.fn().mockResolvedValue(null),
@@ -98,7 +99,8 @@ import type { TelemetryRuntime } from '../telemetry/types';
 // But the module has state (Maps), so we need to handle that.
 // We'll use dynamic imports or reset between tests.
 
-import { getBuffer, getBufferSnapshot, getSerializedBuffer, getSerializedBufferSnapshot, getLastActivity, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
+import { getBuffer, getBufferSnapshot, getSerializedBuffer, getSerializedBufferSnapshot, getLastActivity, hasPendingCommand, hasReceivedInput, isRunning, spawn, spawnShell, resize, write, writeBinary, gracefulKill, isShellBusy, kill, killAll, killShell, startStaleSweep, stopStaleSweep, validateSpawnCwd } from './pty-manager';
+import { onAgentInputReady } from './agent-input-ready';
 import { broadcastToAllWindows, flushPendingFor } from '../util/ipc-broadcast';
 import * as annexEventBus from './annex-event-bus';
 import { getShellCwd } from './pty-manager';
@@ -109,7 +111,7 @@ import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { PTY_RENDER_LOG_NS, _resetForTests as resetRenderDiag } from './pty-render-diagnostics';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../util/__fixtures__/host-session-env';
-import { resyncOffset } from '../../shared/pty-snapshot';
+import { resyncOffset, snapshotSegments } from '../../shared/pty-snapshot';
 
 // Helper: spawn and immediately fire resize to clear pendingCommands
 // so that onData callbacks start buffering data.
@@ -217,23 +219,28 @@ describe('pty-manager', () => {
       const id = 'mode_activation'; await spawnAndActivate(id); const data = latestData();
       data(enabled); data('x'.repeat(cap)); data('\x1b[mvisible');
       const snapshot = getBufferSnapshot(id);
-      vi.mocked(headlessTerminal.feedData).mockClear();
+      expect(snapshot.data).toBe(enabled + '\x1b[mvisible');
+      vi.mocked(headlessTerminal.feedData).mockClear(); vi.mocked(headlessTerminal.feedSnapshot).mockClear();
       vi.mocked(annexEventBus.isActive).mockReturnValue(true); mockActiveChange.listener!(true);
-      const callsForId = () => vi.mocked(headlessTerminal.feedData).mock.calls.filter(([agentId]) => agentId === id);
-      expect(callsForId()).toEqual([[id, enabled + '\x1b[mvisible', snapshot.seq]]);
-      const ensureIndex = vi.mocked(headlessTerminal.ensure).mock.calls.findIndex(([agentId]) => agentId === id);
-      const feedIndex = vi.mocked(headlessTerminal.feedData).mock.calls.findIndex(([agentId]) => agentId === id);
-      expect(vi.mocked(headlessTerminal.ensure).mock.invocationCallOrder[ensureIndex])
-        .toBeLessThan(vi.mocked(headlessTerminal.feedData).mock.invocationCallOrder[feedIndex]);
+      const liveFor = () => vi.mocked(headlessTerminal.feedData).mock.calls.filter(([agentId]) => agentId === id);
+      const seedsFor = () => vi.mocked(headlessTerminal.feedSnapshot).mock.calls.filter(([agentId]) => agentId === id);
+      // The mirror is rebuilt from that one snapshot (#2381), modes prelude included: its
+      // size segments cover the whole data, so the mirror is fed exactly these bytes.
+      expect(seedsFor()).toEqual([[id, snapshot, expect.objectContaining({ cols: 120, rows: 30 })]]);
+      expect(snapshotSegments(snapshot).map((segment) => segment.data).join('')).toBe(enabled + '\x1b[mvisible');
+      expect(liveFor()).toEqual([]);
       data('\x1b[?2004lLIVE');
-      expect(callsForId().at(-1)).toEqual([id, '\x1b[?2004lLIVE', getBufferSnapshot(id).seq]);
-      expect(callsForId()).toHaveLength(2);
+      expect(liveFor()).toEqual([[id, '\x1b[?2004lLIVE', getBufferSnapshot(id).seq]]);
+      expect(vi.mocked(headlessTerminal.feedSnapshot).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(headlessTerminal.feedData).mock.invocationCallOrder[0]!);
+      expect(seedsFor()).toHaveLength(1);
       vi.mocked(annexEventBus.isActive).mockReturnValue(false); mockActiveChange.listener!(false);
       expect(headlessTerminal.dispose).toHaveBeenCalledWith(id); expect(headlessTerminal.disposeAll).not.toHaveBeenCalled();
       data('x'.repeat(cap)); data('\nnew');
       const next = getBufferSnapshot(id); expect(next.data).toBe('\x1b[?1hnew');
       vi.mocked(annexEventBus.isActive).mockReturnValue(true); mockActiveChange.listener!(true);
-      expect(callsForId().at(-1)).toEqual([id, next.data, next.seq]); expect(callsForId()).toHaveLength(3);
+      expect(seedsFor().at(-1)).toEqual([id, next, expect.any(Object)]); expect(seedsFor()).toHaveLength(2);
+      expect(liveFor()).toHaveLength(1);
     });
 
     it('starts a respawn with fresh mode state rather than inheriting an evicted checkpoint', async () => {
@@ -409,11 +416,11 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).ensure).toHaveBeenCalledWith(
-        'agent_hl_size', expect.objectContaining({ cols: 80, rows: 24 }),
+      // The backfill rebuilds the mirror from the snapshot, at its recorded sizes (#2381).
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith(
+        'agent_hl_size', getBufferSnapshot('agent_hl_size'), expect.objectContaining({ cols: 80, rows: 24 }),
       );
-      expect(vi.mocked(headlessTerminal).ensure.mock.invocationCallOrder[0])
-        .toBeLessThan(vi.mocked(headlessTerminal).feedData.mock.invocationCallOrder[0]);
+      expect(vi.mocked(headlessTerminal).feedData).not.toHaveBeenCalled();
     });
 
     it('creates a mirror for output after activation at the PTY size', async () => {
@@ -441,9 +448,9 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).feedData).toHaveBeenCalledWith(
-        'agent_hl_backfill', 'existing output', getBufferSnapshot('agent_hl_backfill').seq,
-      );
+      const backfill = getBufferSnapshot('agent_hl_backfill');
+      expect(backfill.data).toBe('existing output');
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith('agent_hl_backfill', backfill, expect.any(Object));
     });
 
     it("disposes only this machine's mirrors when Annex deactivates, not the client's remote caches", async () => {
@@ -671,6 +678,17 @@ describe('pty-manager', () => {
       expect(mockProcess.onData).toHaveBeenCalled();
     });
 
+    it('tells onReplace when it replaces a session under the id, before the new shell starts, and only then', async () => {
+      const pty = await import('node-pty');
+      const onReplace = vi.fn();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).not.toHaveBeenCalled();
+      vi.mocked(pty.spawn).mockClear();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).toHaveBeenCalledTimes(1);
+      expect(onReplace.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(pty.spawn).mock.invocationCallOrder[0]);
+    });
+
     it('kills existing session with same id', async () => {
       await spawnShell('shell-dup', '/project');
       await spawnShell('shell-dup', '/project');
@@ -680,6 +698,47 @@ describe('pty-manager', () => {
     it('registers onExit handler', async () => {
       await spawnShell('shell-exit', '/project');
       expect(mockProcess.onExit).toHaveBeenCalled();
+    });
+
+    it('a running shell is never an agent runtime, even under a registered agent\'s id, until it ends', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      const { isShellSession } = await import('./pty-shell-sessions');
+      await spawnShell('durable_sleeping', '/project');
+      expect(isRunning('durable_sleeping')).toBe(true);
+      expect(isShellSession('durable_sleeping')).toBe(true);
+      // No runtime: an agent delivery finds nothing to send to, so no agent text reaches the shell.
+      expect(getAgentRuntime('durable_sleeping')).toBeUndefined();
+      agentRegistry.register('durable_sleeping', { projectPath: '/project', orchestrator: 'claude-code', runtime: 'pty' } as never);
+      try {
+        expect(getAgentRuntime('durable_sleeping')).toBeUndefined();
+      } finally { agentRegistry.untrack('durable_sleeping'); }
+      expect(mockProcess.write).not.toHaveBeenCalled();
+      mockProcess.onExit.mock.calls.at(-1)![0]({ exitCode: 0 });
+      expect(isShellSession('durable_sleeping')).toBe(false);
+    });
+
+    it('a shell started while its id\'s project was unmounted gets no delivery once the project is back and the agent is known', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      await spawnShell('durable_remounted', '/project');
+      // Remounted: the agent is known again and something tries to reach it.
+      agentRegistry.register('durable_remounted', { projectPath: '/remounted', orchestrator: 'claude-code', runtime: 'pty' } as never);
+      try {
+        expect(getAgentRuntime('durable_remounted')).toBeUndefined();
+        expect(mockProcess.write).not.toHaveBeenCalled();
+      } finally { agentRegistry.untrack('durable_remounted'); }
+    });
+
+    it('an agent terminal stays the agent\'s runtime, including one started over a shell under its id', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      const { isShellSession } = await import('./pty-shell-sessions');
+      await spawnAndActivate('agent_terminal');
+      expect(isShellSession('agent_terminal')).toBe(false);
+      expect(getAgentRuntime('agent_terminal')?.kind).toBe('pty');
+      await spawnShell('replaced_shell', '/project');
+      await spawnAndActivate('replaced_shell');
+      expect(getShellCwd('replaced_shell')).toBeUndefined();
+      expect(isShellSession('replaced_shell')).toBe(false);
+      expect(getAgentRuntime('replaced_shell')?.kind).toBe('pty');
     });
   });
 
@@ -2491,4 +2550,60 @@ describe('managed PTY creation and truthful cleanup', () => {
     expect(isRunning('managed-policy')).toBe(false);
   });
 
+});
+
+describe('hasPendingCommand (#5341)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRealpath.mockImplementation((p: string) => Promise.resolve(p));
+    mockStat.mockResolvedValue({ isDirectory: () => true });
+  });
+
+  it('is true after spawn until first shell output flushes the launch command', async () => {
+    const ready: string[] = [];
+    const off = onAgentInputReady((id) => { ready.push(id); });
+    try {
+      await spawn('pending-on-data', '/test', '/usr/local/bin/claude', []);
+      expect(isRunning('pending-on-data')).toBe(true);
+      expect(hasPendingCommand('pending-on-data')).toBe(true);
+      expect(ready).toEqual([]);
+      const onData = mockProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+      onData('$ ');
+      expect(hasPendingCommand('pending-on-data')).toBe(false);
+      expect(ready).toEqual(['pending-on-data']);
+    } finally {
+      off();
+      kill('pending-on-data');
+    }
+  });
+
+  it('clears when resize flushes the launch command', async () => {
+    const ready: string[] = [];
+    const off = onAgentInputReady((id) => { ready.push(id); });
+    try {
+      await spawn('pending-resize', '/test', '/usr/local/bin/claude', []);
+      expect(hasPendingCommand('pending-resize')).toBe(true);
+      resize('pending-resize', 100, 30);
+      expect(hasPendingCommand('pending-resize')).toBe(false);
+      expect(ready).toEqual(['pending-resize']);
+    } finally {
+      off();
+      kill('pending-resize');
+    }
+  });
+
+  it('is false for unknown ids, plain shells, and stopping sessions', async () => {
+    try {
+      expect(hasPendingCommand('unknown-agent')).toBe(false);
+      await spawnShell('plain-shell-pending', '/test');
+      expect(hasPendingCommand('plain-shell-pending')).toBe(false);
+      await spawn('stopping-pending', '/test', '/usr/local/bin/claude', []);
+      expect(hasPendingCommand('stopping-pending')).toBe(true);
+      gracefulKill('stopping-pending');
+      expect(hasPendingCommand('stopping-pending')).toBe(false);
+    } finally {
+      killShell('plain-shell-pending');
+      kill('stopping-pending');
+    }
+  });
 });

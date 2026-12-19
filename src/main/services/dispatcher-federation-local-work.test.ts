@@ -32,9 +32,10 @@ import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { PtyAgentRuntime } from './agent-runtime/pty-runtime';
 import { registerChatRuntime, unregisterChatRuntime } from './agent-runtime';
 import { createFederatedRequests, FEDERATED_REQUEST_LIMITS } from './dispatcher-federation-requests';
-import { federationTurnInputs, prepareFederationInput, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
-import { _setLocalWorkStoreForTesting, _settleLocalWorkForTesting, activateLocalCausalInput, createLocalWorkStore, localCausalInputs, localOutputInputs, withLocalCausalCall, withLocalCausalInput, LOCAL_WORK_MAX_BYTES } from './dispatcher-federation-local-work';
+import { confirmFederationTurnInputReceipt, captureKnownFederationTurnInputs, prepareFederationInputs, federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, prepareFederationInput, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
+import { _setLocalWorkStoreForTesting, _settleLocalWorkForTesting, activateLocalCausalInput, createLocalWorkStore, bindLocalCausalInputs, localCallInputs, localCausalInputs, localOutputInputs, withLocalCausalCall, withLocalCausalInput, LOCAL_WORK_MAX_BYTES } from './dispatcher-federation-local-work';
 import { deliverHelperUpdate, flushHelperUpdates, _resetHelperDeliveryForTesting } from './clubhouse-mcp/tools/helper-delivery';
+import { _resetPairingBindingsForTesting } from './pairing-bindings';
 import { forgetHookTurn, publishFromHookEvent } from './app-event-bus';
 
 const runtimes: ChatAgentRuntime[] = [];
@@ -50,10 +51,10 @@ function remote(depth: number, id = 'remote-request'): FederatedRequest {
     createdAt: Date.now(), expiresAt: Date.now() + FEDERATED_REQUEST_LIMITS.ttl, delivery: 'delivered', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0,
   };
 }
-function desktop(agentId: string) {
-  const driver = new FakeChatDriver(); let seq = 0;
-  const runtime = new ChatAgentRuntime({ agentId, provider: 'claude-code', driverId: driver.id, cwd: fixture.base, level: 'ask', idleTimeoutMs: 0,
-    newId: () => `${agentId}-${++seq}`, startSession: () => driver.start({ agentId, provider: 'claude-code', cwd: fixture.base, binaryPath: '/fake', level: 'ask' }),
+function desktop(agentId: string, resumed = false, native = false) {
+  const driver = new FakeChatDriver(native ? 'codex_app_server' : 'claude_stream_json', native ? 'codex-cli' : 'claude-code'); let seq = 0;
+  const runtime = new ChatAgentRuntime({ agentId, provider: driver.provider, driverId: driver.id, ...(resumed && { resumeNativeSessionId: 'synthetic-resumed' }), cwd: fixture.base, level: 'ask', idleTimeoutMs: 0,
+    newId: () => `${agentId}-${++seq}`, startSession: (resumeNativeSessionId) => driver.start({ agentId, provider: driver.provider, cwd: fixture.base, binaryPath: '/fake', level: 'ask', resumeNativeSessionId }),
   });
   const stopTracking = startFederationTurnTracking(agentId);
   runtimes.push(runtime); registerChatRuntime(runtime); stops.push(stopTracking);
@@ -74,6 +75,7 @@ function federation(agentId = 'controller') {
   });
 }
 beforeEach(() => {
+  _resetPairingBindingsForTesting();
   fixture.base = fs.mkdtempSync(path.join(os.tmpdir(), 'federation-local-work-')); fixture.deferDisk = false; fixture.deferred.clear(); fixture.saveHook = undefined;
   _setLocalWorkStoreForTesting(createLocalWorkStore());
 });
@@ -82,9 +84,104 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) { await runtime.stop(); unregisterChatRuntime(runtime.agentId, runtime); }
   for (const stop of stops.splice(0)) stop();
   await _settleLocalWorkForTesting();
-  _setLocalWorkStoreForTesting(); vi.restoreAllMocks(); removeTestTempDirSync(fixture.base);
+  _setLocalWorkStoreForTesting(); _resetPairingBindingsForTesting(); vi.restoreAllMocks(); removeTestTempDirSync(fixture.base);
 });
 describe('durable local delegation through real chat-runtime/ALS input', () => {
+  it('keeps a foreign read_output origin in memory and the durable checkpoint after a local prompt receipt', async () => {
+    const reader = desktop('reader'); await reader.start();
+    await reader.runtime.sendMessage('synthetic local prompt', { source: 'user' });
+    reader.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reader-turn', data: { trigger: 'prompt' } }); await flush();
+    const assigned = await bindLocalCausalInputs('reader', 'worker', 'synthetic-task', 'synthetic-work', [remote(2, 'synthetic-worker-origin')], true);
+    await activateLocalCausalInput('worker', assigned);
+    const workerInputs = localOutputInputs('reader', 'worker');
+    expect(workerInputs.map(value => value.id)).toContain('synthetic-worker-origin');
+    // These are the read_output adoption operations, using the real ledger.
+    const current = captureKnownFederationTurnInputs('reader');
+    await activateLocalCausalInput('reader', [...current(), ...workerInputs]); current();
+    prepareFederationInputs('reader', workerInputs, 'steer');
+    expect(confirmFederationTurnInputReceipt('reader', reader.runtime.getSessionId(), 'synthetic-reader-turn', [])).toBe(true);
+    await _settleLocalWorkForTesting();
+    expect(requireKnownFederationTurnInputs('reader').map(value => value.id)).toContain('synthetic-worker-origin');
+    expect(createLocalWorkStore().get().currentInputs?.reader?.map(value => value.id)).toContain('synthetic-worker-origin');
+    reader.driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reader-turn', data: { stopReason: 'end_turn' } }); await flush(); await _settleLocalWorkForTesting();
+    expect(requireKnownFederationTurnInputs('reader').map(value => value.id)).toContain('synthetic-worker-origin');
+    expect(createLocalWorkStore().get().currentInputs?.reader?.map(value => value.id)).toContain('synthetic-worker-origin');
+  });
+
+  it.each([false, true])('handles resumed message and helper admission (native receipts: %s)', async (native) => {
+    const ordinary = desktop('ordinary-resumed', true, native); const child = desktop('ordinary-child');
+    await ordinary.start(); await child.start();
+    if (native) {
+      const send = ordinary.driver.last.send.bind(ordinary.driver.last);
+      Object.assign(ordinary.driver.last, { sendWithReceipt: async (...args: Parameters<typeof send>) => {
+        await send(...args);
+        ordinary.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-native-before-receipt', data: { trigger: 'prompt', nativeTurnId: 'synthetic-native-before-receipt' } });
+        await flush();
+        return { delivery: 'prompt', nativeTurn: { id: 'synthetic-native-before-receipt', completed: false } };
+      } });
+      await ordinary.runtime.sendMessage('synthetic ordinary prompt', { source: 'user' });
+    } else {
+      ordinary.driver.last.emit({ type: 'turn_started', turnId: 'synthetic-cli-opened', data: { trigger: 'queued' } }); await flush();
+    }
+    await withLocalCausalCall('ordinary-resumed', {}, () => child.runtime.sendMessage('synthetic ordinary message', { source: 'mcp' }));
+    expect(child.driver.last.sent).toHaveLength(1);
+    // runHelperStart reads this exact admission gate before any helper effect.
+    expect(withLocalCausalCall('ordinary-resumed', {}, () => localCallInputs())).toEqual([]);
+  });
+
+  it('does not overwrite a durable checkpoint with an expired captured dispatch', async () => {
+    await activateLocalCausalInput('synthetic-expired-checkpoint', [remote(1, 'synthetic-retained-parent')]);
+    await bindLocalCausalInputs('source', 'synthetic-expired-checkpoint', 'task', 'payload', [remote(1, 'synthetic-history')], true);
+    await activateLocalCausalInput('synthetic-expired-checkpoint', [remote(1, 'synthetic-retained-parent')]);
+    const before = createLocalWorkStore().get().currentInputs?.['synthetic-expired-checkpoint'];
+    expect(before?.map(input => input.id)).toEqual(['synthetic-retained-parent']);
+    await activateLocalCausalInput('synthetic-expired-checkpoint', [{ ...remote(2, 'synthetic-expired'), expiresAt: Date.now() - 1 }]);
+    expect(createLocalWorkStore().get().currentInputs?.['synthetic-expired-checkpoint']).toEqual(before);
+  });
+
+  it('allows local-only ambiguity but refuses uncertain foreign ancestry before a local record or child write', async () => {
+    const controller = desktop('controller'); const child = desktop('synthetic-child');
+    await controller.runtime.start(); await child.runtime.start();
+    await bindLocalCausalInputs('controller', 'synthetic-history-worker', 'synthetic-past-task', 'synthetic-past-payload', [remote(2, 'synthetic-preserved-history')], true);
+    await controller.runtime.sendMessage('synthetic first local input', { source: 'user' });
+    await controller.runtime.sendMessage('synthetic second local input', { source: 'user', delivery: 'prompt' });
+    await controller.turn(); await controller.end();
+    expect(federationAncestryKnown('controller')).toBe(true);
+    expect(withLocalCausalCall('controller', {}, () => localCallInputs())).toEqual([]);
+    await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic known-empty ordinary work', { source: 'mcp' }));
+    expect(child.driver.last.sent).toHaveLength(1);
+    await child.turn(); await child.end();
+    await withFederationInput(remote(3, 'synthetic-uncertain-foreign'), () => controller.runtime.sendMessage('synthetic foreign work', { source: 'mcp' }));
+    expect(federationAncestryKnown('controller')).toBe(false);
+    // A store instance caches its first read, and the runtime writes through its own retained store.
+    // Each read here opens a fresh instance on the saved file, so these oracles observe real writes.
+    await _settleLocalWorkForTesting();
+    const readLedger = () => createLocalWorkStore().get(); const before = readLedger();
+    expect(before.records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
+    expect(before.currentInputs?.controller?.map((input) => input.id)).toEqual(['synthetic-uncertain-foreign']);
+    const write = vi.fn(async (save: () => Promise<void>) => save()); fixture.saveHook = write;
+    await controller.turn(); // UNKNOWN must not publish a known-empty durable checkpoint.
+    expect(write).not.toHaveBeenCalled();
+    expect(readLedger()).toEqual(before);
+    expect(() => withLocalCausalCall('controller', {}, () => localCallInputs())).toThrow('Causal input ancestry is unknown');
+    await expect(withLocalCausalCall('controller', { task_id: 'synthetic-unknown' }, () => child.runtime.sendMessage('synthetic forbidden fresh root', { source: 'mcp' })))
+      .rejects.toThrow('Causal input ancestry is unknown');
+    expect(child.driver.last.sent).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(readLedger()).toEqual(before);
+    fixture.saveHook = undefined;
+    await controller.runtime.clearContext();
+    expect(requireKnownFederationTurnInputs('controller')).toEqual([]);
+    await controller.runtime.sendMessage('synthetic known-empty reset input', { source: 'user' });
+    await controller.turn();
+    expect(readLedger().currentInputs?.controller).toBeUndefined();
+    expect(readLedger().records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
+    await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic post-reset ordinary work', { source: 'mcp' }));
+    expect(child.driver.last.sent.map((item) => item.content)).toEqual([
+      [{ type: 'text', text: 'synthetic known-empty ordinary work' }], [{ type: 'text', text: 'synthetic post-reset ordinary work' }],
+    ]);
+  });
+
   it('keeps independent assignments independent when their task labels and result text repeat', async () => {
     const controller = desktop('controller'); const worker = desktop('worker'); await controller.start(); await worker.start();
     for (const depth of [6, 0]) {

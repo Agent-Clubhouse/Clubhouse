@@ -16,7 +16,7 @@ import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { mobileHelperRouting } from './mobile-helper-routing';
-import { _resetProviderQuotaForTesting, noteProviderFailure, peekProviderQuota, readProviderQuota, watchSessionQuota } from './provider-quota';
+import { _resetProviderQuotaForTesting, peekProviderQuota, readProviderQuota, watchSessionQuota } from './provider-quota';
 import { providerQuotaProjections } from './usage-summary';
 
 const HOUR = 3_600_000;
@@ -36,16 +36,15 @@ describe('mobileHelperRouting projections (#5044)', () => {
   });
 
   it('sends none for a window whose reset is only a local cooldown, whose reset it also hides', async () => {
-    // The real cache: a read, then a quota failure that puts a local estimate on the weekly window.
-    W.windows = [{ name: 'week', usedPercent: 30, resetsAt, asOf: now }, { name: '5h', usedPercent: 12, resetsAt, asOf: now }];
+    // Legacy cache fixture: runtime failures no longer create synthetic windows locally.
+    const estimate = now + AUTO_COOLDOWN_QUOTA_MS;
+    W.windows = [{ name: 'week', usedPercent: 30, resetsAt: estimate, syntheticReset: true, asOf: now }, { name: '5h', usedPercent: 12, resetsAt, asOf: now }];
     await readProviderQuota('codex-cli');
-    await noteProviderFailure('codex-cli', 'quota');
     // A session then says the window is open without naming a reset: the estimate stays, with no reached limit to stop a projection.
     vi.spyOn(agentRegistry, 'get').mockReturnValue({ orchestrator: 'codex-cli' } as ReturnType<typeof agentRegistry.get>);
     const unwatch = watchSessionQuota();
     publishChatEvent({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: 'week', utilization: 0.3, status: 'ok' }] } } as Parameters<typeof publishChatEvent>[0]);
     unwatch();
-    const estimate = now + AUTO_COOLDOWN_QUOTA_MS;
     // History kept since the cooldown carries the estimate too.
     W.samples = { weekly: rising.map(([at, used]) => [at, used, estimate]), fiveHour: rising };
     const view = peekProviderQuota('codex-cli');
@@ -55,14 +54,15 @@ describe('mobileHelperRouting projections (#5044)', () => {
 
     const entry = (await mobileHelperRouting({})).providers['codex-cli'];
     expect(entry.quota.weekly?.resetsAt).toBeNull();
+    expect(entry.quota.fiveHour?.resetsAt).toBe(new Date(resetsAt).toISOString());
     expect(Object.keys(entry.projections ?? {})).toEqual(['fiveHour']);
   });
 
   it('hides a local cooldown reset inside a pool as well (#5689)', async () => {
-    W.windows = [{ name: 'week', usedPercent: 30, resetsAt, asOf: now }];
-    await readProviderQuota('codex-cli');
-    await noteProviderFailure('codex-cli', 'quota');
+    // Compatibility fixture for a synthetic window produced by older versions.
     const estimate = new Date(now + AUTO_COOLDOWN_QUOTA_MS).toISOString();
+    W.windows = [{ name: 'week', usedPercent: 30, resetsAt: Date.parse(estimate), syntheticReset: true, asOf: now }];
+    await readProviderQuota('codex-cli');
     const view = peekProviderQuota('codex-cli');
     expect(view.weekly?.resetsAt).toBe(estimate);
     const real = { ...view, weekly: { usedPercent: 30, resetsAt: new Date(resetsAt).toISOString() } };

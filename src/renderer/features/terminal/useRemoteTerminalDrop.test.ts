@@ -1,10 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { useRemoteTerminalDrop } from './useRemoteTerminalDrop';
 import type { TerminalDropReceipt } from '../../../shared/terminal-file-drop';
-const fixture = vi.hoisted(() => ({ generation: 'original', upload: vi.fn() }));
+const fixture = vi.hoisted(() => ({ generation: 'original', upload: vi.fn(), report: vi.fn() }));
 vi.mock('./remoteTerminalDrop', () => ({ uploadTerminalDrop: fixture.upload }));
 vi.mock('../actions/remoteHumanLifetime', () => ({ remoteHumanLifetime: () => fixture.generation, useRemoteHumanLifetime: () => fixture.generation }));
+vi.mock('../../chrome/telemetry', () => ({ reportChromeActionFailed: fixture.report }));
+beforeEach(() => { fixture.report.mockClear(); });
 const receipt = (operation: string, state: TerminalDropReceipt['state']): TerminalDropReceipt => ({ version: 1, operation, state, files: 1 });
 it('keeps a lost result across remount and uses only status recovery without uploading again', async () => {
   fixture.generation = 'original'; fixture.upload.mockReset();
@@ -87,7 +89,23 @@ it('B1 a missing legacy stream capability reports unsupported/unavailable withou
   fixture.generation = 'legacy'; fixture.upload.mockReset().mockRejectedValueOnce(new Error('annex_stream_scope_unavailable'));
   const view = renderHook(() => useRemoteTerminalDrop('legacy-host', 'shell', 'owner'));
   await act(() => view.result.current.drop([])); expect(view.result.current.feedback).toContain('not supported or not currently available');
-  expect(view.result.current.canCheck).toBe(false); expect(fixture.upload).toHaveBeenCalledTimes(1); view.unmount();
+  expect(view.result.current.canCheck).toBe(false); expect(fixture.upload).toHaveBeenCalledTimes(1);
+  expect(fixture.report).toHaveBeenCalledWith('terminal_drop_upload', expect.any(Error));
+  view.unmount();
+});
+
+it('reports terminal_drop_status when checkStatus fails', async () => {
+  fixture.generation = 'same'; fixture.upload.mockReset();
+  fixture.upload.mockImplementation(async (_api, _host, _terminal, _files, _current, committing) => { committing('status-fail'); throw new Error('lost reply'); });
+  const status = vi.fn(async () => { throw new Error('status_failed'); });
+  window.clubhouse.annexClient.terminalDropStatus = status;
+  const view = renderHook(() => useRemoteTerminalDrop('status-fail-host', 'shell', 'owner'));
+  await act(() => view.result.current.drop([]));
+  expect(fixture.report).toHaveBeenCalledWith('terminal_drop_upload', expect.any(Error));
+  fixture.report.mockClear();
+  await act(() => view.result.current.checkStatus());
+  expect(fixture.report).toHaveBeenCalledWith('terminal_drop_status', expect.any(Error));
+  view.unmount();
 });
 
 it('B1 clears an unavailable commit reply without classifying a possible insertion as refused', async () => {

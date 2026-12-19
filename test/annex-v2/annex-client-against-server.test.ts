@@ -66,6 +66,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
   const eventsSince = (mark: number) => satelliteEvents().slice(mark).map((e: any) => ({ type: e.type, payload: e.payload }));
   const sat = () => annexClient.getSatellite(fingerprint)!;
   const until = (check: () => boolean, timeout = 20_000) => vi.waitFor(() => { if (!check()) throw new Error('not yet'); }, { timeout, interval: 50 });
+  const untilAsync = (check: () => Promise<boolean>, timeout = 20_000) => vi.waitFor(async () => { if (!(await check())) throw new Error('not yet'); }, { timeout, interval: 50 });
   const connected = () => until(() => sat()?.state === 'connected');
   const reconnectNow = async () => {
     annexClient.disconnect(fingerprint);
@@ -118,7 +119,8 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await control('/chat-event');
     await control('/theme');
     await control('/chat-event');
-    await new Promise((r) => setTimeout(r, 300));
+    // The build's read is still hung on the host, so nothing held can have gone out yet.
+    await untilAsync(async () => (await control('/state')).readsRunning === 1);
     expect(eventsSince(mark)).toEqual([]);
     expect(sat().state).toBe('connected');
 
@@ -144,9 +146,11 @@ describeWhenAsked('annex-client against the real Annex server', () => {
   }, 120_000);
 
   it('a snapshot too large to send: never sent, state kept, connected, and recovers on a change', async () => {
+    const { reads: readsBefore } = await control('/state');
     await control('/fault', { fault: 'oversize' });
     await control('/refresh');
-    await new Promise((r) => setTimeout(r, 1000));
+    // The refresh's build has read its sources. Whether it has finished or is still joined by the reconnect, an oversize snapshot is never sent.
+    await untilAsync(async () => { const state = await control('/state'); return state.reads > readsBefore && state.readsRunning === 0; });
     const before = sat().snapshot;
     const mark = await reconnectNow();
     await until(() => eventsSince(mark).length > 0, 30_000);
@@ -197,8 +201,7 @@ describeWhenAsked('annex-client against the real Annex server', () => {
     await control('/fixture', { projects: 3 });
     await control('/reset-seq');
     const mark = await reconnectNow();
-    await until(() => eventsSince(mark).length > 0);
-    await new Promise((r) => setTimeout(r, 500));
+    await until(() => eventsSince(mark).some((e) => e.type === 'snapshot'));
     expect(sat().snapshot!.projects).toHaveLength(3);
   }, 60_000);
 });

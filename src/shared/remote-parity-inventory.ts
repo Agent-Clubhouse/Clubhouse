@@ -9,6 +9,10 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
+  "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },
+  "mcp-install:enter": { kind: 'host-only', reason: 'Opens a write-only installation editor on this computer.' },
+  "mcp-install:changed": { kind: 'host-only', reason: 'Local desktop notification to refresh installation reviews.' },
   "html-preview:open": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
   "html-preview:status": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
   "html-preview:allow-remote": { kind: 'host-only', reason: 'Human viewer on this computer; identical isolation and consent apply to local and Annex file snapshots. No Browser or remote host authority is granted.' },
@@ -178,6 +182,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:get-grant-tools": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/grant-tools' } }, reason: 'Serves the host\u2019s read-only grant tool catalog through the same grantToolMap reader (#4666).' },
   "agent:set-grant": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants' } }, reason: 'Saves one explicit person grant change through the same setAgentGrant service and checks on the selected host under a person settings surface (#4666).' },
   "agent:reset-grants": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants/reset' } }, reason: 'Resets the person\u2019s saved grant changes while preserving template grants through the same resetAgentGrants service on the selected host (#4666).' },
+  "agent:undo-grant-change": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants/undo' } }, reason: 'Losslessly undoes one recorded permission change through the same undoAgentGrantChange service on the selected host under a person settings surface (#5889).' },
   "agent:grant-request": {"kind":"host-only","reason":"Main-to-renderer notification of a grant request for the desktop human; this IPC is not a request or an approval answer."},
   "agent:grant-requests-closed": {"kind":"host-only","reason":"Main-to-renderer notification of closure of desktop grant requests; this IPC is not a request or an approval answer."},
   "agent:list-grant-requests": { kind: 'remote', equivalent: { snapshot: 'grantRequests' }, reason: 'Pending permission requests arrive in the host snapshot.' },
@@ -242,6 +247,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent:save-recovered-patch": { kind: 'host-only', reason: 'Explicit native Save on the original focused local main window using host-resolved retained bytes and a locally chosen destination.' },
   // CHAT
   "chat:event": {"kind":"host-only","reason":"Main-to-renderer chat event delivery; this IPC is not a chat control or approval answer."},
+  "chat:view-mount": { kind: 'host-only', reason: 'Binds a mounted local chat view to its own app window and main frame.' },
+  "chat:view-terminal": { kind: 'host-only', reason: 'Settles a retired session only in its mounted local chat views.' },
   "chat:read-transcript": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/agents/agent/chat' } }, reason: 'Pages the host chat transcript by session and sequence.' },
   "chat:list-sessions": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/mobile/agents/agent/chat/sessions"}},"reason":"Registered-agent host route returns sessions from the same listChatSessions reader in an epoch/agent envelope."},
   "chat:send-message": { kind: 'remote', equivalent: { command: 'chat.send' }, reason: 'Sends the message to the host chat session.' },
@@ -262,6 +269,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "chat:set-effort": { kind: 'remote', equivalent: { command: 'chat.setModel' }, reason: 'The same command changes the effort of the host chat session.' },
   "chat:get-runtime-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/settings' } }, reason: 'The app settings catalog has a chatRuntime.<cli> row per built-in CLI, read from the same chat-runtime-settings map Settings \u203a Agents & providers shows (#4668).' },
   "chat:save-runtime-settings": { kind: 'remote', equivalent: { route: { method: 'PATCH', path: '/api/v1/app/settings' } }, reason: 'PATCH of a chatRuntime.<cli> row saves one CLI\u2019s mode through the same cleaner and store as the local save, behind the route\u2019s pairing fence and revision check, and only where the local page offers it (#4668).' },
+  "chat:get-pending-asks": { kind: 'host-only', reason: 'Read-only pending-card snapshot from a live runtime on this computer. Paired desktop and phone controller pending-ask hydration/answer routing are not provided by this local IPC and remain a parity gap.' },
   "chat:get-agent-runtime": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/agents/agent/runtime"}},"reason":"Registered host route for this control; normal host validation applies."},
   "chat:retry-handshake": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/mobile/agents/agent/retry-handshake' } }, reason: 'Runs the explicit chat CLI handshake retry for a durable agent on its paired host (ignoring remote-supplied projectPath) behind mTLS + controlsThisMachine + withSettingsSurface with pre-dispatch and pre-commit authorization fencing (#4668).' },
   "chat:list-checkpoints": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/checkpoints' } }, reason: 'Reads the last turn\u2019s checkpoint on the host, which is what the Changes card uses.' },
@@ -688,7 +696,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "actions:notice": {"kind":"host-only","reason":"Main-to-renderer action-run notice presentation; remote host notices use a separate buffered event."},
   // DISPATCHER
   "dispatcher:get": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/dispatcher/settings' } }, reason: 'Settings > Dispatcher state from the same Dispatcher service while it is on; GET /api/v1/mobile/capabilities and the snapshot carry on/off state.' },
-  "dispatcher:wake": { kind: 'n/a', reason: 'The preload wrapper has no renderer caller; main wakes the controller itself on a chat start, a switch-on and incoming requests.' },
+  "dispatcher:wake": { kind: 'n/a', reason: 'The preload wrapper has no renderer caller; main wakes the controller itself on a chat start and incoming requests.' },
   "dispatcher:set-enabled": {"kind":"remote","equivalent":{"command":"dispatcher.setEnabled"},"reason":"Existing human UI command on the target host."},
   "dispatcher:set-behavior": { kind: 'remote', equivalent: { command: 'dispatcher.update' }, reason: 'The behavior field uses the same setDispatcherBehavior service; Settings offers Behavior only while the Dispatcher is on, as the command does.' },
   "dispatcher:set-models": {"kind":"remote","equivalent":{"command":"dispatcher.setModels"},"reason":"Existing human UI command on the target host."},
@@ -850,6 +858,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:agent-update-session-name": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agents/agent/sessions/session/name' } }, reason: 'Controller IPC forwards to the selected paired host session rename route behind the local human window gate (#4666).' },
   "annex-client:agent-set-grant": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants' } }, reason: 'Controller IPC forwards an explicit human grant change to the selected paired host behind the local human window gate (#4666).' },
   "annex-client:agent-reset-grants": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants/reset' } }, reason: 'Controller IPC forwards an explicit human grant reset to the selected paired host behind the local human window gate (#4666).' },
+  "annex-client:agent-undo-grant-change": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agents/agent/grants/undo' } }, reason: 'Controller IPC forwards a human permission-change undo to the selected paired host behind the local human window gate (#5889).' },
   "annex-client:agent-restore-from-backup": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/projects/project/agent-backup/restore' } }, reason: 'Controller IPC forwards to the selected paired host backup restore route behind the local human window gate (#4666).' },
   "annex-client:app-get-logging-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/logging/settings' } }, reason: 'Controller IPC forwards to the selected paired host logging settings read route (#4140, #4674).' },
   "annex-client:app-save-logging-settings": { kind: 'remote', equivalent: { route: { method: 'PATCH', path: '/api/v1/app/logging/settings' } }, reason: 'Controller IPC forwards revision-fenced logging settings writes to the selected paired host behind the local human window gate (#4140, #4674).' },
@@ -953,6 +962,7 @@ export const REMOTE_APPROVAL_CLASSES: Record<ApprovalClass, { channel: string; c
   importReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'importReview' },
   agentReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'agentReview' },
   fileOfferReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'fileOfferReview' },
+  grantChangeReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'grantChangeReview' },
   'helper-start': { channel: 'agent:approve-helper-start', command: 'helper.approve' },
   'helper-dispose': { channel: 'agent:dispose-helper', command: 'helper.approve' },
   'chat-permission': { channel: 'chat:respond-permission', command: 'chat.permission' },

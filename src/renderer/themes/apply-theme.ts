@@ -33,6 +33,12 @@ function brandColorMap(theme: ThemeDefinition): Record<string, string | undefine
 export interface ApplyThemeOptions {
   /** When true, apply font and gradient CSS variables from the theme. */
   experimentalGradients?: boolean;
+  /**
+   * Write the flash-prevention caches in localStorage (default true). localStorage is
+   * shared by every window of the app, so a pop-out sets this false: it applies themes
+   * to itself without replacing the main window's cache, e.g. with the Mocha fallback (#5635).
+   */
+  persistCache?: boolean;
 }
 
 export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions): void {
@@ -135,13 +141,15 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
     cache[varName] = value;
   }
 
+  const persistCache = options?.persistCache !== false;
+
   // Font override (Terminal theme)
   if (theme.fontOverride) {
     el.classList.add('theme-mono');
-    localStorage.setItem('clubhouse-theme-font', theme.fontOverride);
+    if (persistCache) localStorage.setItem('clubhouse-theme-font', theme.fontOverride);
   } else {
     el.classList.remove('theme-mono');
-    localStorage.removeItem('clubhouse-theme-font');
+    if (persistCache) localStorage.removeItem('clubhouse-theme-font');
   }
 
   // Custom fonts and gradients
@@ -198,7 +206,7 @@ export function applyTheme(theme: ThemeDefinition, options?: ApplyThemeOptions):
   }
 
   // Cache to localStorage for flash prevention
-  localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
+  if (persistCache) localStorage.setItem('clubhouse-theme-vars', JSON.stringify(cache));
 }
 
 /** Generate CSS variable overrides as a style object for scoped theme application (zones). */

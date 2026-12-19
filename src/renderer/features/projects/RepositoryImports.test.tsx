@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImportPlan, ImportStatus, ImportedAgentReview } from '../../../shared/project-import';
 import { RepositoryImports, RepositoryImportsPanel } from './RepositoryImports';
@@ -111,9 +111,9 @@ describe('repository import user review and progress (#2808)', () => {
     render(<RepositoryImports />);
     await act(async () => {});
     fireEvent.click(screen.getByTestId('repository-imports-open'));
-    expect(screen.getByRole('status')).toHaveTextContent('Import: fetching (12%)');
+    expect(within(screen.getByTestId('repository-imports')).getByRole('status')).toHaveTextContent('Import: fetching (12%)');
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-    expect(screen.getByRole('status')).toHaveTextContent('Import: fetching (75%)');
+    expect(within(screen.getByTestId('repository-imports')).getByRole('status')).toHaveTextContent('Import: fetching (75%)');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel this import' }));
     await act(async () => {});
     expect(window.clubhouse.project.cancelImport).toHaveBeenCalledWith('owned-import', '/projects/new-checkout');
@@ -127,7 +127,7 @@ describe('repository import user review and progress (#2808)', () => {
     })] });
     render(<RepositoryImports />);
     fireEvent.click(await screen.findByTestId('repository-imports-open'));
-    expect(screen.getByRole('status')).toHaveTextContent('Import: partial');
+    expect(within(screen.getByTestId('repository-imports')).getByRole('status')).toHaveTextContent('Import: partial');
     expect(screen.getByText('Import receipt: owned-import; project: real-project')).toBeInTheDocument();
     expect(screen.getByText('Failed operation: registering')).toBeInTheDocument();
     expect(screen.getByText('Reuse real-project; do not clone again.')).toBeInTheDocument();
@@ -148,7 +148,7 @@ describe('repository import user review and progress (#2808)', () => {
     fireEvent.click(await screen.findByTestId('repository-imports-open'));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel this import' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Cancellation must name the exact owned destination.');
-    expect(screen.getByRole('status')).toHaveTextContent('fetching');
+    expect(within(screen.getByTestId('repository-imports')).getByRole('status')).toHaveTextContent('fetching');
   });
 });
 
@@ -241,7 +241,7 @@ describe('repository import polling backoff (#4722, #4700)', () => {
   it('backs off local footer polling when idle and refreshes immediately when the modal opens', async () => {
     vi.useFakeTimers();
     const listImports = vi.mocked(window.clubhouse.project.listImports);
-    listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed', progress: 100, cloneCompleted: true })] });
+    listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'failed' })] });
     render(<RepositoryImports />);
     await act(async () => {});
     expect(listImports).toHaveBeenCalledTimes(1);
@@ -416,5 +416,29 @@ describe('repository import polling while an active import stops changing (#5436
     expect(vi.mocked(rendererLog).mock.calls[0]).toEqual(['core:project', 'warn', 'An active repository import has not changed for a long time']);
     await wait(20 * 60_000);
     expect(rendererLog).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('repository import launcher visibility', () => {
+  it.each(['fetching', 'failed', 'partial', 'interrupted'] as const)('shows %s imports as a notice action', async (phase) => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: [receipt({ phase })] });
+    render(<RepositoryImports />);
+    const button = await screen.findByTestId('repository-imports-open');
+    expect(screen.getByTestId('repository-imports-notice')).toContainElement(button);
+    expect(button).toHaveAttribute('data-kind', 'quiet');
+    expect(screen.queryByTestId('repository-imports-bar')).not.toBeInTheDocument();
+  });
+
+  it.each(['completed', 'cancelled', null] as const)('hides the launcher for %s imports', async (phase) => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: phase ? [receipt({ phase })] : [] });
+    await act(async () => { render(<RepositoryImports />); });
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+  });
+
+  it('keeps completed receipts in the Settings panel', async () => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed' })] });
+    render(<RepositoryImportsPanel machine={null} />);
+    expect(await screen.findByText('Import: completed')).toBeInTheDocument();
   });
 });

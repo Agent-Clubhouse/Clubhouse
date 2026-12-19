@@ -54,7 +54,10 @@ vi.mock('../../agent-system', () => ({
 vi.mock('../bridge-server', () => ({
   getAgentConnection: (id: string) => state.runtimes.has(id) ? { connectedAt: 1, toolCount: 10 } : null,
 }));
-vi.mock('../../agent-grants-store', () => ({ getAgentGrantChanges: (id: string) => state.grants.get(id) }));
+vi.mock('../../agent-grants-store', () => ({
+  getAgentGrantChanges: (id: string) => state.grants.get(id),
+  getAgentGrantRevision: (id: string) => JSON.stringify(state.grants.get(id)) ?? 'legacy',
+}));
 // The caller gate's policies have dedicated tests; do not bypass tool grants.
 vi.mock('../mcp-call-gate', async (original) => ({
   ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open',

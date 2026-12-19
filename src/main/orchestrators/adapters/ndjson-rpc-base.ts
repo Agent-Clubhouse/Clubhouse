@@ -60,6 +60,7 @@ export interface BaseRpcOpts {
  */
 export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
   protected proc: ChildProcess | null = null;
+  private processExitObserved = false;
   protected nextId = 1;
   protected pending = new Map<
     number | string,
@@ -125,11 +126,24 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
     return this.stopping;
   }
 
+  hasExited(): boolean {
+    return this.processExitObserved || !!this.proc && (this.proc.exitCode != null || this.proc.signalCode != null);
+  }
+
+  /** Restart-only stop; a child exit event or status is the evidence. */
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    this.kill();
+    if (await this.stopped()) return { exitConfirmed: true };
+    const child = this.proc;
+    return { exitConfirmed: !!child && await stopStructuredChild(child) };
+  }
+
   get alive(): boolean {
     return this.proc !== null && !this.killed && this.proc.exitCode === null;
   }
 
   protected spawnProcess(): void {
+    this.processExitObserved = false;
     this.proc = spawn(this.opts.binary, this.opts.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: this.opts.cwd,
@@ -155,6 +169,7 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
 
     this.proc.stderr?.on('end', () => logStderr(stderrLog.flush()));
     this.proc.on('exit', (code, signal) => {
+      this.processExitObserved = true;
       logStderr(stderrLog.flush());
       this.handleProcessExit(code, signal);
     });

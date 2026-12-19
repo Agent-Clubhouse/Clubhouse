@@ -117,7 +117,7 @@ Read token-free, with no prompt. Checked on one login on Claude Code 2.1.312 and
 - **Codex:** `account/rateLimits/read` on `app-server`, plus `account/rateLimits/updated` from running chat sessions. `primary` can be the weekly window, so windows are classified by duration. `accountId` and `planType` are dropped and never stored.
 - **Claude:** the `get_usage` control request with `skip_behaviors`, plus `rate_limit_event` from running chat sessions. The SDK labels it experimental, so shape drift reads as `unknown` and never throws, and a fixture schema check guards the fields we read. Fields are picked by name, because the reply holds many unrelated keys.
 - **No plan:** a login with no plan limits is `not_applicable`. Claude says so with `rate_limits_available: false`. Codex says so only as an error, `authentication required to read rate limits`, seen on 0.163.0 with no login and with an API key, so it is matched by its words and a new wording reads as `read_failed`.
-- **Reads** run only when Auto routes or Settings is open, with no background polling. Shared in flight, cached 5 minutes, 1 minute backoff after a failure, 3 second budget at route time, keyed by provider. Check again skips the cache and the backoff and waits up to 12 seconds, still sharing a read already in flight.
+- **Reads** run when Auto routes, Settings is open, or a live Codex limit report prompts a full reading, with no background polling. A non-null live `rateLimitReachedType` prompts a read rather than marking a plan window; null and missing fields say nothing. Report-triggered reads share in-flight work, respect failure backoff, run at most once per minute per provider, and skip an already exhausted provider. A recent routine read does not suppress one. Shared in flight, cached 5 minutes, 1 minute backoff after a failure, 3 second budget at route time, keyed by provider. Check again skips the cache and the backoff and waits up to 12 seconds, still sharing a read already in flight.
 - **Model-scoped caps** apply only on an exact name match, and only to a choice of that model. A provider's own state leaves them out, since they apply to one model. So a model-scoped cap can be missed, and the UI says so.
 - **Claude's other keys** aren't read: `locked_reason` isn't in the SDK's types, so a reported limit on Claude comes from `rate_limit_event` in a running chat session. A terminal session or an idle provider shows `near_limit` at most, never `exhausted`.
 
@@ -126,7 +126,7 @@ Read token-free, with no prompt. Checked on one login on Claude Code 2.1.312 and
 | `known` | Under 80% used | Eligible |
 | `low` | 80% up to 95% used | Used after headroom and temporarily unmeasured providers, before the last resort |
 | `near_limit` | 95% or more used, and the provider hasn't said the limit is reached. Quota remains. | Skipped, our own reserve: `quota_near_limit` |
-| `exhausted` | The provider reported the limit reached: a `rejected` status, `rateLimitReachedType`, or a `rate_limited` error | Skipped: `quota_exhausted` |
+| `exhausted` | The provider reported the limit reached: a `rejected` status or `rateLimitReachedType` | Skipped: `quota_exhausted` |
 | `unknown` | No current reading. `unknownReason`: `not_read`, `stale` (over 15 minutes old), `not_applicable` (for example an API key), `read_failed`, `not_supported` | Never scored. Temporarily unmeasured providers precede `low`; `not_supported` comes strictly last |
 
 The UI and telemetry never say exhausted while quota remains. Used percent alone never produces `exhausted`, even at 100%.
@@ -215,7 +215,7 @@ Classified from existing signals: `auth_required`, `account_issue`, `rate_limite
 | Class | Signal | Cooldown (Auto only, per provider) | Retry |
 |---|---|---|---|
 | `auth` | Login required, account issue | 10 minutes | Allowed before delivery |
-| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The provider said so, so the state becomes `exhausted`. | Allowed before delivery |
+| `quota` | `rate_limited` | Until `resetsAt`, else 30 minutes. The error alone does not mark the plan exhausted. A fresh reading with room can end the cooldown early. | Allowed before delivery |
 | `availability` | Spawn failed, missing binary, model rejected | 5 minutes | Allowed before delivery |
 | `task` | Anything else after delivery: tool failure, context overflow, exit | None | Never |
 
@@ -270,7 +270,7 @@ Closed allowlists in `src/shared/telemetry/attributes.ts`, with no prompts, secr
 
 Stage 2 lists only `explicit` and `preset`, its three reasons and its fallbacks. The rest come with their stages.
 
-- `clubhouse.helper.routed`: reuses `orchestrator` (resolved), `modelFamily` (never the raw id) and `outcome`. Adds requested CLI, difficulty, mode, effort, preset (`builtin`, `custom`, `none`), config source, reason, fallback, load bucket, quota state (the five above), limiting window, staleness bucket, `quotaBasis`, failure class and `policyVersion`.
+- `clubhouse.helper.routed`: reuses `orchestrator` (resolved), `modelFamily` and the schema 2 bounded canonical `clubhouse.model.exact` enum (unknown/custom ids become `other`, never raw config) and `outcome`. Adds requested CLI, difficulty, mode, effort, preset (`builtin`, `custom`, `none`), config source, reason, fallback, load bucket, quota state (the five above), limiting window, staleness bucket, `quotaBasis`, failure class and `policyVersion`.
 - `clubhouse.helper_routing.changed`: action (`set`, `toggle`, `reset_cell`, `reset_provider`, `reset_all`), surface and outcome.
 - Add `orchestration` to `SETTINGS_KEYS`. `SAVE_ORCHESTRATION_SETTINGS` emits nothing today.
 
@@ -536,10 +536,10 @@ From stage 4 these are `auto` states, as below. At stage 2 they are the `agent` 
 To replace the persona's model lines once Auto ships. The `start_helper` description and the difficulty enum carry the short form, and a test pins the wording against claims like "best" or "cheapest".
 
 > - For most tasks, name a difficulty. `easy`: mechanical, well specified, easy to check (a rename, a doc fix, one test). `medium`: normal feature or bug work in a known area with clear acceptance. `hard`: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch. Judge the task, not its urgency or size alone.
-> - `difficulty` keeps the helper on your CLI. If Auto is on for you, `cli: "auto"` with a difficulty lets Clubhouse pick the provider. If it is off, `start_helper` refuses; ask the user or name a CLI.
-> - Name a CLI, model or effort only when the task or the user needs that one. They always win, and nothing is balanced for that helper.
+> - When Smart routing is on, default to `provider: "auto"` with a `difficulty`, and Clubhouse picks the CLI and model. If Auto is refused because Smart routing is off, start again with just the difficulty.
+> - Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. They always win, and nothing is balanced for that helper.
 > - Read `routing` in the result and report what it says. Unknown quota means unknown, not available. Don't claim a choice is cheapest, best or preferred, and don't compare cost across providers.
-> - A helper stays on its provider for its whole task. If Auto refuses, tell the user the reasons or start with an explicit CLI. Don't retry in a loop.
+> - A helper stays on its provider for its whole task. If Auto refuses for any other reason, tell the user the reasons. Don't retry in a loop.
 
 ## Open items
 

@@ -1,3 +1,4 @@
+import { RepositoryImports } from '../projects/RepositoryImports';
 import { useCallback } from 'react';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChromeStore } from '../../chrome/chromeStore';
@@ -21,6 +22,7 @@ export function AppNotices({ variant }: { variant: 'bar' | 'card' }) {
     <>
       <PermissionViolationBanner variant={variant} />
       <UpdateBanner variant={variant} />
+      <RepositoryImports variant={variant} />
       <ResumeBanner sessions={sessions} onManualResume={resumeFromBanner} onDismiss={onDismiss} variant={variant} />
       <PluginUpdateBanner variant={variant} />
     </>

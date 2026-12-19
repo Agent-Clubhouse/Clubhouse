@@ -3,7 +3,10 @@ import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_TIERS } from './helper-auto-policy';
 import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { HELPER_CALIBRATION_CATALOG_MAX_AGE_MS } from './helper-model-catalog';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invalidateProviderAvailabilityDisplay } from './provider-availability-display';
 import type { ModelInfo, ModelList } from '../orchestrators';
 
 const W = vi.hoisted(() => ({
@@ -12,6 +15,7 @@ const W = vi.hoisted(() => ({
   lists: new Map<string, unknown>(),
   /** What a provider's own cache holds. Only a forced read goes past it. */
   listCache: new Map<string, unknown>(),
+  availabilityCalls: [] as string[],
   listCalls: [] as Array<{ provider: string; refresh: boolean }>,
   forcedQuota: [] as string[],
   forcedOutcome: 'ok' as string,
@@ -42,7 +46,7 @@ const W = vi.hoisted(() => ({
 vi.mock('../orchestrators', () => {
   const provider = (id: string) => ({
     id,
-    checkAvailability: async () => ({ available: !W.unavailable.has(id) }),
+    checkAvailability: async () => { W.availabilityCalls.push(id); return { available: !W.unavailable.has(id) }; },
     getCapabilities: () => ({ headless: !W.noHeadless.has(id) }),
     listModels: async (opts: { refresh?: boolean } = {}) => {
       W.listCalls.push({ provider: id, refresh: opts.refresh === true });
@@ -139,6 +143,7 @@ vi.mock('./settings-audit', async (importOriginal) => ({
 }));
 vi.mock('../telemetry/feature-events', () => ({ helperAutoRefused: () => undefined, helperPresetsChanged: (...args: unknown[]) => { W.telemetry.push(args); } }));
 
+import { getProvider } from '../orchestrators';
 import { appLog } from './log-service';
 import {
   HelperRoutingError,
@@ -179,6 +184,8 @@ async function plan(request: Partial<Parameters<typeof planHelperStart>[0]>) {
 }
 
 beforeEach(() => {
+  invalidateProviderAvailabilityDisplay();
+  W.availabilityCalls = [];
   W.lists = new Map<string, unknown>([['claude-code', live(CLAUDE)], ['codex-cli', live(CODEX)], ['copilot-cli', live(COPILOT)], ['antigravity-cli', live([m('default', [])])]]);
   W.listCache = new Map();
   W.aheadInQueue = null;
@@ -329,6 +336,48 @@ describe('planHelperStart: stale and unverified presets', () => {
 });
 
 describe('readHelperRouting', () => {
+  it('starts availability before a cold model catalog finishes', async () => {
+    const provider = getProvider('codex-cli')!;
+    let release!: (list: ModelList) => void;
+    const catalog = new Promise<ModelList>(resolve => { release = resolve; });
+    vi.spyOn(provider, 'listModels').mockReturnValueOnce(catalog);
+    const read = readHelperRouting();
+    // No timing threshold or sleep: the probe must start while the catalog is blocked.
+    await Promise.resolve();
+    expect(W.availabilityCalls).toContain('codex-cli');
+    release(live(CODEX));
+    await read;
+  });
+
+  it('reuses availability probes on warm reads while reading changed catalogs and presets', async () => {
+    await readHelperRouting();
+    expect(W.availabilityCalls).toHaveLength(4);
+    await readHelperRouting();
+    expect(W.availabilityCalls).toHaveLength(4);
+    // The display cache holds no model or preset data. Replace the provider's
+    // already-refreshed catalog and saved mapping while availability stays warm.
+    const list = { source: 'live', via: 'handshake', fetchedAt: 2000,
+      models: [{ id: 'new-model', label: 'New model', efforts: ['high'] }] };
+    W.lists.set('codex-cli', list);
+    W.listCache.set('codex-cli', list);
+    W.saved = { 'codex-cli': { hard: { model: 'new-model', effort: 'high' } } };
+    W.revision++;
+    const updated = await readHelperRouting();
+    expect(updated.providers['codex-cli']).toMatchObject({
+      choices: { models: [{ id: 'new-model', label: 'New model', efforts: ['high'] }] },
+      cells: { hard: { effective: { model: 'new-model', effort: 'high' }, source: 'custom', state: 'valid' } },
+    });
+    expect(W.availabilityCalls).toHaveLength(8);
+  });
+
+  it('refreshes availability with an explicit refresh even while the observation is warm', async () => {
+    await readHelperRouting();
+    W.unavailable.add('codex-cli');
+    expect((await readHelperRouting({ refresh: true })).providers['codex-cli']).toMatchObject({ available: false });
+    expect(W.availabilityCalls).toHaveLength(8);
+    expect(W.forcedQuota).toHaveLength(4);
+  });
+
   it('exposes budget capability and committed values, preserves old partial updates, and refuses project/stale/relaxation edits', async () => {
     expect((await readHelperRouting()).autoBudget).toEqual({ policy: null, invalid: false, editable: true });
     W.copilotAuto = false;
@@ -1968,6 +2017,16 @@ describe('Auto (#2671)', () => {
         { group, bucket: '5-hour limit', window: '5h', usedPercent: fiveHour, resetsAt: fiveReset },
       ]);
     const agy = (...buckets: Array<ReturnType<typeof pool>>) => ({ ...known, asOf: new Date(now).toISOString(), buckets: buckets.flat() });
+    // Keep the real reply's reset intervals on this suite's clock: an older catalog
+    // is deliberately rejected after earlier tests have observed a newer live one.
+    const mixedGroupQuota = (at = now) => ({
+      ...classifyQuota(AGY_GROUP_QUOTA_WINDOWS.map((w) => ({
+        ...w,
+        asOf: at,
+        ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt + at - AGY_QUOTA_AS_OF }),
+      })), at),
+      source: 'cli_query' as const,
+    });
     const claudeAt = (weekly: number) => ({
       ...known, state: weekly >= 80 ? 'low' : 'known', asOf: new Date(now).toISOString(), weekly: { usedPercent: weekly, resetsAt: weeklyReset },
     });
@@ -1982,6 +2041,105 @@ describe('Auto (#2671)', () => {
       W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: now });
       W.quota.set('claude-code', claudeAt(60));
     });
+
+    it('reports partial availability without a provider-wide reset or any change to Auto evidence', async () => {
+      const raw = mixedGroupQuota();
+      W.quota.set('antigravity-cli', raw);
+      const view = (await readHelperRouting()).providers['antigravity-cli'];
+      expect(view.quota.state).toBe('known');
+      expect(view.quota.resetsAt).toBeUndefined();
+      expect(view.quota.limitingWindow).toBeUndefined();
+      expect(view).toMatchObject({ pools: [
+        { id: 'Gemini Models', quota: { state: 'known', weekly: { usedPercent: 0 } } },
+        { id: PARTNER, quota: { state: 'exhausted', resetsAt: raw.resetsAt } },
+      ] });
+      expect(raw.state).toBe('exhausted');
+    });
+
+    it('still reports exhaustion when every pool is out or the failure is unscoped', async () => {
+      const raw = mixedGroupQuota();
+      for (const quota of [
+        { ...raw, buckets: raw.buckets!.map((b) => ({ ...b, limitReached: true, usedPercent: 100 })) },
+        { ...raw, unscopedLimitReached: true },
+        { ...raw, unscopedLimitReached: undefined },
+      ]) {
+        W.quota.set('antigravity-cli', quota);
+        expect((await readHelperRouting()).providers['antigravity-cli'].quota.state).toBe('exhausted');
+      }
+    });
+
+    it.each([false, true])('picks healthy Gemini while the partner pool is exhausted (budget: %s, #5760)', async (budget) => {
+      W.enabled = ['antigravity-cli'];
+      if (budget) W.budget = defaultAutoBudgetPolicy();
+      W.quota.set('antigravity-cli', mixedGroupQuota());
+      const chosen = await decided();
+      expect(chosen).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', quota: { 'antigravity-cli': { state: 'known' } } } });
+      expect(agyCandidates(chosen)).toEqual([
+        { pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true },
+        { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
+      ]);
+    });
+
+    it('does not skip Antigravity default preset after a backward clock jump while preserving stale and future-cache protection (#5763)', async () => {
+      W.enabled = ['antigravity-cli'];
+      let wall = now;
+      let mono = 1_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => wall);
+      vi.spyOn(performance, 'now').mockImplementation(() => mono);
+
+      // Observe live catalog before clock rollback.
+      W.quota.set('antigravity-cli', mixedGroupQuota(wall));
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', resolved: { model: 'default' } } });
+
+      // Move host wall clock backward by 2 hours; cached catalog still carries pre-rollback fetchedAt.
+      wall = now - 2 * 3600_000;
+      mono += 5_000;
+      W.quota.set('antigravity-cli', mixedGroupQuota(wall));
+      const cachedAfterRollback = await decided();
+      expect(cachedAfterRollback).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { pool: 'Gemini Models', resolved: { model: 'default' }, quota: { 'antigravity-cli': { state: 'known' } } },
+      });
+      expect(agyCandidates(cachedAfterRollback)).toEqual([
+        { pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true },
+        { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
+      ]);
+
+      // A freshly fetched live catalog at the earlier wall-clock time is also accepted.
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
+      const freshAfterRollback = await decided();
+      expect(freshAfterRollback).toMatchObject({
+        provider: 'antigravity-cli',
+        routing: { pool: 'Gemini Models', resolved: { model: 'default' }, quota: { 'antigravity-cli': { state: 'known' } } },
+      });
+
+      // A never-observed future-dated catalog is still rejected (stays conservative).
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall + 60_000 });
+      expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
+
+      // Monotonic stale-cache expiry still holds while the wall clock stays rolled back.
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: wall });
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models' } });
+      mono += HELPER_CALIBRATION_CATALOG_MAX_AGE_MS + 1;
+      expect(await auto()).toMatchObject({ ok: false, code: 'no_candidate' });
+    });
+
+    it.each([false, true].flatMap((budget) => [true, undefined].map((unscopedLimitReached) => ({ budget, unscopedLimitReached }))))(
+      'keeps unscoped and legacy exhaustion conservative (budget: $budget, unscoped: $unscopedLimitReached, #5760)',
+      async ({ budget, unscopedLimitReached }) => {
+        W.enabled = ['antigravity-cli'];
+        if (budget) W.budget = defaultAutoBudgetPolicy();
+        const quota = mixedGroupQuota();
+        if (unscopedLimitReached === undefined) delete quota.unscopedLimitReached;
+        else quota.unscopedLimitReached = unscopedLimitReached;
+        W.quota.set('antigravity-cli', quota);
+        const prepared = await auto();
+        expect(prepared.ok).toBe(budget);
+        const result = prepared.ok ? decideAutoPlan(prepared.plan!, {}) : prepared;
+        expect(result).toMatchObject({ ok: false, code: 'no_candidate' });
+        if (result.ok === false) expect(result.message).toContain('The provider reports its limit reached');
+      },
+    );
 
     it('spends another pool when the preset model\'s pool is out, with the first model the CLI lists for it', async () => {
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 100), pool(PARTNER, 30)));

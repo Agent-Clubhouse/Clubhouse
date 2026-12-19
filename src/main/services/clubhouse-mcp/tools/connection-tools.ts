@@ -809,7 +809,7 @@ export function registerConnectionTools(): void {
   }, handleSetConnectionTools, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['from', 'to'], names: 'registered' } } });
 
   registerGlobalTool('list_connections', {
-    description: 'Read your saved connections, their sources, switches and whether you may change each direction. Naming another agent, including an address on a network computer, requires connection.manage on it.',
-    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: CONNECTION_AGENT_REF } } },
-  }, handleListConnections, { ...connectionOptions, grant: { actions: ['connection.manage'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
+    description: 'View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default. Saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Names and addresses keep their existing checks. Changes need connection.manage.',
+    inputSchema: { type: 'object', properties: { agent: { type: 'string', description: 'Leave out or pass your exact own id to read your connections without asking by default; saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Your own name is checked like any other name. Another agent id or unique name, or an agentId@machine network address, needs connection.read (which follows connection.manage until set) on it.' } } },
+  }, handleListConnections, { ...connectionOptions, group: 'connectionReads', grant: { actions: ['connection.read'], target: 'agent_arg', allowRemote: true, from: { args: ['agent'], names: 'registered', missing: 'caller' } } });
 }

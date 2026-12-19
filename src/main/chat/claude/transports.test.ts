@@ -21,6 +21,19 @@ vi.mock('../../util/shell', async (importActual) => {
   return { ...actual, getShellEnvironment: () => ({ ...process.env }) as Record<string, string> };
 });
 
+// Pass-through spy on child_process.spawn (spawn.ts is the only path both transports use to start a CLI).
+const spawnSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock('child_process', async (importActual) => {
+  const actual = await importActual<typeof import('child_process')>();
+  return {
+    ...actual,
+    spawn: ((...args: unknown[]) => {
+      spawnSpy.calls.push(args);
+      return (actual.spawn as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.spawn,
+  };
+});
+
 const FAKE_CLAUDE = path.join(__dirname, '__fixtures__', 'fake-claude.mjs');
 
 type Kind = 'sdk' | 'stream-json';
@@ -144,6 +157,14 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     const seqs = collector.events.map((e) => e.seq);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
     expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  it('carries a supplied input UUID through the wire and normalizes its consumption receipt', async () => {
+    const t = await start();
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    t.send({ text: 'receipt', uuid });
+    expect(await collector.waitFor('input_receipt')).toMatchObject({ inputIds: [uuid] });
+    await collector.waitFor('turn_ended');
   });
 
   it('numbers turns and keeps turn_ended on its own turn', async () => {
@@ -319,9 +340,12 @@ describe.each<Kind>(['sdk', 'stream-json'])('Claude %s transport (fake claude)',
     it('spawns nothing when the signal is already aborted', async () => {
       const ac = new AbortController();
       ac.abort();
+      spawnSpy.calls.length = 0;
       transport = makeTransport(kind, { binary: FAKE_CLAUDE, cwd: tmp, permissionMode: 'default', env: { FAKE_CLAUDE_PID_FILE: pidFile() }, signal: ac.signal });
       await expect(transport.start()).rejects.toThrow('Chat start cancelled');
-      await new Promise((r) => setTimeout(r, 300));
+      // spawn() is the only way either transport launches the CLI, and it is synchronous
+      // with the call, so a zero count at rejection proves nothing was (or will be) started.
+      expect(spawnSpy.calls).toHaveLength(0);
       expect(fs.existsSync(pidFile())).toBe(false);
     });
 

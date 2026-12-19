@@ -1,6 +1,11 @@
+import { ChatAgentRuntime } from '../../agent-runtime/chat-runtime';
+import { FakeChatDriver } from '../../agent-runtime/fake-chat-driver';
+import * as causalWork from '../../dispatcher-federation-local-work';
+import * as causalContext from '../../dispatcher-federation-context';
+import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import * as path from 'path';
 import * as os from 'os';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -270,6 +275,32 @@ describe('AgentTools', () => {
           onStateChange: () => () => {}, onExit: () => () => {},
         };
       }
+
+      it.each(['send_message', 'send_file'] as const)('reports %s Restart uncertainty to paired and local senders without retrying', async tool => {
+        const target = runtime('idle');
+        vi.mocked(target.sendMessage).mockRejectedValue(Object.assign(new Error('synthetic old send'), { code: 'chat_input_outcome_unknown' }));
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
+        const message = "Delivery unknown. Clubhouse was restarting the agent and can't tell whether it got this message. It won't be resent automatically. Check the agent before sending it again.";
+        try {
+          remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+          const paired = await runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'hi', content: 'hi' });
+          expect(paired).toMatchObject({ isError: true, annexDelivery: { state: 'indeterminate', reason: 'runtime_restarted' }, content: [{ type: 'text', text: message }] });
+          remoteCaller.value = undefined;
+          const local = await callTool('agent-1', agentToolName(sourceBinding, tool), { message: 'hi', content: 'hi' });
+          expect(local).toMatchObject({ isError: true, content: [{ type: 'text', text: message }] });
+          expect(local).not.toHaveProperty('annexDelivery'); expect(target.sendMessage).toHaveBeenCalledTimes(2);
+        } finally { lookup.mockRestore(); remoteCaller.value = undefined; }
+      });
+
+      it('keeps an unrelated send error on its existing path', async () => {
+        const target = runtime('idle'); vi.mocked(target.sendMessage).mockRejectedValueOnce(new Error('Synthetic ordinary failure'));
+        const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(target);
+        try {
+          const result = await callTool('agent-1', sendToolName, { message: 'hi' });
+          expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Failed to send message: Synthetic ordinary failure' }] });
+          expect(result).not.toHaveProperty('annexDelivery'); expect(target.sendMessage).toHaveBeenCalledOnce();
+        } finally { lookup.mockRestore(); }
+      });
 
       it.each(['starting', 'running', 'waiting_permission'] as const)('leaves %s targets untouched by a remote file for a safe durable retry', async (state) => {
         const target = runtime(state);
@@ -904,6 +935,99 @@ describe('AgentTools', () => {
     let readToolName: string;
     beforeEach(() => { readToolName = agentToolName(sourceBinding, 'read_output'); });
 
+    function syntheticOutputRuntime() {
+      const driver = new FakeChatDriver();
+      return new ChatAgentRuntime({ agentId: 'agent-2', provider: 'claude-code', driverId: driver.id, cwd: '/synthetic', level: 'ask', idleTimeoutMs: 0,
+        startSession: () => driver.start({ agentId: 'agent-2', provider: 'claude-code', cwd: '/synthetic', binaryPath: '/synthetic/fake', level: 'ask' }),
+      });
+    }
+    function syntheticOutputCause(): FederatedRequest {
+      return { id: 'synthetic-output-parent', direction: 'incoming', callerId: 'synthetic-caller', targetId: 'agent-1', machineId: 'synthetic-machine',
+        origin: { machineId: 'synthetic-machine', machineName: 'Synthetic', agentId: 'synthetic-caller', agentName: 'Synthetic caller' },
+        originRequestId: 'synthetic-origin', localRequestId: 'synthetic-local', text: 'Synthetic input', cause: { rootId: 'synthetic-root', depth: 2 },
+        epoch: { sender: 'synthetic-sender', receiver: 'synthetic-receiver' }, createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        delivery: 'delivered', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0 };
+    }
+
+    it('refuses causally dependent output before merging unknown ancestry and preserves known-empty reads', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const runtime = syntheticOutputRuntime();
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(runtime);
+      const transcript = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', text: 'synthetic protected output' });
+      const output = vi.spyOn(causalWork, 'localOutputInputs').mockReturnValue([syntheticOutputCause()]);
+      const activate = vi.spyOn(causalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+      const prepare = vi.spyOn(causalContext, 'prepareFederationInputs');
+      let stop = causalContext.startFederationTurnTracking('agent-1');
+      try {
+        causalContext.markFederationInputOwnershipUnknown('agent-1');
+        causalContext.prepareFederationInput('agent-1', syntheticOutputCause())?.accepted('prompt');
+        const refused = await callTool('agent-1', readToolName, {});
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0].text).toContain('Causal input ancestry is unknown');
+        expect(refused.content[0].text).not.toContain('synthetic protected output');
+        expect(activate).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
+        output.mockReturnValue([]);
+        const unrelated = await callTool('agent-1', readToolName, {});
+        expect(unrelated.isError).toBeFalsy();
+        expect(unrelated.content[0].text).toBe('synthetic protected output');
+        stop(); stop = causalContext.startFederationTurnTracking('agent-1');
+        const ordinary = await callTool('agent-1', readToolName, {});
+        expect(ordinary.isError).toBeFalsy();
+        expect(ordinary.content[0].text).toBe('synthetic protected output');
+        expect(activate).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
+      } finally { stop(); lookup.mockRestore(); transcript.mockRestore(); output.mockRestore(); activate.mockRestore(); prepare.mockRestore(); }
+    });
+
+    it('does not return causally dependent output or restore old authority after replacement during activation', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const runtime = syntheticOutputRuntime();
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(runtime);
+      const transcript = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', text: 'synthetic protected output' });
+      const output = vi.spyOn(causalWork, 'localOutputInputs').mockReturnValue([syntheticOutputCause()]);
+      const rollback = vi.fn(async () => {});
+      let release!: () => void;
+      let entered!: () => void;
+      let cancel!: () => void;
+      let live = true;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const entry = new Promise<void>((resolve) => { entered = resolve; });
+      const cancelled = new Promise<{ kind: 'cancelled' }>((resolve) => { cancel = () => resolve({ kind: 'cancelled' }); });
+      const activate = vi.spyOn(causalWork, 'activateLocalCausalInput').mockImplementation(async () => {
+        if (!live) throw new Error('Synthetic read fixture finished');
+        entered(); await held;
+        if (!live) throw new Error('Synthetic read fixture finished');
+        return rollback;
+      });
+      const prepare = vi.spyOn(causalContext, 'prepareFederationInputs');
+      let stop = causalContext.startFederationTurnTracking('agent-1');
+      let settling: Promise<unknown> | undefined;
+      let closing: Promise<void> | undefined;
+      const cleanup = () => closing ??= (async () => {
+        live = false; cancel(); release();
+        try { await settling; }
+        finally { stop(); lookup.mockRestore(); transcript.mockRestore(); output.mockRestore(); activate.mockRestore(); prepare.mockRestore(); }
+      })();
+      onTestFinished(cleanup);
+      try {
+        const reading = callTool('agent-1', readToolName, {});
+        const finished = reading.then(() => ({ kind: 'settled' as const }), (error: unknown) => ({ kind: 'error' as const, error }));
+        settling = finished;
+        const outcome = await Promise.race([entry.then(() => ({ kind: 'entered' as const })), finished, cancelled]);
+        if (outcome.kind === 'error') throw outcome.error;
+        if (outcome.kind !== 'entered') throw new Error('Synthetic output read did not enter its activation barrier');
+        stop(); stop = causalContext.startFederationTurnTracking('agent-1');
+        release();
+        const refused = await reading;
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0].text).toContain('The causal input session changed');
+        expect(refused.content[0].text).not.toContain('synthetic protected output');
+        expect(rollback).toHaveBeenCalledTimes(1);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(causalContext.federationAncestryKnown('agent-1')).toBe(true);
+        expect(causalContext.requireKnownFederationTurnInputs('agent-1')).toEqual([]);
+      } finally { await cleanup(); }
+    });
+
     it('renders full pending question text, options, and resolved outcome for chat agents (#4751)', async () => {
       mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
       const events = [
@@ -1273,6 +1397,48 @@ describe('AgentTools', () => {
       }
     });
 
+    it.each(['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'])('forwards v2 preview_provider and change_provider across %s with model/effort and provenance (#5886)', async (targetProvider) => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: 'changed', savedProvider: targetProvider } as never);
+      const previewArgs = { provider: targetProvider, contractVersion: 2, model: 'target-model', effort: 'high' };
+      const previewRes = await callTool('dispatcher-1', agentToolName(toTarget, 'preview_provider'), previewArgs);
+      expect(previewRes.isError, JSON.stringify(previewRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', false, previewArgs);
+
+      const changeArgs = { ...previewArgs, expectedState: 'reviewed-token', reason: 'quota_exhausted', bootstrap: true };
+      const changeRes = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), changeArgs);
+      expect(changeRes.isError, JSON.stringify(changeRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
+    });
+
+    it('forwards requireHandoff and handoffId on preview_provider and change_provider (#5886)', async () => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: 'changed', savedProvider: 'codex-cli' } as never);
+
+      const previewArgs = {
+        provider: 'codex-cli',
+        contractVersion: 2,
+        model: 'gpt-5.4',
+        effort: 'high',
+        requireHandoff: true,
+        handoffId: 'handoff-123',
+      };
+      const previewRes = await callTool('dispatcher-1', agentToolName(toTarget, 'preview_provider'), previewArgs);
+      expect(previewRes.isError, JSON.stringify(previewRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', false, previewArgs);
+
+      const changeArgs = { ...previewArgs, expectedState: 'reviewed-token', reason: 'manual_handoff' };
+      const changeRes = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), changeArgs);
+      expect(changeRes.isError, JSON.stringify(changeRes)).toBeFalsy();
+      expect(native).toHaveBeenCalledWith('dispatcher-1', 'orch-1', true, changeArgs);
+    });
+
     it('preserves structured transition diagnostics from v2 provider errors (#4765)', async () => {
       vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
         { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
@@ -1392,6 +1558,28 @@ describe('AgentTools', () => {
 
     afterEach(() => { dispatcherDelivery.isDispatcherTarget.mockReset().mockReturnValue(false); setDispatcherIdLookup(null); _resetDispatcherGateForTesting(); });
 
+    it.each([false, true])('reports a Dispatcher send with Restart uncertainty (paired: %s)', async paired => {
+      dispatcherDelivery.deliverToDispatcher.mockRejectedValueOnce(Object.assign(new Error('old send'), { code: 'chat_input_outcome_unknown' }));
+      if (paired) remoteCaller.value = { name: 'Scout', machineName: 'Studio' };
+      try {
+        const result = paired
+          ? await runAgentToolForRemoteCaller('send_message', 'disp', 'sender@peer', { message: 'hi' })
+          : await callTool('agent-1', agentToolName(toDispatcher, 'send_message'), { message: 'hi' });
+        expect(result.isError).toBe(true); expect(result.content[0].text).toMatch(/^Delivery unknown\./);
+        if (paired) expect(result).toMatchObject({ annexDelivery: { state: 'indeterminate', reason: 'runtime_restarted' } });
+        else expect(result).not.toHaveProperty('annexDelivery');
+        expect(dispatcherDelivery.deliverToDispatcher).toHaveBeenCalledTimes(1);
+      } finally { remoteCaller.value = undefined; }
+    });
+
+    it('keeps an interrupted wake message unknown instead of claiming it was not delivered', async () => {
+      bindingManager.setDisabledTools('agent-1', 'disp', [], ['wake_agent']);
+      dispatcherDelivery.wakeDispatcher.mockRejectedValueOnce(Object.assign(new Error('old prompt'), { code: 'chat_input_outcome_unknown' }));
+      const result = await callTool('agent-1', agentToolName(toDispatcher, 'wake_agent'), { message: 'hi' });
+      expect(result.isError).toBe(true); expect(result.content[0].text).toMatch(/^Delivery unknown\./);
+      expect(result.content[0].text).not.toContain('not delivered'); expect(dispatcherDelivery.wakeDispatcher).toHaveBeenCalledOnce();
+    });
+
     it.each([undefined, 'ship it'])('wake_agent reaches the Dispatcher wake with message %s (#3465)', async (message) => {
       bindingManager.setDisabledTools('agent-1', 'disp', [], ['wake_agent']);
       dispatcherDelivery.wakeDispatcher.mockResolvedValue({ content: [{ type: 'text', text: '{"status":"running"}' }] });
@@ -1483,7 +1671,10 @@ describe('AgentTools', () => {
       bindingManager.bind('dispatcher', wire);
       mockAgentRegistryGet.mockImplementation((id: string) => (id === 'dispatcher' ? { orchestrator: 'codex-cli' } : undefined));
       mockGetProvider.mockImplementation((id: string) => ({
-        getCapabilities: () => ({ ignoresToolListChanged: id === 'codex-cli' }),
+        getCapabilities: () => ({
+          ignoresToolListChanged: id === 'codex-cli' || id === 'antigravity-cli',
+          prefersCallWireTool: id === 'antigravity-cli',
+        }),
         getPasteSubmitTiming: () => ({ initialDelayMs: 500, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 50, postEndMarkerDelayMs: 150 }),
       }));
       lifecycle.sleepAgent.mockReset();
@@ -1599,13 +1790,32 @@ describe('AgentTools', () => {
       const reply = (agent: { runtime: string; orchestrator: string }) => {
         mockPtyWrite.mockClear();
         mockAgentRegistryGet.mockImplementation(() => agent);
-        return sendMessage('dispatcher', agentToolName(wire, 'send_message'), { message: 'hi' })
+        return sendMessage('dispatcher', agentToolName(wire, 'send_message'), { message: 'hi', task_id: 'reply-1' })
           .then(() => mockPtyWrite.mock.calls.map(([, data]) => data).join(''));
       };
       bindingManager.bind('target', makeBinding({ agentId: 'target', targetId: 'dispatcher', targetKind: 'agent', label: 'D', targetName: 'Dispatcher' }));
 
-      expect(await reply({ runtime: 'pty', orchestrator: 'codex-cli' })).toContain('use call_wire_tool with target="dispatcher" and tool="send_message"');
-      expect(await reply({ runtime: 'pty', orchestrator: 'claude-code' })).not.toContain('call_wire_tool');
+      const codexReply = await reply({ runtime: 'pty', orchestrator: 'codex-cli' });
+      expect(codexReply).toContain('use call_wire_tool with target="dispatcher" and tool="send_message"');
+      expect(codexReply).toContain('clubhouse__');
+
+      const claudeReply = await reply({ runtime: 'pty', orchestrator: 'claude-code' });
+      expect(claudeReply).not.toContain('call_wire_tool');
+      expect(claudeReply).toContain('clubhouse__');
+
+      // Antigravity leaves per-connection wire tools disabled, so direct it
+      // straight to call_wire_tool without naming clubhouse__* (#5887).
+      const agyReply = await reply({ runtime: 'pty', orchestrator: 'antigravity-cli' });
+      expect(agyReply).toContain('Reply to Dispatcher via tool "call_wire_tool" with target="dispatcher", tool="send_message", and arguments={"message": "...", "task_id": "reply-1"}.');
+      expect(agyReply).toContain('Prefix your response with TASK_RESULT:reply-1.');
+      expect(agyReply).not.toContain('clubhouse__');
+    });
+
+    it('exposes and routes call_wire_tool for an Antigravity caller (#5887)', async () => {
+      mockAgentRegistryGet.mockImplementation((id: string) => (id === 'dispatcher' ? { orchestrator: 'antigravity-cli' } : undefined));
+      expect(getScopedToolList('dispatcher').map((t) => t.name)).toContain('call_wire_tool');
+      const status = JSON.parse((await callTool('dispatcher', 'call_wire_tool', { target: 'target', tool: 'get_status' })).content[0].text as string);
+      expect(status.status).toBe('sleeping');
     });
   });
 
@@ -1867,6 +2077,25 @@ describe('AgentTools', () => {
       expect(data.replyTool).toBeDefined();
       expect(data.replyTool).toMatch(/^clubhouse__/);
       expect(data.replyTool).toContain('send_message');
+    });
+
+    it('reports call_wire_tool for a bidirectional Antigravity target (#5887)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'antigravity-cli' });
+      mockGetProvider.mockReturnValue({
+        getCapabilities: () => ({ ignoresToolListChanged: true, prefersCallWireTool: true }),
+        getPasteSubmitTiming: () => ({ initialDelayMs: 500, retryDelayMs: 300, finalCheckDelayMs: 250 }),
+      });
+      bindingManager.bind('agent-2', {
+        targetId: 'agent-1', targetKind: 'agent', label: 'Agent 1',
+        agentName: 'scrappy-robin', targetName: 'mega-camel', projectName: 'myapp',
+      });
+
+      const result = await callTool('agent-1', connectToolName, {});
+      const data = JSON.parse(result.content[0].text!);
+      expect(data.direction).toBe('bidirectional');
+      expect(data.replyTool).toBe('call_wire_tool');
+      expect(data.guidance).toContain('use tool "call_wire_tool" with target="agent-1" and tool="send_message"');
+      expect(data.guidance).not.toContain('clubhouse__');
     });
 
     it('returns error when target agent not running', async () => {

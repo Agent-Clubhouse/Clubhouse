@@ -410,7 +410,7 @@ describe('original group write authority', () => {
     const snapshots: unknown[] = [];
     let hostSeen = false, registrySeen = false, eventSeen = false;
     const later = (timer: boolean, operation: () => Promise<unknown>) => {
-      const task = (timer ? new Promise<void>(resolve => { setTimeout(resolve, 0); }) : Promise.resolve()).then(async () => {
+      const task = (timer ? new Promise<void>(resolve => { setImmediate(resolve); }) : Promise.resolve()).then(async () => {
         snapshots.push(A.authority!.currentGroupWriteScope(id));
         return operation();
       });
@@ -471,7 +471,7 @@ describe('original group write authority', () => {
     });
     const stopEvent = B.events!.onAppEvent(event => {
       if (event.type !== 'actions.changed') return;
-      const task = new Promise<void>(resolve => { setTimeout(resolve, 0); }).then(async () => {
+      const task = new Promise<void>(resolve => { setImmediate(resolve); }).then(async () => {
         expect(B.authority!.currentGroupWriteScope(id)).toBeUndefined();
         await B.host!.groupProjectHost.update(local.id, { instructions: 'ordinary direct app reaction' });
       });

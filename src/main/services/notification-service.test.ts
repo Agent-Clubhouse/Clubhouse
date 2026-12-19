@@ -35,7 +35,7 @@ vi.mock('electron', () => {
       }
     },
     BrowserWindow: {
-      getAllWindows: vi.fn().mockReturnValue([]),
+      getAllWindows: (): unknown[] => [],
     },
   };
 });
@@ -48,6 +48,9 @@ vi.mock('./settings-store', () => ({
   }),
 }));
 
+vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: vi.fn() }));
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { IPC } from '../../shared/ipc-channels';
 import { sendNotification, closeNotification } from './notification-service';
 
 describe('notification-service', () => {
@@ -125,6 +128,13 @@ describe('notification-service', () => {
       // Previous notification should be closed, new one created
       expect(mockClose).toHaveBeenCalled();
       expect(notificationInstances).toHaveLength(2);
+    });
+
+    it('keeps the optional request token attached to the notification that was clicked', () => {
+      sendNotification('B', 'Body', true, 'controller', 'dispatcher', 'token-B');
+      const click = mockOn.mock.calls.find(([event]) => event === 'click')![1];
+      click();
+      expect(broadcastToAllWindows).toHaveBeenLastCalledWith(IPC.APP.NOTIFICATION_CLICKED, 'controller', 'dispatcher', 'token-B');
     });
 
     it('registers click and close event handlers', () => {

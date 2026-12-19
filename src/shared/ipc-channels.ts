@@ -1,4 +1,8 @@
 export const IPC = {
+  MCP_INSTALL: {
+    LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
+    ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
+  },
   HTML_PREVIEW: {
     OPEN: 'html-preview:open', STATUS: 'html-preview:status', ALLOW_REMOTE: 'html-preview:allow-remote',
     CLOSE: 'html-preview:close', FULL_VIEW: 'html-preview:full-view', PERMISSIONS: 'html-preview:permissions', REVOKE: 'html-preview:revoke',
@@ -192,6 +196,7 @@ export const IPC = {
     GET_GRANT_TOOLS: 'agent:get-grant-tools',
     SET_GRANT: 'agent:set-grant',
     RESET_GRANTS: 'agent:reset-grants',
+    UNDO_GRANT_CHANGE: 'agent:undo-grant-change',
     /** Main → renderer (#2970): a Clubhouse permission request waiting on the user. */
     GRANT_REQUEST: 'agent:grant-request',
     /** Main → renderer (#2970): permission requests that were answered, expired or dropped. */
@@ -267,6 +272,8 @@ export const IPC = {
   },
   CHAT: {
     EVENT: 'chat:event',                                       // Main → Renderer
+    VIEW_MOUNT: 'chat:view-mount',
+    VIEW_TERMINAL: 'chat:view-terminal',
     READ_TRANSCRIPT: 'chat:read-transcript',
     LIST_SESSIONS: 'chat:list-sessions',
     SEND_MESSAGE: 'chat:send-message',
@@ -296,6 +303,7 @@ export const IPC = {
     GET_RUNTIME_SETTINGS: 'chat:get-runtime-settings',
     SAVE_RUNTIME_SETTINGS: 'chat:save-runtime-settings',
     GET_AGENT_RUNTIME: 'chat:get-agent-runtime',
+    GET_PENDING_ASKS: 'chat:get-pending-asks',
     RETRY_HANDSHAKE: 'chat:retry-handshake',
     LIST_CHECKPOINTS: 'chat:list-checkpoints',
     GET_CHANGES: 'chat:get-changes',
@@ -700,6 +708,7 @@ export const IPC = {
     AGENT_UPDATE_SESSION_NAME: 'annex-client:agent-update-session-name',
     AGENT_SET_GRANT: 'annex-client:agent-set-grant',
     AGENT_RESET_GRANTS: 'annex-client:agent-reset-grants',
+    AGENT_UNDO_GRANT_CHANGE: 'annex-client:agent-undo-grant-change',
     AGENT_RESTORE_FROM_BACKUP: 'annex-client:agent-restore-from-backup',
     APP_GET_LOGGING_SETTINGS: 'annex-client:app-get-logging-settings',
     APP_SAVE_LOGGING_SETTINGS: 'annex-client:app-save-logging-settings',

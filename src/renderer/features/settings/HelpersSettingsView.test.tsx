@@ -4,6 +4,7 @@ import * as path from 'path';
 import { fireEvent, render, screen, waitFor, within, act, cleanup } from '@testing-library/react';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { useProjectStore } from '../../stores/projectStore';
+import { useUIStore } from '../../stores/uiStore';
 import { HelpersSettingsView } from './HelpersSettingsView';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 
@@ -166,6 +167,16 @@ describe('Helpers settings page (#2232)', () => {
     byProject[BETA] = [];
     await renderSettled(<HelpersSettingsView />);
     expect(await screen.findByTestId('helpers-orphans-empty')).toBeInTheDocument();
+  });
+
+  it('explains where orchestration is turned on and links to Smart routing (#3926)', async () => {
+    useUIStore.setState({ settingsSubPage: 'helpers' });
+    await renderSettled(<HelpersSettingsView />);
+    expect(screen.getByRole('heading', { name: 'Orchestration' })).toBeInTheDocument();
+    expect(screen.getByText(/Any agent can start helpers\. Turn on orchestration in the agent's own settings, on its Helpers page, and set how many helpers it may run\./)).toBeInTheDocument();
+    expect(screen.getByText('Templates can turn it on for the agents made from them.')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('helpers-open-smart-selection'));
+    expect(useUIStore.getState().settingsSubPage).toBe('smart-selection');
   });
 });
 

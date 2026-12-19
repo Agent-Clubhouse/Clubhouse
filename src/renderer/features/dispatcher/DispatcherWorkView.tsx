@@ -1,3 +1,6 @@
+import { ControllerAskView } from './ControllerAskView';
+import { useDispatcherStore } from './dispatcherStore';
+import { useControllerWaiting } from '../../chrome/sidebar/useNeedsAttention';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
@@ -20,9 +23,8 @@ import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
 
 /**
  * The Dispatcher debug view's read-only chat of its controller (#3188): its
- * transcript and live events as any agent's chat shows them, everything
- * included, with no composer, approvals or controls. It reads; it never sends
- * or starts anything.
+ * transcript and live events. Pending asks open the existing approval cards.
+ * The debug transcript has no composer.
  *
  * It tells now from history (#3242): the header names the current native
  * conversation, when it started, whether it is active, and a fresh start;
@@ -30,6 +32,7 @@ import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
  * errors carry their time, with those of an ended run marked as such.
  */
 export function DispatcherWorkView({ agentId }: { agentId: string }) {
+  const waiting = useControllerWaiting();
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
@@ -41,6 +44,7 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
   const fresh = startedFreshNotice(stored);
   const startedAt = state.runs[0]?.startedAt ?? state.sessionStartedAt;
+  if (waiting) return <ControllerAskView agentId={agentId} />;
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-work-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
@@ -324,6 +328,11 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
  * answers it automatically. No composer: the Dispatcher is in charge of it.
  */
 export function DispatcherHelperView({ agentId }: { agentId: string }) {
+  const controller = useDispatcherStore((s) => s.state?.agentId === agentId);
+  return controller ? <ControllerAskView agentId={agentId} /> : <DispatcherHelperAgentView agentId={agentId} />;
+}
+
+function DispatcherHelperAgentView({ agentId }: { agentId: string }) {
   const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);

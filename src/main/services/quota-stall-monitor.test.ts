@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseCodexRateLimits } from '../orchestrators/quota-probes';
+import { CodexChatEventMapper } from '../orchestrators/adapters/codex-chat-events';
+import type { ServerNotification } from '../orchestrators/adapters/codex-protocol';
 import type { ChatEvent } from '../../shared/chat';
 import type { AutoBudgetSetting } from '../../shared/helper-auto-budget';
-import type { PlanQuotaReading, QuotaView } from '../../shared/helper-routing';
+import { antigravityAutoQuota, quotaPools, type PlanQuotaReading, type QuotaView } from '../../shared/helper-routing';
+import { mixedPoolSummary } from './provider-quota-summary';
 import { QUOTA_ALERT_TAG, type QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { SatelliteConnection } from './annex-client';
 import type { AppEvent } from './app-event-bus';
@@ -18,8 +22,12 @@ import {
   type LocalDurableAgentInfo,
 } from './quota-stall-monitor';
 import {
+  QUOTA_FAILURE_BACKOFF_MS,
   _resetProviderQuotaForTesting,
+  forceProviderQuota,
+  isProviderCoolingDownNow,
   isSyntheticQuotaReset,
+  maskSyntheticQuotaView,
   onProviderQuotaSignal,
   peekProviderQuota,
   readProviderQuota,
@@ -75,7 +83,7 @@ const IN_2H_ISO = new Date(IN_2H_MS).toISOString();
 const IN_7D_MS = BASE_NOW + 7 * 24 * 60 * 60_000;
 const IN_7D_ISO = new Date(IN_7D_MS).toISOString();
 
-function createHarness() {
+function createHarness(overrides: Parameters<typeof _setQuotaStallMonitorDepsForTesting>[0] = {}) {
   let now = BASE_NOW;
   let agents: LocalDurableAgentInfo[] = [];
   const quotas = new Map<string, QuotaView>();
@@ -121,6 +129,7 @@ function createHarness() {
     getNotificationSettings: () => notificationSettings,
     sendNotification: (title, body, silent) => { notifications.push({ title, body, silent }); },
     recordQuotaAlertTelemetry: (providerId, quota) => { telemetrySamples.push({ providerId, quota }); },
+    ...overrides,
   });
 
   return {
@@ -403,6 +412,82 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
 });
 
 describe('quota-stall-monitor (remote Annex forwarding & satellite observation)', () => {
+  function remotePoolHarness() {
+    const h = createHarness();
+    const provider = 'antigravity-cli';
+    let reached = false;
+    H.providers.set(provider, {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: IN_7D_MS, asOf: h.now },
+        { name: 'agy_bucket', group: 'Claude/GPT', bucket: '5-hour', window: '5h', asOf: h.now,
+          ...(reached ? { usedPercent: 100, limitReached: true } : { usedPercent: 5, resetsAt: IN_2H_MS }) },
+      ] }),
+    });
+    h.setSatellite({
+      id: 'fp-remote', alias: 'Laptop', icon: '', color: '', fingerprint: 'fp-remote', state: 'connected',
+      host: '10.0.0.2', mainPort: 7443, pairingPort: 7444, lastError: null,
+      snapshot: {
+        machine: { fingerprint: 'fp-remote', name: 'Laptop' },
+        projects: [{ id: 'project', name: 'Clubhouse' }],
+        agents: { project: [
+          { id: 'r-gemini', name: 'Gemini', kind: 'durable', status: 'running', orchestrator: provider, model: 'gemini-3-pro', projectId: 'project' },
+          { id: 'r-claude', name: 'Claude', kind: 'durable', status: 'running', orchestrator: provider, model: 'claude-sonnet-4-6', projectId: 'project' },
+        ] },
+        quickAgents: {}, theme: null, orchestrators: null, pendingPermissions: [], lastSeq: 1,
+      },
+    });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    async function observe(state: 'reached' | 'healthy') {
+      reached = state === 'reached';
+      await vi.advanceTimersByTimeAsync(1);
+      h.setNow(Date.now());
+      const { quota: raw, outcome } = await forceProviderQuota(provider);
+      expect(outcome).toBe('ok');
+      const pools = quotaPools(provider, raw, h.now);
+      const summary = mixedPoolSummary(provider, raw, h.now, pools)?.quota ?? antigravityAutoQuota(provider, raw, h.now);
+      const host = {
+        quota: maskSyntheticQuotaView(provider, summary),
+        pools: pools.map((p) => ({ ...p, quota: maskSyntheticQuotaView(provider, p.quota) })),
+      };
+      expect(host.quota.state).toBe('known');
+      if (reached) expect(host.quota.buckets).toContainEqual(expect.objectContaining({ group: 'Claude/GPT', limitReached: true, resetsAt: null }));
+      const payload = JSON.parse(JSON.stringify({ [provider]: host }));
+      h.emitRemoteHelperRouting('fp-remote', payload);
+      expect(payload[provider].quota.state).toBe('known');
+    }
+    return { observe, delivered: h.delivered };
+  }
+
+  it('cancels a pending remote 5-hour alert when a newer reading recovers before the flush', async () => {
+    const h = remotePoolHarness();
+    await h.observe('reached');
+    expect(getActiveQuotaStallAlerts()).toMatchObject([{ agent: { id: 'r-claude' }, limitingWindow: 'fiveHour' }]);
+    await h.observe('healthy');
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(0);
+    expect(getActiveQuotaStallAlerts()).toEqual([]);
+  });
+
+  it('re-arms a delivered Claude 5-hour alert after recovery without alerting healthy Gemini', async () => {
+    const h = remotePoolHarness();
+    await h.observe('reached');
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(1);
+    await h.observe('healthy');
+    expect(getActiveQuotaStallAlerts()).toEqual([]);
+    await h.observe('reached');
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(2);
+    for (const delivery of h.delivered) {
+      expect(parseBatch(delivery.text).alerts).toMatchObject([
+        { scope: 'remote', agent: { id: 'r-claude' }, provider: 'antigravity-cli', state: 'exhausted',
+          limitingWindow: 'fiveHour', usedPercent: 100, resetsAt: null },
+      ]);
+    }
+  });
+
   it('keeps local durable-agent alerts on this computer’s own Dispatcher (#5646)', async () => {
     const h = createHarness();
     h.setAgents([{ id: 'orch-b', name: 'MBP-Orchestrator', provider: 'codex-cli', projectName: 'Clubhouse', orchestrates: true }]);
@@ -525,6 +610,246 @@ describe('quota-stall-monitor (remote Annex forwarding & satellite observation)'
 });
 
 describe('integration with provider-quota.ts (end-to-end signal wiring, zero secret leakage)', () => {
+  const runtimeCases = ['codex-cli', 'claude-code', 'copilot-cli', 'antigravity-cli'].flatMap((provider) =>
+    (provider === 'copilot-cli' ? [false] : [false, true]).flatMap((known) =>
+      [true, false].map((willRetry) => ({ provider, known, willRetry }))));
+  it.each(runtimeCases)('keeps $provider cooldown separate: known=$known retry=$willRetry (#5870)', async ({ provider, known, willRetry }) => {
+    const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider })));
+    H.registrations.set('a', { projectPath: '/repo', orchestrator: provider, runtime: 'chat' });
+    if (known) {
+      H.providers.set(provider, { readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: provider === 'antigravity-cli' ? 'agy_bucket' : 'week', ...(provider === 'antigravity-cli' && { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly' }), usedPercent: 42, resetsAt: IN_7D_MS, asOf: Date.now() }] }) });
+      await readProviderQuota(provider);
+    }
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    try {
+      H.chatListener!({ v: 2, type: 'error', agentId: 'a', sessionId: 's', seq: 2, ts: Date.now(), data: { code: 'rate_limited', message: 'Rate limited', fatal: false, willRetry } });
+      expect(isProviderCoolingDownNow(provider)).toBe(true);
+      expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+      expect(alerts).toHaveLength(willRetry ? 0 : 1);
+      if (!willRetry) expect(alerts[0]).toMatchObject({ agent: { id: 'a' }, state: 'exhausted', trigger: 'runtime_rate_limit' });
+      if (known && provider !== 'antigravity-cli') {
+        H.chatListener!({ v: 2, type: 'usage', agentId: 'a', sessionId: 's', seq: 3, ts: Date.now(), data: { scope: 'session', limits: [{ window: 'week', utilization: 0.42, resetsAt: IN_7D_MS }] } });
+        expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+        expect(isProviderCoolingDownNow(provider)).toBe(true);
+      }
+      // No authoritative read happens during this interval.
+      vi.setSystemTime(BASE_NOW + 30 * 60_000 - 1);
+      expect(isProviderCoolingDownNow(provider)).toBe(true);
+      vi.setSystemTime(BASE_NOW + 30 * 60_000);
+      expect(isProviderCoolingDownNow(provider)).toBe(false);
+      if (known) await forceProviderQuota(provider);
+      expect(peekProviderQuota(provider).state).not.toBe('exhausted');
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(h.delivered.flatMap((d) => parseBatch(d.text).alerts)).toHaveLength(willRetry ? 0 : 1);
+    } finally { stop(); }
+  });
+
+  it.each([false, true])('still alerts every affected agent for provider limit=%s (#5870)', async (reported) => {
+    const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
+    H.providers.set('codex-cli', { readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: reported ? 42 : 100, ...(reported && { limitReached: true }), resetsAt: IN_7D_MS, asOf: Date.now() }] }) });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    await readProviderQuota('codex-cli');
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+    const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+    expect(alerts.map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(alerts.every((a) => a.state === (reported ? 'exhausted' : 'near_limit'))).toBe(true);
+  });
+
+  it.each(['usageLimitExceeded', 'sessionBudgetExceeded', 'rateLimitExceeded', { httpConnectionFailed: { httpStatusCode: 429 } }])('keeps Codex error %j session-scoped through the adapter (#5870)', async (codexErrorInfo) => {
+    const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
+    H.registrations.set('a', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
+    H.providers.set('codex-cli', { readPlanQuota: async () => parseCodexRateLimits({ primary: { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 }, secondary: null, rateLimitReachedType: null }, Date.now()) });
+    await readProviderQuota('codex-cli');
+    expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 42 } });
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    try {
+      const mapper = new CodexChatEventMapper();
+      const drafts = mapper.mapNotification({ method: 'error', params: { threadId: 't', turnId: 'turn', willRetry: false, error: { message: 'limit', additionalDetails: null, codexErrorInfo } } } as ServerNotification);
+      for (const draft of drafts) H.chatListener!({ ...draft, v: 2, agentId: 'a', sessionId: 's', seq: 1, ts: Date.now() } as ChatEvent);
+      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ agent: { id: 'a' }, state: 'exhausted', trigger: 'runtime_rate_limit' });
+    } finally { stop(); }
+  });
+
+  const fullCodexQuota = (reached = false): PlanQuotaReading => parseCodexRateLimits({
+    primary: { usedPercent: 42, windowDurationMins: 10_080, resetsAt: IN_7D_MS / 1000 },
+    secondary: null, rateLimitReachedType: reached ? 'rate_limit_reached' : null,
+  }, Date.now());
+  function liveReportHarness(read: () => Promise<PlanQuotaReading>) {
+    const h = createHarness({ now: () => Date.now(), peekProviderQuota, isSyntheticQuotaReset, onProviderQuotaSignal });
+    h.setAgents(['a', 'b', 'c'].map((id) => ({ id, name: id, provider: 'codex-cli' })));
+    H.providers.set('codex-cli', { readPlanQuota: read });
+    H.registrations.set('a', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
+    const mapper = new CodexChatEventMapper();
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    return { h, stop, send(reached: string | null | undefined, withWindows = true, reset = IN_7D_MS) {
+      const rateLimits = {
+        primary: withWindows ? { usedPercent: 42, windowDurationMins: 10_080, resetsAt: reset / 1000 } : null,
+        secondary: null,
+        ...(reached !== undefined && { rateLimitReachedType: reached }),
+      };
+      for (const draft of mapper.mapNotification({ method: 'account/rateLimits/updated', params: { rateLimits } } as ServerNotification)) {
+        H.chatListener!({ ...draft, v: 2, agentId: 'a', sessionId: 's', seq: 1, ts: Date.now() } as ChatEvent);
+      }
+    } };
+  }
+
+  it.each([false, true])('null and missing reports start no read: windows=%s (#5870)', async (withWindows) => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { h, stop, send } = liveReportHarness(read);
+    try {
+      send(null, withWindows);
+      send(undefined, withWindows);
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(read).not.toHaveBeenCalled();
+      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      expect(h.delivered).toHaveLength(0);
+    } finally { stop(); }
+  });
+
+  it.each([false, true].flatMap((withWindows) => ['reached', 'room', 'failed'].map((outcome) => ({ withWindows, outcome }))))('report reads once: windows=$withWindows outcome=$outcome (#5870)', async ({ withWindows, outcome }) => {
+    const read = vi.fn(async () => {
+      if (outcome === 'failed') throw new Error('unavailable');
+      return fullCodexQuota(outcome === 'reached');
+    });
+    const { h, stop, send } = liveReportHarness(read);
+    try {
+      send('rate_limit_reached', withWindows);
+      expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      send('rate_limit_reached', withWindows);
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(read).toHaveBeenCalledTimes(1);
+      const alerts = h.delivered.flatMap((d) => parseBatch(d.text).alerts);
+      expect(alerts).toHaveLength(outcome === 'reached' ? 3 : 0);
+      if (outcome === 'reached') {
+        expect(peekProviderQuota('codex-cli').state).toBe('exhausted');
+        expect(alerts.map((a) => a.agent.id).sort()).toEqual(['a', 'b', 'c']);
+        expect(alerts.every((a) => a.state === 'exhausted' && a.trigger === 'provider_quota')).toBe(true);
+      } else expect(peekProviderQuota('codex-cli').state).not.toBe('exhausted');
+      send('rate_limit_reached', withWindows);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(read).toHaveBeenCalledTimes(1);
+      if (outcome === 'failed') {
+        vi.setSystemTime(BASE_NOW + QUOTA_FAILURE_BACKOFF_MS);
+        send('rate_limit_reached', withWindows);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(2);
+      }
+    } finally { stop(); }
+  });
+
+  it('a routine read moments earlier does not suppress a report read (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      vi.setSystemTime(BASE_NOW + 1);
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it('joining an earlier routine read does not throttle the next report (#5870)', async () => {
+    let finish!: (reading: PlanQuotaReading) => void;
+    const read = vi.fn(() => new Promise<PlanQuotaReading>((resolve) => { finish = resolve; }));
+    const { stop, send } = liveReportHarness(read);
+    try {
+      const routine = readProviderQuota('codex-cli');
+      await vi.advanceTimersByTimeAsync(0);
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      finish(fullCodexQuota());
+      await routine;
+      send('rate_limit_reached');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      finish(fullCodexQuota());
+      await vi.advanceTimersByTimeAsync(0);
+    } finally { stop(); }
+  });
+
+  it('respects a routine failure backoff and clears report throttling on test reset (#5870)', async () => {
+    const read = vi.fn(async () => { throw new Error('unavailable'); });
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(BASE_NOW + QUOTA_FAILURE_BACKOFF_MS);
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      _resetProviderQuotaForTesting();
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { stop(); }
+  });
+
+  it('does not read for an already exhausted provider (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota(true));
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it('a report without a reader consumes no throttle or backoff (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      expect(peekProviderQuota('codex-cli').state).toBe('known');
+      H.providers.set('codex-cli', {});
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      H.providers.set('codex-cli', { readPlanQuota: read });
+      send('rate_limit_reached', false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it('a stale report cannot mark the current 42% window (#5870)', async () => {
+    const read = vi.fn(async () => fullCodexQuota());
+    const { h, stop, send } = liveReportHarness(read);
+    try {
+      await readProviderQuota('codex-cli');
+      send('rate_limit_reached', true, BASE_NOW - 60_000);
+      expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 42, resetsAt: IN_7D_ISO } });
+      expect(peekProviderQuota('codex-cli').weekly?.limitReached).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      await flushQuotaStallAlerts();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(peekProviderQuota('codex-cli').state).toBe('known');
+      expect(h.delivered).toHaveLength(0);
+    } finally { stop(); }
+  });
+
   it('propagates real readProviderQuota and chat rate_limited events without leaking raw error text or fake resets', async () => {
     const delivered: DispatcherDeliveryRequest[] = [];
     const secretMarker = 'sk-secret-token-should-never-appear-in-alerts';
@@ -734,7 +1059,7 @@ describe('regression tests for #4820 review blockers', () => {
     weekly: { usedPercent: weekPercent, resetsAt: IN_7D_ISO },
   });
 
-  it('blocker 1: partial 5h session update preserves per-window synthetic reset provenance on weekly window', async () => {
+  it('a cooldown leaves both provider resets alone through a partial 5h session update', async () => {
     H.providers.set('claude-code', {
       readPlanQuota: async () => ({
         kind: 'windows',
@@ -750,7 +1075,9 @@ describe('regression tests for #4820 review blockers', () => {
     const provider = await import('./provider-quota');
     await provider.noteProviderFailure('claude-code', 'quota');
     const synthetic = BASE_NOW + 30 * 60_000;
-    expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+    expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(false);
+    expect(isProviderCoolingDownNow('claude-code')).toBe(true);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 40, resetsAt: IN_7D_ISO }, fiveHour: { usedPercent: 10, resetsAt: IN_2H_ISO } });
 
     const stopWatch = watchSessionQuota();
     try {
@@ -763,9 +1090,11 @@ describe('regression tests for #4820 review blockers', () => {
         ts: BASE_NOW,
         data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2, resetsAt: IN_2H_MS }] },
       });
-      expect(peekProviderQuota('claude-code').weekly?.resetsAt).toBe(new Date(synthetic).toISOString());
-      expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+      expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 40, resetsAt: IN_7D_ISO }, fiveHour: { usedPercent: 20, resetsAt: IN_2H_ISO } });
+      expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(false);
       expect(isSyntheticQuotaReset('claude-code', IN_2H_MS)).toBe(false);
+      expect(peekProviderQuota('claude-code').weekly?.limitReached).toBeUndefined();
+      expect(peekProviderQuota('claude-code').fiveHour?.limitReached).toBeUndefined();
     } finally {
       stopWatch();
     }
@@ -1191,6 +1520,21 @@ describe('provider near-limit user alerts (independent of Auto routing and durab
 
     expect(h.notifications).toHaveLength(0);
     expect(h.telemetrySamples).toHaveLength(0);
+  });
+
+  it('names the exhausted group and its reset in a partial provider notification', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.setQuota('antigravity-cli', {
+      state: 'exhausted', source: 'cli_query', asOf: new Date(h.now).toISOString(), unscopedLimitReached: false,
+      buckets: [
+        { group: 'Gemini Models', bucket: 'weekly', window: 'weekly', usedPercent: 0, resetsAt: IN_7D_ISO },
+        { group: 'Claude/GPT', bucket: 'weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: IN_7D_ISO },
+      ],
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: h.now });
+    expect(h.notifications).toMatchObject([{ title: 'Antigravity is partially limited', body: expect.stringMatching(/Limit reached for Claude\/GPT\. Resets /) }]);
   });
 
   it('notifies for Antigravity bucket-structured quota readings', () => {

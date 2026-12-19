@@ -309,8 +309,8 @@ describe('commandForRequest (#2183 review)', () => {
     expect(commandForRequest([execTool({ toolKind: 'edit', rawInput: { command: 'x' } })], req({ toolCallId: 'tc' }))).toBeUndefined();
   });
 
-  it("leaves it to the request's own content when that already shows it", () => {
-    expect(commandForRequest([], req({ rawInput: { command: 'rm -rf build' }, content: [{ type: 'text', text: 'rm -rf build' }] }))).toBeUndefined();
+  it("keeps a command available beside the request's text", () => {
+    expect(commandForRequest([], req({ rawInput: { command: 'rm -rf build' }, content: [{ type: 'text', text: 'rm -rf build' }] }))).toBe('rm -rf build');
     expect(commandForRequest([], req({ rawInput: { path: '/a' } }))).toBeUndefined();
   });
 });

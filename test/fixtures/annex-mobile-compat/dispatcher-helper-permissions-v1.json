@@ -1,0 +1,37 @@
+{
+  "agentState": { "version": 1, "path": "/api/v1/mobile/agents/state", "dispatcherHelpers": { "version": 1 } },
+  "legacyAgentState": { "version": 1, "path": "/api/v1/mobile/agents/state" },
+  "row": {
+    "agentId": "dispatcher_helper_fixture",
+    "projectId": "__dispatcher__",
+    "kind": "durable",
+    "status": "running",
+    "controllerHelper": true,
+    "agentLabel": "Navi needs approval: Run the tests",
+    "detailedStatus": null,
+    "pendingPermission": true,
+    "pendingQuestion": false,
+    "lastActivityAt": 0,
+    "pendingPermissionEvent": {
+      "v": 2,
+      "type": "permission_request",
+      "agentId": "dispatcher_helper_fixture",
+      "sessionId": null,
+      "seq": 0,
+      "ts": 1700000000000,
+      "data": {
+        "requestId": "fixture_request",
+        "title": "Run the tests",
+        "toolName": "Bash",
+        "rawInput": { "command": "npm test" },
+        "options": [
+          { "optionId": "allow", "kind": "allow_once", "label": "Allow" },
+          { "optionId": "deny", "kind": "reject_once", "label": "Deny" }
+        ]
+      }
+    }
+  },
+  "responsePath": "/api/v1/agents/dispatcher_helper_fixture/permission-response",
+  "allow": { "requestId": "fixture_request", "decision": "allow" },
+  "deny": { "requestId": "fixture_request", "decision": "deny" }
+}

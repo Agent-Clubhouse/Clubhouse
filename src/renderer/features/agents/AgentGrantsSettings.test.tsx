@@ -55,6 +55,7 @@ beforeEach(() => {
   window.clubhouse.agent.getGrantTools = vi.fn(async () => ({ 'agent.message': ['send_file', 'send_message', 'wake_agent'] }));
   window.clubhouse.agent.setGrant = vi.fn(async () => defaultsView());
   window.clubhouse.agent.resetGrants = vi.fn(async () => defaultsView());
+  window.clubhouse.agent.undoGrantChange = vi.fn(async () => defaultsView());
 });
 
 describe('Clubhouse permissions page (#2971)', () => {
@@ -121,6 +122,76 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(radios('See status, output and settings (Itself)').getByRole('radio', { name: 'Allow' })).toBeChecked();
     // Nothing differs from its default yet.
     expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument();
+  });
+
+  it.each(['none', 'user', 'dispatcher', 'template'] as const)('shows following only before an explicit choice and Reset for an own choice: %s', async source => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, mode: 'allow', defaultMode: 'allow', source, followsConnections: source === 'none' })] }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    expect(within(group).getByRole('radio', { name: 'Off' })).toBeEnabled();
+    const hint = screen.queryByText('Follows Make and remove connections until you set it.');
+    if (source === 'none') expect(hint).toBeInTheDocument(); else expect(hint).not.toBeInTheDocument();
+    const reset = screen.queryByRole('button', { name: 'Reset to defaults' });
+    if (source === 'user' || source === 'dispatcher') { expect(reset).toBeInTheDocument(); fireEvent.click(reset!); expect(window.clubhouse.agent.resetGrants).toHaveBeenCalledWith(PROJECT, 'lead'); }
+    else expect(reset).not.toBeInTheDocument();
+  });
+
+  it.each(['connection.manage', 'connection.read'] as const)('locks a view only under an explicit wider view Allow: %s', async action => {
+    const rows = grantRows(defaultGrants({ dispatcher: false, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    const off = within(group).getByRole('radio', { name: 'Off' });
+    const own = screen.getByTestId('agent-grant-row-connection.read@self');
+    if (action === 'connection.read') {
+      expect(off).toBeDisabled();
+      expect(own).toHaveTextContent('Allowed by Every agent, project and library. Change it there.');
+    } else {
+      expect(off).toBeEnabled();
+      expect(own).not.toHaveTextContent('Allowed by');
+      fireEvent.click(off);
+      expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+    }
+  });
+
+  it('does not say a refused connected view still asks through a following wider Ask', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: { kind: 'connected' }, mode: 'off' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Connected agents)' });
+    expect(within(group).getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(within(group).getByRole('radio', { name: 'Ask first' })).toBeEnabled();
+    expect(screen.getByTestId('agent-grant-row-connection.read@connected')).not.toHaveTextContent('Still asks first');
+  });
+
+  it('can explicitly choose the mode already shown while following', async () => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, source: 'none', followsConnections: true })] }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    fireEvent.click(within(group).getByRole('radio', { name: 'Allow' }));
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'connection.read', target: { kind: 'self' }, mode: 'allow' });
+  });
+
+  it.each(['user', 'dispatcher'] as const)('does not offer Reset for another own %s row at its default value', async (source) => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...defaultsView(), rows: [row({ action: 'agent.read', target: { kind: 'self' }, source })],
+    }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    await screen.findByRole('radiogroup', { name: 'See status, output and settings (Itself)' });
+    expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use default' })).not.toBeInTheDocument();
+  });
+
+  it('hides following while an explicit view choice is being saved', async () => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...defaultsView(), rows: [row({ action: 'connection.read', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source: 'none', followsConnections: true })],
+    }));
+    window.clubhouse.agent.setGrant = vi.fn(() => new Promise<AgentGrantsView>(() => {}));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'View connections (Itself)' });
+    expect(screen.getByText('Follows Make and remove connections until you set it.')).toBeInTheDocument();
+    fireEvent.click(within(group).getByRole('radio', { name: 'Off' }));
+    expect(screen.queryByText('Follows Make and remove connections until you set it.')).not.toBeInTheDocument();
   });
 
   it('sorts groups the same way without rendering', () => {
@@ -271,6 +342,7 @@ describe('remote Clubhouse permissions (#4666)', () => {
     window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({ 'agent.message': ['send_message'] }));
     window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => defaultsView());
     window.clubhouse.annexClient.agentResetGrants = vi.fn(async () => defaultsView());
+    window.clubhouse.annexClient.agentUndoGrantChange = vi.fn(async () => defaultsView());
   });
 
   it('reads grants and tools from the selected host without calling local IPC or local connection summaries', async () => {
@@ -301,5 +373,65 @@ describe('remote Clubhouse permissions (#4666)', () => {
     fireEvent.click(resetBtn);
     await waitFor(() => expect(window.clubhouse.annexClient.agentResetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1'));
     expect(window.clubhouse.agent.resetGrants).not.toHaveBeenCalled();
+  });
+});
+
+describe('self-permission controls, warnings, history, and undo (#5889)', () => {
+  it('shows confirmation warning before allowing grant.self.write and saves only after confirmation', async () => {
+    const view: AgentGrantsView = {
+      ...defaultsView(),
+      rows: [row({ action: 'grant.self.write', target: { kind: 'self' }, mode: 'ask', defaultMode: 'ask', source: 'every_agent' })],
+    };
+    const allowedView: AgentGrantsView = {
+      ...view,
+      rows: [row({ action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow', defaultMode: 'ask', source: 'user' })],
+    };
+    window.clubhouse.agent.getGrants = vi.fn(async () => view);
+    window.clubhouse.agent.setGrant = vi.fn(async () => allowedView);
+
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const group = await screen.findByRole('radiogroup', { name: 'Change own permissions (Itself)' });
+    fireEvent.click(within(group).getByRole('radio', { name: 'Allow' }));
+
+    expect(screen.getByTestId('grant-self-write-allow-warning')).toBeInTheDocument();
+    expect(window.clubhouse.agent.setGrant).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('grant-self-write-confirm-allow'));
+    await waitFor(() => expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(
+      PROJECT, 'lead', { action: 'grant.self.write', target: { kind: 'self' }, mode: 'allow' },
+    ));
+    expect(await screen.findByTestId('grant-self-write-active-warning')).toBeInTheDocument();
+  });
+
+  it('displays Changed by itself badge, inline Undo, Recent permission changes, and Undo all self-changes', async () => {
+    const viewWithSelf: AgentGrantsView = {
+      ...defaultsView(),
+      rows: [
+        row({ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow', defaultMode: 'off', source: 'self' }),
+      ],
+      history: [
+        {
+          id: 'gh_self_1',
+          at: '2026-12-16T00:00:00.000Z',
+          action: 'settings.app.write',
+          target: { kind: 'app' },
+          beforeMode: 'off',
+          afterMode: 'allow',
+          by: 'self',
+          reason: 'Tune app settings',
+        },
+      ],
+    };
+    window.clubhouse.agent.getGrants = vi.fn(async () => viewWithSelf);
+    window.clubhouse.agent.undoGrantChange = vi.fn(async () => defaultsView());
+
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const rowEl = await screen.findByTestId('agent-grant-row-settings.app.write@app');
+    expect(rowEl).toHaveTextContent('Changed by itself');
+    expect(screen.getByTestId('agent-grants-history')).toHaveTextContent('Off → Allow');
+    expect(screen.getByTestId('agent-grants-history')).toHaveTextContent('Tune app settings');
+
+    fireEvent.click(screen.getByTestId('agent-grant-row-undo-settings.app.write@app'));
+    await waitFor(() => expect(window.clubhouse.agent.undoGrantChange).toHaveBeenCalledWith(PROJECT, 'lead', 'gh_self_1'));
   });
 });

@@ -247,6 +247,100 @@ describe('chatActivity', () => {
       expect(meter.getAttribute('aria-label')).toContain('Weekly limit: 4%');
       expect(meter.getAttribute('aria-label')).toContain('5-hour limit: 2%');
     });
+
+    it('scopes Antigravity quota wheel and tooltip to the active model pool (#5906)', () => {
+      const agyCaps = { usage: 'none', limits: true } as never;
+      const mixedPools = [
+        { window: 'week:Gemini Models', utilization: 0.56, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+        { window: 'Gemini Models 5h', utilization: 0.2, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+        { window: 'week:Claude and GPT models', utilization: 1, status: 'exceeded' as const, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+        { window: 'Claude and GPT models 5h', utilization: 1, status: 'exceeded' as const, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
+      ];
+
+      // Gemini Neon agent sees Gemini Models (56%, normal), NOT Claude/GPT 100% hot.
+      for (const model of ['gemini-4-neon-high', 'gemini-3-pro']) {
+        const u = chatUsage({ ...base, provider: 'antigravity-cli', model, capabilities: agyCaps, usage: { ...base.usage, context: null, limits: mixedPools } });
+        expect(u).toMatchObject({ fillPct: 56, text: '56% wk Gemini Models', label: 'Weekly Gemini Models limit 56%', tone: 'normal' });
+        expect(u?.lines.join('\n')).toContain('Weekly Gemini Models limit: 56%');
+        expect(u?.lines.join('\n')).not.toContain('Claude and GPT models');
+      }
+
+      // Context fill is preserved when an unrelated pool is exhausted.
+      const withContext = chatUsage({
+        ...base,
+        provider: 'antigravity-cli',
+        model: 'gemini-4-neon-high',
+        capabilities: caps,
+        usage: { ...base.usage, context: { used: 42, size: 100 }, limits: mixedPools },
+      });
+      expect(withContext).toMatchObject({ fillPct: 42, text: '42%', tone: 'normal' });
+
+      // Claude/GPT agent on Antigravity sees the exhausted Claude and GPT models pool as 100% hot.
+      for (const model of ['claude-sonnet-4-6', 'gpt-5']) {
+        const u = chatUsage({ ...base, provider: 'antigravity-cli', model, capabilities: agyCaps, usage: { ...base.usage, context: null, limits: mixedPools } });
+        expect(u).toMatchObject({ fillPct: 100, tone: 'hot' });
+        expect(u?.lines.join('\n')).toContain('Claude and GPT models');
+        expect(u?.lines.join('\n')).not.toContain('Gemini Models');
+      }
+
+      // Gemini Models at warn (85%) or hot (100%) while Claude/GPT is healthy (10%) reflects Gemini Models.
+      const geminiWarn = [
+        { window: 'week:Gemini Models', utilization: 0.85 },
+        { window: 'week:Claude and GPT models', utilization: 0.1 },
+      ];
+      expect(chatUsage({ ...base, provider: 'antigravity-cli', model: 'gemini-4-neon-high', capabilities: agyCaps, usage: { ...base.usage, context: null, limits: geminiWarn } }))
+        .toMatchObject({ fillPct: 85, text: '85% wk Gemini Models', tone: 'warn' });
+
+      const geminiHot = [
+        { window: 'week:Gemini Models', utilization: 1, status: 'exceeded' as const },
+        { window: 'week:Claude and GPT models', utilization: 0.1 },
+      ];
+      expect(chatUsage({ ...base, provider: 'antigravity-cli', model: 'gemini-4-neon-high', capabilities: agyCaps, usage: { ...base.usage, context: null, limits: geminiHot } }))
+        .toMatchObject({ fillPct: 100, text: '100% wk Gemini Models', tone: 'hot' });
+
+      // Unknown model falls back gracefully to evaluating all limits.
+      const unknownModel = chatUsage({ ...base, provider: 'antigravity-cli', model: 'mystery-model', capabilities: agyCaps, usage: { ...base.usage, context: null, limits: mixedPools } });
+      expect(unknownModel).toMatchObject({ fillPct: 100, tone: 'hot' });
+      expect(unknownModel?.lines.join('\n')).toContain('Gemini Models');
+      expect(unknownModel?.lines.join('\n')).toContain('Claude and GPT models');
+
+      // ChatHeader falls back to agent.model when state.model is not yet populated.
+      const agyAgent = { ...agent, orchestrator: 'antigravity-cli', model: 'gemini-4-neon-high' } as Agent;
+      render(<ChatHeader agent={agyAgent} state={{ ...base, provider: 'antigravity-cli', model: null, capabilities: agyCaps, usage: { ...base.usage, context: null, limits: mixedPools } }} />);
+      const meter = screen.getByTestId('pane-usage');
+      expect(meter).toHaveTextContent('56% wk Gemini Models');
+      expect(meter.getAttribute('data-tone')).toBe('normal');
+      expect(meter.getAttribute('data-hot')).toBeNull();
+    });
+
+    it('excludes unrelated Claude model-specific windows when running Sonnet (#5906)', () => {
+      const claudeLimits = [
+        { window: '5h', utilization: 0.2 },
+        { window: 'week', utilization: 0.4 },
+        { window: 'week_opus', utilization: 1, status: 'exceeded' as const },
+        { window: 'week_sonnet', utilization: 0.3 },
+      ];
+      const sonnet = chatUsage({
+        ...base,
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        capabilities: caps,
+        usage: { ...base.usage, context: { used: 25, size: 100 }, limits: claudeLimits },
+      });
+      expect(sonnet).toMatchObject({ fillPct: 25, text: '25%', tone: 'normal' });
+      expect(sonnet?.lines.join('\n')).toContain('Weekly Sonnet limit: 30%');
+      expect(sonnet?.lines.join('\n')).not.toContain('Weekly Opus limit');
+
+      // Opus agent still sees week_opus at 100% hot.
+      const opus = chatUsage({
+        ...base,
+        provider: 'claude-code',
+        model: 'claude-opus-4-6',
+        capabilities: caps,
+        usage: { ...base.usage, context: { used: 25, size: 100 }, limits: claudeLimits },
+      });
+      expect(opus).toMatchObject({ fillPct: 100, text: '100% wk Opus', tone: 'hot' });
+    });
   });
 
   it('says what a waiting agent needs', () => {

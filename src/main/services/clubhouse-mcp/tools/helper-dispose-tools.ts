@@ -46,6 +46,12 @@ import {
   type HelperDisposeRequest,
   type HelperHandoffHow,
 } from '../../../../shared/types';
+import { formatLandedProofNote } from '../../../../shared/helper-work-summary';
+
+export { formatLandedProofNote };
+
+/** Safe abbreviated or full hex commit SHA for `hand_off`'s optional `landingCommit` (#5883). */
+const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
 
 /** Longest handoff note kept. */
 export const HANDOFF_NOTE_MAX_LENGTH = 2000;
@@ -97,7 +103,13 @@ interface DisposeFacts {
   uncommittedFiles: number;
   uncommittedPaths?: string[];
   unpushedCommits: number;
+  /** Up to 10 unpushed commits causing `unpushedCommits > 0` (#5883). */
+  unpushedCommitDetails?: HelperDisposeChecks['unpushedCommits'];
   unmergedCommits: number | null;
+  /** Short name of the base branch `unmergedCommits` was compared against (#5883). */
+  unmergedBase?: string;
+  /** Git-proven landed-content summary when unpushed commits are already in the remote default branch (#5883). */
+  landedProof?: HelperDisposeChecks['landedProof'];
   errors: string[];
   /** Temporary worktrees with work. Disposing never removes them. */
   scratchWorktrees?: HelperDisposeChecks['scratch'];
@@ -108,7 +120,10 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
   const facts: DisposeFacts = {
     uncommittedFiles: checks.dirty,
     unpushedCommits: checks.unpushed,
+    ...(checks.unpushedCommits && checks.unpushedCommits.length > 0 && { unpushedCommitDetails: checks.unpushedCommits }),
     unmergedCommits: checks.unmerged,
+    ...(checks.unmergedBase && { unmergedBase: checks.unmergedBase }),
+    ...(checks.landedProof && { landedProof: checks.landedProof }),
     errors: checks.error ? [checks.error] : [],
     ...(checks.scratch && { scratchWorktrees: checks.scratch }),
   };
@@ -163,13 +178,33 @@ export async function handOff(callerId: string, args: Record<string, unknown>): 
     return textResult(`how must be one of: ${HELPER_HANDOFF_HOWS.join(', ')}`, true);
   }
   const note = typeof args.note === 'string' ? args.note.trim().slice(0, HANDOFF_NOTE_MAX_LENGTH) : '';
+  let landingCommit: string | undefined;
+  if (args.landingCommit !== undefined) {
+    if (typeof args.landingCommit !== 'string') {
+      return textResult('landingCommit must be a hex commit SHA (7 to 64 hex characters).', true);
+    }
+    const trimmed = args.landingCommit.trim();
+    if (trimmed.length > 0) {
+      if (!LANDING_COMMIT_PATTERN.test(trimmed)) {
+        return textResult('landingCommit must be a hex commit SHA (7 to 64 hex characters, no flags or ref expressions).', true);
+      }
+      landingCommit = trimmed.toLowerCase();
+    }
+  }
 
   const projectPath = callerProject(callerId);
   if (!projectPath) return textResult('Clubhouse could not find the project you are running in.', true);
-  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note));
+  return withAgentLock(projectPath, callerId, () => handOffLocked(projectPath, callerId, ref, how as HelperHandoffHow, note, landingCommit));
 }
 
-async function handOffLocked(homePath: string, callerId: string, ref: string, how: HelperHandoffHow, note: string): Promise<McpToolResult> {
+async function handOffLocked(
+  homePath: string,
+  callerId: string,
+  ref: string,
+  how: HelperHandoffHow,
+  note: string,
+  landingCommit?: string,
+): Promise<McpToolResult> {
   try {
     const found = await findOwnHelper(homePath, callerId, ref);
     if ('error' in found) return textResult(found.error, true);
@@ -182,9 +217,13 @@ async function handOffLocked(homePath: string, callerId: string, ref: string, ho
         true,
       );
     }
-    const handoff = await agentConfig.setHelperHandoff(helperPath, helper.id, callerId, { how, note });
+    const handoff = await agentConfig.setHelperHandoff(helperPath, helper.id, callerId, {
+      how,
+      note,
+      ...(landingCommit !== undefined ? { landingCommit } : {}),
+    });
     appLog('core:orchestration', 'info', 'Helper handed off', {
-      meta: { orchestratorId: callerId, helperId: helper.id, how },
+      meta: { orchestratorId: callerId, helperId: helper.id, how, ...(landingCommit ? { landingCommit } : {}) },
     });
     return jsonResult({
       status: 'handed-off',
@@ -286,6 +325,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
         canForce: true,
         ...facts,
         message: `${helper.name} wasn't disposed because disposing would lose work. `
+          + (checks.landedProof ? `${formatLandedProofNote(checks.landedProof)} ` : '')
           + 'Save or hand off the work, check with the user, or call dispose_helper again with force: true.',
       });
     }
@@ -338,6 +378,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
       forced,
       ...(await factsFor(helperPath, helper.id, final, false)),
       message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. Its worktree folder and local branch are gone; any pushed remote branch was kept.`
+        + (final.landedProof ? ` ${formatLandedProofNote(final.landedProof)}` : '')
         + (final.scratch ? ` Temporary worktrees with work were kept: ${final.scratch.map((entry) => entry.path).join(', ')}.` : ''),
     });
   } catch (err) {
@@ -362,6 +403,10 @@ export function registerHelperDisposeTools(): void {
           helper: { type: 'string', description: 'The helper\'s agent id or name. Only your own direct helpers.' },
           how: { type: 'string', enum: [...HELPER_HANDOFF_HOWS], description: 'How you took the work.' },
           note: { type: 'string', description: `Short note on what you took (PR, commit, files). Up to ${HANDOFF_NOTE_MAX_LENGTH} characters.` },
+          landingCommit: {
+            type: 'string',
+            description: 'Optional commit SHA where the work landed on the default branch (e.g. squash-merge or cherry-pick SHA). Recorded as a hint for dispose_helper; never proof on its own.',
+          },
         },
         required: ['helper', 'how'],
       },

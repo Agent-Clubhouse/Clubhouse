@@ -496,6 +496,8 @@ vi.mock('./agent-config', async () => {
     flushAgentConfig: async () => { W.providerV2Flushes++; },
     listDurable: async (projectPath: string) => W.durables[projectPath] ?? [],
     peekDurableConfigs: async (projectPath: string) => W.durables[projectPath] ?? [],
+    // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+    peekDurableConfigsComplete: async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined),
     peekDurableConfigsChecked: async (projectPath: string) => ({ readable: W.providerV2PrimaryReadable, agents: W.durables[projectPath] ?? [] }),
     peekCachedDurableConfig: (projectPath: string, id: string) => find(projectPath, id),
     readDurableRegistrationLease: async (projectPath: string, id: string, createdAt: string) => {
@@ -578,6 +580,8 @@ vi.mock('./managed-provider-transition', () => ({
   providerSettingsCommitFence: () => () => {},
   managedProviderMarker: (agentId: string) => ({ version: 2, agentId, provider: 'codex-cli', delivery: 'read_only_managed', composition: '1'.repeat(64), nativeFingerprint: '2'.repeat(64) }),
 }));
+// Shell id vs agent inventory is controller-shell-identity.test.ts's; no fixture shell id names an agent.
+vi.mock('./controller-shell-identity', () => ({ shellIdNamesKnownAgent: vi.fn(() => false), shellIdMayNameAgent: vi.fn(async () => false) }));
 vi.mock('./pty-manager', () => ({
   processIdentity: () => W.providerV2Identity,
   getBuffer: () => '',
@@ -903,13 +907,14 @@ import { _resetAppUpdateForTesting } from './app-update-request';
 import { answerGrantRequest } from './grant-request-answers';
 import { withSettingsSurface } from './settings-audit';
 import { AppUpdateError } from '../../shared/app-update';
+import { toMobileGrantRequest } from './mobile-grant-requests';
 import { GRANT_REQUEST_TTL_MS } from '../../shared/grant-requests';
 import { getAgentRuntime, registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { getDispatcherState } from './dispatcher/dispatcher-service';
 import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
-import { findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities } from '../../shared/chat';
+import { ChatNonAdmissionError, findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities, type ChatDriverSendOptions, type ContentBlock, type MessageDelivery } from '../../shared/chat';
 import { agentAvatarSpec, agentInitials, initialsTextColor } from '../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { MobileCommandService as V1HostCommandService } from './provider-control-v1-host.fixture';
@@ -1810,6 +1815,19 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     });
   });
 
+  it('pins a held chat message to the accepted device after its request has ended', async () => {
+    let release: (() => void) | undefined;
+    const runtime = chatRuntime('durable_chat', 'sess_live', CHAT_CAPS, LIVE_TRANSCRIPT, true);
+    registerChatRuntime({ ...runtime, sendMessage: async (_blocks: unknown, opts: { stillAllowed?: () => void }) => { release = opts.stillAllowed; return { delivery: 'queued', messageId: 'held-device-input' }; } } as never);
+    const peer = W.peers.get('mobile-fixture-identity');
+    try {
+      const reply = await send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'held-device-pin', type: 'chat.send', agentId: 'durable_chat', sessionId: 'sess_live', text: 'held text' });
+      expect(reply.status).toBe(200); expect(release).toBeDefined(); expect(() => release!()).not.toThrow();
+      W.peers.set('mobile-fixture-identity', { ...peer, tlsCertificateFingerprint: 'different-device-pin', pairingId: 'new-pairing' });
+      expect(() => release!()).toThrow();
+    } finally { W.peers.set('mobile-fixture-identity', peer); registerChatRuntime(runtime as never); }
+  });
+
   it('chat commands', async () => {
     const chat = { agentId: 'durable_chat', sessionId: 'sess_live' };
     await command('accepted', { type: 'chat.send', ...chat, text: 'Run the tests', delivery: 'auto' });
@@ -2328,7 +2346,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const ws = await connect();
     ws.send.mockClear();
     const on = await command('accepted', { type: 'dispatcher.setEnabled', enabled: true });
-    expect(on.body.result).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, agentId: 'durable_dispatcher' });
+    expect(on.body.result).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: 'durable_dispatcher' });
     await eventually(() => expect(frames(ws).some((f) => f.type === 'snapshot')).toBe(true));
     const changedOn = frames(ws).find((f) => f.type === 'dispatcher:changed');
     const snapshot = frames(ws).find((f) => f.type === 'snapshot').payload;
@@ -2393,7 +2411,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         expect(changes).toEqual([]);
       } else {
         expect(changes).toHaveLength(1);
-        expect(changes[0].payload).toEqual({ enabled: true, flagOn: true, agentId: 'durable_dispatcher', requestsUnderWay });
+        expect(changes[0].payload).toEqual({ enabled: true, flagOn: true, agentId: 'durable_dispatcher', requestsUnderWay, voiceCallActive: false });
       }
       const snapshot = frames(ws).filter((f) => f.type === 'snapshot').at(-1).payload.dispatcher;
       const capabilities = (await send('GET', '/api/v1/mobile/capabilities')).body.dispatcher;
@@ -2727,7 +2745,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const failed = await run('failed', steerless, async (turn, driver, runtime) => {
       await turn('turn_started');
       await runtime.sendMessage('Never sent.', { source: 'annex' });
-      driver.last.send = async () => { throw new Error('driver refused'); };
+      // The driver proves, for this very attempt and before any write, that it was never admitted: a definite failure (#5187).
+      driver.last.send = async (_content: ContentBlock[], _delivery: MessageDelivery, _beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+        throw new ChatNonAdmissionError('driver refused', { stage: 'before_write', code: 'transport_not_writable', attemptId: options?.attemptId });
+      };
       await turn('turn_ended', 'failed');
     });
     expect(failed.filter((e) => e.type === 'queue_state').map((e) => (e.data as any).transition.status)).toEqual(['queued', 'dispatching', 'failed']);
@@ -5153,12 +5174,23 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   }
 ] as import('../../shared/mobile-control').MobileGrantRequest[];
     requests.push({"requestId":"review_save_patch","kind":"call","actions":["agent.dispose"],"toolName":"agent.deleteWithPatch","answers":["allow_once","decline"],"deleteReview":{"items":[{"index":0,"requestedProject":"Demo","requestedAgent":"worker","status":"ready","mode":"save-patch","worktree":"delete","helpers":"keep","force":false,"helperTargets":[]}]}});
+    const connectionRead = toMobileGrantRequest({
+      requestId: 'review_connection_read', kind: 'call', agentId: 'viewer', agentName: 'Viewer', projectPath: '/projects/demo',
+      actions: ['connection.read'], where: 'yourself', toolName: 'list_connections', argumentsText: '{}',
+      createdAt: '2027-01-15T08:00:00.000Z', expiresAt: '2027-01-16T08:00:00.000Z',
+    }, { projects: [{ id: 'demo', path: '/projects/demo' }], dispatcher: null })!;
+    expect(connectionRead).toMatchObject({ actions: ['connection.read'], actionLabels: ['View connections'], answers: ['allow_once', 'decline'] });
+    requests.push(connectionRead);
     const examples = requests.map((request) => {
+      if (request.actions.includes('connection.read')) {
+        expect(reviewApprovalView(request)).toBeNull();
+        return { request, canonical: null, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once' } };
+      }
       const canonical = reviewApprovalView(request)!.canonical!;
       expect(canonical).toBeTruthy();
       return { request, canonical, answer: { type: 'grant.answer', requestId: request.requestId, answer: 'allow_once', reviewedDigest: crypto.createHash('sha256').update(canonical).digest('hex') } };
     });
-    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability.', examples });
+    fixtures.set('reviewed-grant-answers.json', { note: 'Render the complete review. Canonicalize requestId and the present deleteReview or remoteCreateReview with recursively sorted object keys, preserving array order and JS JSON.stringify escaping. The slash / is NOT escaped (unlike Swift JSONEncoder defaults). SHA-256 the UTF-8 canonical string into reviewedDigest. Unchanged review required; first answer wins. Save-patch requires viewer capability delete-review-mode and host operation agent.deleteWithPatch. Omit absent mode and normalize explicit delete to absent; include save-patch. No patch destination is included. Executor support is the separate delete-save-patch capability. A generic connection.read request has no canonical review or digest; show its host-provided label and listed answers.', examples });
   });
 
   it('fixtures on disk match (npm run fixtures:annex-mobile to update)', () => {
@@ -5207,8 +5239,9 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await noteProviderFailure('codex-cli', 'quota');
     const cooled = await read();
     const cooledQuota = cooled.providers['codex-cli'].quota;
-    // The estimate is hidden, and a reset the provider did give stays.
-    expect(cooledQuota).toMatchObject({ state: 'exhausted', limitingWindow: 'weekly', resetsAt: null, weekly: { resetsAt: null }, fiveHour: { resetsAt: new Date(fiveHourReset).toISOString() } });
+    // A cooldown cannot replace either provider reset in reads or subsequent write responses.
+    const weekReset = new Date(NOW + 3 * 86_400_000).toISOString();
+    expect(cooledQuota).toMatchObject({ state: 'known', limitingWindow: 'weekly', resetsAt: weekReset, weekly: { resetsAt: weekReset }, fiveHour: { resetsAt: new Date(fiveHourReset).toISOString() } });
 
     const update = (commandId: string, fields: Record<string, unknown>) => send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId, type: 'helperRouting.update', ...fields });
     // Each way the write path answers: a setting, a preset write and a project's setting.

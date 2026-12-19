@@ -1,25 +1,8 @@
 /**
- * Clear chat (#3043): the Dispatcher's conversation starts over. One long
- * conversation is the rule, compacted by the CLI as it grows; clearing is the
- * person's choice.
- *
- * Only the conversation goes. Memory, the Dispatcher's work, its agents,
- * connections and Actions, and news held for the next check-in all stay. A
- * running chat starts a new conversation at once, with its instructions and
- * memory index written fresh; a sleeping one starts fresh at its next wake.
- *
- * Start fresh (#3240) does the same for the Dispatcher's controller conversation,
- * or for both. The controller conversation's native session is quarantined, so no
- * wake resumes it and no late session end makes it the resume id again.
- * Clubhouse starts the controller fresh on its own when its conversation fails
- * every turn (dispatcher-work-health).
- *
- * A running agent whose saved provider changed (#3191 picks, or Runs on) is
- * still on the old CLI, which can't take the new one over. Clearing it there
- * would leave it on the old provider, so both stop it instead and its next
- * start is on the saved provider, with a new conversation. The controller
- * starts again idle at once; the chat starts at its next message. Memory,
- * requests' records and identity stay, as for any clear.
+ * Start new chat clears only the visible conversation. Restart replaces both
+ * provider processes, resumes the same chat when its CLI is unchanged, and
+ * gives the work agent a new conversation. Queued input and its metadata stay
+ * held on the host until confirmed exit and successful launch.
  */
 import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
@@ -30,9 +13,13 @@ import { getDispatcherChatPath, getDispatcherPath } from './dispatcher-paths';
 import { agentRegistry } from '../agent-registry';
 import type { OrchestratorId } from '../../orchestrators';
 import {
-  defaultDispatcherOrchestrator, getDispatcherAgentId, getDispatcherChatAgentId, prepareDispatcherSessionStart, wakeDispatcherController,
+  defaultDispatcherOrchestrator, getDispatcherAgentId, getDispatcherChatAgentId, prepareDispatcherSessionStart,
 } from './dispatcher-service';
-import { endWaitingRequests, waitingRequests, type WaitingRequests } from './dispatcher-requests';
+import { beginWorkRequestRecovery, holdQueuedRequestsForRecovery, endHeldRequestsNotSent, whenRequestsSaved, waitingRequests, endWaitingRequests } from './dispatcher-requests';
+import { hasHeldDurableRestart, heldDurableRestartResult, restartDurableAgent, assertDurableRestartCanStart, isRestartDeclined } from './dispatcher-restart-agent';
+import { clearDispatcherProcessLoss, getDispatcherProcessLoss } from './dispatcher-process-exits';
+import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
+import { holdDispatcherUntilRestart, releaseDispatcherAfterRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import type { ChatEventDataMap } from '../../../shared/chat';
 import type { StartFreshResult, StartFreshScope } from '../../../shared/dispatcher-types';
 
@@ -61,11 +48,23 @@ export interface ClearChatDeps {
 
 /** Restarts under way, one per agent, so a second click joins the first rather than stopping or starting twice. */
 const restarting = new Map<string, Promise<unknown>>();
+const automaticRestarts = new Set<string>();
+const manualAfterAutomatic = new Map<string, Promise<unknown>>();
+const reportedUnknownMessages = new Set<string>();
 
-function once<T>(agentId: string, run: () => Promise<T>): Promise<T> {
+function once<T>(agentId: string, run: () => Promise<T>, automatic = false): Promise<T> {
+  const queued = manualAfterAutomatic.get(agentId);
+  if (queued) return queued as Promise<T>;
   const under = restarting.get(agentId);
-  if (under) return under as Promise<T>;
-  const next = run().finally(() => { if (restarting.get(agentId) === next) restarting.delete(agentId); });
+  if (under) {
+    if (!automatic && automaticRestarts.has(agentId)) {
+      const queued = under.catch(() => {}).then(run).finally(() => { if (manualAfterAutomatic.get(agentId) === queued) manualAfterAutomatic.delete(agentId); });
+      manualAfterAutomatic.set(agentId, queued); return queued;
+    }
+    return under as Promise<T>;
+  }
+  if (automatic) automaticRestarts.add(agentId);
+  const next = run().finally(() => { if (restarting.get(agentId) === next) { restarting.delete(agentId); automaticRestarts.delete(agentId); } });
   restarting.set(agentId, next);
   return next;
 }
@@ -125,7 +124,7 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
   // Before the clear, so a second request confirmed for the same conversation can't run it again.
   deps.assertAuthorized?.();
   clearGeneration++;
-  if ((deps.isRunning ?? agentSystem.isAgentRunning)(chatId)) {
+  if (((deps.isRunning ?? agentSystem.isAgentRunning)(chatId) || hasHeldDurableRestart(chatId))) {
     const stale = await staleProvider(dir, chatId, deps);
     if (stale) {
       // Nothing is written until the old CLI has stopped. Its next message starts a new chat on the saved
@@ -150,10 +149,12 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
   return { cleared: 'next_start' };
 }
 
-/** Why the controller conversation starts fresh: the person asked, or it failed every turn. */
-export type StartFreshReason = 'user' | 'repeated_failures';
+/** Why the controller conversation starts fresh: a person asked, automatic recovery triggered, or a quiet day passed. */
+export type StartFreshReason = 'user' | 'repeated_failures' | 'stalled' | 'process_lost' | 'inactive';
 
 export interface StartFreshDeps extends ClearChatDeps {
+  /** Restart the chat provider, resuming exactly the same conversation. */
+  restartChat?: (agentId: string) => Promise<ProcessRestartResult | void>;
   workAgentId?: () => string | null;
   /** The controller conversation's native session now, or its saved resume id when it's asleep. */
   workSessionId?: (dir: string, agentId: string) => Promise<string | null>;
@@ -162,15 +163,13 @@ export interface StartFreshDeps extends ClearChatDeps {
   addNotice?: (agentId: string, notice: ChatEventDataMap['notice']) => Promise<void>;
   /** Write a notice into a sleeping agent's next conversation. */
   noteNextStart?: (agentId: string, notice: ChatEventDataMap['notice']) => void;
-  clearChat?: () => Promise<ClearChatResult>;
-  /** The requests the old controller conversation owes an outcome (#3260), taken before it is replaced. */
-  takeWaiting?: () => WaitingRequests;
-  /** End those requests, telling the chat. */
-  endWaiting?: (waiting: WaitingRequests) => void;
-  /** Start the stopped controller again, idle. */
-  wakeWork?: () => Promise<void>;
+  /** Runtime-owned recovery: callers never export or reconstruct queued input. */
+  restartWork?: (agentId: string) => Promise<ProcessRestartResult>;
+  onRecovery?: (result: ProcessRestartResult & { endedRequestIds: string[] }) => void;
   /** Run with hand-offs to the controller held. */
   holdDeliveries?: <T>(workId: string, fn: () => Promise<T>) => Promise<T>;
+  /** Start a replacement controller even when the old process already exited. */
+  recoverStoppedWork?: boolean;
 }
 
 /** Loaded here: the delivery module reaches agent-system and the MCP tools. */
@@ -179,33 +178,35 @@ async function holdControllerDeliveries<T>(workId: string, fn: () => Promise<T>)
   return holdDispatcherDeliveries(workId, fn);
 }
 
-/** Start the controller again after a stop. One that won't start now starts at its next message, so that is logged, not thrown. */
-async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next_start'> {
-  try {
-    deps.assertAuthorized?.();
-    await (deps.wakeWork ?? wakeDispatcherController)();
-    return 'now';
-  } catch (err) {
-    // telemetry-exempt: logged; it stays asleep and its next message starts it on the saved provider
-    appLog('core:dispatcher', 'warn', 'Dispatcher controller stopped for its new provider but did not start again', {
-      meta: { error: err instanceof Error ? err.message : String(err) },
-    });
-    return 'next_start';
-  }
+export interface ProcessRestartResult {
+  restoredMessageIds: string[];
+  unknownMessageIds: string[];
+  restoredTaskIds: string[];
+  provenUnsentMessageIds?: string[];
+  provenUnsentTaskIds?: string[];
+  unknownTaskIds: string[];
+  withdrawnApprovalCount: number;
+  conversationKept?: boolean;
+  previousExitUnconfirmed?: true;
+  messagesMayNeedResending?: true;
 }
 
 const WORK_NOTICE: Record<StartFreshReason, string> = {
   user: 'Started fresh. The previous controller session ended and is not resumed again.',
   repeated_failures: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
+  stalled: 'Started fresh. The previous controller session stopped responding to work, so Clubhouse replaced it.',
+  process_lost: 'Started fresh. The previous controller process ended unexpectedly, so Clubhouse replaced it.',
+  inactive: 'Started fresh after a quiet day. Your chat conversation is unchanged.',
 };
 
 const CHAT_NOTICE: Record<StartFreshReason, string> = {
-  user: 'Dispatcher restarted. Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.',
+  user: 'Dispatcher restarted. Your chat and its context are kept.',
   repeated_failures: 'Dispatcher kept failing at its work, so it restarted. '
-    + 'Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.',
+    + 'Your chat and its context are kept.',
+  stalled: 'Dispatcher stopped responding to its work, so it restarted. Your chat and its context are kept.',
+  process_lost: 'Dispatcher lost its work process, so it restarted. Your chat and its context are kept.',
+  inactive: 'Dispatcher refreshed after a quiet day. Your chat and its context are kept.',
 };
-
-const BOTH_NOTICE = 'Dispatcher restarted and started a new chat. Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.';
 
 async function currentWorkSession(dir: string, agentId: string): Promise<string | null> {
   const live = getAgentRuntime(agentId)?.getNativeSessionId();
@@ -223,93 +224,198 @@ async function tell(agentId: string, notice: ChatEventDataMap['notice'], deps: S
   else (deps.noteNextStart ?? noteNextStartNotice)(agentId, notice);
 }
 
+async function recordHoldExpired(taskIds: readonly string[], deps: StartFreshDeps): Promise<void> {
+  endHeldRequestsNotSent(taskIds);
+  await whenRequestsSaved();
+  const chatId = (deps.chatAgentId ?? getDispatcherChatAgentId)();
+  if (!chatId) return;
+  const notice: ChatEventDataMap['notice'] = { level: 'warn', code: 'dispatcher_restart_queue_ended', message: 'Waiting messages were not sent. Their text is still in the chat; send them again if needed.' };
+  try {
+    await tell(chatId, notice, deps);
+  } catch (error) {
+    (deps.noteNextStart ?? noteNextStartNotice)(chatId, notice);
+    appLog('core:dispatcher', 'warn', 'Could not show the ended Restart queue notice', { meta: { error: String(error) } });
+  }
+}
+
 /**
  * Start the Dispatcher's controller conversation fresh. Its native session is
- * quarantined first, so the old one can't come back; a running controller
- * then starts a new conversation at once, a sleeping one at its next wake.
+ * quarantined after confirmed exit, so a running controller starts a new
+ * conversation at once and a sleeping one at its next wake.
  */
 export async function startDispatcherWorkFresh(reason: StartFreshReason, deps: StartFreshDeps = {}): Promise<'now' | 'next_start'> {
   const workId = (deps.workAgentId ?? getDispatcherAgentId)();
   if (!workId) throw new Error('The Dispatcher is not set up yet.');
-  return once(workId, () => startWorkFreshOnce(workId, reason, deps));
+  return once(workId, () => startWorkFreshOnce(workId, reason, deps), reason !== 'user');
 }
 
 async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps: StartFreshDeps): Promise<'now' | 'next_start'> {
   const dir = getDispatcherPath();
   await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, workId);
-  const isRunning = deps.isRunning ?? agentSystem.isAgentRunning;
-  let quarantined = false;
-  const readSession = () => (deps.workSessionId ?? currentWorkSession)(dir, workId);
-  /** Its conversation quarantined, so no wake resumes it, or its resume id forgotten when there is none. */
-  const setAside = async (sessionId: string | null) => {
-    deps.assertAuthorized?.();
-    quarantined = !!sessionId;
-    if (sessionId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, sessionId);
-    else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
-  };
-  const notice: ChatEventDataMap['notice'] = { level: reason === 'user' ? 'info' : 'warn', code: 'started_fresh', message: WORK_NOTICE[reason] };
-  let result: 'now' | 'next_start' | null = null;
-  if (isRunning(workId) && await staleProvider(dir, workId, deps)) {
-    // Stopped and started again, so it runs on its saved provider: clearing would keep the old CLI. Hand-offs
-    // wait meanwhile, and nothing is written until it has stopped, so a stop that fails leaves its session,
-    // its resume id and its requests as they were, still on the old provider.
-    const stoppedFrom = await (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async (): Promise<string | null> => {
-      // Read again inside the hold: a wake queued ahead of it may have restarted it on the saved provider already.
-      const stale = isRunning(workId) ? await staleProvider(dir, workId, deps) : null;
-      if (!stale) return null;
-      // Its session is read before the stop, while the runtime still has it, and set aside only after.
-      const sessionId = await readSession();
-      await stopForProvider(dir, workId, stale, deps);
-      await setAside(sessionId);
-      // Taken once it has stopped: every request the old conversation took, up to its last moment, ended with it.
-      (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))((deps.takeWaiting ?? waitingRequests)());
-      (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
-      return stale;
-    });
-    if (stoppedFrom) {
-      // Outside the hold: the start goes through the same delivery queue. A hand-off that waited may have started it already.
-      result = await startControllerAgain(deps);
-      appLog('core:dispatcher', 'info', 'Dispatcher controller stopped for its new provider', { meta: { from: stoppedFrom, started: result === 'now' } });
+  return (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async () => {
+    const sessionId = await (deps.workSessionId ?? currentWorkSession)(dir, workId);
+    const running = (deps.isRunning ?? agentSystem.isAgentRunning)(workId);
+    const loss = getDispatcherProcessLoss(workId);
+    const allowConfirmedLoss = reason === 'process_lost' && loss?.confirmed === true;
+    const allowStoppedInactive = reason === 'inactive' && !loss && !hasHeldDurableRestart(workId);
+    if (reason !== 'user' && !running && !allowConfirmedLoss && !allowStoppedInactive) {
+      throw new Error('The previous process could not confirm exit. Press Restart to continue; messages in progress may need sending again.');
     }
-  }
-  if (!result) {
-    // On its saved provider (or asleep), now or by the time the hold ran: start fresh in place, as always.
-    await setAside(await readSession());
-    if (isRunning(workId)) {
-      deps.assertAuthorized?.();
+    deps.assertAuthorized?.();
+    if (!running && getAgentRuntime(workId)?.kind !== 'chat' && !agentSystem.isAgentStarting?.(workId) && !hasHeldDurableRestart(workId) && !deps.recoverStoppedWork && !loss) {
+      if (sessionId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, sessionId);
+      else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
+      (deps.noteNextStart ?? noteNextStartNotice)(workId, { level: reason === 'user' ? 'info' : 'warn', code: 'started_fresh', message: WORK_NOTICE[reason] });
+      return 'next_start';
+    }
+    if (getAgentRuntime(workId)?.kind === 'pty') {
       await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
-      // Taken first: a hand-off that lands during the clear goes to the new conversation and stays under way.
-      const waiting = (deps.takeWaiting ?? waitingRequests)();
+      const waiting = waitingRequests();
+      if (sessionId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, sessionId);
+      else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
       deps.assertAuthorized?.();
       await (deps.clearContext ?? clearRunning)(workId);
-      // Its queue and any open turn went with the old conversation: those requests are told as stopped.
-      (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))(waiting);
-      await (deps.addNotice ?? addRunningNotice)(workId, notice);
-      result = 'now';
-    } else {
-      (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
-      result = 'next_start';
+      endWaitingRequests('cancelled', waiting);
+      agentRegistry.markConversationStart(workId);
+      await (deps.addNotice ?? addRunningNotice)(workId, { level: 'info', code: 'started_fresh', message: WORK_NOTICE[reason] });
+      return 'now';
     }
-  }
-  appLog('core:dispatcher', reason === 'user' ? 'info' : 'warn', 'Dispatcher controller started fresh', { meta: { reason, running: result === 'now', quarantined } });
-  return result;
+    await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
+    const accounting = beginWorkRequestRecovery();
+    let accountingCompleted = false;
+    const complete = (result: ProcessRestartResult) => {
+      if (accountingCompleted) return;
+      accountingCompleted = true;
+      const endedRequestIds = accounting.finish(result.restoredTaskIds, result.unknownTaskIds, result.provenUnsentTaskIds);
+      deps.onRecovery?.({ ...result, endedRequestIds });
+    };
+    const quarantine = async (nativeId: string | undefined) => {
+      deps.assertAuthorized?.();
+      if (nativeId) await (deps.quarantine ?? agentConfig.quarantineSession)(dir, workId, nativeId);
+      else await (deps.forgetSession ?? ((d, id) => agentConfig.updateSessionId(d, id, null)))(dir, workId);
+    };
+    try {
+      deps.assertAuthorized?.();
+      if (deps.restartWork) {
+        const result = await deps.restartWork(workId);
+        await quarantine(sessionId ?? undefined);
+        complete(result);
+      } else {
+        await restartDurableAgent({ agentId: workId, projectPath: dir, mode: 'fresh',
+          automatic: reason !== 'user', assertAuthorized: deps.assertAuthorized,
+          processLoss: loss, allowStopped: allowStoppedInactive, allowStalledPending: reason === 'stalled',
+          afterQueueHeld: async queue => { holdQueuedRequestsForRecovery([...queue.restoredTaskIds, ...(queue.provenUnsentTaskIds ?? [])], queue.unknownTaskIds); await whenRequestsSaved(); },
+          afterHoldExpired: result => recordHoldExpired(result.notSentTaskIds, deps),
+          beforeStart: quarantine, afterRestore: complete,
+        });
+      }
+      agentRegistry.markConversationStart(workId);
+      clearDispatcherProcessLoss(workId);
+      await (deps.addNotice ?? addRunningNotice)(workId, { level: 'info', code: 'started_fresh', message: WORK_NOTICE[reason] });
+      return 'now';
+    } catch (err) {
+      const held = heldDurableRestartResult(workId);
+      const ended = (err as { restartInputEnded?: ProcessRestartResult })?.restartInputEnded;
+      if (ended) complete(ended);
+      else if (held?.exitConfirmed) complete(held);
+      else accounting.abort();
+      if (held || hasHeldDurableRestart(workId)) {
+        holdQueuedRequestsForRecovery([...(held?.restoredTaskIds ?? []), ...(held?.provenUnsentTaskIds ?? [])], held?.unknownTaskIds);
+        holdDispatcherUntilRestart(workId);
+      } else if (!isRestartDeclined(err) && reason !== 'inactive') {
+        holdDispatcherUntilRestart(workId);
+      }
+      throw err;
+    }
+  });
 }
 
 /**
- * Start fresh from the Dispatcher's menu: its controller conversation, or both of
- * its conversations. Only conversations go; memory, agents, connections,
- * Actions and settings stay. The visible chat says what happened.
+ * One Restart from every surface. Both legacy scope values repair the two
+ * processes and keep the chat. Automatic recovery only replaces the work process.
  */
 export async function startDispatcherFresh(scope: StartFreshScope, deps: StartFreshDeps = {}, reason: StartFreshReason = 'user'): Promise<StartFreshResult> {
+  return once('dispatcher-restart', async () => {
+    try { return await restartDispatcherOnce(scope, deps, reason); }
+    catch (err) {
+      if (isRestartDeclined(err)) throw err;
+      const held = [(deps.workAgentId ?? getDispatcherAgentId)(), (deps.chatAgentId ?? getDispatcherChatAgentId)()].some((id) => id && hasHeldDurableRestart(id));
+      if (!held) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      const waiting = [(deps.workAgentId ?? getDispatcherAgentId)(), (deps.chatAgentId ?? getDispatcherChatAgentId)()].some(id => id && heldDurableRestartResult(id)?.restoredMessageIds.length);
+      const wrapped = new Error(!waiting || message.includes('may be lost if you quit') ? message : `${message} Queued messages are held for up to 30 minutes and may be lost if you quit.`);
+      if ((err as { dispatcherRestartNoticeRecorded?: boolean })?.dispatcherRestartNoticeRecorded) Object.assign(wrapped, { dispatcherRestartNoticeRecorded: true });
+      throw wrapped;
+    }
+  }, reason !== 'user');
+}
+
+async function restartDispatcherOnce(scope: StartFreshScope, deps: StartFreshDeps, reason: StartFreshReason): Promise<StartFreshResult> {
   deps.assertAuthorized?.();
+  if (!(deps.workAgentId ?? getDispatcherAgentId)()) throw new Error('The Dispatcher is not set up yet.');
   const chatId = (deps.chatAgentId ?? getDispatcherChatAgentId)();
-  const work = await startDispatcherWorkFresh(reason, deps);
-  const level = reason === 'user' ? 'info' : 'warn';
-  if (scope === 'both') {
-    const chat = (await (deps.clearChat ?? (() => clearDispatcherChat(deps)))()).cleared;
-    if (chatId) await tell(chatId, { level, code: 'dispatcher_started_fresh', message: BOTH_NOTICE }, deps);
-    return { work, chat };
+  for (const [id, dir] of [[(deps.workAgentId ?? getDispatcherAgentId)(), getDispatcherPath()], [reason === 'user' ? chatId : null, getDispatcherChatPath()]] as const) {
+    if (id && getAgentRuntime(id)?.kind === 'chat') await assertDurableRestartCanStart(id, dir);
   }
-  if (chatId) await tell(chatId, { level, code: 'dispatcher_work_started_fresh', message: CHAT_NOTICE[reason] }, deps);
-  return { work };
+  let recovery: (ProcessRestartResult & { endedRequestIds: string[] }) | undefined;
+  let work: 'now' | 'next_start' = 'next_start';
+  const errors: unknown[] = [];
+  let workFailed = false;
+  try {
+    work = await startDispatcherWorkFresh(reason, { ...deps, onRecovery: (result) => { recovery = result; deps.onRecovery?.(result); } });
+  }
+  catch (err) { if (isRestartDeclined(err)) throw err; workFailed = true; errors.push(err); }
+  const level = reason === 'user' ? 'info' : 'warn';
+  // Both old wire scopes remain accepted. Restart always keeps the chat; starting a
+  // new chat is a separate action. Automatic work recovery never interrupts it.
+  let chat: 'now' | 'next_start' = 'next_start';
+  let chatRecovery: ProcessRestartResult | undefined;
+  const terminalChat = !!chatId && getAgentRuntime(chatId)?.kind === 'pty';
+  if (reason === 'user' && !terminalChat && chatId && ((deps.isRunning ?? agentSystem.isAgentRunning)(chatId) || getAgentRuntime(chatId)?.kind === 'chat' || agentSystem.isAgentStarting?.(chatId) || hasHeldDurableRestart(chatId) || getDispatcherProcessLoss(chatId))) {
+    deps.assertAuthorized?.();
+    try {
+      const resumed = await (deps.restartChat ?? ((id) => restartChatProcess(id, deps)))(chatId);
+      if (resumed) chatRecovery = resumed;
+      chat = 'now';
+      clearDispatcherProcessLoss(chatId);
+    } catch (err) {
+      chatRecovery = (err as { restartInputEnded?: ProcessRestartResult })?.restartInputEnded;
+      errors.push(err);
+    }
+  }
+  const updates = [terminalChat ? 'Background work restarted. The terminal chat was not changed.' : CHAT_NOTICE[reason]];
+  const stopUnconfirmed = errors.some(error => (error as { restartExitUnconfirmed?: boolean })?.restartExitUnconfirmed);
+  if (errors.length) updates[0] = terminalChat ? 'Background work could not finish restarting. The terminal chat was not changed. Press Restart to try again.' : 'Dispatcher could not finish restarting. Your saved chat is kept. Press Restart to try again.';
+  if (chatRecovery?.conversationKept === false) {
+    const changed = 'The saved CLI started a new chat conversation. Your previous chat is still saved.';
+    if (errors.length) updates.push(changed); else updates[0] = `Dispatcher restarted. ${changed}`;
+  }
+  if (!terminalChat && recovery?.restoredMessageIds.length) updates.push(workFailed ? 'Queued messages are held for Restart.' : 'Queued messages continue in order only if their sender is still allowed and Restart succeeds within 30 minutes.');
+  const unknowns = [...(recovery?.unknownMessageIds ?? []), ...(chatRecovery?.unknownMessageIds ?? [])].filter((id) => !reportedUnknownMessages.has(id));
+  if (unknowns.length || recovery?.endedRequestIds.length) updates.push('Messages in progress may need sending again. Work already sent has an unknown outcome and was not repeated; check what happened before trying again.');
+  if (recovery?.provenUnsentMessageIds?.length || chatRecovery?.provenUnsentMessageIds?.length) updates.push('Some messages were never sent. Send them again if needed.');
+  if (recovery?.withdrawnApprovalCount || chatRecovery?.withdrawnApprovalCount) updates.push('Pending approvals and questions were withdrawn. Actions awaiting approval did not run.');
+  if (recovery?.previousExitUnconfirmed || chatRecovery?.previousExitUnconfirmed) updates.push('The previous process could not confirm exit; its in-flight work was not repeated.');
+  if (stopUnconfirmed) updates.push("The old process could not be confirmed as stopped. If this keeps failing, quit and reopen Clubhouse. Messages still waiting won't be kept, so send them again afterwards.");
+  if (recovery?.messagesMayNeedResending || chatRecovery?.messagesMayNeedResending) updates.push('Some messages may need to be sent again.');
+  if (errors.length && !stopUnconfirmed && [(deps.workAgentId ?? getDispatcherAgentId)(), chatId].some((id) => id && heldDurableRestartResult(id)?.restoredMessageIds.length)) updates.push('Queued messages are held for up to 30 minutes and may be lost if you quit.');
+  if (chatId) await tell(chatId, { level: errors.length ? 'warn' : level, code: errors.length ? 'dispatcher_restart_needed' : 'dispatcher_work_started_fresh', message: updates.join(' ') }, deps);
+  for (const id of unknowns) reportedUnknownMessages.add(id);
+  while (reportedUnknownMessages.size > 2048) reportedUnknownMessages.delete(reportedUnknownMessages.values().next().value!);
+  if (errors.length) {
+    const workId = (deps.workAgentId ?? getDispatcherAgentId)();
+    if (workFailed && workId) holdDispatcherUntilRestart(workId);
+    throw Object.assign(new Error(`${updates.join(' ')} ${errors.map((err) => err instanceof Error ? err.message : String(err)).join(' ')}`), { dispatcherRestartNoticeRecorded: true });
+  }
+  if (reason === 'user') {
+    await dispatcherRecoveryBudget.reset();
+    const workId = (deps.workAgentId ?? getDispatcherAgentId)();
+    if (workId) releaseDispatcherAfterRestart(workId);
+  }
+  if (terminalChat) return { work, chatUnchanged: true };
+  return scope === 'both' ? { work, chat } : { work };
+}
+
+async function restartChatProcess(agentId: string, deps: StartFreshDeps): Promise<ProcessRestartResult> {
+  return restartDurableAgent({ agentId, projectPath: getDispatcherChatPath(), mode: 'resume', assertAuthorized: deps.assertAuthorized, processLoss: getDispatcherProcessLoss(agentId), afterHoldExpired: result => recordHoldExpired(result.notSentTaskIds, deps) });
 }

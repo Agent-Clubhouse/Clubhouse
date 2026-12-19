@@ -284,10 +284,15 @@ it('checks the original authority when the accepted consumer write is queued, be
 });
 it('retains the original commit fence for a debounced setup write after an authority-retiring synchronous listener', async () => {
   const source = await open(), before = await fsp.readFile(primary, 'utf8'); let retired = false;
-  const off = onAgentConfigChanged(() => { retired = true; active = false; });
-  try { expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } }); } finally { off(); }
-  expect(retired).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 150));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const off = onAgentConfigChanged(() => { retired = true; active = false; });
+    try { expect(await source.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } }); } finally { off(); }
+    expect(retired).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(f.rename.mock.calls.filter(([, to]) => String(to) === primary)).toHaveLength(0); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
 });
 
@@ -444,4 +449,56 @@ it('pushes Context to an existing sleeping template consumer on disk without lif
   const { contextWindowForLaunch } = await import('./context-window');
   expect(await contextWindowForLaunch(root, 'copilot-cli', saved.id, saved.model, saved.contextWindow)).toEqual({ value: 'long_context' });
   expect(f.deny).not.toHaveBeenCalled();
+});
+
+it.each([
+  { action: 'save', incoming: undefined, allowed: false },
+  { action: 'copy', incoming: [], allowed: false },
+  { action: 'push', incoming: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' }], allowed: false },
+  { action: 'save', incoming: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'ask' }], allowed: true },
+  { action: 'copy', incoming: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'off' }], allowed: true },
+  { action: 'save', incoming: [{ action: 'connection.read', target: { kind: 'self' }, mode: 'allow' }], allowed: true },
+  { action: 'save', incoming: [{ action: 'connection.read', target: { kind: 'self' }, mode: null }], allowed: true },
+] as const)('keeps saved view choices on paired $action: $incoming (allowed=$allowed)', async ({ action, incoming, allowed }) => {
+  const template = await local.getTemplate(id);
+  const stored = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
+  await local.saveTemplate({ ...template, settings: { ...template.settings, grants: [stored] } });
+  const source = await open();
+  const draft = { ...edited(), settings: { ...edited().settings, ...(incoming && { grants: [...incoming] }) } };
+  const change = request(action, draft);
+  const stateFile = path.join(stateDir, 'state.json');
+  const before = await fsp.readFile(stateFile, 'utf8'), agentsBefore = await fsp.readFile(primary, 'utf8');
+  if (!allowed) {
+    await expect(source.plan(change, authority)).rejects.toThrow('managed_templates_connection_read_update_required');
+    // The apply fence also refuses if called without a prior plan.
+    await expect(source.apply(change, current, authority)).rejects.toThrow('managed_templates_connection_read_update_required');
+    expect(await fsp.readFile(stateFile, 'utf8')).toBe(before);
+    expect(await fsp.readFile(primary, 'utf8')).toBe(agentsBefore);
+    expect(f.grants).not.toHaveBeenCalled();
+  } else {
+    await source.plan(change, authority);
+    const result = await source.apply(change, current, authority);
+    expect(result).toMatchObject({ applied: true, result: { complete: true } });
+    const saved = await local.getTemplate(result.result!.templateId!);
+    expect(saved.settings.grants).toEqual(incoming?.some(g => g.mode === null) ? undefined : incoming);
+  }
+});
+
+it('accepts explicit Use default and pushes the view-row removal through the real writer', async () => {
+  const template = await local.getTemplate(id), view = { action: 'connection.read', target: { kind: 'self' }, mode: 'ask' } as const;
+  await local.saveTemplate({ ...template, settings: { ...template.settings, grants: [view] } });
+  for (const agentId of ['one', 'two']) await updateAgentGrantChanges(agentId, saved => withTemplateGrants(saved, [view]));
+  const source = await open(), draft = { ...edited(), settings: { ...edited().settings, grants: [{ ...view, mode: null }] } };
+  await source.plan(request('push', draft), authority);
+  expect(await source.apply(request('push', draft), current, authority)).toMatchObject({ applied: true, result: { complete: true } });
+  for (const agentId of ['one', 'two']) expect(getAgentGrantChanges(agentId)?.template).toBeUndefined();
+  expect((await local.getTemplate(id)).settings.grants).toBeUndefined();
+});
+
+it.each(['create', 'save'] as const)('refuses a view removal never returned by the selected host template on %s', async action => {
+  const source = await open(action !== 'create');
+  const draft: TemplateDraft = { ...edited(), settings: { grants: [{ action: 'connection.read', target: { kind: 'self' }, mode: null }] } };
+  const before = await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8');
+  await expect(source.plan(request(action, draft), authority)).rejects.toThrow('managed_templates_connection_read_update_required');
+  expect(await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8')).toBe(before);
 });

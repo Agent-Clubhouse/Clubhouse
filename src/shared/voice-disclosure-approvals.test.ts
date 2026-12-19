@@ -28,11 +28,18 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
     expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
   });
 
-  it('on: says plainly that spoken approvals are on and cover only what is read back', () => {
+  it('on: says plainly that a clear yes picks the allow-once option after a read-back, that it adds no new authority, and what can go wrong', () => {
     const bullets = buildVoiceDisclosureBullets(gpt(true));
     expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for calls with your Dispatcher from this computer:/);
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('only for exactly what it read back');
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for one-to-one calls with your Dispatcher from this computer:/);
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain("a clear yes on the call picks the waiting permission request's allow-once option, after the operation and its target are read back to you with a check code");
+    // No new authority, the turn grant, and one answer is not one operation.
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('It adds no new authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation.');
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain("The yes is tied to the whole request, including parts that aren't read out.");
+    // No claim of a word-for-word copy of the request, and no claim it never grants anything.
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).not.toMatch(/exact|literal|never creates a grant/i);
+    // The residual, named: misrecognition, another voice in the room, echo.
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('A misheard word, another voice in the room or echo from your speakers can count as a yes.');
     // The same context is checked for a group call, which has no arbiter: it says so.
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('Group calls and calls from paired devices never answer approvals.');
     expect(bullets.join(' ')).not.toContain('Voice never answers approvals');

@@ -1,6 +1,6 @@
 import * as http from 'http';
 import type { AddressInfo } from 'net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExportResultCode } from '@opentelemetry/core';
 import { InMemorySpanExporter, type ReadableSpan, type SpanExporter } from '@opentelemetry/sdk-trace-base';
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs';
@@ -339,9 +339,11 @@ describe('review fixes', () => {
       exportTimeoutMs: 20,
     });
     r.flow('clubhouse.agent.spawn', {}, () => undefined);
-    void r.forceFlush(50);
-    await new Promise((res) => setTimeout(res, 80));
-    expect(r.destinationHealth().otlp.lastFailure).toMatchObject({ ok: false, errorCode: 'ETIMEDOUT', signal: 'traces' });
+    const flush = r.forceFlush(50);
+    await vi.waitFor(() => {
+      expect(r.destinationHealth().otlp.lastFailure).toMatchObject({ ok: false, errorCode: 'ETIMEDOUT', signal: 'traces' });
+    });
+    await flush;
   });
 
   it('routes the test event by destination id, not kind', async () => {

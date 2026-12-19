@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** `config` is the chat a phone sees (#3036); `coordinatorId` the hidden agent that keeps the Dispatcher's id. */
 const S = vi.hoisted(() => ({
-  enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0,
+  enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0, voiceCallActive: false,
   config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } as Record<string, unknown> | null,
   coordinatorId: 'durable_coordinator',
 }));
@@ -11,7 +11,7 @@ vi.mock('./dispatcher/dispatcher-service', () => {
   const state = () => ({ enabled: S.enabled, flagOn: true, savedOn: S.enabled, classic: !S.newLayout, running: S.running,
     offReason: S.enabled ? null : S.classicUnsaved ? 'classic_layout' : 'switch_off', agentId: S.config ? S.coordinatorId : null,
     path: S.config ? '/base/dispatcher' : null, config: S.config ? { ...S.config, id: S.coordinatorId } : null,
-    chatAgentId: (S.config?.id as string) ?? null, chatPath: S.config ? '/base/dispatcher-chat' : null, chatRunning: S.running, requestsUnderWay: S.requestsUnderWay });
+    chatAgentId: (S.config?.id as string) ?? null, chatPath: S.config ? '/base/dispatcher-chat' : null, chatRunning: S.running, requestsUnderWay: S.requestsUnderWay, voiceCallActive: S.voiceCallActive });
   return {
     DISPATCHER_NAME: 'Dispatcher',
     getDispatcherPath: () => '/base/dispatcher',
@@ -31,8 +31,9 @@ vi.mock('../window-chrome', () => ({ newChromeEnabled: () => S.newLayout }));
 import * as dispatcher from './dispatcher/dispatcher-service';
 import {
   activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherCommandsWhileOff, dispatcherFolderProject,
-  dispatcherOffFields, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
+  dispatcherOffFields, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherChatLockedByVoice, phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
 } from './mobile-dispatcher';
+import { setOtherVoiceBusy } from './voice/voice-busy';
 import type { ChatEvent } from '../../shared/chat';
 
 const allow = () => {};
@@ -42,7 +43,8 @@ async function refusal(promise: Promise<unknown>) {
 }
 
 beforeEach(() => {
-  Object.assign(S, { enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0, config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } });
+  Object.assign(S, { enabled: false, newLayout: true, running: false, classicUnsaved: false, requestsUnderWay: 0, voiceCallActive: false, config: { id: 'durable_d', name: 'Dispatcher', color: 'indigo', createdAt: '2026-01-01' } });
+  setOtherVoiceBusy(null);
   vi.mocked(dispatcher.setDispatcherEnabled).mockClear();
 });
 
@@ -89,7 +91,7 @@ describe('while it is off', () => {
   it('switched off: only setEnabled is left, and every payload says so', () => {
     Object.assign(S, { enabled: false, running: false });
     expect(dispatcherShellProject('__dispatcher__')).toBeUndefined();
-    expect(dispatcherChange()).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, agentId: null });
+    expect(dispatcherChange()).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: null });
     expect(dispatcherOffFields(dispatcher.getDispatcherState(), view)).toEqual({
       offReason: 'switched_off', running: false, status: 'sleeping', detail: 'Turned off', commandsWhileOff: ['dispatcher.setEnabled'], agent: { view: S.config },
     });
@@ -151,7 +153,7 @@ describe('capability and change event', () => {
   it('reports the gate and the layout', () => {
     S.enabled = true;
     expect(dispatcherCapability()).toEqual({
-      version: 1, enabled: true, flagOn: true, requestsUnderWay: 0, newLayout: true, projectId: '__dispatcher__',
+      version: 1, enabled: true, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, newLayout: true, projectId: '__dispatcher__',
       snapshotField: 'dispatcher', event: 'dispatcher:changed',
       // Settings > Dispatcher from a phone (#3206): its route and commands.
       commands: ['dispatcher.setEnabled', 'dispatcher.update', 'dispatcher.setModels', 'dispatcher.clearChat', 'dispatcher.forgetEverything'],
@@ -162,9 +164,9 @@ describe('capability and change event', () => {
   });
 
   it('sends the agent id only while it is on', () => {
-    expect(dispatcherChange()).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, agentId: null });
+    expect(dispatcherChange()).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: null });
     S.enabled = true;
-    expect(dispatcherChange()).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, agentId: 'durable_d' });
+    expect(dispatcherChange()).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: 'durable_d' });
   });
 
   it.each([false, true])('shares the request count in every payload while enabled is %s', (enabled) => {
@@ -172,21 +174,43 @@ describe('capability and change event', () => {
     for (const requestsUnderWay of [0, 2, 1, 0]) {
       S.requestsUnderWay = requestsUnderWay;
       for (const payload of [dispatcherSnapshotFlags(), dispatcherChange(), dispatcherCapability()]) {
-        expect(payload).toMatchObject({ enabled, requestsUnderWay });
+        expect(payload).toMatchObject({ enabled, requestsUnderWay, voiceCallActive: false });
       }
     }
   });
 
+  it('shares voiceCallActive across snapshot flags, change events, and capabilities (#5929)', () => {
+    S.enabled = true;
+    S.voiceCallActive = true;
+    for (const payload of [dispatcherSnapshotFlags(), dispatcherChange(), dispatcherCapability()]) {
+      expect(payload).toMatchObject({ enabled: true, voiceCallActive: true });
+    }
+    S.voiceCallActive = false;
+    for (const payload of [dispatcherSnapshotFlags(), dispatcherChange(), dispatcherCapability()]) {
+      expect(payload).toMatchObject({ enabled: true, voiceCallActive: false });
+    }
+  });
+
+  it('locks only the Dispatcher Chat agent id when a voice call is active (#5929)', () => {
+    expect(isDispatcherChatLockedByVoice('durable_d')).toBe(false);
+    setOtherVoiceBusy(() => true);
+    expect(isDispatcherChatLockedByVoice('durable_d')).toBe(true);
+    expect(isDispatcherChatLockedByVoice(S.coordinatorId)).toBe(false);
+    expect(isDispatcherChatLockedByVoice('durable_other')).toBe(false);
+    setOtherVoiceBusy(null);
+    expect(isDispatcherChatLockedByVoice('durable_d')).toBe(false);
+  });
+
   it('uses the supplied event state rather than a newer service state', () => {
-    const state = { ...dispatcher.getDispatcherState(), enabled: true, requestsUnderWay: 2 };
-    expect(dispatcherChange(state)).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 2, agentId: 'durable_d' });
+    const state = { ...dispatcher.getDispatcherState(), enabled: true, requestsUnderWay: 2, voiceCallActive: true };
+    expect(dispatcherChange(state)).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 2, voiceCallActive: true, agentId: 'durable_d' });
   });
 });
 
 describe('dispatcher.setEnabled', () => {
   it('turns it on and off', async () => {
-    expect(await setDispatcherEnabledFromPhone(true, allow)).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, agentId: 'durable_d' });
-    expect(await setDispatcherEnabledFromPhone(false, allow)).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, agentId: null });
+    expect(await setDispatcherEnabledFromPhone(true, allow)).toEqual({ enabled: true, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: 'durable_d' });
+    expect(await setDispatcherEnabledFromPhone(false, allow)).toEqual({ enabled: false, flagOn: true, requestsUnderWay: 0, voiceCallActive: false, agentId: null });
     expect(dispatcher.setDispatcherEnabled).toHaveBeenCalledTimes(2);
   });
 

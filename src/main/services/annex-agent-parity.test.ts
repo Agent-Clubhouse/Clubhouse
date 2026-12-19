@@ -11,6 +11,7 @@ import {
   agentDisposeChecksPath,
   agentGrantsPath,
   agentGrantsResetPath,
+  agentGrantsUndoPath,
   agentHelperAccessPath,
   agentHelpersPath,
   agentRemoveDisposedPath,
@@ -23,6 +24,8 @@ import {
   createAnnexAgentParityHost,
   type AnnexAgentParityDeps,
 } from './annex-agent-parity';
+import { AgentNotFoundError, OrchestratorNotFoundError } from './agent-errors';
+import { GrantUndoError } from './agent-grants-service';
 
 const PROJECT_A: Project = { id: 'proj_a', name: 'Project A', path: '/workspace/a' };
 const PROJECT_B: Project = { id: 'proj_b', name: 'Project B', path: '/workspace/b' };
@@ -96,6 +99,13 @@ function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentPari
       dispatcher: false,
       orchestrates: true,
     })),
+    undoAgentGrantChange: vi.fn(async (): Promise<AgentGrantsView> => ({
+      rows: [],
+      carried: [],
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+    })),
     restoreFromBackup: vi.fn(async () => ({ restoredCount: 2, agents: [makeConfig({ id: 'a1' }), makeConfig({ id: 'a2' })] })),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
@@ -136,6 +146,7 @@ describe('remote-agent-parity shared validators and paths (#4666)', () => {
     expect(agentTurnOffOrchestrationPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/turn-off-orchestration');
     expect(agentSessionNamePath('orch_1', 'sess_1')).toBe('/api/v1/agents/orch_1/sessions/sess_1/name');
     expect(agentGrantsResetPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/reset');
+    expect(agentGrantsUndoPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants/undo');
     expect(agentBackupRestorePath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup/restore');
   });
 });
@@ -190,8 +201,10 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     expect(reply.status).toBe(200);
     expect(deps.resolveHelperLaunchSettings).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', { helperProvider: 'codex-cli' });
 
-    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new Error('Orchestrator not found'));
+    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new OrchestratorNotFoundError());
     expect(await host.readHelperAccess('proj_a', 'missing', new URLSearchParams(), () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new Error('Orchestrator not found'));
+    await expect(host.readHelperAccess('proj_a', 'missing', new URLSearchParams(), () => true)).rejects.toThrow('Orchestrator not found');
     expect(await host.readHelperAccess('proj_a', 'orch_1', new URLSearchParams('helperProvider=../bad'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
   });
 
@@ -204,8 +217,10 @@ describe('annex-agent-parity host read handlers (#4666)', () => {
     expect((await host.readAgentGrants('__dispatcher__', 'dispatcher', () => true)).status).toBe(200);
     expect(deps.readAgentGrants).toHaveBeenCalledWith(DISPATCHER_PROJECT.path, 'dispatcher');
 
-    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new AgentNotFoundError());
     expect(await host.readAgentGrants('proj_a', 'missing', () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(host.readAgentGrants('proj_a', 'missing', () => true)).rejects.toThrow('Agent not found');
 
     expect(await host.readGrantTools(() => true)).toEqual({ status: 200, body: { 'agent.read': ['read_output'] } });
   });
@@ -349,6 +364,56 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     expect(await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'invalid' }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
   });
 
+  it('redacts secret values in unpushedCommits[].subject across readDisposeChecks, readDeleteHelpersPreview, and turnOffOrchestration (#5883)', async () => {
+    const checksWithSecret = {
+      dirty: 0,
+      unpushed: 1,
+      unmerged: 1,
+      unmergedBase: 'origin/main',
+      unpushedCommits: [
+        { sha: 'abcdef1', subject: 'deploy with Authorization: Bearer secret_bearer_999 and password=hunter2', ref: 'helper/standby' },
+      ],
+    };
+    const deps = makeDeps({
+      getDisposeChecks: vi.fn(async () => checksWithSecret),
+      resolveHelpersForDelete: vi.fn(async () => ({
+        ok: false,
+        message: 'helper has work that deleting would lose',
+        blocked: [{ agentId: 'h1', name: 'helper', checks: checksWithSecret }],
+      })),
+      turnOffOrchestration: vi.fn(async () => ({
+        ok: false,
+        message: 'helper has work that deleting would lose',
+        blocked: [{ agentId: 'h1', name: 'helper', checks: checksWithSecret }],
+      })),
+    });
+    const host = createAnnexAgentParityHost(deps);
+
+    const disposeReply = await host.readDisposeChecks('proj_a', 'h1', () => true);
+    expect(disposeReply.status).toBe(200);
+    const disposeJson = JSON.stringify(disposeReply.body);
+    expect(disposeJson).not.toContain('secret_bearer_999');
+    expect(disposeJson).not.toContain('hunter2');
+    expect(disposeJson).toContain('<redacted>');
+
+    const previewReply = await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=dispose'), () => true);
+    expect(previewReply.status).toBe(200);
+    const previewJson = JSON.stringify(previewReply.body);
+    expect(previewJson).not.toContain('secret_bearer_999');
+    expect(previewJson).not.toContain('hunter2');
+    expect(previewJson).toContain('<redacted>');
+
+    const turnOffReply = await host.turnOffOrchestration('proj_a', 'orch_1', { choice: 'dispose' }, () => true);
+    expect(turnOffReply.status).toBe(200);
+    const turnOffJson = JSON.stringify(turnOffReply.body);
+    expect(turnOffJson).not.toContain('secret_bearer_999');
+    expect(turnOffJson).not.toContain('hunter2');
+    expect(turnOffJson).toContain('<redacted>');
+
+    // Original object in memory must not be mutated.
+    expect(checksWithSecret.unpushedCommits[0].subject).toContain('secret_bearer_999');
+  });
+
   it('updates or clears a session friendly name and refuses invalid ids/names', async () => {
     const deps = makeDeps();
     const host = createAnnexAgentParityHost(deps);
@@ -386,6 +451,12 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
       mode: 'allow',
     });
 
+    // Preserve an explicit own Ask first exactly, including after Off.
+    for (const mode of ['off', 'ask'] as const) {
+      expect((await host.setAgentGrant('proj_a', 'orch_1', { action: 'connection.manage', target: { kind: 'self' }, mode }, () => true)).status).toBe(200);
+      expect(deps.setAgentGrant).toHaveBeenLastCalledWith(PROJECT_A.path, 'orch_1', { action: 'connection.manage', target: { kind: 'self' }, mode });
+    }
+
     // Reject forged metadata keys (by/at/template).
     expect(await host.setAgentGrant(
       'proj_a',
@@ -402,12 +473,30 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
       () => true,
     )).toEqual({ status: 400, body: { error: 'grant_refused', message: 'This permission is always on.' } });
 
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(new AgentNotFoundError());
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'missing',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    )).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+
+    vi.mocked(deps.setAgentGrant).mockRejectedValueOnce(new Error('Agent not found'));
+    expect(await host.setAgentGrant(
+      'proj_a',
+      'missing',
+      { action: 'agent.read', target: { kind: 'any' }, mode: 'allow' },
+      () => true,
+    )).toEqual({ status: 400, body: { error: 'grant_refused', message: 'Grant change was refused.' } });
+
     const resetRes = await host.resetAgentGrants('proj_a', 'orch_1', {}, () => true);
     expect(resetRes.status).toBe(200);
     expect(deps.resetAgentGrants).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1');
 
-    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new AgentNotFoundError());
     expect(await host.resetAgentGrants('proj_a', 'missing', {}, () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    vi.mocked(deps.resetAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(host.resetAgentGrants('proj_a', 'missing', {}, () => true)).rejects.toThrow('Agent not found');
   });
 
   it('restores agent settings from backup, redacts returned DurableAgentConfig records, and maps unsaved/no-backup errors to 409', async () => {
@@ -462,5 +551,36 @@ describe('annex-agent-parity host write handlers (#4666)', () => {
     const restoreRes = await host.restoreFromBackup('proj_a', {}, () => true);
     expect(restoreRes).toEqual({ status: 409, body: { error: 'restore_refused', message: 'Could not restore agent settings from backup.' } });
     expect(JSON.stringify(restoreRes.body)).not.toContain('/Users/alice');
+  });
+
+  it('validates and forwards undoAgentGrantChange parity requests (#5889)', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: '../bad' }, () => true)).toEqual({
+      status: 400, body: { error: 'invalid_body' },
+    });
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1', extra: true }, () => true)).toEqual({
+      status: 400, body: { error: 'invalid_body' },
+    });
+
+    const ok = await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true);
+    expect(ok.status).toBe(200);
+    expect(deps.undoAgentGrantChange).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'gh_1');
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('grant_change_already_undone'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 409, body: { error: 'grant_change_already_undone', message: 'This permission change was already undone.' },
+    });
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('grant_change_not_found'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 404, body: { error: 'grant_change_not_found', message: 'Permission change not found.' },
+    });
+
+    vi.mocked(deps.undoAgentGrantChange!).mockRejectedValueOnce(new GrantUndoError('agent_not_found'));
+    expect(await host.undoAgentGrantChange('proj_a', 'orch_1', { historyEntryId: 'gh_1' }, () => true)).toEqual({
+      status: 404, body: { error: 'agent_not_found' },
+    });
   });
 });

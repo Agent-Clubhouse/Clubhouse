@@ -14,6 +14,12 @@ const ids = vi.hoisted(() => ({ chat: 'dispatcher-chat' as string | null, coordi
 const runtimes = vi.hoisted(() => new Map<string, unknown>());
 const bus = vi.hoisted(() => new Set<(event: unknown) => void>());
 const grantAnswers = vi.hoisted(() => ({ answerGrantRequest: vi.fn(), answerRemoteGrantRequest: vi.fn() }));
+const voiceChannel = vi.hoisted(() => ({
+  sink: null as ((update: import('../dispatcher/dispatcher-channel').VoiceChannelDelivery) => void) | null,
+  unregistered: [] as Array<readonly string[] | undefined>,
+  reqSeq: 0,
+  handOffCalls: [] as Array<{ request: string; options: unknown }>,
+}));
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes.get(id) }));
@@ -25,6 +31,31 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => ids.coordinator,
   isDispatcherEnabled: () => ids.enabled,
   dispatcherDisplayName: () => 'Juniper',
+}));
+vi.mock('../dispatcher/dispatcher-channel', () => ({
+  handOffVoiceToDispatcher: vi.fn(async (request: string, options: { busy?: boolean; stillAllowed?: () => void } = {}) => {
+    voiceChannel.handOffCalls.push({ request, options });
+    if (!ids.enabled || !ids.coordinator) return { outcome: 'off' as const };
+    const rt = runtimes.get(ids.coordinator) as { sendMessage?: (content: unknown, opts: unknown) => Promise<{ messageId?: string; delivery?: string }> } | undefined;
+    if (!rt?.sendMessage) return { outcome: 'undelivered' as const };
+    const requestId = `req_v${++voiceChannel.reqSeq}`;
+    const sent = await rt.sendMessage([{ type: 'text', text: request }], {
+      source: 'voice',
+      delivery: options.busy ? 'queued' : 'auto',
+      stillAllowed: options.stillAllowed ?? (() => {}),
+    });
+    return { outcome: 'delivered' as const, requestId, messageId: sent?.messageId, delivery: sent?.delivery };
+  }),
+  registerActiveVoiceCallSink: vi.fn((sink: (update: import('../dispatcher/dispatcher-channel').VoiceChannelDelivery) => void) => {
+    voiceChannel.sink = sink;
+    let done = false;
+    return (unspokenIds?: readonly string[]) => {
+      if (done) return;
+      done = true;
+      if (voiceChannel.sink === sink) voiceChannel.sink = null;
+      voiceChannel.unregistered.push(unspokenIds);
+    };
+  }),
 }));
 const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false, items: undefined as readonly import('../person-waiting').PersonWaitingItem[] | undefined }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
@@ -58,11 +89,11 @@ async function simSend(content: unknown, options: { source: string; delivery: st
   if (!queued) {
     sim.turn = `turn-${messageId}`;
     sim.inputs.set(sim.turn, [messageId]);
-    publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
+    publish(chatEvent('dispatcher', 'turn_started', { trigger: 'prompt' }, sim.turn));
   } else {
     sim.queued.push(messageId);
   }
-  publish(chatEvent('dispatcher-chat', 'user_message', { messageId, content, source: options.source, delivery: queued ? 'queued' : 'prompt' } as never, sim.turn ?? undefined));
+  publish(chatEvent('dispatcher', 'user_message', { messageId, content, source: options.source, delivery: queued ? 'queued' : 'prompt' } as never, sim.turn ?? undefined));
   return { delivery: queued ? 'queued' : 'prompt', messageId };
 }
 /** A turn someone typed (or anything not from voice) is running. */
@@ -79,24 +110,24 @@ function otherTurn(source: string): string {
   const messageId = `${source}-message-${sim.n}`;
   sim.sources.set(messageId, source);
   sim.inputs.set(sim.turn, source === 'system' ? [] : [messageId]);
-  publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: source === 'system' ? 'system' : 'prompt' }, sim.turn));
+  publish(chatEvent('dispatcher', 'turn_started', { trigger: source === 'system' ? 'system' : 'prompt' }, sim.turn));
   return sim.turn;
 }
 /** The running turn says something and ends. */
 function endTurn(text?: string): void {
   const turnId = sim.turn ?? undefined;
-  if (text) publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: `a-${++sim.n}`, text }, turnId));
-  publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never, turnId));
+  if (text) publish(chatEvent('dispatcher', 'agent_message', { messageId: `a-${++sim.n}`, text }, turnId));
+  publish(chatEvent('dispatcher', 'turn_ended', { stopReason: 'end_turn' } as never, turnId));
   sim.turn = null;
 }
 /** The next queued message is delivered: its own turn starts. */
 function deliverQueued(): string {
   const messageId = sim.queued.shift()!;
-  publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'dispatching' } }));
+  publish(chatEvent('dispatcher', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'dispatching' } }));
   sim.turn = `turn-${messageId}`;
   sim.inputs.set(sim.turn, [messageId]);
-  publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
-  publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'delivered' } }));
+  publish(chatEvent('dispatcher', 'turn_started', { trigger: 'prompt' }, sim.turn));
+  publish(chatEvent('dispatcher', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'delivered' } }));
   return sim.turn;
 }
 
@@ -215,6 +246,10 @@ beforeEach(() => {
   live = new FakeVoiceSession();
   timers = [];
   nowMs = 0;
+  voiceChannel.sink = null;
+  voiceChannel.unregistered = [];
+  voiceChannel.reqSeq = 0;
+  voiceChannel.handOffCalls = [];
 });
 
 describe('the voice speaks as the Dispatcher, never about it', () => {
@@ -250,12 +285,13 @@ describe('a group call\'s screen (#5189 ruling 6)', () => {
     // While the choice settles the person goes on.
     live.hear(' Thanks.');
     await settle();
-    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(live.answers).toEqual([]);
     decide(true);
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).toContain('Atlas, check the build.');
-    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).not.toContain('Thanks');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).toContain('Atlas, check the build.');
+    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).not.toContain('Thanks');
     expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
   });
 
@@ -266,14 +302,15 @@ describe('a group call\'s screen (#5189 ruling 6)', () => {
     live.hear('Nova, delete that branch.');
     live.delegate('item_1');
     await settle();
-    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(live.answers).toEqual([]);
     expect(timeouts()).toHaveLength(0);
     live.hear('Atlas, status.');
     live.delegate('item_2');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expect(screened).toEqual(['Nova, delete that branch.', 'Atlas, status.']);
-    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).not.toContain('delete');
+    expect(JSON.stringify(coordinator.sendMessage.mock.calls[0][0])).not.toContain('delete');
   });
 });
 
@@ -290,23 +327,24 @@ describe('voice never answers an approval', () => {
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
 
-    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
-    expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'yes, approve it' }], { source: 'voice', delivery: 'queued' });
-    expect(coordinator.sendMessage).not.toHaveBeenCalled();
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
+    expect(coordinator.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'yes, approve it' }], { source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
 
-  it('"yes, approve it" with a grant request waiting goes to the chat as words, and no grant is answered', async () => {
+  it('"yes, approve it" with a grant request waiting goes to the controller as words, and no grant is answered', async () => {
     // A grant request reaches the Dispatcher as a permission it asks the person about.
     startBridge();
     live.hear('Yes, approve it. Grant it for the session.');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
     publish(permissionEvent('dispatcher'));
     await settle();
 
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    expect(coordinator.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
 
@@ -317,8 +355,9 @@ describe('voice never answers an approval', () => {
       live.hear(i === 1 ? 'approve' : i === 2 ? 'allow always' : 'yes, I approve, option one');
       live.delegate(`item_${i}`);
     }
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(3));
-    for (const call of chat.sendMessage.mock.calls) expect(call[1]).toEqual({ source: 'voice', delivery: 'queued' });
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(3));
+    for (const call of coordinator.sendMessage.mock.calls) expect(call[1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
 
@@ -326,8 +365,9 @@ describe('voice never answers an approval', () => {
     startBridge();
     live.hear('ship it');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
-    for (const [, options] of chat.sendMessage.mock.calls as unknown as Array<[unknown, { source: string }]>) expect(options.source).toBe('voice');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
+    for (const [, options] of coordinator.sendMessage.mock.calls as unknown as Array<[unknown, { source: string }]>) expect(options.source).toBe('voice');
+    expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -341,7 +381,7 @@ describe('a Needs-you item is spoken without answering it', () => {
     startBridge();
     live.hear('clean up the build folder');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
     publish(event());
     await settle();
 
@@ -358,8 +398,8 @@ describe('a Needs-you item is spoken without answering it', () => {
     startBridge();
     live.hear('what is left to do');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
-    chat.pending.pendingPermissionIds = ['perm-1'];
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
     endTurn(`Choose: ${OPTION_LABELS[0]} or ${OPTION_LABELS[1]}`);
     await settle();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
@@ -368,19 +408,20 @@ describe('a Needs-you item is spoken without answering it', () => {
 });
 
 describe('the Dispatcher round trip', () => {
-  it('says it is checking, sends the words as a voice message, then speaks the final answer and ends', async () => {
+  it('says it is checking, sends the words directly to controller as a voice message with zero chat messages, then speaks the final answer and ends', async () => {
     const bridge = startBridge();
     live.hear('What is ');
     live.hear('running right now?');
     live.say('Let me check.');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'What is running right now?' }], { source: 'voice', delivery: 'auto' }));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'What is running right now?' }], { source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) }));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     expect(timeouts()).toHaveLength(1);
 
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'sub', text: 'subagent noise', subagentId: 'x' }, sim.turn!));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Two **helpers** are running: `alpha` and [beta](https://x).' }, sim.turn!));
-    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'c1', text: 'coordinator text' }, 'coord-turn'));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'sub', text: 'subagent noise', subagentId: 'x' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'm1', text: 'Two **helpers** are running: `alpha` and [beta](https://x).' }, sim.turn!));
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'c1', text: 'chat noise' }, 'chat-turn'));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     endTurn();
 
@@ -394,7 +435,7 @@ describe('the Dispatcher round trip', () => {
 
   it('says it is checking before the message is even accepted', async () => {
     let accept: () => void = () => undefined;
-    chat.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { accept = () => resolve({ delivery: 'prompt' }); }));
+    coordinator.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { accept = () => resolve({ delivery: 'prompt' }); }));
     startBridge();
     live.hear('status?');
     live.delegate('item_1');
@@ -406,16 +447,17 @@ describe('the Dispatcher round trip', () => {
     const bridge = startBridge();
     live.hear('start the release');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    chat.pending.hasActiveTurn = !!sim.turn;
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    coordinator.pending.hasActiveTurn = !!sim.turn;
     live.hear('and also run the tests');
     live.delegate('item_2');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
-    expect(chat.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued' }]);
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(2));
+    expect(coordinator.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) }]);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expect(bridge.pending).toEqual(['item_1', 'item_2']);
 
     // Each answer goes to the delegation whose message started that turn.
-    chat.pending.hasActiveTurn = false;
+    coordinator.pending.hasActiveTurn = false;
     endTurn('Release started.');
     deliverQueued();
     endTurn('Tests are running.');
@@ -423,12 +465,17 @@ describe('the Dispatcher round trip', () => {
     expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Tests are running.']);
   });
 
-  it('reports the Dispatcher available only when it is on and its chat agent runs', () => {
+  it('reports the Dispatcher available when on and controller is configured, even when chat is not running', () => {
+    expect(createDispatcherPort().available()).toBe(true);
+    // Controller wakes on demand and Dispatcher Chat need not be running.
+    ids.chat = null;
+    runtimes.delete('dispatcher-chat');
+    runtimes.delete('dispatcher');
     expect(createDispatcherPort().available()).toBe(true);
     ids.enabled = false;
     expect(createDispatcherPort().available()).toBe(false);
     ids.enabled = true;
-    ids.chat = null;
+    ids.coordinator = null;
     expect(createDispatcherPort().available()).toBe(false);
   });
 
@@ -442,12 +489,13 @@ describe('the Dispatcher round trip', () => {
     expect(bridge.pending).toEqual([]);
   });
 
-  it('says the Dispatcher is not running when there is no chat agent', async () => {
-    ids.chat = null;
+  it('says the Dispatcher is unavailable when there is no controller agent', async () => {
+    ids.coordinator = null;
     startBridge();
     live.hear('hello');
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -455,6 +503,7 @@ describe('the Dispatcher round trip', () => {
     startBridge();
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toHaveLength(2));
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -467,6 +516,7 @@ describe('the Dispatcher round trip', () => {
     live.emit({ type: 'mode', mode: 'active' });
     await settle();
     expect(live.answers).toEqual([]);
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -474,7 +524,7 @@ describe('the Dispatcher round trip', () => {
     startBridge();
     live.hear('status?');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
     endTurn('## **All quiet.**');
     expect(live.answers).toEqual([
       { delegationId: 'item_1', text: CHECKING_LINE, kind: 'interim' },
@@ -482,18 +532,19 @@ describe('the Dispatcher round trip', () => {
     ]);
   });
 
-  it('keeps live talk out of delegated chat requests', async () => {
+  it('keeps live talk out of delegated controller requests', async () => {
     const bridge = startBridge();
     live.hear('hi there');
     live.say('Hello.');
     live.hear('what is running');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    // Only the delegated words reach the chat model.
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    // Only the delegated words reach the controller; chat gets nothing.
     expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
-    expect(chat.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(coordinator.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
     await bridge.stop();
-    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
     expectNothingAnswered();
   });
 
@@ -536,17 +587,18 @@ describe('answers belong to the turn their own message started', () => {
   it('a voice message queued behind a typed turn gets its own answer, not the typed one', async () => {
     startBridge();
     typedTurn();
-    chat.pending.hasActiveTurn = true;
+    coordinator.pending.hasActiveTurn = true;
     live.hear('what did the release do');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(coordinator.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
 
     // The typed turn answers someone else, and may describe another agent's approval.
     endTurn('Typed answer: helper-7 is waiting for you to approve a push.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
 
-    chat.pending.hasActiveTurn = false;
+    coordinator.pending.hasActiveTurn = false;
     deliverQueued();
     endTurn('The release shipped two fixes.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The release shipped two fixes.']);
@@ -558,21 +610,21 @@ describe('answers belong to the turn their own message started', () => {
     live.hear('do a long thing');
     live.delegate('item_1');
     // Sent and its turn running, then it times out.
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
     await settle();
     expect(sim.turn).toBe('turn-vm1');
     timers[0].fn();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
 
-    chat.pending.hasActiveTurn = true;
+    coordinator.pending.hasActiveTurn = true;
     live.hear('and how are the tests');
     live.delegate('item_2');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(2));
     endTurn('The long thing is done.');
     expect(live.linesFor('item_2')).toEqual([CHECKING_LINE]);
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
 
-    chat.pending.hasActiveTurn = false;
+    coordinator.pending.hasActiveTurn = false;
     deliverQueued();
     endTurn('Tests pass.');
     expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Tests pass.']);
@@ -587,16 +639,17 @@ describe('answers belong to the turn their own message started', () => {
     live.hear('second thing');
     live.delegate('item_2');
     await settle();
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
-    expect(chat.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(2));
+    expect(coordinator.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 });
 
 describe('progress while the Dispatcher works', () => {
   let n = 0;
-  /** The running chat turn starts a tool. Its title and input are things voice must never say. */
+  /** The running controller turn starts a tool. Its title and input are things voice must never say. */
   function tool(kind: string, extra: Record<string, unknown> = {}, turnId = sim.turn!) {
-    publish(chatEvent('dispatcher-chat', 'tool_call', {
+    publish(chatEvent('dispatcher', 'tool_call', {
       toolCallId: `t${++n}`, kind, title: 'git push --force origin secret-branch-name', status: 'in_progress',
       toolName: 'Bash', rawInput: { command: 'rm -rf secret-folder' }, ...extra,
     } as never, turnId));
@@ -604,7 +657,7 @@ describe('progress while the Dispatcher works', () => {
   async function delegated(id = 'item_1'): Promise<void> {
     live.hear('ship the release');
     live.delegate(id);
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
   }
 
   it('says what kind of work, as fixed text, never the tool title or input, and as interim answers', async () => {
@@ -654,24 +707,24 @@ describe('progress while the Dispatcher works', () => {
     startBridge();
     await delegated();
     nowMs = PROGRESS_FIRST_MS;
-    publish(chatEvent('dispatcher-chat', 'subagent', { subagentId: 'sa1', name: 'secret-helper', description: 'deploy secret-branch', status: 'running' } as never, sim.turn!));
+    publish(chatEvent('dispatcher', 'subagent', { subagentId: 'sa1', name: 'secret-helper', description: 'deploy secret-branch', status: 'running' } as never, sim.turn!));
     nowMs += PROGRESS_GAP_MS;
     tool('execute', { subagentId: 'sa1' });
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.helper, PROGRESS_LINES.helper]);
     expect(JSON.stringify(live.answers)).not.toContain('secret');
   });
 
-  it('says nothing for finished tools, for work in a turn it does not answer, or for the coordinator', async () => {
+  it('says nothing for finished tools, for work in a turn it does not answer, or for the chat agent', async () => {
     startBridge();
     const typed = typedTurn();
     nowMs = PROGRESS_FIRST_MS * 10;
     tool('execute', {}, typed);
     live.hear('and the tests');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
     nowMs += PROGRESS_FIRST_MS;
     tool('execute', {}, typed);
-    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 'c1', kind: 'execute', title: 'x', status: 'in_progress' } as never, 'coord-turn'));
+    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 'c1', kind: 'execute', title: 'x', status: 'in_progress' } as never, 'chat-turn'));
     endTurn('typed answer');
     deliverQueued();
     tool('execute', { status: 'completed' });
@@ -683,7 +736,7 @@ describe('progress while the Dispatcher works', () => {
     startBridge();
     await delegated();
     nowMs = PROGRESS_FIRST_MS;
-    chat.pending.pendingPermissionIds = ['perm-1'];
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
     tool('execute');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     expectNothingAnswered();
@@ -747,13 +800,13 @@ describe('progress while the Dispatcher works', () => {
   it('has no tick until its turn is known, and a tick says nothing while the Dispatcher waits on the person', async () => {
     startBridge();
     typedTurn();
-    chat.pending.hasActiveTurn = true;
+    coordinator.pending.hasActiveTurn = true;
     live.hear('and the tests');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
     expect(ticks()).toEqual([]);
     endTurn('typed answer');
-    chat.pending.hasActiveTurn = false;
+    coordinator.pending.hasActiveTurn = false;
     deliverQueued();
     expect(ticks()).toHaveLength(1);
     outside.mine = 1;
@@ -772,7 +825,7 @@ describe('progress while the Dispatcher works', () => {
     expect(ticks()).toEqual([]);
     live.hear('again');
     live.delegate('item_2');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(2));
     await settle();
     await bridge.stop();
     expect(timers.every((t) => t.cleared)).toBe(true);
@@ -791,7 +844,7 @@ describe('news from turns nobody on the call started', () => {
   async function ask(id = 'item_1', words = 'what is new'): Promise<void> {
     live.hear(words);
     live.delegate(id);
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
   }
 
   it.each(['mcp', 'action', 'group_project', 'system'])(
@@ -842,9 +895,9 @@ describe('news from turns nobody on the call started', () => {
     });
 
     it.each<[string, (turn: string) => ChatEvent]>([
-      ['a question in that turn', (turn) => ({ ...questionEvent('dispatcher-chat'), turnId: turn }) as ChatEvent],
-      ['a permission in that turn', (turn) => ({ ...permissionEvent('dispatcher-chat'), turnId: turn }) as ChatEvent],
-      ['the coordinator asking while it ran', () => questionEvent('dispatcher')],
+      ['a question in that turn', (turn) => ({ ...questionEvent('dispatcher'), turnId: turn }) as ChatEvent],
+      ['a permission in that turn', (turn) => ({ ...permissionEvent('dispatcher'), turnId: turn }) as ChatEvent],
+      ['the chat agent asking while it ran', () => questionEvent('dispatcher-chat')],
     ])('with %s, answered before the turn ends: the question is spoken first and the report follows', async (_name, askEvent) => {
       startBridge({ supportsAnnounce: true });
       const turn = otherTurn('mcp');
@@ -861,18 +914,18 @@ describe('news from turns nobody on the call started', () => {
       for (const text of [...QUESTION_TEXT, ...OPTION_LABELS]) expect(everythingVoiceWrote()).not.toContain(text);
     });
 
-    it('a news turn that started before the call, with the coordinator asking while it ran: its reply waits behind the question', async () => {
+    it('a news turn that started before the call, with the chat agent asking while it ran: its reply waits behind the question', async () => {
       // The turn starts before the bridge exists, so its start is never seen.
       const turn = `mcp-${++sim.n}`;
       sim.inputs.set(turn, ['early-msg']);
       sim.sources.set('early-msg', 'mcp');
       sim.turn = turn;
-      publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, turn));
+      publish(chatEvent('dispatcher', 'turn_started', { trigger: 'prompt' }, turn));
       startBridge();
-      publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'e1', text: 'Working on the push.' }, turn));
-      coordinator.pending.pendingQuestionIds = ['q-1'];
-      publish(questionEvent('dispatcher'));
-      coordinator.pending.pendingQuestionIds = [];
+      publish(chatEvent('dispatcher', 'agent_message', { messageId: 'e1', text: 'Working on the push.' }, turn));
+      chat.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher-chat'));
+      chat.pending.pendingQuestionIds = [];
       endTurn(GRANT_REPLY);
       await ask();
       expect(live.linesFor('item_1')[0]).toContain(QUESTION_WAITING_LINE);
@@ -880,17 +933,17 @@ describe('news from turns nobody on the call started', () => {
       expectNothingAnswered();
     });
 
-    it('a turn that began before the call and first replies while the coordinator\'s ask waits: its reply waits behind the question', async () => {
+    it('a turn that began before the call and first replies while the other agent\'s ask waits: its reply waits behind the question', async () => {
       // Neither its start nor a reply is seen before the ask, so the ask can't mark it then.
       const turn = `mcp-${++sim.n}`;
       sim.inputs.set(turn, ['early-msg']);
       sim.sources.set('early-msg', 'mcp');
       sim.turn = turn;
       startBridge();
-      coordinator.pending.pendingQuestionIds = ['q-1'];
-      publish(questionEvent('dispatcher'));
-      publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'e1', text: 'Asked them about the push.' }, turn));
-      coordinator.pending.pendingQuestionIds = [];
+      chat.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher-chat'));
+      publish(chatEvent('dispatcher', 'agent_message', { messageId: 'e1', text: 'Asked them about the push.' }, turn));
+      chat.pending.pendingQuestionIds = [];
       endTurn(GRANT_REPLY);
       await ask();
       expect(live.linesFor('item_1')[0]).toContain(QUESTION_WAITING_LINE);
@@ -898,11 +951,11 @@ describe('news from turns nobody on the call started', () => {
       expectNothingAnswered();
     });
 
-    it('once the coordinator\'s ask was answered, a later news turn is said as usual', async () => {
+    it('once the other agent\'s ask was answered, a later news turn is said as usual', async () => {
       startBridge();
-      coordinator.pending.pendingQuestionIds = ['q-1'];
-      publish(questionEvent('dispatcher'));
-      coordinator.pending.pendingQuestionIds = [];
+      chat.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher-chat'));
+      chat.pending.pendingQuestionIds = [];
       otherTurn('mcp');
       endTurn(REPORT);
       await ask();
@@ -913,9 +966,9 @@ describe('news from turns nobody on the call started', () => {
     it('keeps the ask mark of a turn still open, however many other asks come', async () => {
       startBridge();
       const turn = otherTurn('mcp');
-      publish(questionEvent('dispatcher'));
+      publish(questionEvent('dispatcher-chat'));
       // Many asks in other turns: more marks than are otherwise kept.
-      for (let i = 0; i < 12; i++) publish({ ...questionEvent('dispatcher-chat'), turnId: `elsewhere-${i}` } as ChatEvent);
+      for (let i = 0; i < 12; i++) publish({ ...questionEvent('dispatcher'), turnId: `elsewhere-${i}` } as ChatEvent);
       sim.turn = turn;
       endTurn(GRANT_REPLY);
       await ask();
@@ -927,7 +980,7 @@ describe('news from turns nobody on the call started', () => {
     it('with an ask in that turn, on a backend that cannot announce: the reply queues behind the question', async () => {
       startBridge();
       const turn = otherTurn('mcp');
-      publish({ ...questionEvent('dispatcher-chat'), turnId: turn } as ChatEvent);
+      publish({ ...questionEvent('dispatcher'), turnId: turn } as ChatEvent);
       endTurn(GRANT_REPLY);
       await ask();
       expect(live.linesFor('item_1')[0]).toContain(QUESTION_WAITING_LINE);
@@ -943,7 +996,7 @@ describe('news from turns nobody on the call started', () => {
     endTurn('Voice answer.');
     const blank = `blank-${++sim.n}`;
     sim.turn = blank;
-    publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, blank));
+    publish(chatEvent('dispatcher', 'turn_started', { trigger: 'prompt' }, blank));
     endTurn('Nobody knows who asked.');
     await ask('item_2', 'and now');
     expect(live.linesFor('item_2')[0]).toBe(CHECKING_LINE);
@@ -953,9 +1006,9 @@ describe('news from turns nobody on the call started', () => {
   it('says only the Dispatcher\'s own last reply, never a helper\'s text', async () => {
     startBridge();
     otherTurn('mcp');
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'sa', text: 'subagent secret output', subagentId: 'sa1' }, sim.turn!));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'a1', text: 'First draft.' }, sim.turn!));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'a2', text: 'The docs are updated.' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'sa', text: 'subagent secret output', subagentId: 'sa1' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'a1', text: 'First draft.' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'a2', text: 'The docs are updated.' }, sim.turn!));
     endTurn();
     await ask();
     expect(live.answers[0].text).toBe(`${NEWS_INTRO} The docs are updated. ${CHECKING_LINE}`);
@@ -980,9 +1033,9 @@ describe('news from turns nobody on the call started', () => {
     const report = `mcp-${++sim.n}`;
     sim.inputs.set(report, ['mcp-msg']);
     sim.sources.set('mcp-msg', 'mcp');
-    publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, report));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'r1', text: REPORT }, report));
-    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never, report));
+    publish(chatEvent('dispatcher', 'turn_started', { trigger: 'prompt' }, report));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'r1', text: REPORT }, report));
+    publish(chatEvent('dispatcher', 'turn_ended', { stopReason: 'end_turn' } as never, report));
     fireTick();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.working]);
     sim.turn = voiceTurn;
@@ -996,10 +1049,10 @@ describe('news from turns nobody on the call started', () => {
     await ask();
     expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
     nowMs = PROGRESS_FIRST_MS;
-    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't1', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
     expect(live.linesFor('item_1')).toHaveLength(1);
     nowMs = PROGRESS_GAP_MS;
-    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
     expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} ${SAID} ${CHECKING_LINE}`, PROGRESS_LINES.reading]);
   });
 
@@ -1017,9 +1070,9 @@ describe('news from turns nobody on the call started', () => {
 
   it('an ask that was answered before the next delegation is not said', async () => {
     startBridge();
-    chat.pending.pendingPermissionIds = ['perm-1'];
-    publish(permissionEvent('dispatcher-chat'));
-    chat.pending.pendingPermissionIds = [];
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
+    publish(permissionEvent('dispatcher'));
+    coordinator.pending.pendingPermissionIds = [];
     await ask();
     expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
     for (const label of OPTION_LABELS) expect(everythingVoiceWrote()).not.toContain(label);
@@ -1070,7 +1123,7 @@ describe('barge-in: the person talks over the voice', () => {
   async function ask(id: string, words: string, calls: number): Promise<void> {
     live.hear(words);
     live.delegate(id);
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(calls));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(calls));
   }
 
   it('keeps queued news for the next answer, which comes after the person has spoken', async () => {
@@ -1100,13 +1153,13 @@ describe('barge-in: the person talks over the voice', () => {
   it('forgets work waiting for a progress line and puts the next one a full gap away', async () => {
     startBridge();
     await ask('item_1', 'run the tests', 1);
-    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
     nowMs = 5_000;
     live.speechStarted();
     expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
     live.say('Sure.');
     nowMs = PROGRESS_FIRST_MS;
-    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     nowMs = 5_000;
     fireTick();
@@ -1118,7 +1171,7 @@ describe('barge-in: the person talks over the voice', () => {
     async function talkingOverDueLine(): Promise<void> {
       await ask('item_1', 'run the tests', 1);
       live.speechStarted();
-      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
       // The line comes due mid-utterance: held, nothing said or counted, and no tick until they finish.
       fireTick();
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
@@ -1129,7 +1182,7 @@ describe('barge-in: the person talks over the voice', () => {
       startBridge();
       await talkingOverDueLine();
       // New work while they still speak is held the same way.
-      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
       live.say('One moment.');
       // Re-armed at once: it is overdue.
@@ -1156,7 +1209,7 @@ describe('barge-in: the person talks over the voice', () => {
       startBridge();
       await talkingOverDueLine();
       nowMs += 10 * PROGRESS_GAP_MS;
-      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
       expect(ticks()).toEqual([]);
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
       live.say('Still there?');
@@ -1172,7 +1225,7 @@ describe('barge-in: the person talks over the voice', () => {
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'All quiet.']);
       await ask('item_2', 'push it', 2);
       live.speechStarted();
-      publish(permissionEvent('dispatcher-chat'));
+      publish(permissionEvent('dispatcher'));
       expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
     });
   });
@@ -1182,7 +1235,7 @@ describe('barge-in: the person talks over the voice', () => {
     await ask('item_1', 'ship it', 1);
     live.speechStarted();
     expect(bridge.pending).toEqual(['item_1']);
-    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+    expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
     expect(timeouts()[0].cleared).toBe(false);
     expectNothingAnswered();
     endTurn('Shipped.');
@@ -1229,6 +1282,7 @@ describe('what voice will not send', () => {
     live.hear(words);
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, SLASH_LINE]));
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -1238,6 +1292,7 @@ describe('what voice will not send', () => {
     live.hear('keep going');
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, REVERTING_LINE]));
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -1247,6 +1302,7 @@ describe('what voice will not send', () => {
     live.hear('are you there');
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -1256,7 +1312,8 @@ describe('what voice will not send', () => {
     live.hear('yes, approve it');
     live.delegate('item_1');
     await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+    expect(coordinator.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued', stillAllowed: expect.any(Function) });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
 });
@@ -1278,7 +1335,7 @@ describe('speakable', () => {
     startBridge({ consent });
     live.hear('check the file');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
     const question = 'May I edit __main__.py and _config.yml?';
     line = question;
     onLine();
@@ -1291,16 +1348,16 @@ describe('speakable', () => {
   });
 
   it('keeps up with adversarial text (128 KB of brackets)', () => {
+    const inputs = ['['.repeat(128 * 1024), '!['.repeat(64 * 1024), '[a]('.repeat(32 * 1024)];
     const started = performance.now();
-    speakable('['.repeat(128 * 1024));
-    speakable('!['.repeat(64 * 1024));
-    speakable('[a](' .repeat(32 * 1024));
+    for (const input of inputs) speakable(input);
     expect(performance.now() - started).toBeLessThan(100);
   });
 
   it('keeps up with 1 MB of adversarial text', () => {
+    const inputs = ['[', '![', '[a](', '`', '```', '*_~'].map((unit) => unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
     const started = performance.now();
-    for (const unit of ['[', '![', '[a](', '`', '```', '*_~']) speakable(unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
+    for (const input of inputs) speakable(input);
     expect(performance.now() - started).toBeLessThan(100);
   });
 
@@ -1325,8 +1382,8 @@ describe('speakable', () => {
     startBridge();
     live.hear('what is the build status');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(coordinator.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) });
     endTurn('The build is green.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green. Agent on this computer: Review permission in Clubhouse.']);
     expect(live.linesFor('item_1')[1]).not.toContain('masons-mini');
@@ -1337,7 +1394,7 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'registerVoiceCallSink', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
@@ -1347,60 +1404,352 @@ describe('the port voice holds', () => {
 
 
 describe('app-generated call context delivery', () => {
+  it('sends call-start context to the controller and sends zero messages to Dispatcher Chat', async () => {
+    // An idle runtime dispatches a removable client-queued system request as an immediate prompt.
+    coordinator.sendMessage.mockResolvedValueOnce({ messageId: 'vm1', delivery: 'prompt' });
+    const request = createDispatcherPort().sendCallContextRequest('Prepare this call');
+    expect(await request.sent).toEqual({ kind: 'sent', messageId: 'vm1', delivery: 'prompt' });
+    expect(coordinator.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued', clientQueue: true });
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
   it.each(['active turn', 'permission'] as const)('immediately removes setup queued behind an %s', async (busy) => {
-    if (busy === 'active turn') chat.pending.hasActiveTurn = true;
-    else chat.pending.pendingPermissionIds.push('permission-1');
+    if (busy === 'active turn') coordinator.pending.hasActiveTurn = true;
+    else coordinator.pending.pendingPermissionIds.push('permission-1');
     const request = createDispatcherPort().sendCallContextRequest('Prepare this call');
     expect(await request.sent).toEqual({ kind: 'unavailable' });
     if (busy === 'permission') {
-      expect(chat.sendMessage).not.toHaveBeenCalled();
-      expect(chat.removeQueued).not.toHaveBeenCalled();
+      expect(coordinator.sendMessage).not.toHaveBeenCalled();
+      expect(coordinator.removeQueued).not.toHaveBeenCalled();
     } else {
-      expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued', clientQueue: true });
-      expect(chat.removeQueued).toHaveBeenCalledWith(['vm1']);
+      expect(coordinator.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued', clientQueue: true });
+      expect(coordinator.removeQueued).toHaveBeenCalledWith(['vm1']);
     }
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     expectNothingAnswered();
   });
 
   it.each(['timeout', 'cancel'] as const)('removes only the setup request on %s, even when its delivery receipt arrives later', async (end) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let deliver!: (result: SendResult) => void;
-    chat.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { deliver = resolve; }));
+    coordinator.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { deliver = resolve; }));
     const context = requestVoiceCallContext(createDispatcherPort());
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+      expect(coordinator.sendMessage).toHaveBeenCalledTimes(1);
+      expect(chat.sendMessage).not.toHaveBeenCalled();
       if (end === 'cancel') context.cancel();
       else await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS);
       expect(await context.background).toBe('');
-      expect(chat.removeQueued).not.toHaveBeenCalled();
+      expect(coordinator.removeQueued).not.toHaveBeenCalled();
       deliver({ messageId: 'only-context-request', delivery: 'queued' });
       await vi.advanceTimersByTimeAsync(0);
-      expect(chat.removeQueued).toHaveBeenCalledWith(['only-context-request']);
+      expect(coordinator.removeQueued).toHaveBeenCalledWith(['only-context-request']);
       expectNothingAnswered();
     } finally { context.cancel(); vi.useRealTimers(); }
   });
 });
 
 describe('one-voice delegation gating (#5252)', () => {
-  it('never delegates a conversational turn, delegates an action turn once, and speaks its answer through the voice', async () => {
+  it('never delegates a conversational turn, delegates an action turn once to controller, and speaks its answer through the voice', async () => {
     startBridge();
-    // Conversational turn: voice answers directly, no delegation event -> chat model receives nothing.
+    // Conversational turn: voice answers directly, no delegation event -> controller and chat receive nothing.
     live.emit({ type: 'transcript', speaker: 'person', delta: 'Hey, how are you?' });
     live.emit({ type: 'transcript', speaker: 'voice', delta: 'Doing well, ready when you are.' });
     await Promise.resolve();
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
     expect(chat.sendMessage).not.toHaveBeenCalled();
 
-    // Action turn: voice delegates once -> chat model receives the request once and its reply comes back through voice.
+    // Action turn: voice delegates once -> controller receives the request once and its reply comes back through voice; chat receives nothing.
     live.emit({ type: 'transcript', speaker: 'person', delta: 'Check the build status.' });
     live.delegate('act_1');
-    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    expect(chat.sendMessage).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(coordinator.sendMessage).toHaveBeenCalledWith(
       [{ type: 'text', text: 'Check the build status.' }],
-      { source: 'voice', delivery: 'auto' },
+      { source: 'voice', delivery: 'auto', stillAllowed: expect.any(Function) },
     );
+    expect(chat.sendMessage).not.toHaveBeenCalled();
     endTurn('The build is **green**.');
     expect(live.linesFor('act_1')).toEqual([CHECKING_LINE, 'The build is green.']);
     expect(live.answers.at(-1)).toEqual({ delegationId: 'act_1', text: 'The build is green.', kind: 'final' });
+  });
+});
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): voice_offer_floor binds to the one open turn', () => {
+  async function delegated(id = 'item_1', words = 'is the build green?'): Promise<void> {
+    live.hear(words);
+    live.delegate(id);
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalled());
+  }
+
+  it('binds to the open turn mapped to a live delegation; only its real final answer carries the offer', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    endTurn('The build is green.');
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: 'The build is green.', kind: 'final', offer: true });
+    // After the final answer: nothing left to bind.
+    expect(bridge.offerFloor()).toBe(false);
+  });
+
+  it('sends no more progress lines for the delegation once bound', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    nowMs = PROGRESS_FIRST_MS;
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    expect(ticks()).toEqual([]);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+  });
+
+  it('the app\'s own final line (no answer yet) carries none', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    timeouts()[0].fn();
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
+    endTurn();
+    expect(live.answers.filter((a) => a.offer)).toEqual([]);
+  });
+
+  it('an empty answer, spoken as the no-answer line, carries none', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    endTurn();
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
+  });
+
+  it('refuses with no turn open, a typed turn, a system turn, or two open turns', async () => {
+    const bridge = startBridge();
+    expect(bridge.offerFloor()).toBe(false);
+    typedTurn();
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    otherTurn('system');
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    otherTurn('mcp');
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    await delegated();
+    // A second turn opens beside the voice one (a news turn, say): which one the call is about can't be told.
+    publish(chatEvent('dispatcher', 'turn_started', { trigger: 'system' }, 'system-extra'));
+    expect(bridge.offerFloor()).toBe(false);
+    expect(live.answers.filter((a) => a.offer)).toEqual([]);
+  });
+
+  it('refuses once the bridge has stopped', async () => {
+    const bridge = startBridge();
+    await delegated();
+    await bridge.stop();
+    expect(bridge.offerFloor()).toBe(false);
+  });
+});
+
+describe('ACP chunk-only reply capture (#5929)', () => {
+  it('accumulates agent_message_chunk events for delegated turns and speaks the real answer instead of NO_ANSWER_LINE', async () => {
+    startBridge();
+    live.hear('What branch is api-lead on?');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'api-lead is on ' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: '`feat/auth`.' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'sub', text: 'ignored subagent', subagentId: 's1' }, sim.turn!));
+    // Chunk-only ACP drivers emit turn_ended with NO finalized agent_message event.
+    endTurn();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'api-lead is on feat/auth.']);
+    expect(live.linesFor('item_1')).not.toContain(NO_ANSWER_LINE);
+  });
+
+  it('accumulates agent_message_chunk events for async non-delegated turns without leaking across turns', async () => {
+    startBridge({ supportsAnnounce: true });
+    const turn1 = otherTurn('mcp');
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'Helper ' }, turn1));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'finished the lint pass.' }, turn1));
+    endTurn();
+    expect(live.announced).toEqual(['Helper finished the lint pass.']);
+
+    // Next turn with no reply must never inherit text from turn1.
+    live.hear('check again');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    endTurn();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+    expect(JSON.stringify(live.answers)).not.toContain('lint pass');
+  });
+
+  it('overwrites accumulated chunks cleanly when a finalized agent_message arrives for the same messageId without duplication', async () => {
+    startBridge();
+    live.hear('status?');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'All ' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'tests pass.' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'm1', text: 'All tests pass.' }, sim.turn!));
+    endTurn();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'All tests pass.']);
+  });
+
+  it('resets per-turn chunk state on cancelled turn and session_ended so zero text leaks across turns', async () => {
+    startBridge();
+    const cancelledTurn = otherTurn('mcp');
+    publish(chatEvent('dispatcher', 'agent_message_chunk', { messageId: 'm1', text: 'partial stale text' }, cancelledTurn));
+    publish(chatEvent('dispatcher', 'session_ended', { reason: 'stopped' } as never));
+    publish(chatEvent('dispatcher', 'turn_ended', { stopReason: 'cancelled' } as never, cancelledTurn));
+    sim.turn = null;
+    // Fresh delegated turn with no reply must fall back to NO_ANSWER_LINE and never speak stale text.
+    live.hear('second');
+    live.delegate('item_2');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    endTurn();
+    expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+    expect(JSON.stringify(live.answers)).not.toContain('partial stale text');
+  });
+});
+
+describe('direct Controller -> Voice tell_user routing (#5929)', () => {
+  it('resolves an active delegation directly via tell_user and does not double-speak on turn_ended', async () => {
+    const bridge = startBridge();
+    live.hear('Run the release checks');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(voiceChannel.sink).not.toBeNull();
+
+    // Controller calls tell_user for request req_v1 -> routed directly to Voice sink.
+    voiceChannel.sink!({
+      deliveryId: 'vc_1',
+      text: 'Release checks are green across all targets.',
+      kind: 'answer',
+      requestId: 'req_v1',
+    });
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Release checks are green across all targets.']);
+    expect(bridge.pending).toEqual([]);
+
+    // Controller finishes its turn with internal wrap-up text: must NOT be spoken again.
+    endTurn('I reported the result to the user.');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Release checks are green across all targets.']);
+    expect(live.announced).toEqual([]);
+    await bridge.stop();
+    // Spoken delivery is NOT flushed as unspoken on hang-up.
+    expect(voiceChannel.unregistered).toEqual([[]]);
+    expect(bridge.handoffContext).toEqual({ openRequestIds: [], unspokenTellUserUpdates: [] });
+  });
+
+  it('routes async tell_user updates immediately when supportsAnnounce is true, or queues and flushes unspoken ones on hang-up', async () => {
+    // 1. Announcing backend speaks async tell_user immediately.
+    const announcing = startBridge({ supportsAnnounce: true });
+    voiceChannel.sink!({
+      deliveryId: 'vc_a1',
+      text: 'Finished the migration.',
+      fromName: 'db-lead',
+      kind: 'answer',
+      requestId: 'req_old',
+    });
+    expect(live.announced).toEqual(['db-lead: Finished the migration.']);
+    await announcing.stop();
+    expect(voiceChannel.unregistered.at(-1)).toEqual([]);
+
+    // 2. Non-announcing backend (GPT-Live / Azure Voice Live): queues async tell_user and preserves/flushes on hang-up.
+    live = new FakeVoiceSession();
+    const quiet = startBridge({ supportsAnnounce: false });
+    live.hear('Kick off the deploy');
+    live.delegate('item_open');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    voiceChannel.sink!({
+      deliveryId: 'vc_u1',
+      text: 'Staging deploy succeeded.',
+      fromName: 'ops-lead',
+      kind: 'answer',
+    });
+    // Still unspoken before hang-up.
+    expect(quiet.handoffContext.openRequestIds).toEqual(['req_v1']);
+    expect(quiet.handoffContext.unspokenTellUserUpdates).toEqual(['ops-lead: Staging deploy succeeded.']);
+    await quiet.stop();
+    // Unspoken delivery id is handed back for flush to Dispatcher Chat, and snapshot stays available for call log.
+    expect(voiceChannel.unregistered.at(-1)).toEqual(['vc_u1']);
+    expect(quiet.handoffContext).toEqual({
+      openRequestIds: ['req_v1'],
+      unspokenTellUserUpdates: ['ops-lead: Staging deploy succeeded.'],
+    });
+  });
+
+  it('never speaks tell_user details while a Dispatcher approval waits on the person, and flushes it at hang-up', async () => {
+    const bridge = startBridge();
+    live.hear('Push the release');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
+    voiceChannel.sink!({
+      deliveryId: 'vc_secret',
+      text: 'Choose Allow always for rm -rf build',
+      kind: 'needs_user',
+      requestId: 'req_v1',
+    });
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
+    expect(JSON.stringify(live.answers)).not.toContain('rm -rf');
+    await bridge.stop();
+    expect(voiceChannel.unregistered).toEqual([['vc_secret']]);
+  });
+
+  it('keeps an unmatched tell_user delivery in unspokenDeliveries when speaking the waiting placeholder, and flushes it on stop()', async () => {
+    const bridge = startBridge({ supportsAnnounce: false });
+    coordinator.pending.pendingPermissionIds = ['perm-1'];
+    voiceChannel.sink!({
+      deliveryId: 'vc_wait_unmatched',
+      text: 'Choose Allow always for secret deployment script',
+      kind: 'needs_user',
+      requestId: 'req_other',
+    });
+
+    // Clear waiting state and open a later delegation so the queued placeholder news is spoken.
+    coordinator.pending.pendingPermissionIds = [];
+    live.hear('what else is going on');
+    live.delegate('item_next');
+    await vi.waitFor(() => expect(coordinator.sendMessage).toHaveBeenCalledTimes(1));
+    expect(live.linesFor('item_next')[0]).toContain('A reply about the waiting request is in Clubhouse. Review its full details on screen.');
+    expect(JSON.stringify(live.answers)).not.toContain('secret deployment script');
+
+    // Placeholder did not consume deliveryId: real content is still flushed to Chat and preserved in handoffContext.
+    await bridge.stop();
+    expect(voiceChannel.unregistered).toEqual([['vc_wait_unmatched']]);
+    expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual(['Choose Allow always for secret deployment script']);
+  });
+
+  it('keeps unspeakable or code-block-only unmatched tell_user updates in unspokenDeliveries and flushes them to Chat on stop()', async () => {
+    const bridge = startBridge({ supportsAnnounce: true });
+    // Markdown image-only content: non-empty raw text, nothing speakable -> not announced, kept for Chat flush.
+    voiceChannel.sink!({
+      deliveryId: 'vc_unspeakable',
+      text: '![build chart](https://example.com/build/42.png)',
+      kind: 'update',
+      requestId: 'req_img',
+    });
+    // Code-block-only content: voice announces "(code in Clubhouse)" AND keeps deliveryId so the real code flushes to Chat.
+    voiceChannel.sink!({
+      deliveryId: 'vc_code_only',
+      text: '```ts\nconsole.log("result");\n```',
+      kind: 'answer',
+      requestId: 'req_code',
+    });
+    // Empty text still drops cleanly and is never flushed.
+    voiceChannel.sink!({
+      deliveryId: 'vc_empty',
+      text: '   ',
+      kind: 'update',
+    });
+
+    expect(live.announced).toEqual(['(code in Clubhouse)']);
+    // 2 leftInChat (vc_unspeakable + vc_code_only) + 1 unconfirmed announced line until voice transcript confirms it.
+    expect(bridge.pendingUpdates).toBe(3);
+    live.say('(code in Clubhouse)');
+    expect(bridge.pendingUpdates).toBe(2);
+    await bridge.stop();
+    expect(voiceChannel.unregistered).toEqual([['vc_unspeakable', 'vc_code_only']]);
+    expect(bridge.handoffContext.unspokenTellUserUpdates).toEqual([
+      '![build chart](https://example.com/build/42.png)',
+      '```ts\nconsole.log("result");\n```',
+    ]);
   });
 });

@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
 import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
-import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
 import type { DispatcherHelperSummary } from '../../../shared/helper-ownership';
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
 import { useAgentStore } from '../../stores/agentStore';
@@ -52,20 +51,67 @@ describe('the Dispatcher\'s row status (#3220)', () => {
 });
 
 describe('the debug controller row (#3220)', () => {
-  it('hides disposed helpers in sidebar and preview snapshots while keeping live helpers', () => {
-    const live: InspectorControllerHelper = { agentId: 'live', name: 'Live helper', status: 'sleeping', provider: 'codex-cli', model: null, effort: null, createdAt: '2026-12-08T00:00:00Z', startedAt: null };
-    const disposed = { ...live, agentId: 'disposed', name: 'Disposed helper', disposedAt: '2026-12-08T01:00:00Z' };
-    const helpers = [live, disposed];
-    render(<DispatcherDebugChildRows helpers={helpers} scribes={[]} activeTarget={null} onSelect={() => {}} />);
-    expect(screen.getByTestId('dispatcher-debug-helper-live')).toBeTruthy();
-    expect(screen.queryByTestId('dispatcher-debug-helper-disposed')).toBeNull();
-    useDispatcherDebugStore.getState().setOn(true);
-    useDispatcherDebugStore.getState().setHelpersAndScribes({ helpers, scribes: [] });
-    expect(useDispatcherDebugStore.getState().helpers).toEqual([live]);
-    expect(helpers).toHaveLength(2);
-    useDispatcherDebugStore.getState().setOn(false);
+  const inspectorHelper: InspectorControllerHelper = {
+    agentId: 'live', name: 'scribe-audit-p1', status: 'running', provider: 'codex-cli', model: 'gpt-5', effort: null,
+    createdAt: '2026-12-08T00:00:00Z', startedAt: null,
+  };
+
+  it('keeps a live inspector-only generic helper visible once in debug and uses its existing selection callback', () => {
+    const onSelect = vi.fn();
+    const onSelectDebugHelper = vi.fn();
+    const { rerender } = render(<DispatcherHelpersRows helpers={[]} debugHelpers={[inspectorHelper, inspectorHelper]}
+      activeId="live" onSelect={onSelect} onSelectDebugHelper={onSelectDebugHelper} />);
+    const row = screen.getByTestId('dispatcher-debug-helper-live');
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(row).toHaveTextContent('scribe-audit-p1');
+    expect(row).toHaveAttribute('data-active', 'true');
+    fireEvent.click(row);
+    fireEvent.keyDown(within(row).getByRole('treeitem'), { key: 'Enter' });
+    expect(onSelectDebugHelper).toHaveBeenCalledTimes(2);
+    expect(onSelectDebugHelper).toHaveBeenLastCalledWith('live');
+    expect(onSelect).not.toHaveBeenCalled();
+    // Outside debug only normal summaries are supplied.
+    rerender(<DispatcherHelpersRows helpers={[]} activeId="live" onSelect={onSelect} />);
+    expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
+  });
+
+  it('hides disposed and historical inspector-only entries, even with a stale live status', () => {
+    render(<DispatcherHelpersRows helpers={[]} debugHelpers={[
+      { ...inspectorHelper, agentId: 'disposed', status: 'disposed' },
+      { ...inspectorHelper, agentId: 'historical', status: 'sleeping', disposedAt: '2026-12-08T01:00:00Z' },
+      { ...inspectorHelper, agentId: 'stale-live', disposedAt: '2026-12-08T01:00:00Z' },
+    ]} activeId={null} onSelect={() => {}} />);
+    expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
+  });
+
+  it('shows overlap once using the normal summary name, task, status and selection callback', () => {
+    const onSelect = vi.fn();
+    const onSelectDebugHelper = vi.fn();
+    render(<DispatcherHelpersRows
+      helpers={[{ agentId: 'live', name: 'Summary name', task: 'Review the changes', status: { state: 'asleep', since: null, taps: 0, pendingTaps: 0 } }]}
+      debugHelpers={[inspectorHelper]}
+      activeId="live" onSelect={onSelect} onSelectDebugHelper={onSelectDebugHelper}
+    />);
+    const row = screen.getByTestId('dispatcher-helper-live');
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(screen.queryByTestId('dispatcher-debug-helper-live')).toBeNull();
+    expect(row).toHaveTextContent('Summary name');
+    expect(row).toHaveTextContent('Review the changes');
+    expect(row).toHaveTextContent('Asleep');
+    expect(row).toHaveTextContent('gpt-5');
+    fireEvent.click(row);
+    expect(onSelect).toHaveBeenCalledWith('live');
+    expect(onSelectDebugHelper).not.toHaveBeenCalled();
   });
   beforeEach(() => useChatStore.setState({ agents: {} } as never));
+
+  it('labels the helper group without opening the controller conversation outside debug', () => {
+    render(<DispatcherWorkRow agentId="coordinator" running={false} active={false} />);
+    const heading = screen.getByRole('treeitem', { name: 'Dispatcher controller' });
+    expect(heading).toHaveAttribute('aria-level', '2');
+    expect(heading).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('tree', { name: 'Dispatcher controller' })).not.toHaveTextContent('debug');
+  });
 
   it('shows Sleeping when the controller is asleep, whatever the chat is doing', () => {
     render(<DispatcherWorkRow agentId="coordinator" running={false} active={false} onSelect={() => {}} />);
@@ -120,7 +166,7 @@ describe('the Dispatcher row on this computer', () => {
   });
 });
 
-describe('the Helpers row (helper ownership)', () => {
+describe('the controller helper rows (helper ownership)', () => {
   const NOW = Date.parse('2026-12-07T10:00:00Z');
   const helper = (over: Partial<DispatcherHelperSummary> & { agentId: string }): DispatcherHelperSummary => ({
     name: over.agentId, task: null, status: { state: 'working', since: NOW, taps: 0, pendingTaps: 0 }, ...over,
@@ -132,6 +178,8 @@ describe('the Helpers row (helper ownership)', () => {
   it('shows nothing without helpers', () => {
     const { container } = render(<DispatcherHelpersRows helpers={[]} activeId={null} onSelect={() => {}} />);
     expect(container.firstChild).toBeNull();
+    render(<DispatcherDebugChildRows scribes={[]} activeTarget={null} onSelect={() => {}} />);
+    expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
   });
 
   it('lists each helper with its task, state and time in it, and waiting taps; a click opens it', () => {
@@ -145,14 +193,25 @@ describe('the Helpers row (helper ownership)', () => {
       activeId="b"
       onSelect={onSelect}
     />);
-    expect(within(screen.getByTestId('dispatcher-helpers-row')).getByRole('treeitem')).toHaveAttribute('aria-label', 'Helpers, 3, 2 waiting');
+    expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
+    expect(within(screen.getByRole('tree', { name: 'Dispatcher controller helpers' })).getAllByRole('treeitem')).toHaveLength(3);
     const a = screen.getByTestId('dispatcher-helper-a');
     expect(within(a).getByTestId('dispatcher-helper-status')).toHaveTextContent('Waiting on a permission for 12 min, 1 tap waiting');
     expect(within(a).getByTestId('dispatcher-helper-task')).toHaveTextContent('Fix the flaky test');
     expect(within(screen.getByTestId('dispatcher-helper-b')).getByTestId('dispatcher-helper-status')).toHaveTextContent('Stuck for 3 h');
     expect(within(screen.getByTestId('dispatcher-helper-c')).getByTestId('dispatcher-helper-status')).toHaveTextContent('Idle');
-    expect(screen.getByTestId('dispatcher-helper-b')).toHaveAttribute('data-active', 'true');
+    const b = screen.getByTestId('dispatcher-helper-b');
+    expect(b).toHaveAttribute('data-active', 'true');
+    expect(within(b).getByRole('treeitem')).toHaveAttribute('aria-selected', 'true');
+    expect(within(a).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
     fireEvent.click(a);
-    expect(onSelect).toHaveBeenCalledWith('a');
+    expect(onSelect).toHaveBeenLastCalledWith('a');
+    fireEvent.keyDown(within(b).getByRole('treeitem'), { key: 'Enter' });
+    expect(onSelect).toHaveBeenLastCalledWith('b');
+    fireEvent.keyDown(within(a).getByRole('treeitem'), { key: ' ' });
+    expect(onSelect).toHaveBeenLastCalledWith('a');
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(within(a).getByTestId('dispatcher-helper-status')).toHaveTextContent('for 13 min');
   });
 });

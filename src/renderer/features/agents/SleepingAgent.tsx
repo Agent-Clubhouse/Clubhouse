@@ -21,7 +21,6 @@ import { Tooltip } from '../../components/Tooltip';
 import { SleepingMascot } from './SleepingMascots';
 import { AgentAvatar } from './AgentAvatar';
 import { SessionPickerDialog } from './SessionPickerDialog';
-import { SessionNamePromptDialog } from './SessionNamePromptDialog';
 import { AgentContextMenu, OverflowIcon, useAgentRowActions } from './useAgentRowActions';
 import { pickGreeting } from './states/greetings';
 import { Markdown } from './chat/MessageBlocks';
@@ -93,8 +92,6 @@ export function SleepingAgent({ agent, details = false }: {
   details?: boolean;
 }) {
   const spawnDurableAgent = useAgentStore((s) => s.spawnDurableAgent);
-  const sessionNamePromptFor = useAgentStore((s) => s.sessionNamePromptFor);
-  const setSessionNamePrompt = useAgentStore((s) => s.setSessionNamePrompt);
   const openAgentSettings = useAgentStore((s) => s.openAgentSettings);
   const storeIconUrl = useAgentStore((s) => s.agentIcons[agent.id]);
   const isRemote = isRemoteAgentId(agent.id);
@@ -491,15 +488,6 @@ export function SleepingAgent({ agent, details = false }: {
           orchestrator={isRemote ? undefined : cli}
           onResume={handleResumeSession}
           onClose={() => setSessionPickerOpen(false)}
-        />
-      )}
-
-      {/* Session name prompt dialog (shown after agent stops if setting enabled) */}
-      {sessionNamePromptFor === agent.id && agentProject && (
-        <SessionNamePromptDialog
-          agentId={agent.id}
-          projectPath={agentProject.path}
-          onDone={() => setSessionNamePrompt(null)}
         />
       )}
     </div>

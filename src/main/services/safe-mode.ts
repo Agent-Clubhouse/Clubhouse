@@ -31,11 +31,29 @@ export function writeMarker(enabledPlugins: string[]): void {
   fs.writeFileSync(getMarkerPath(), JSON.stringify(marker), 'utf-8');
 }
 
+/**
+ * Filesystem error codes that may appear in a log as they are. Any other code,
+ * or none, is logged as `unknown`, so no free text or path reaches the log.
+ */
+const LOGGED_ERRNO_CODES: ReadonlySet<string> = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'EISDIR', 'ELOOP', 'ENOTDIR', 'EPERM', 'EROFS',
+]);
+
+/**
+ * Removes the startup marker. A marker that is already gone is the normal case
+ * and stays silent. Any other failure leaves a marker that the next launch
+ * counts as another failed start, so it gets one local diagnostic with the
+ * error code only. It never throws: clearing the marker must not block startup.
+ */
 export function clearMarker(): void {
   try {
     fs.unlinkSync(getMarkerPath());
-  } catch {
-    // Already gone
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT') return;
+    appLog('core:safe-mode', 'warn', 'Could not remove the startup marker', {
+      meta: { code: typeof code === 'string' && LOGGED_ERRNO_CODES.has(code) ? code : 'unknown' },
+    });
   }
 }
 

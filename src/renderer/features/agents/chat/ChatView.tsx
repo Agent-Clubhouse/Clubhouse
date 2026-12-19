@@ -8,13 +8,13 @@
  */
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
+import { isDispatcherAgent, useDispatcherStore } from '../../dispatcher/dispatcherStore';
 import { DispatcherBehaviorChip } from '../../dispatcher/BehaviorChip';
 import { PendingApprovals } from '../../dispatcher/PendingApprovals';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
-import { createChatViewState, useAnswering, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
+import { createChatViewState, resumeReloadTail, useAnswering, useChatStore, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
 import { ChatHeader, runningToolTitle } from './ChatHeader';
 import { ChatContextControl } from './ChatContextControl';
 import { ChatAccessControl } from './ChatAccessControl';
@@ -40,6 +40,7 @@ import { useProjectStore } from '../../../stores/projectStore';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../../stores/pendingPermissionStore';
 import { QueuePermissionCard } from '../QueuePermissionCard';
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
 import { buildAgentMap, sameAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
@@ -351,6 +352,20 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   }, [revealDetails, agent.id]);
   // Changes review captures the selected host and worktree (#4001).
   const remote = useRemoteChat();
+  // Local Dispatcher voice lives in the main window; remote Dispatcher chats (identified by
+  // parsed remote projectId === DISPATCHER_PROJECT_ID without widening isDispatcherAgent)
+  // show the same composer call button wherever opened when a host is mounted and the probe passes (#5255).
+  const remoteDispatcher = !!remote && parseNamespacedId(agent.projectId)?.agentId === DISPATCHER_PROJECT_ID;
+  const localVoiceCallActive = useDispatcherStore((s) => (dispatcher && !remote ? s.state?.voiceCallActive === true : false));
+  const remoteDispatcherSatelliteId = remoteDispatcher
+    ? (parseNamespacedId(agent.id)?.satelliteId ?? parseNamespacedId(agent.projectId)?.satelliteId ?? null)
+    : null;
+  const remoteVoiceCallActive = useAnnexClientStore((s) => {
+    if (!remoteDispatcherSatelliteId) return false;
+    const sat = s.satellites.find((entry) => entry.id === remoteDispatcherSatelliteId);
+    return sat?.state === 'connected' && sat.snapshot?.dispatcher?.voiceCallActive === true;
+  });
+  const voiceCallLocked = localVoiceCallActive || remoteVoiceCallActive;
   const review = useAgentReview(agent, `${state.turnId ?? 'idle'}:${state.state ?? ''}`, detailsAvailable);
   const reviewing = detailsAvailable && review.active;
   const showInStream = useCallback((subagentId: string) => {
@@ -422,8 +437,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
   const dispatcherIntro = useMemo(
-    () => (dispatcher && !loading ? <DispatcherChatIntro name={agent.name} disabled={ended} onPick={(text) => sendRef.current(text, 'send')} /> : undefined),
-    [dispatcher, loading, agent.name, ended],
+    () => (dispatcher && !loading ? <DispatcherChatIntro name={agent.name} disabled={ended || voiceCallLocked} onPick={(text) => sendRef.current(text, 'send')} /> : undefined),
+    [dispatcher, loading, agent.name, ended, voiceCallLocked],
   );
 
   const onImplement = (level: PermissionLevel) => {
@@ -446,10 +461,6 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
   const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
   const behaviorChip = useMemo(() => (dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined), [dispatcher, composerLayout]);
-  // Local Dispatcher voice lives in the main window; remote Dispatcher chats (identified by
-  // parsed remote projectId === DISPATCHER_PROJECT_ID without widening isDispatcherAgent)
-  // show the same composer call button wherever opened when a host is mounted and the probe passes (#5255).
-  const remoteDispatcher = !!remote && parseNamespacedId(agent.projectId)?.agentId === DISPATCHER_PROJECT_ID;
   const callButton = useMemo(() => {
     if (remoteDispatcher) return <RemoteVoiceCallButton agent={agent} />;
     if (dispatcher && !remote && context === 'main') return <VoiceCallButton agentId={agent.id} />;
@@ -518,8 +529,14 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           capabilities={state.capabilities}
           running={running}
           sending={!!pendingSend}
-          disabled={ended || loading}
-          disabledReason={loading ? 'Loading the session…' : 'This session has ended. Wake the agent to continue.'}
+          disabled={ended || loading || voiceCallLocked}
+          disabledReason={
+            loading
+              ? 'Loading the session…'
+              : ended
+                ? 'This session has ended. Wake the agent to continue.'
+                : 'Voice call in progress — end the call to send messages here.'
+          }
           level={state.level}
           model={state.model}
           modelUnknown={state.modelUnknown}
@@ -704,6 +721,17 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
   const [historyOpen, setHistoryOpen] = useState(false);
   // Past sessions are read from this machine's transcripts: not for an agent on another desktop (#2390).
   const remote = useRemoteChat();
+  useEffect(() => {
+    if (remote || historyOpen) return;
+    // A failed read can leave a running turn built from buffered live events alone.
+    // Snapshot before useChatTranscript starts a fresh view's own first read.
+    const { agents, loaded, loading } = useChatStore.getState();
+    const cached = loaded[agent.id] || loading[agent.id] || !!agents[agent.id];
+    return window.clubhouse.chat.mountView(agent.id, () => {
+      const store = useChatStore.getState();
+      if (cached) void store.loadTranscript(agent.id, resumeReloadTail(agent.id), 'scoped-remount');
+    }, state => useChatStore.getState().settleLocalView(agent.id, state));
+  }, [agent.id, remote, historyOpen]);
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agent.id);
   const stored = useChatState(agent.id);

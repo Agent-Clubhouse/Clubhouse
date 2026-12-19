@@ -234,8 +234,7 @@ describe('SkillsSection', () => {
     it('shows delete confirmation dialog', async () => {
       renderSkills();
       await screen.findByText('mission');
-      // Find delete buttons by title
-      const deleteButtons = screen.getAllByTitle('Delete skill');
+      const deleteButtons = screen.getAllByRole('button', { name: 'Delete skill' });
       fireEvent.click(deleteButtons[0]);
       expect(screen.getByText('Delete skill')).toBeInTheDocument();
       expect(screen.getByText(/cannot be undone/)).toBeInTheDocument();
@@ -244,7 +243,7 @@ describe('SkillsSection', () => {
     it('deletes skill when confirmed', async () => {
       renderSkills();
       await screen.findByText('mission');
-      fireEvent.click(screen.getAllByTitle('Delete skill')[0]);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Delete skill' })[0]);
       fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
       await waitFor(() => {
@@ -257,16 +256,47 @@ describe('SkillsSection', () => {
     it('cancels delete when Cancel is clicked', async () => {
       renderSkills();
       await screen.findByText('mission');
-      fireEvent.click(screen.getAllByTitle('Delete skill')[0]);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Delete skill' })[0]);
       expect(screen.getByText('Delete skill')).toBeInTheDocument();
       fireEvent.click(screen.getAllByText('Cancel')[0]);
       expect(screen.queryByText('Delete skill')).not.toBeInTheDocument();
     });
 
+    it('cancels delete when Escape is pressed', async () => {
+      renderSkills();
+      await screen.findByText('mission');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Delete skill' })[0]);
+      expect(screen.getByRole('dialog', { name: 'Delete skill' })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Delete skill' })).not.toBeInTheDocument();
+      expect(window.clubhouse.agentSettings.deleteSkill).not.toHaveBeenCalled();
+    });
+
+    it('blocks dismissal while delete is busy', async () => {
+      let finishDelete!: () => void;
+      window.clubhouse.agentSettings.deleteSkill = vi.fn().mockImplementationOnce(
+        () => new Promise<void>((resolve) => { finishDelete = resolve; }),
+      );
+      renderSkills();
+      await screen.findByText('mission');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Delete skill' })[0]);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.click(document.body.querySelector('.fixed.inset-0')!);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByRole('dialog', { name: 'Delete skill' })).toBeInTheDocument();
+
+      await act(async () => { finishDelete(); });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Delete skill' })).not.toBeInTheDocument();
+      });
+    });
+
     it('disables delete button when disabled prop is true', async () => {
       renderSkills({ disabled: true });
       await screen.findByText('mission');
-      const deleteButtons = screen.getAllByTitle('Delete skill');
+      const deleteButtons = screen.getAllByRole('button', { name: 'Delete skill' });
       expect(deleteButtons[0]).toBeDisabled();
     });
   });
@@ -275,7 +305,7 @@ describe('SkillsSection', () => {
     it('calls showInFolder with skill path', async () => {
       renderSkills();
       await screen.findByText('mission');
-      const folderButtons = screen.getAllByTitle('Open in file manager');
+      const folderButtons = screen.getAllByRole('button', { name: 'Open in file manager' });
       fireEvent.click(folderButtons[0]);
       expect(window.clubhouse.file.showInFolder).toHaveBeenCalledWith('/project/.claude/skills/mission');
     });

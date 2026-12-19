@@ -431,7 +431,7 @@ function broadcastStatus(): void {
   const wins = BrowserWindow.getAllWindows();
   for (const win of wins) {
     try {
-      win.webContents.send(IPC.APP.UPDATE_STATUS_CHANGED, { ...status });
+      win.webContents.send(IPC.APP.UPDATE_STATUS_CHANGED, getStatus());
     } catch {
       // Window may be destroyed
     }
@@ -690,12 +690,12 @@ async function runUpdateCheck(
   const checkStartMs = Date.now();
   if (status.state === 'downloading' || linuxInstalling) {
     recordUpdateCheck({ startMs: checkStartMs, trigger, preview: getSettings().previewChannel, result: 'skipped_busy' });
-    return status;
+    return getStatus();
   }
 
   const settings = getSettings();
   if (!manual && !settings.autoUpdate) {
-    return status;
+    return getStatus();
   }
   // Every finished check stamps the time and its failure reason (or clears the last one), so the
   // Settings page never keeps an old time after a check ran (#3231). Read fresh: a toggle
@@ -743,7 +743,7 @@ async function runUpdateCheck(
         setState('idle', { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 });
       } else setState('idle');
       recordCheck('up_to_date');
-      return status;
+      return getStatus();
     }
 
     // Check if user dismissed this version
@@ -754,7 +754,7 @@ async function runUpdateCheck(
       await stampCheck(null);
       setState('idle');
       recordCheck('dismissed');
-      return status;
+      return getStatus();
     }
 
     const key = platformKey();
@@ -768,7 +768,7 @@ async function runUpdateCheck(
       if (readyBefore) setState('ready', readyBefore);
       else setState('idle');
       recordCheck('no_artifact');
-      return status;
+      return getStatus();
     }
 
     // An update this OS can't run would replace a working install with one that won't launch (#2924).
@@ -787,7 +787,7 @@ async function runUpdateCheck(
         setState('idle', readyBefore ? { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 } : undefined);
       }
       recordCheck('os_too_old');
-      return status;
+      return getStatus();
     }
 
     appLog('update:check', 'info', `Update available: ${manifest.version}`, {
@@ -814,7 +814,7 @@ async function runUpdateCheck(
         artifactUrl: artifact.url,
       });
       recordCheck('available');
-      return status;
+      return getStatus();
     }
 
     recordCheck('available');
@@ -825,7 +825,7 @@ async function runUpdateCheck(
     // ready; a failed one for the same version may have removed that very file, so not then.
     if (status.state === 'error' && readyBefore && readyBefore.availableVersion !== manifest.version) setState('ready', readyBefore);
 
-    return status;
+    return getStatus();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     appLog('update:check', 'error', `Update check failed: ${msg}`);
@@ -835,7 +835,7 @@ async function runUpdateCheck(
     if (readyBefore) setState('ready', readyBefore);
     else setState('error', { error: msg, errorCategory: 'check' });
     recordCheck('failed', err);
-    return status;
+    return getStatus();
   }
 }
 
@@ -988,6 +988,29 @@ async function downloadUpdate(
 // Apply update (quit, replace, relaunch)
 // ---------------------------------------------------------------------------
 
+function updateRelaunchEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (!process.env.CLUBHOUSE_USER_DATA) {
+    // Copying process.env loses case-insensitive lookup on Windows.
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'CLUBHOUSE_DISABLE_AUTO_UPDATE') delete env[key];
+    }
+  }
+  return env;
+}
+
+function relaunchAfterUpdate(): void {
+  // Electron's relaunch has no env option. Limit the change to the synchronous call.
+  const previous = process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
+  if (process.env.CLUBHOUSE_USER_DATA || previous === undefined) return app.relaunch();
+  delete process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
+  try {
+    app.relaunch();
+  } finally {
+    process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE = previous;
+  }
+}
+
 interface ApplyContext {
   sha256?: string;
   downloadPath: string | null;
@@ -1066,7 +1089,11 @@ export async function applyMacUpdate(context: ApplyContext, { relaunch, beforeEx
     onCommit?.();
     await flushBeforeExit();
   }
-  const child = spawn('bash', [script], { detached: true, stdio: 'ignore' });
+  const child = spawn('bash', [script], {
+    detached: true,
+    stdio: 'ignore',
+    ...(relaunch && { env: updateRelaunchEnv() }),
+  });
   await waitForChildSpawn(child);
   child.unref();
   if (relaunch) {
@@ -1118,6 +1145,7 @@ export async function applyWindowsUpdate(context: ApplyContext, { relaunch, befo
     onCommit?.();
     await flushBeforeExit();
     const child = spawn(updateExe, ['--processStart', appExeName], {
+      env: updateRelaunchEnv(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -1253,7 +1281,7 @@ export async function applyLinuxUpdate(context: ApplyContext, { relaunch, before
   } finally { linuxInstalling = false; linuxInstallingKey = null; broadcastStatus(); }
   if (relaunch) {
     await beforeExit?.();
-    app.relaunch();
+    relaunchAfterUpdate();
     onCommit?.();
     await flushBeforeExit();
     app.exit(0);
@@ -1378,7 +1406,7 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
     setState('error', { error, errorCategory: 'missing', availableVersion: context.version, artifactUrl: context.artifactUrl });
     throw new AppUpdateError('missing');
   }
-  app.relaunch();
+  relaunchAfterUpdate();
   await flushBeforeExit();
   app.exit(0);
   return;
@@ -1703,7 +1731,7 @@ export async function getVersionHistory(): Promise<{ markdown: string; entries: 
 // ---------------------------------------------------------------------------
 
 export function getStatus(): UpdateStatus {
-  return { ...status };
+  return { ...status, autoUpdatesDisabledForLaunch: updatesDisabledByTestLaunch() };
 }
 
 export function onStatusChanged(listener: () => void): () => void {
@@ -1711,10 +1739,15 @@ export function onStatusChanged(listener: () => void): () => void {
   return () => { statusListeners.delete(listener); };
 }
 
+// A packaged app can inherit the test switch from ordinary launch tooling.
+function updatesDisabledByTestLaunch(): boolean {
+  return process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE === '1' && (!app.isPackaged || !!process.env.CLUBHOUSE_USER_DATA);
+}
+
 /** Whether this installation can use the existing self-updater, without its relaunch-only fallback. */
 export function getSelfUpdateUnsupportedReason(): string | null {
   if (!app.isPackaged) return 'This is a development build. Update it from the desktop.';
-  if (process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE === '1') return 'Updates are disabled for this build.';
+  if (updatesDisabledByTestLaunch()) return 'Updates are disabled for this build.';
   if (!/^\d+\.\d+\.\d+(?:-beta\.\d+|rc)?$/.test(app.getVersion()) || app.getName().toLowerCase() !== 'clubhouse') {
     return 'This build cannot update itself. Install a release build from the desktop.';
   }
@@ -1774,12 +1807,11 @@ export function _setStatusForTesting(nextStatus: UpdateStatus): void {
  * the UI, and break otherwise-unrelated interactions (editor focus clicks,
  * canvas context menus) — a flaky failure that depends purely on update-check
  * timing. Manual "check for updates" (checkForUpdates) is unaffected; only the
- * automatic startup trigger is gated. An explicit env override is honored so a
- * packaged smoke test can opt out too.
+ * automatic startup trigger is gated. A packaged smoke test can opt out
+ * using its disposable profile.
  */
 export function shouldAutoCheckOnStartup(): boolean {
-  if (process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE === '1') return false;
-  return app.isPackaged;
+  return app.isPackaged && !updatesDisabledByTestLaunch();
 }
 
 export async function startPeriodicChecks(): Promise<void> {
@@ -1875,7 +1907,8 @@ export async function startPeriodicChecks(): Promise<void> {
     });
   }
 
-  if (!settings.autoUpdate) return;
+  // Saving update preferences can also start checks after launch.
+  if (!settings.autoUpdate || updatesDisabledByTestLaunch()) return;
 
   // Check on startup (delayed to let the app settle)
   setTimeout(() => {

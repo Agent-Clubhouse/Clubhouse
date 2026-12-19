@@ -35,11 +35,13 @@ vi.mock('./config-pipeline', () => ({
 const mockPtySpawn = vi.fn();
 const mockPtyGracefulKill = vi.fn();
 const mockPtyIsRunning = vi.fn(() => false);
+const mockPtyHasPendingCommand = vi.fn((_agentId?: string) => false);
 const mockPtyProcessIdentity = vi.fn((): string | undefined => undefined);
 vi.mock('./pty-manager', () => ({
   spawn: (...args: unknown[]) => mockPtySpawn(...args),
   gracefulKill: (...args: unknown[]) => mockPtyGracefulKill(...args),
   isRunning: (...args: unknown[]) => mockPtyIsRunning(...args),
+  hasPendingCommand: (...args: unknown[]) => mockPtyHasPendingCommand(...(args as [string?])),
   processIdentity: (...args: unknown[]) => mockPtyProcessIdentity(...args),
 }));
 
@@ -126,11 +128,13 @@ const mockUpdateDurableConfig = vi.fn(async () => {});
 vi.mock('./dispatcher/dispatcher-paths', async (importOriginal) => ({
   ...await importOriginal<typeof import('./dispatcher/dispatcher-paths')>(),
   isDispatcherPath: (p: string | undefined | null) => p === '/dispatcher-folder' || p === '/dispatcher-chat-folder',
+  isDispatcherCoordinatorPath: (p: string | undefined | null) => p === '/dispatcher-folder',
   isDispatcherChatPath: (p: string | undefined | null) => p === '/dispatcher-chat-folder',
 }));
-// 'dispatcher-chat-id' is the chat's agent id (#3578); the gate asks the service.
+// 'dispatcher-id' is the controller's id and 'dispatcher-chat-id' is the chat's id (#3578, #5929); the gate asks the service.
 vi.mock('./dispatcher/dispatcher-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('./dispatcher/dispatcher-service')>(),
+  isDispatcherAgentId: (id: string | undefined | null) => id === 'dispatcher-id',
   isDispatcherChatAgentId: (id: string | undefined | null) => id === 'dispatcher-chat-id',
 }));
 // The Dispatcher is off as saved unless a test turns it on, so its durable starts are refused.
@@ -157,7 +161,7 @@ const mockCleanupStaleJsonInTomlConfigs = vi.fn();
 const mockStripLegacyClubhouseBridgeToml = vi.fn(async () => false);
 const mockDeliverForSpawn = vi.fn(async () => {});
 const mockManagedProviderStartGuard = vi.hoisted(() => vi.fn(async () => () => {}));
-vi.mock('./managed-provider-transition', () => ({ managedProviderStartGuard: mockManagedProviderStartGuard }));
+vi.mock('./managed-provider-transition', async (original) => ({ ...await original<typeof import('./managed-provider-transition')>(), managedProviderStartGuard: mockManagedProviderStartGuard }));
 const mockQuickLaunchFor = vi.fn();
 vi.mock('./managed-agents', () => ({
   deliverForSpawn: (...args: unknown[]) => mockDeliverForSpawn(...(args as [])),
@@ -433,6 +437,7 @@ describe('agent-system', () => {
   beforeAll(() => { mkdirSync(app.getPath('userData'), { recursive: true }); });
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPtyHasPendingCommand.mockReset().mockReturnValue(false);
     mockManagedProviderStartGuard.mockReset().mockResolvedValue(() => {});
     clearQuickAgentRuns();
     resetAppEventBus();
@@ -768,6 +773,27 @@ describe('agent-system', () => {
       } finally { offBad(); off(); }
     });
 
+    it('keeps isAgentStarting true and defers input-ready while a PTY launch command is pending (#5341)', async () => {
+      const { isAgentStarting } = await import('./agent-system');
+      const ready: string[] = [];
+      const off = onAgentInputReady(id => { ready.push(id); });
+      mockPtySpawn.mockImplementationOnce(async () => {
+        mockPtyIsRunning.mockReturnValue(true);
+        mockPtyHasPendingCommand.mockReturnValue(true);
+      });
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+        expect(isAgentStarting('agent-1')).toBe(true);
+        expect(ready).toEqual([]);
+        mockPtyHasPendingCommand.mockReturnValue(false);
+        expect(isAgentStarting('agent-1')).toBe(false);
+      } finally {
+        off();
+        mockPtyIsRunning.mockReturnValue(false);
+        mockPtyHasPendingCommand.mockReturnValue(false);
+      }
+    });
+
     describe('one start per agent (#3879)', () => {
       const wake = (extra: Partial<Parameters<typeof spawnAgent>[0]> = {}) =>
         spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable', ...extra });
@@ -787,6 +813,120 @@ describe('agent-system', () => {
         release();
         await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
         expect(mockPtySpawn).toHaveBeenCalledOnce();
+      });
+
+      describe('matching the in-flight start (#5623)', () => {
+        type WakeSettings = Partial<Parameters<typeof spawnAgent>[0]>;
+        const mismatches: [string, WakeSettings, WakeSettings][] = [
+          ['lower access', { access: 'full_access' }, { access: 'ask' }],
+          ['higher access', { access: 'ask' }, { access: 'full_access' }],
+          ['legacy permission mode', { freeAgentMode: true, permissionMode: 'auto' }, { freeAgentMode: true, permissionMode: 'skip-all' }],
+          ['legacy free agent toggle', {}, { freeAgentMode: true }],
+          ['tool set', { allowedTools: ['Read'] }, { allowedTools: ['Read', 'Write'] }],
+          ['model', {}, { model: 'other' }],
+          ['provider', {}, { orchestrator: 'codex-cli' }],
+          ['resume', {}, { resume: true }],
+          ['session', {}, { sessionId: 'another' }],
+          ['system prompt', {}, { systemPrompt: 'different' }],
+          ['turn limit', {}, { maxTurns: 3 }],
+          ['budget', {}, { maxBudgetUsd: 1 }],
+          ['project path', {}, { projectPath: '/other' }],
+          ['working directory', {}, { cwd: '/other' }],
+          ['missing working directory', {}, { cwd: '' }],
+          ['unknown project path', {}, { projectPath: 'relative' }],
+          ['agent kind', {}, { kind: 'quick' }],
+        ];
+        it.each(mismatches)('refuses a different %s without replacing the leading start', async (_label, first, other) => {
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake(first);
+          await atCreate;
+          const follower = wake(other);
+          release();
+          await expect(follower).rejects.toThrow('already starting');
+          await leader;
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('matches saved access, default flags and equivalent paths in the same tick', async () => {
+          mockGetDurableConfig.mockResolvedValue({ id: 'agent-1', access: 'auto', freeAgentMode: true });
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake();
+          const joined = wake({ access: 'auto', resume: false, allowedTools: [], cwd: '/my/project/.' });
+          const legacy = wake({ freeAgentMode: true, permissionMode: 'auto' });
+          const refused = expect(wake({ access: 'ask' })).rejects.toThrow('already starting');
+          await atCreate;
+          release();
+          await Promise.all([leader, joined, legacy, refused]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('uses the filtered quick defaults, and compares explicit tools as a set', async () => {
+          const quick = { kind: 'quick' } as const;
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake(quick);
+          await atCreate;
+          const joined = wake({ ...quick, allowedTools: ['Read'], access: 'ask', permissionMode: 'auto', freeAgentMode: false });
+          const refused = expect(wake({ ...quick, allowedTools: ['Read', 'Write'] })).rejects.toThrow('already starting');
+          release();
+          await Promise.all([leader, joined, refused]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('snapshots the leading tool set and waits for the launch before settling equivalent wakes', async () => {
+          const { atCreate, release } = holdProcessCreate();
+          const tools = ['Read', 'Write'];
+          const leader = wake({ allowedTools: tools });
+          tools.pop();
+          const settled = vi.fn();
+          const joined = wake({ allowedTools: ['Write', 'Read', 'Write'] }).then(settled);
+          await atCreate;
+          expect(settled).not.toHaveBeenCalled();
+          release();
+          await Promise.all([leader, joined]);
+          expect(settled).toHaveBeenCalledOnce();
+          expect(mockProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({ allowedTools: ['Read', 'Write'] }));
+        });
+
+        it('cleans up after refusal and launch failure before a successful retry', async () => {
+          mockPtySpawn.mockRejectedValueOnce(new Error('first attempt failed'));
+          const results = await Promise.allSettled([wake(), wake({ model: 'different' }), wake({ access: 'ask' })]);
+          expect(results).toMatchObject([
+            { status: 'rejected', reason: { message: 'first attempt failed' } },
+            { status: 'rejected', reason: { message: expect.stringContaining('already starting') } },
+            { status: 'rejected', reason: { message: 'first attempt failed' } },
+          ]);
+          await expect(wake({ model: 'different' })).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+        });
+
+        it('settles both wakes when the saved settings fail before comparison', async () => {
+          mockGetDurableConfig.mockRejectedValueOnce(new Error('read failed'));
+          const results = await Promise.allSettled([wake(), wake()]);
+          expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+          await expect(wake()).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it.each(['cancelled', 'failed'])('does not report a %s chat start as a successful joined wake', async outcome => {
+          mockTryStartChatAgent.mockResolvedValueOnce(outcome);
+          const onOutcome = vi.fn();
+          const leader = wake({ onOutcome });
+          const joined = wake();
+          await expect(joined).rejects.toThrow('did not start');
+          await leader;
+          expect(onOutcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'not_started' }));
+          await expect(wake()).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('settles the shared result even when the final readiness check throws', async () => {
+          const leader = wake({ onOutcome: () => {
+            mockPtyIsRunning.mockImplementationOnce(() => { throw new Error('readiness unavailable'); });
+          } });
+          const joined = wake();
+          await expect(leader).rejects.toThrow('readiness unavailable');
+          await expect(joined).resolves.toBeUndefined();
+        });
       });
 
       it.each(['darwin', 'win32'])('two wakes in the same tick share one start (%s)', async (hostPlatform) => {
@@ -865,7 +1005,7 @@ describe('agent-system', () => {
         expect(isAgentStarting('agent-1')).toBe(true);
         expect(isAgentStarting('another-agent')).toBe(false);
         closeLaunches('quitting');
-        await new Promise((r) => setTimeout(r, 0));
+        for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(settled).toBe(false);
         release();
         await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError);
@@ -897,7 +1037,7 @@ describe('agent-system', () => {
       const spawn = spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
       void spawn.catch(() => {});
       try {
-        await readEntered; await new Promise((resolve) => setTimeout(resolve, 0));
+        await readEntered; for (let i = 0; i < 16; i++) await Promise.resolve();
         expect(settled).toBe(false); expect(activity).not.toHaveBeenCalled();
         release(); await expect(spawn).rejects.toBeInstanceOf(LaunchesClosedError); await drained;
         expect(settled).toBe(true); expect(activity).not.toHaveBeenCalled();
@@ -1274,6 +1414,27 @@ describe('agent-system', () => {
       }
     });
 
+    it('starts helpers and the Dispatcher without the CLI\'s own sub-agents, in chat and the terminal (#3781)', async () => {
+      const subagentsOff = ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'];
+      Object.assign(mockProvider, { desktopControlOffArgs: vi.fn(() => ['--disable', 'plugins']), nativeSubagentsOffArgs: vi.fn(() => subagentsOff) });
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).not.toHaveProperty('extraArgs');
+        expect((mockProvider.buildSpawnCommand as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).not.toHaveProperty('noNativeSubagents');
+
+        await spawnAgent({ agentId: 'agent-2', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go', parentAgentId: 'orch-1' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).toMatchObject({ extraArgs: subagentsOff });
+        expect(mockProvider.buildSpawnCommand).toHaveBeenLastCalledWith(expect.objectContaining({ noNativeSubagents: true }));
+
+        await spawnAgent({ agentId: 'agent-3', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'quick', mission: 'Go' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).toMatchObject({ extraArgs: ['--disable', 'plugins', ...subagentsOff] });
+        expect(mockProvider.buildSpawnCommand).toHaveBeenLastCalledWith(expect.objectContaining({ noDesktopControl: true, noNativeSubagents: true }));
+      } finally {
+        delete (mockProvider as { desktopControlOffArgs?: unknown }).desktopControlOffArgs;
+        delete (mockProvider as { nativeSubagentsOffArgs?: unknown }).nativeSubagentsOffArgs;
+      }
+    });
+
     describe('every tool up front, never behind tool search (#3615)', () => {
       beforeEach(() => { dispatcherOn.value = true; });
       afterEach(() => { dispatcherOn.value = false; });
@@ -1303,8 +1464,15 @@ describe('agent-system', () => {
 
       it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
+      });
+
+      it('preapproves only voice_call_context for the durable Dispatcher controller in its own folder (#5929)', async () => {
+        await spawnAgent({ agentId: 'dispatcher-id', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'durable' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['voice_call_context']);
+        const lastSpawn = mockProvider.buildSpawnCommand.mock.calls[mockProvider.buildSpawnCommand.mock.calls.length - 1] as unknown as [{ allowedTools?: string[] }];
+        expect(lastSpawn[0].allowedTools).toEqual(['mcp__clubhouse__voice_call_context']);
       });
 
       it.each([
@@ -1541,6 +1709,21 @@ describe('agent-system', () => {
       mockProvider.buildHeadlessCommand = vi.fn(() => Promise.resolve(null)) as never;
       await spawnAgent({ agentId: 'hq', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'm', ...(access && { access }) }).catch(() => {});
       expect(mockProvider.buildHeadlessCommand).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: mode }));
+      delete (mockProvider as any).buildHeadlessCommand;
+      untrackAgent('hq');
+    });
+
+    it.each([
+      ['a helper', { parentAgentId: 'parent-1' }, true],
+      ['a quick agent with no parent', {}, false],
+    ] as const)('%s run headless gets the CLI sub-agents turned off: %s (#3781)', async (_label, extra, off) => {
+      mockGetSpawnMode.mockReturnValue('headless' as never);
+      const buildHeadless = vi.fn(async (_opts: Record<string, unknown>) => null);
+      (mockProvider as { buildHeadlessCommand?: unknown }).buildHeadlessCommand = buildHeadless;
+      await spawnAgent({ agentId: 'hq', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'm', ...extra }).catch(() => {});
+      const opts = buildHeadless.mock.calls.at(-1)![0];
+      if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
+      else expect(opts).not.toHaveProperty('noNativeSubagents');
       delete (mockProvider as any).buildHeadlessCommand;
       untrackAgent('hq');
     });
@@ -1909,6 +2092,17 @@ describe('agent-system', () => {
       expect(Object.keys(flagsFromBuild()!).sort()).toEqual(['clubhouse', 'github']);
     });
 
+    it.each([
+      ['a helper', { parentAgentId: 'orch-1' }, true],
+      ['a plain agent', {}, false],
+    ])('asks the CLI to start %s without its own sub-agents only when it is a helper (#3781)', async (_label, own, off) => {
+      withConfig(own);
+      await spawn();
+      const opts = (mockCodexProvider.buildSpawnCommand as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Record<string, unknown>;
+      if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
+      else expect(opts).not.toHaveProperty('noNativeSubagents');
+    });
+
     it('tells the person through the setup notice when project MCP servers were left out (D10)', async () => {
       withConfig({});
       vi.mocked(resolveProjectMcpServers).mockImplementation((async (_p: string, _a: unknown, onNotice?: (m: string) => void) => {
@@ -2065,6 +2259,19 @@ describe('agent-system', () => {
       expect(mockRestoreForAgent).toHaveBeenCalledWith('quick-1');
     });
 
+    it('does not inject the bridge until the config snapshot has resolved (#4475)', async () => {
+      let release!: () => void;
+      mockSnapshotFile.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+      const started = withHeadless(mockProvider as unknown as HeadlessMock, undefined, '/usr/local/bin/claude');
+      await vi.waitFor(() => expect(mockSnapshotFile).toHaveBeenCalledWith('quick-1', path.join('/project/parent-wt', '.mcp.json')));
+      // The snapshot is still pending: nothing may be written into the folder yet.
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+      release();
+      await started;
+      expect(mockInjectClubhouseMcp).toHaveBeenCalledWith('/project/parent-wt', 'quick-1', 23456, mockClaudeConventions);
+    });
+
     it.each([
       ['Codex', mockCodexProvider, 'codex-cli', '/usr/local/bin/codex'],
       ['Copilot', mockCopilotProvider, 'copilot-cli', '/usr/local/bin/copilot'],
@@ -2199,6 +2406,28 @@ describe('agent-system', () => {
     });
 
     describe('waitForExit (restart with resume)', () => {
+      it.each([true, false])('waits for a cancelled chat start’s capture only with waitForExit=%s (#5731)', async waitForExit => {
+        const id = 'cancelled-chat-start';
+        let release!: () => void;
+        const write = new Promise<void>(resolve => { release = resolve; });
+        mockCancelChatStart.mockImplementationOnce(async () => {
+          trackSessionCapture(id, write);
+          return true;
+        });
+        let settled = false;
+        const killed = killAgent(id, '/project', undefined, 'user', { waitForExit }).then(() => { settled = true; });
+        try {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(settled).toBe(!waitForExit);
+          expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+        } finally {
+          release();
+          await killed;
+          await sessionCaptureFor(id);
+        }
+        expect(settled).toBe(true);
+      });
+
       async function spawnDurable() {
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', resume: true, sessionId: 'sess-1' });
         return mockPtySpawn.mock.calls[0][5] as (id: string, code: number, buffer?: string, killed?: boolean) => void;
@@ -2404,6 +2633,57 @@ describe('agent-system', () => {
       broadcastAgentExit('plain-shell', 0);
       await killed;
       expect(settled).toBe(true);
+    });
+
+    it('an old unknown wake result cannot untrack a different runtime with the same agent id', async () => {
+      const { registerChatRuntime, clearChatRuntimes, getAgentRuntime } = await import('./agent-runtime');
+      const original = { kind: 'chat', agentId: 'agent-1', isRunning: () => false };
+      const replacement = { kind: 'chat', agentId: 'agent-1', isRunning: () => true };
+      const unknown = Object.assign(new Error('Delivery unknown.'), { code: 'chat_input_outcome_unknown' });
+      mockTryStartChatAgent.mockImplementationOnce(async params => {
+        params.observeCandidate?.(original);
+        registerChatRuntime(replacement as never); agentRegistry.setRuntime('agent-1', 'chat');
+        throw unknown;
+      });
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', mission: 'first prompt' })).rejects.toBe(unknown);
+        expect(getAgentRuntime('agent-1')).toBe(replacement); expect(agentRegistry.get('agent-1')).toBeDefined();
+      } finally { clearChatRuntimes(); }
+    });
+
+    it('uses confirmed process exit only for restart callers and lets an unconfirmed stop be retried', async () => {
+      const { registerChatRuntime, clearChatRuntimes, getAgentRuntime } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {});
+      const stopForRestart = vi.fn().mockResolvedValueOnce({ exitConfirmed: false }).mockResolvedValueOnce({ exitConfirmed: true });
+      const runtime = { agentId: 'synthetic-restart', kind: 'chat', isRunning: () => true, stop, stopForRestart };
+      registerChatRuntime(runtime as never);
+      try {
+        await expect(killAgent(runtime.agentId, '/project', undefined, 'user', { confirmRestartExit: true })).rejects.toThrow('has not exited');
+        expect(getAgentRuntime(runtime.agentId)).toBe(runtime);
+        expect(stop).not.toHaveBeenCalled();
+        await killAgent(runtime.agentId, '/project', undefined, 'user', { confirmRestartExit: true });
+        expect(stopForRestart).toHaveBeenCalledTimes(2);
+        await killAgent(runtime.agentId, '/project');
+        expect(stop).toHaveBeenCalledOnce();
+        expect(stopForRestart).toHaveBeenCalledTimes(2);
+      } finally { clearChatRuntimes(); }
+    });
+
+    it('cancels an opening chat start for Restart before launching anything else', async () => {
+      mockCancelChatStart.mockResolvedValueOnce(true);
+      await killAgent('opening-restart', '/project', undefined, 'user', { confirmRestartExit: true, throwOnFailure: true });
+      expect(mockCancelChatStart).toHaveBeenLastCalledWith('opening-restart', { confirmRestartExit: true, throwOnFailure: true });
+      expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+    });
+
+    it('treats a chat provider without confirmed-stop support as unconfirmed', async () => {
+      const { registerChatRuntime, clearChatRuntimes } = await import('./agent-runtime');
+      const stop = vi.fn(async () => {});
+      registerChatRuntime({ agentId: 'synthetic-unsupported', kind: 'chat', isRunning: () => true, stop } as never);
+      try {
+        await expect(killAgent('synthetic-unsupported', '/project', undefined, 'user', { confirmRestartExit: true })).rejects.toThrow('has not exited');
+        expect(stop).not.toHaveBeenCalled();
+      } finally { clearChatRuntimes(); }
     });
 
     it('awaits the chat runtime stop instead of falling through to PTY shutdown', async () => {
@@ -3323,6 +3603,31 @@ describe('agent-system', () => {
       expect(manager.isRunning('agent-1')).toBe(true);
     });
 
+    it('stays starting after spawnAgent returns until the real PTY flushes its pending command (#5341)', async () => {
+      const { isAgentStarting } = await import('./agent-system');
+      mockPtyIsRunning.mockImplementation(((id: string) => manager.isRunning(id)) as never);
+      mockPtyHasPendingCommand.mockImplementation((id?: string) => !!id && manager.hasPendingCommand(id));
+      const ready: string[] = [];
+      const off = onAgentInputReady(id => { if (id === 'agent-1') ready.push(id); });
+      const proc = { pid: 5341, onData: vi.fn(), onExit: vi.fn(), write: vi.fn(), resize: vi.fn(), kill: vi.fn() };
+      mockNodePtySpawn.mockReturnValueOnce(proc);
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+        expect(manager.isRunning('agent-1')).toBe(true);
+        expect(manager.hasPendingCommand('agent-1')).toBe(true);
+        expect(isAgentStarting('agent-1')).toBe(true);
+        expect(ready).toEqual([]);
+        proc.onData.mock.calls[0][0]('$ ');
+        expect(manager.hasPendingCommand('agent-1')).toBe(false);
+        expect(isAgentStarting('agent-1')).toBe(false);
+        expect(ready).toEqual(['agent-1']);
+      } finally {
+        off();
+        mockPtyIsRunning.mockReset().mockReturnValue(false);
+        mockPtyHasPendingCommand.mockReset().mockReturnValue(false);
+      }
+    });
+
     it("saves a replaced run's session id and leaves the new run's registration and config alone", async () => {
       await wake(`To continue, resume: ${FIRST}\r\n`);
       mockRestoreForAgent.mockClear();
@@ -3481,6 +3786,36 @@ describe('agent-system', () => {
       expect(callOrder.filter((c) => c !== 'snapshot-mcp')).toEqual(['snapshot', 'writeHooks']);
     });
 
+    it('writes no hooks or MCP config until each snapshot has resolved (#4475)', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      const releases: Array<() => void> = [];
+      const pending = () => new Promise<void>((resolve) => { releases.push(resolve); });
+      mockSnapshotFile.mockImplementationOnce(pending).mockImplementationOnce(pending);
+      mockInjectClubhouseMcp.mockClear();
+      mockProvider.writeHooksConfig.mockClear();
+      const flush = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+
+      const started = spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      await flush();
+      // The hooks snapshot is pending: neither the MCP snapshot nor any write has run.
+      expect(releases).toHaveLength(1);
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+
+      releases[0]();
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      await flush();
+      // The MCP snapshot is pending: the setup block that writes both files has not started.
+      expect(mockProvider.writeHooksConfig).not.toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
+
+      releases[1]();
+      await started;
+      expect(mockProvider.writeHooksConfig).toHaveBeenCalled();
+      expect(mockInjectClubhouseMcp).toHaveBeenCalled();
+    });
+
     it('passes onExit callback to pty spawn that calls restoreForAgent', async () => {
       await spawnAgent({
         agentId: 'agent-1',
@@ -3582,8 +3917,8 @@ describe('agent-system', () => {
       const onExitCallback = mockPtySpawn.mock.calls[0][5];
       onExitCallback('agent-quick', 0);
 
-      // Give time for any async operations
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Flush microtasks for any async operations
+      for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(mockAddSessionEntry).not.toHaveBeenCalled();
     });
 
@@ -3945,11 +4280,73 @@ describe('agent-system', () => {
       await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', strictManagedDelivery: true })).rejects.toThrow(managedProviderPlatformCapability().supported ? 'managed_delivery_unsupported' : 'managed_platform_unsupported');
       expect(mockDeliverForSpawn).not.toHaveBeenCalled(); expect(mockPtySpawn).not.toHaveBeenCalled();
     });
+    it.skipIf(!managedProviderPlatformCapability().supported)('still refuses an unprepared strict v2 read-only Codex terminal start without a marker (#5886)', async () => {
+      mockDeliverForSpawn.mockClear(); mockPtySpawn.mockClear();
+      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli', runtimeMode: 'terminal',
+        managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+      expect(mockDeliverForSpawn).not.toHaveBeenCalled(); expect(mockPtySpawn).not.toHaveBeenCalled();
+    });
+    it.skipIf(!managedProviderPlatformCapability().supported)('delivers managed setup at wake for strict v2 managed chat and fails closed if delivery fails (#5886)', async () => {
+      mockDeliverForSpawn.mockClear(); mockTryStartChatAgent.mockClear(); mockPtySpawn.mockClear();
+      const features = await import('./experimental-settings');
+      const enabled = vi.spyOn(features, 'isGraduatedFeatureOn').mockReturnValue(true);
+      try {
+        mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli', runtimeMode: 'chat',
+          managed: { version: 1, blocks: ['b1'], skills: ['s1'], mcps: [] } });
+        mockTryStartChatAgent.mockResolvedValueOnce('chat');
+        const beforeCreate = vi.fn();
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true, beforeCreate });
+        expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }), expect.objectContaining({ id: 'codex-cli' }));
+        expect(mockTryStartChatAgent).toHaveBeenCalledWith(expect.objectContaining({ beforeCreate, strictManagedMcp: true }), expect.objectContaining({ id: 'codex-cli' }), undefined, expect.objectContaining({ id: 'agent-1' }), expect.any(Function), expect.any(Object));
+
+        // Delivery failure under strictManagedDelivery must refuse rather than fall through.
+        agentRegistry.untrack('agent-1');
+        mockDeliverForSpawn.mockRejectedValueOnce(new Error('disk full'));
+        mockTryStartChatAgent.mockClear();
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('disk full');
+        expect(mockTryStartChatAgent).not.toHaveBeenCalled();
+
+        // Chat-configured strict v2 start must refuse terminal fallback and propagate chat failures.
+        agentRegistry.untrack('agent-1');
+        mockTryStartChatAgent.mockResolvedValueOnce('terminal');
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+
+        agentRegistry.untrack('agent-1');
+        mockTryStartChatAgent.mockResolvedValueOnce('failed');
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('chat_start_failed');
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+
+        // Launch wrapper must be refused before deliverForSpawn mutates the worktree.
+        agentRegistry.untrack('agent-1');
+        mockDeliverForSpawn.mockClear();
+        mockReadLaunchWrapper.mockReturnValueOnce({ binary: 'wrap', separator: '--', orchestratorMap: {} } as never);
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+        expect(mockDeliverForSpawn).not.toHaveBeenCalled();
+      } finally { enabled.mockRestore(); }
+    });
+    it.skipIf(!managedProviderPlatformCapability().supported)('delivers managed setup at wake for strict v2 managed agents with skills (#5886)', async () => {
+      mockDeliverForSpawn.mockClear(); mockPtySpawn.mockClear();
+      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli', runtimeMode: 'terminal',
+        managed: { version: 1, blocks: ['b1'], skills: ['s1'], mcps: [] } });
+      mockMcpWaitReady.mockResolvedValueOnce(23456 as never);
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', strictManagedDelivery: true });
+      expect(mockDeliverForSpawn).toHaveBeenCalledWith('/project', expect.objectContaining({ id: 'agent-1' }), expect.objectContaining({ id: 'codex-cli' }));
+      expect(mockPtySpawn).toHaveBeenCalled();
+    });
+    it.skipIf(!managedProviderPlatformCapability().supported)('refuses strict v2 managed start when agentFile or agentSource is saved on config (#5886)', async () => {
+      mockDeliverForSpawn.mockClear(); mockPtySpawn.mockClear();
+      mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'claude-code', runtimeMode: 'chat',
+        agentFile: 'custom.md', managed: { version: 1, blocks: [], skills: [], mcps: [] } });
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'claude-code', strictManagedDelivery: true })).rejects.toThrow('managed_delivery_unsupported');
+      expect(mockDeliverForSpawn).not.toHaveBeenCalled();
+    });
     it.skipIf(!managedProviderPlatformCapability().supported)('uses read-only admission on ordinary wake and reaches the actual creation fence without native delivery writes', async () => {
       mockGetDurableConfig.mockReturnValue({ id: 'agent-1', name: 'agent-1', worktreePath: '/project/work', orchestrator: 'codex-cli',
         managed: { version: 1, blocks: [], skills: [], mcps: [] }, providerTransition: { version: 2, provider: 'codex-cli' } });
       const fence = vi.fn(); const created = vi.fn(); mockManagedProviderStartGuard.mockResolvedValueOnce(fence);
-      mockMcpWaitReady.mockResolvedValueOnce(23456);
+      mockMcpWaitReady.mockResolvedValueOnce(23456 as never);
       mockPtySpawn.mockImplementationOnce(async (...args) => { args[7]?.beforeCreate(); args[7]?.onCreated('exact-created-pty'); });
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/work', kind: 'durable', orchestrator: 'codex-cli', onRuntimeCreated: created });
       expect(fence).toHaveBeenCalledTimes(2); expect(created).toHaveBeenCalledWith('exact-created-pty');
@@ -4526,6 +4923,18 @@ describe('agent-system', () => {
       mockPtyIsRunning.mockImplementation((id: string) => id === 'pty_agent');
       expect(isAgentRunning('pty_agent')).toBe(true);
       expect(isAgentRunning('other')).toBe(false);
+    });
+
+    it('a plain shell running under an agent\'s id is not the agent running', async () => {
+      const { registerShellSessionLookup } = await import('./pty-shell-sessions');
+      mockPtyIsRunning.mockImplementation(((id: string) => id === 'durable_squatted' || id === 'pty_agent') as never);
+      registerShellSessionLookup((id) => id === 'durable_squatted');
+      try {
+        expect(isAgentRunning('durable_squatted')).toBe(false);
+        expect(isAgentRunning('pty_agent')).toBe(true);
+        // The window's status read on project load: the agent shows asleep, so its terminal isn't opened on the shell.
+        expect(getRunningAgentIds(['durable_squatted', 'pty_agent'])).toEqual(['pty_agent']);
+      } finally { registerShellSessionLookup(() => false); }
     });
 
     it('reports running for headless sessions', () => {

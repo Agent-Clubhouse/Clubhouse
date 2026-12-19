@@ -215,9 +215,9 @@ describe('Settings > Actions', () => {
     await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Edit' })); });
     const form = await screen.findByTestId('action-form');
     expect((within(form).getByLabelText('After local time (optional)') as HTMLInputElement).value).toBe('08:00');
-    expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
+    expect(within(form).getByRole('switch', { name: 'Once per calendar day' })).toHaveAttribute('aria-checked', 'true');
     await act(async () => { fireEvent.change(within(form).getByLabelText('What happens'), { target: { value: 'agent.turn_ended' } }); });
-    expect((within(form).getByLabelText('Once per calendar day') as HTMLInputElement).checked).toBe(true);
+    expect(within(form).getByRole('switch', { name: 'Once per calendar day' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('offers the return event with a configurable absence threshold', async () => {
@@ -420,6 +420,23 @@ describe('Settings > Actions', () => {
     expect(filterActions(all, 'you').map((a) => a.id)).toEqual(['a1', 'c']);
     expect(filterActions(all, 'agents').map((a) => a.id)).toEqual(['b']);
     expect(filterActions(all, 'off').map((a) => a.id)).toEqual(['c']);
+  });
+
+  it('shows a single Message textarea for group_post and group_tap steps while keeping the generic text field for other steps', async () => {
+    await renderSettled(<ActionForm open action={action({ steps: [{ kind: 'group_post', topic: 'updates', text: 'Hello' }] })} onClose={vi.fn()} />);
+    const step = screen.getByTestId('action-step-0');
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Message')).toHaveValue('Hello');
+    expect(within(step).queryByLabelText('Prompt')).toBeNull();
+
+    await act(async () => { fireEvent.change(within(step).getByLabelText('Step 1 type'), { target: { value: 'group_tap' } }); });
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Message')).toHaveValue('Hello');
+    expect(within(step).queryByLabelText('Prompt')).toBeNull();
+
+    await act(async () => { fireEvent.change(within(step).getByLabelText('Step 1 type'), { target: { value: 'quick' } }); });
+    expect(step.querySelectorAll('textarea')).toHaveLength(1);
+    expect(within(step).getByLabelText('Task')).toHaveValue('Hello');
   });
 });
 

@@ -28,7 +28,6 @@ const MANAGED_PAGES: SettingsCategory[] = [
   { label: 'Skills', page: 'managed-skills', group: 'managed', part: true },
   { label: 'MCP servers', page: 'managed-mcp', group: 'managed', part: true },
   { label: 'Templates', page: 'managed-templates', group: 'managed' },
-  { label: 'Orchestration', page: 'managed-orchestration', group: 'managed' },
   { label: 'Helpers', page: 'helpers', group: 'managed' },
   { label: 'Move to managed', page: 'managed-switch', group: 'managed' },
 ];
@@ -90,7 +89,10 @@ export function useSettingsCategories(): { app: SettingsCategory[]; project: Set
 
 /** Whether `page` is the selected settings page (plugin detail counts as Plugins). */
 export function isSettingsPageActive(current: SettingsSubPage, page: SettingsSubPage): boolean {
-  return current === page || (page === 'plugins' && current === 'plugin-detail') || (page === 'annex' && current === 'annex-control');
+  return current === page
+    || (page === 'plugins' && current === 'plugin-detail')
+    || (page === 'annex' && current === 'annex-control')
+    || (page === 'helpers' && current === 'managed-orchestration');
 }
 
 function SettingsCategoryNav() {

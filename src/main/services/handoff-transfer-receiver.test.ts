@@ -40,6 +40,16 @@ it('copies selected ignored bytes over 512 KiB through the source boundary and v
   expect(fs.readFileSync(path.join(received.root, 'files', f.name))).toEqual(f.bytes);
   expect(progress).toHaveBeenLastCalledWith(f.bytes.length, f.bytes.length); await f.sender.close();
 });
+it('reports verification reads after the last transfer progress update (#5573)', async () => {
+  const f = fixture();
+  const progress = vi.fn(async (_done: number, _total: number) => {});
+  const verificationProgress = vi.fn();
+  try {
+    await receiveHandoffSnapshot({ ...f.options, progress, verificationProgress });
+    expect(progress).toHaveBeenLastCalledWith(f.bytes.length, f.bytes.length);
+    expect(verificationProgress.mock.invocationCallOrder[0]).toBeGreaterThan(progress.mock.invocationCallOrder.at(-1)!);
+  } finally { await f.sender.close(); }
+});
 it('resumes at its fsynced file offset after both transport endpoints restart', async () => {
   const f = fixture(); const transport = f.options.request; let chunks = 0;
   f.options.request = async (request) => { if (request.op === 'read' && ++chunks === 2) throw new Error('disconnected'); return transport(request); };

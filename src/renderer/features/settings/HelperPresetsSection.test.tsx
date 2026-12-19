@@ -278,6 +278,22 @@ describe('HelperPresetsSection (#2671)', () => {
     expect(text).not.toMatch(/available|reached/i);
   });
 
+  it('marks only the exhausted group as having reached its limit and shows its reset', async () => {
+    const shown = settings();
+    const provider = shown.providers['claude-code'];
+    if (!provider.autoEligible) throw new Error('Expected a preset provider');
+    provider.pools = [
+      { id: 'Gemini Models', quota: providerQuota },
+      { id: 'Claude/GPT', quota: { ...providerQuota, state: 'exhausted', resetsAt: '2027-01-18T10:00:00.000Z',
+        weekly: { usedPercent: 100, resetsAt: '2027-01-18T10:00:00.000Z', limitReached: true } } },
+    ];
+    app().getHelperRouting.mockResolvedValue(shown);
+    render(<HelperPresetsSection />);
+    expect((await screen.findByTestId('helper-presets-claude-code-quota')).textContent).toMatch(/^Partially limited/);
+    expect(screen.getByText(/Gemini Models: Limit available\. Weekly limit: 41% used\./)).toBeVisible();
+    expect(screen.getByText(/Claude\/GPT: Limit reached\. Weekly limit: 100% used\. Resets /)).toBeTruthy();
+  });
+
   it('shows each plan-limit pool on its own line, and a pool not used yet as unknown (#5689)', async () => {
     const shown = settings();
     const claude = shown.providers['claude-code'] as Extract<HelperRoutingSettings['providers'][string], { autoEligible: true }>;

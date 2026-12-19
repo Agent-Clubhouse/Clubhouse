@@ -160,6 +160,10 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
       permissions: true,
       // Unmeasured (#3802 V10): assume the conservative case.
       ignoresToolListChanged: true,
+      // Antigravity CLI leaves per-connection wire tools (clubhouse__*,
+      // group__*) disabled with parameters:null while global call_wire_tool is
+      // enabled (#5887).
+      prefersCallWireTool: true,
     };
   }
 

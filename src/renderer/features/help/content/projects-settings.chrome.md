@@ -24,7 +24,6 @@ Each setting here can follow the app-wide value or override it for this project:
 
 - **Runs on**, the CLI for new agents. Only CLIs that are turned on and installed are listed.
 - **Quick agent mode**: interactive or headless.
-- **Session name when an agent sleeps**.
 
 New agents start at **Default access** in **Settings > Agents & CLIs**. Projects don't override it.
 

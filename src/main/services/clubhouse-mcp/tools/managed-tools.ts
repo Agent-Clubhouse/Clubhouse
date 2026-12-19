@@ -35,6 +35,7 @@ import { accessForNewAgent, agentAccess, getDefaultAccess, getPermissionMode } f
 import { callerAccess, isAccessLevel, legacyFreeAgentMode, withAccess, type AccessLevel } from '../../../../shared/agent-access';
 import { resolveOrchestrationPolicy } from '../../../../shared/orchestration-policy';
 import type { ImportedAgentReview } from '../../../../shared/project-import';
+import type { TemplateGrant } from '../../../../shared/agent-grant-changes';
 import { projectImportService } from '../../project-import/service';
 import { approveImportCall } from '../../project-import/approval';
 import { ImportAgentReceiptError, ImportError } from '../../project-import/types';
@@ -987,12 +988,14 @@ export function registerManagedTools(): void {
         ...(hasSetup && { setup: { blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') } }),
         settings,
       };
-      // A template's Clubhouse permissions pass only as far as the caller holds them (#2971, fixed rule 2).
+      // A template's Clubhouse permissions pass only as far as the caller holds them (#2971, fixed rule 2),
+      // checked here and again as they are saved.
+      const elsewhere = agentRegistry.get(callerId)?.projectPath !== project.path;
+      const capGrants = (grants: readonly TemplateGrant[]) => capToHolder(callerId, grants, { elsewhere });
       if (input.templateId) {
         const template = await svc().getTemplate(input.templateId);
         if (template.settings.grants?.length) {
-          const elsewhere = agentRegistry.get(callerId)?.projectPath !== project.path;
-          input.settings = { ...(input.settings ?? {}), grants: capToHolder(callerId, template.settings.grants, { elsewhere }) };
+          input.settings = { ...(input.settings ?? {}), grants: capGrants(template.settings.grants) };
         }
       }
       // No agent makes another with more Access than it runs at (D126).
@@ -1078,7 +1081,7 @@ export function registerManagedTools(): void {
           });
       }
       return createDispatcherManagedAgent(callerId, args, project, CREATE_GRANTS,
-        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess)),
+        () => asDispatcher(callerId, () => createManagedAgent(project.path, input, checkAccess, undefined, { capGrants })),
         legacy ? { legacyDefaults: legacy, note: 'This project has legacy agent defaults. They weren\'t copied into the new agent; the user can copy them from the project\'s settings.' } : {});
     });
 

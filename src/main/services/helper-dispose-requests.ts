@@ -77,6 +77,11 @@ export function takeDisposeRequest(projectPath: string, helperId: string, orches
   return true;
 }
 
+/** True while a disposal approval request is pending for this helper. */
+export function hasPendingDisposeRequest(projectPath: string, helperId: string): boolean {
+  return pending.has(key(projectPath, helperId));
+}
+
 /** Every listed request, oldest first. */
 export function listDisposeRequests(): PendingDisposeRequest[] {
   return [...pending.values()]

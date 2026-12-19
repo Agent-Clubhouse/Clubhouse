@@ -460,7 +460,7 @@ export interface ChatEventDataMap {
     contextLimits?: import('../context-window').ContextLimits;
   };
   session_state: { state: ChatSessionState };
-  session_ended: { reason: SessionEndReason; exitCode?: number; message?: string };
+  session_ended: { reason: SessionEndReason; exitCode?: number; message?: string; /** Runtime-owned physical child exit observation. */ processExitConfirmed?: true };
 
   turn_started: {
     /** 'system': the agent's own work, which delivers no queued message. */
@@ -539,6 +539,7 @@ export interface ChatEventDataMap {
     rawInput?: unknown;
     locations?: ToolCallLocation[];
     content?: ToolCallContent[];
+    contentUnavailable?: boolean;
     /** Images the call returned or produced (rich chat content). */
     media?: ChatImage[];
     /**
@@ -555,6 +556,7 @@ export interface ChatEventDataMap {
     status?: ToolCallStatus;
     title?: string;
     content?: ToolCallContent[];
+    contentUnavailable?: boolean;
     /** 'append' adds to existing content (streamed output); 'replace' swaps it. Default 'replace'. */
     contentMode?: 'append' | 'replace';
     /** More images; always added to the call's earlier ones. */
@@ -571,7 +573,13 @@ export interface ChatEventDataMap {
     description?: string;
     /** A preview of the change being asked for (a diff or text), when the provider sends one. */
     content?: ToolCallContent[];
+    /** Some provider content could not be represented by this card. */
+    contentUnavailable?: boolean;
+    locations?: ToolCallLocation[];
     toolCallId?: string;
+    toolKind?: ToolKind;
+    /** ACP reports whether its session has supplied a matching call or update. */
+    toolCallReported?: boolean | 'update';
     toolName?: string;
     rawInput?: unknown;
     options: PermissionOption[];
@@ -637,6 +645,8 @@ export interface ChatEventDataMap {
      */
     context?: { used: number; size: number; window?: 'input' | 'total' };
     limits?: UsageLimit[];
+    /** Prompts a full quota read after an explicit limit report; does not mark a plan window. */
+    planLimitReached?: true;
   };
   mode_changed: { level: PermissionLevel; nativeMode?: string };
   model_changed: {

@@ -1,3 +1,4 @@
+import { useControllerAskStore } from './features/dispatcher/controllerAsks';
 import { useFilePreviewStore } from './stores/filePreviewStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -164,6 +165,7 @@ vi.mock('./stores/agentStore', () => ({
       getState: vi.fn(() => ({
         agents: {},
         activeAgentId: null,
+        agentSettingsOpenFor: null,
         agentDetailedStatus: {},
         agentIcons: {},
         updateAgentStatus: vi.fn(),
@@ -172,7 +174,6 @@ vi.mock('./stores/agentStore', () => ({
         clearStaleStatuses: vi.fn(),
         setActiveAgent: vi.fn(),
         restoreProjectAgent: vi.fn(),
-        setSessionNamePrompt: vi.fn(),
         noteLaunchFailure: mockNoteLaunchFailure,
       })),
       setState: vi.fn(),
@@ -250,6 +251,7 @@ vi.mock('./stores/notificationStore', () => ({
         checkAndNotify: mockCheckAndNotify,
         clearNotification: vi.fn(),
       })),
+      subscribe: vi.fn(() => vi.fn()),
     },
   ),
   isAgentVisible: vi.fn(() => false),
@@ -326,6 +328,11 @@ import { useAgentDetailsStore } from './features/agents/details/detailsStore';
 import { useBulletinReadStore } from './stores/bulletinReadStore';
 import { getKnownProjectIds, getProjectCanvasStore } from './plugins/builtin/canvas/main';
 
+import { createChatViewState, useChatStore } from './stores/chatStore';
+import { useDispatcherStore } from './features/dispatcher/dispatcherStore';
+import { useDispatcherHelpersStore } from './features/dispatcher/dispatcherHelpers';
+import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../shared/dispatcher-types';
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe('initAppEventBridge', () => {
@@ -341,6 +348,49 @@ describe('initAppEventBridge', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('opens an unselected list for ambiguous or settled notification targets and selects only an exact sole ask', () => {
+    const load = vi.spyOn(useChatStore.getState(), 'loadTranscript').mockResolvedValue(undefined);
+    const previousUi = useUIStore.getState();
+    const ui = { ...previousUi, explorerTab: 'agents', setDispatcherOpen: vi.fn() };
+    vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, running: true, workRunning: true, agentId: 'controller', chatAgentId: 'dispatcher', chatPath: '/tmp/synthetic-dispatcher-chat' });
+    const chat = createChatViewState('controller');
+    chat.sessionId = 'original-session';
+    chat.pendingQuestions = [{ requestId: 'A', ts: 10, questions: [] }, { requestId: 'B', ts: 20, questions: [] }];
+    useControllerAskStore.setState({ agentId: 'controller', snapshot: { runId: 'fixture-run', sessionId: chat.sessionId, permissions: [], questions: chat.pendingQuestions } });
+    const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
+    try {
+      const tokenB = JSON.stringify(['fixture-run', 'original-session', 'question', 'B']);
+      clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      useControllerAskStore.setState({ snapshot: { runId: 'fixture-run', sessionId: 'original-session', permissions: [], questions: [chat.pendingQuestions[0]] } });
+      clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['fixture-run', 'original-session', 'question', 'A']));
+      expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({ kind: 'question', requestId: 'A' });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('controller');
+      useControllerAskStore.setState({ snapshot: { runId: 'replacement', sessionId: 'original-session', permissions: [], questions: [{ requestId: 'A', ts: 30, questions: [{ id: 'choice', prompt: 'Synthetic second operation?', allowFreeText: true }] }] } });
+      clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['fixture-run', 'original-session', 'question', 'A']));
+      expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+      expect(useControllerAskStore.getState().snapshot?.questions[0].questions[0].prompt).toBe('Synthetic second operation?');
+      for (const oldId of ['perm-1', 'acp-question-2', '7']) {
+        clicked('controller', DISPATCHER_PROJECT_ID, JSON.stringify(['original-session', 'question', oldId]));
+        expect(usePendingPermissionStore.getState().selectedTarget).toBeNull();
+        expect(useControllerAskStore.getState().snapshot?.questions[0].requestId).toBe('A');
+      }
+      useControllerAskStore.setState({ snapshot: { runId: 'fixture-run', sessionId: 'original-session', permissions: [], questions: [] } });
+      clicked('controller', DISPATCHER_PROJECT_ID);
+      expect(useDispatcherHelpersStore.getState().selected).toBeNull();
+    } finally {
+      load.mockRestore();
+      vi.mocked(useUIStore.getState).mockReturnValue(previousUi);
+      useDispatcherStore.getState().setState(DISPATCHER_OFF);
+      useChatStore.setState({ agents: {}, live: {} });
+      useControllerAskStore.setState({ agentId: null, snapshot: undefined });
+      usePendingPermissionStore.setState({ selectedTarget: null });
+    }
   });
 
   it('clears the deleted project from live canvases and read state', () => {
@@ -449,9 +499,10 @@ describe('initAppEventBridge', () => {
   });
 
   it('subscribes to chat events and unsubscribes on cleanup', () => {
-    expect(window.clubhouse.chat.onEvent).toHaveBeenCalledTimes(1);
+    // The chat store and the Dispatcher's open requests each listen.
+    expect(window.clubhouse.chat.onEvent).toHaveBeenCalledTimes(2);
     cleanup();
-    expect(mockRemovers.onChatEvent).toHaveBeenCalledTimes(1);
+    expect(mockRemovers.onChatEvent).toHaveBeenCalledTimes(2);
     cleanup = initAppEventBridge();
   });
 
@@ -479,7 +530,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const awokeCallback = vi.mocked(window.clubhouse.agent.onAgentAwoke).mock.calls[0][0];
@@ -563,7 +613,6 @@ describe('initAppEventBridge', () => {
         clearStaleStatuses: vi.fn(),
         setActiveAgent: vi.fn(),
         restoreProjectAgent: vi.fn(),
-        setSessionNamePrompt: vi.fn(),
       } as any);
       vi.mocked(useQuickAgentStore.getState).mockReturnValue({ addCompleted, selectCompleted } as any);
       vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(transcript as any);
@@ -877,7 +926,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const mockAddToast = vi.fn();
@@ -950,7 +998,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];
@@ -978,7 +1025,6 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
     } as any);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];

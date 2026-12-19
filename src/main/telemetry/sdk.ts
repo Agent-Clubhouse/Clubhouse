@@ -53,6 +53,7 @@ import {
 } from '../../shared/telemetry/attributes';
 import type { DestinationExporters, SdkDestination } from './destinations/types';
 import { compileFilter } from './filters';
+import { eventExportPolicy, isExportableEventPolicy } from './event-policy';
 import { hashId } from './ids';
 import { SessionCaps } from './caps';
 import { PreviewTee } from './preview-tee';
@@ -505,6 +506,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
   }
 
   let shutDown = false;
+  let replayRetired = false;
 
   /**
    * Backfill (#2920): recorded lines through the converter, then this destination's
@@ -515,7 +517,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     const dest = destinations.find((d) => d.id === destinationId);
     const filter = dest ? filters.get(dest.id) : undefined;
     // Never to the developer destination: its purpose is live feedback correlation (#2920).
-    if (!dest || !filter || shutDown || dest.kind === 'framebriar') return { ...report, ok: false, reason: 'not_enabled' };
+    if (!dest || !filter || replayRetired || shutDown || dest.kind === 'framebriar') return { ...report, ok: false, reason: 'not_enabled' };
     const cumulative = dest.exporters.metricExporter.selectAggregationTemporality?.(InstrumentType.COUNTER) === AggregationTemporality.CUMULATIVE;
     const converted = convertRecordLines(lines, {
       resource: (run) => resourceFromAttributes({
@@ -557,7 +559,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
         exp.export(items, (r) => { clearTimeout(timer); resolve(r.code === ExportResultCode.SUCCESS); });
       });
     const BATCH = 256;
-    const stopped = () => runOpts.signal?.aborted === true || shutDown;
+    const stopped = () => runOpts.signal?.aborted === true || replayRetired || shutDown;
 
     for (const [items, count] of [[spans, 'spans'], [logs, 'logs']] as const) {
       for (let i = 0; i < items.length; i += BATCH) {
@@ -597,6 +599,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     },
 
     event(name: EventName, attrs, opts) {
+      if (!isExportableEventPolicy(eventExportPolicy(opts?.localOnly))) return;
       if (!levelAllows(level, EVENTS[name].level)) return;
       const severity = EVENT_SEVERITY[opts?.severity ?? 'info'];
       const linked: SpanContext | undefined = opts?.trace && { ...opts.trace, traceFlags: TraceFlags.SAMPLED, isRemote: true };
@@ -707,6 +710,8 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     async shutdown(timeoutMs) {
       if (shutDown) return;
+      // Close replay admission before the live providers begin their final flush.
+      replayRetired = true;
       await this.forceFlush(timeoutMs);
       shutDown = true;
       await withTimeout(

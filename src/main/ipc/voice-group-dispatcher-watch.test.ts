@@ -17,9 +17,9 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
 vi.mock('../services/agent-exit-broadcast', () => ({
   onAgentExit: (fn: (agentId: string, code: number) => void) => { h.exits.push(fn); return () => { h.exits.splice(h.exits.indexOf(fn), 1); }; },
 }));
-vi.mock('../services/voice/group/group-call-service', () => ({ onGroupCallDispatcherChanged: h.checked }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
+import { registerGroupDispatcherCheck } from '../services/voice/group/group-call-lifecycle';
 import { _unwatchDispatcherForGroupCallsForTesting, watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 
 const settle = async (): Promise<void> => { await vi.waitFor(() => undefined); for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -27,10 +27,23 @@ const settle = async (): Promise<void> => { await vi.waitFor(() => undefined); f
 beforeEach(() => {
   _unwatchDispatcherForGroupCallsForTesting();
   h.checked.mockClear();
+  registerGroupDispatcherCheck(h.checked);
   watchDispatcherForGroupCalls();
 });
 
 describe('watchDispatcherForGroupCalls', () => {
+  it('needs no group service until a desktop or phone loads it', async () => {
+    registerGroupDispatcherCheck(undefined);
+    h.changed[0]({ enabled: false, running: false });
+    h.exits[0]('chat-1', 0);
+    await settle();
+    expect(h.checked).not.toHaveBeenCalled();
+    registerGroupDispatcherCheck(h.checked);
+    h.exits[0]('chat-1', 0);
+    await settle();
+    expect(h.checked).toHaveBeenCalledTimes(1);
+  });
+
   it('installs once', () => {
     watchDispatcherForGroupCalls();
     expect(h.changed).toHaveLength(1);

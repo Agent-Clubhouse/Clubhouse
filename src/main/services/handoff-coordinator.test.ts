@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Handoff, HandoffAgent, HandoffOffer } from '../../shared/handoffs';
 import { parseHandoff, transitionHandoff } from '../../shared/handoffs';
 import { HandoffService } from './handoff-service';
-import { assertHandoffExtension, HandoffStore, type HandoffStorage } from './handoff-store';
+import { assertHandoffExtension, HandoffStore, inspectHandoffRecords, type HandoffStorage } from './handoff-store';
 import { HandoffCoordinator, type HandoffCancellation, type HandoffCoordinatorOptions, type HandoffSyncAdmission } from './handoff-coordinator';
 import { HandoffCommandStore } from './handoff-command-store';
 
@@ -91,6 +91,50 @@ describe('reverse sync actual history and command queue assembly', () => {
     return { store, commands, service, coordinator, options, admission, post, changed, offered, accepted, declined, cancelled, command,
       retire: () => { live = false; } };
   }
+
+  it('keeps a late result for seven days from first local receipt across restart (#5573)', async () => {
+    const f = await queueFixture(true);
+    const day = 24 * 60 * 60_000;
+    const history = path.join(disk.dir, 'handoffs.json');
+    expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toEqual({ schemaVersion: 1, records: [f.offered] });
+    const received = f.declined.updatedAt + 31 * day;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(received);
+    const snapshot = { op: 'snapshot', record: f.declined };
+    await f.coordinator.receive(receiver.machine, snapshot);
+    expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toEqual({ schemaVersion: 1, records: [f.declined] });
+    expect(inspectHandoffRecords()).toEqual([f.declined]); // Uses the unchanged strict parser.
+    clock.mockReturnValue(received + 6 * day);
+    await f.coordinator.receive(receiver.machine, snapshot);
+    const store = new HandoffStore();
+    const service = new HandoffService({ machine: sender.machine, store, authorize: async () => true, isDispatcher: () => false });
+    const restarted = new HandoffCoordinator({ ...f.options, store, service, commands: new HandoffCommandStore(), now: Date.now });
+    await restarted.flush();
+    expect(store.get(f.offered.id)).toEqual(f.declined);
+    clock.mockReturnValue(received + 7 * day);
+    await restarted.flush();
+    expect(new HandoffStore().list()).toEqual([]);
+  });
+
+  it.each(['missing', 'corrupt', 'unwritable'])('keeps history usable with a %s receipt file (#5573)', async (failure) => {
+    const f = await queueFixture(true);
+    const sidecar = path.join(disk.dir, 'handoff-receipts.json');
+    vi.spyOn(Date, 'now').mockReturnValue(f.options.now!()); // the result arrives eight days late
+    if (failure === 'unwritable') {
+      const rename = fs.promises.rename;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (to === sidecar) throw new Error('write failed');
+        return rename(from, to);
+      });
+    }
+    await f.coordinator.receive(receiver.machine, { op: 'snapshot', record: f.declined });
+    if (failure === 'missing') fs.rmSync(sidecar, { force: true });
+    if (failure === 'corrupt') fs.writeFileSync(sidecar, '{');
+    const store = new HandoffStore();
+    expect(store.list()).toEqual([f.declined]);
+    const service = new HandoffService({ machine: sender.machine, store, authorize: async () => true, isDispatcher: () => false });
+    await new HandoffCoordinator({ ...f.options, store, service }).flush(); // history is eight days old
+    expect(store.list()).toEqual([]);
+  });
 
   describe('native incoming coordinator admission', () => {
     it.each(['existing-offer', 'cancel-with-offer', 'cancel', 'newer-snapshot', 'older-snapshot'] as const)(

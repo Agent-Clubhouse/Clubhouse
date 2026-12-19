@@ -77,12 +77,11 @@ import { createMockAPI } from '../../testing';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 
 async function flushFrames(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  for (let pass = 0; pass < 2; pass++) {
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+  }
 }
 
 describe('Terminal restart behavioral regression', () => {

@@ -4,6 +4,7 @@ import { IPC } from '../../shared/ipc-channels';
 import type { DeletePatchSupport } from '../../shared/delete-patch-controller';
 import type { LocalDeletePatchSaveResult } from '../../shared/delete-patch-recovery';
 import { captureDeletePatchControllerClient } from '../services/annex-client';
+import { DeletePatchUpdateSelectedHostError } from '../services/remote-delete-patch-client';
 import { captureDeletePatchControllerWindow } from './delete-patch-controller-window';
 import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
 import * as annexControl from '../services/annex-control';
@@ -31,7 +32,7 @@ export function registerDeletePatchControllerHandlers(): void {
       const { client, host: originalHost } = captureDeletePatchControllerClient(host, human.current);
       if (!annexControl.peerAgreedFeature(originalHost, DELETE_PATCH_EXECUTOR_FEATURE as Parameters<typeof annexControl.peerAgreedFeature>[1])) return { supported: false, reason: 'update_selected_host' };
       try { await client.support(); human.current(); client.assertCurrent(); return { supported: true }; }
-      catch (error) { human.current(); return { supported: false, reason: error instanceof Error && error.message === 'delete_patch_update_selected_host' ? 'update_selected_host' : 'unavailable' }; }
+      catch (error) { human.current(); return { supported: false, reason: error instanceof DeletePatchUpdateSelectedHostError ? 'update_selected_host' : 'unavailable' }; }
     } finally { if (reserved) supportWindows.delete(human.key); human.release(); }
   }), IPC.ANNEX_CLIENT.DELETE_PATCH_SUPPORT));
   ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE, withHostSender((event, host, selection, commandId) => publish(event as IpcMainInvokeEvent, () => registry.prepare(event as IpcMainInvokeEvent, host, selection, commandId)), IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE));

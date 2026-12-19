@@ -319,6 +319,7 @@ export interface ProviderMoveProvenance {
   previousModel?: string;
   previousEffort?: string;
   transcriptSessionId?: string;
+  handoffId?: string;
   bootstrapPending?: boolean;
 }
 export interface DurableAgentConfig extends ExecutionPolicy {
@@ -472,6 +473,13 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   /** The commit `branch` was created at. An owned branch is deleted only while it still points here. */
   branchStartSha?: string;
   /**
+   * The commit SHA the agent's worktree started from at creation (#5883).
+   * Used by dispose checks to distinguish older shared history on the starting
+   * branch from commits the agent itself made (only when another surviving ref
+   * still holds that history).
+   */
+  createdFromCommit?: string;
+  /**
    * Present only while the agent is being created, or after its creation
    * failed (#2226). A ready agent has no `creation` field.
    */
@@ -535,6 +543,10 @@ export interface HelperHandoff {
   note: string;
   /** ISO time of the handoff. */
   at: string;
+  /** Full HEAD commit SHA of the helper worktree recorded at hand-off (#5883). */
+  headSha?: string;
+  /** Optional commit SHA where the work landed on the default branch (#5883). Never proof on its own. */
+  landingCommit?: string;
 }
 
 /**
@@ -558,6 +570,28 @@ export interface HelperDisposeRequest {
 /** What to do with an orchestrator's helpers when it is deleted (#2224). */
 export type HelperDeleteChoice = 'dispose' | 'keep';
 
+/** One unpushed commit causing a helper dispose refusal (#5883). */
+export interface HelperDisposeCommit {
+  /** Abbreviated commit SHA. */
+  sha: string;
+  /** First line of the commit message. */
+  subject: string;
+  /** Short branch or ref name where the commit was found (e.g. `helper/standby` or `HEAD`). */
+  ref: string;
+}
+
+/** Git-proven landed-content summary when unpushed commits are already in the remote default branch (#5883). */
+export interface HelperDisposeLandedProof {
+  /** Number of unpushed commits whose final content is proven in `commit`. */
+  commitCount: number;
+  /** Full SHA of the commit on the remote default branch containing the final content. */
+  commit: string;
+  /** Abbreviated SHA of `commit` for display. */
+  shortCommit: string;
+  /** Short name of the remote default branch (e.g. `origin/main`). */
+  remoteDefaultBranch: string;
+}
+
 /**
  * What disposing a helper would lose (#2224). It blocks on dirty files,
  * unpushed commits or a check that couldn't run; `unmerged` is information
@@ -568,11 +602,15 @@ export interface HelperDisposeChecks {
   dirty: number;
   /**
    * Commits that deleting the branch would destroy: those on no remote, or,
-   * when the repository has no remote, those on no other local branch.
+   * when the repository has no remote, those on no other local branch,
+   * excluding commits proven landed on the remote default branch and older
+   * starting-branch history still held by another surviving ref (#5883).
    */
   unpushed: number;
   /** Commits not merged into the base branch; null when no base could be found. */
   unmerged: number | null;
+  /** Short name of the base branch `unmerged` was compared against (e.g. `origin/main`, `main`). */
+  unmergedBase?: string;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
   /**
@@ -581,6 +619,17 @@ export interface HelperDisposeChecks {
    * removes them, forced or not.
    */
   scratch?: ScratchWorktreeAtRisk[];
+  /**
+   * Present when unpushed commits on the helper's refs were proven via
+   * `git merge-tree --write-tree` to have their final content already in the
+   * remote default branch (#5883).
+   */
+  landedProof?: HelperDisposeLandedProof;
+  /**
+   * Bounded sample (up to 10) of unpushed commits on the helper's own refs
+   * causing `unpushed > 0` (#5883).
+   */
+  unpushedCommits?: HelperDisposeCommit[];
 }
 
 export interface ScratchWorktreeAtRisk {
@@ -858,8 +907,8 @@ export interface WrapperCatalogSnapshot {
 }
 
 export interface DurableConfigUpdates {
-  /** Main-only; rejected without the guided beforeCommit callback. */
-  providerTransition?: ManagedProviderTransition;
+  /** Main-only; rejected without the guided beforeCommit callback. Null clears an older marker during a guided transition. */
+  providerTransition?: ManagedProviderTransition | null;
   /** Operational provenance for a Dispatcher-driven provider move (#4765); null clears it. */
   providerMove?: ProviderMoveProvenance | null;
   /** Opt-in per-agent Auto provider routing policy (#4766); null clears it. Never overwrites saved provider/model/effort/legacy fields. */
@@ -1549,7 +1598,7 @@ export interface SatelliteSnapshot {
   /** The satellite's OS and PTY backend (#2352). Absent from older satellites. */
   ptyHost?: import('./annex-pty').AnnexPtyHost;
   /** That machine's Dispatcher chat agent while it's on (#3043); a lead's pane follows it (#3352). */
-  dispatcher?: { enabled?: boolean; projectId?: string; agent?: Agent | null } | null;
+  dispatcher?: { enabled?: boolean; projectId?: string; agent?: Agent | null; voiceCallActive?: boolean } | null;
   /** Read-only Dispatcher presence already carried by the host snapshot. */
   dispatcherPresence?: import('./dispatcher-presence').DispatcherPresenceSnapshot;
   /** Clubhouse permission requests waiting on a person there (#3205); a lead's chat lists a follower's (#3354). */
@@ -1585,6 +1634,8 @@ export interface UpdateManifest {
 }
 
 export interface UpdateStatus {
+  /** This launch suppresses automatic checks independently of the saved preference. */
+  autoUpdatesDisabledForLaunch?: boolean;
   /** Fixed-message category for remote diagnostics; error retains the local detail. */
   errorCategory?: import('./app-update').AppUpdateFailureCategory;
   state: UpdateState;
@@ -1905,6 +1956,8 @@ export interface GitCommitFileEntry {
 export interface GitCommitDetail {
   hash: string;
   files: GitCommitFileEntry[];
+  /** git couldn't list the commit's files, so `files` is empty because of a failure, not an empty commit. */
+  unreadable?: true;
 }
 
 export interface McpServerEntry {

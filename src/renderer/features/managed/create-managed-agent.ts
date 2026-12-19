@@ -47,6 +47,7 @@ export async function createManagedDurableAgent(project: AgentProjectRef, input:
     await spawnDurableAgent(project.id, project.path, config, false);
     return { status: 'started', agentId: config.id };
   } catch (error) {
+    // telemetry-exempt: returned to the caller, which handles reporting and showing the failed start.
     return { status: 'start_failed', agentId: config.id, error };
   }
 }

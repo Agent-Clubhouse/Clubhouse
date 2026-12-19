@@ -1,3 +1,4 @@
+import { trackSessionCapture } from '../../session-capture-barrier';
 import { LogRedactor } from '../../../../shared/log-redaction';
 /**
  * Waking and sleeping another agent over MCP (#2577).
@@ -12,6 +13,8 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
+import { currentRemoteCaller } from '../../annex-agent-calls';
+import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
 import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
 import { BUSY_STATES } from '../../agent-runtime/checkpoint-tracker';
 import * as agentSystem from '../../agent-system';
@@ -33,6 +36,11 @@ import {
   savePreservedQueue,
   type ProviderMoveBootstrapResult,
 } from '../../provider-move-bootstrap';
+import {
+  clearMoveHandoff,
+  readMoveHandoff,
+  type ProviderMoveHandoff,
+} from '../../provider-move-handoff';
 
 function jsonResult(value: unknown, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) };
@@ -395,7 +403,7 @@ const waking = new Set<string>();
 /** Readiness only: an admitted wake or native launch must keep its retry lane. */
 export function agentInputReadiness(agentId: string): 'sleeping' | 'starting' | 'stopping' | 'running' {
   if (agentSystem.isAgentStopping(agentId)) return 'stopping';
-  if (waking.has(agentId) || agentSystem.isAgentStarting(agentId)) return 'starting';
+  if (waking.has(agentId) || agentSystem.isAgentStarting?.(agentId)) return 'starting';
   return isAlive(agentId) ? 'running' : 'sleeping';
 }
 
@@ -437,6 +445,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   if (agentSystem.isAgentRunning(targetId)) {
     // A sleep that began during the wait above.
     if (agentSystem.isAgentStopping(targetId)) return stillStopping();
+    if (getAgentRuntime(targetId)?.kind === 'pty' && agentInputReadiness(targetId) !== 'running') return stillStarting();
     const delivery = mission ? admission
       ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admits('input')) throw new Error(inputRefusal); })
       : await deliverNow(targetId, mission, missionRouted, taskId) : undefined;
@@ -449,6 +458,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   waking.add(targetId);
   let announced = false;
   let effectiveMission = mission;
+  let initialDeliveredIds: string[] = [];
+  let unknownChunkIds: string[] = [];
   try {
     // Read after any wait above: the exit just saved the session id this wake resumes.
     const durable = await locate(targetId);
@@ -471,10 +482,18 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       : undefined;
     const preservedQueued = await readPreservedQueue(targetId);
     let bootstrap: ProviderMoveBootstrapResult | undefined;
+    let moveHandoff: ProviderMoveHandoff | null = null;
     let effectiveMissionRouted = missionRouted;
-    let initialDeliveredIds: string[] = [];
     if (pendingMove) {
-      bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
+      if (pendingMove.handoffId) {
+        const loaded = await readMoveHandoff(targetId);
+        if (loaded && loaded.handoffId === pendingMove.handoffId) {
+          moveHandoff = loaded;
+        }
+        bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued, { moveHandoff });
+      } else {
+        bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
+      }
       initialDeliveredIds = bootstrap.deliveredQueuedIds
         ?? (bootstrap.preservedQueuedCount > 0
           ? preservedQueued.slice(0, bootstrap.preservedQueuedCount).map((m) => m.messageId)
@@ -492,33 +511,41 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     let outcome: agentSystem.SpawnOutcome | undefined;
-    await agentSystem.spawnAgent({
-      ...(groupWakeRegistration && { groupWakeRegistration }),
-      agentId: targetId,
-      projectPath,
-      cwd: agentConfig.worktreePath || projectPath,
-      kind: 'durable',
-      model: agentConfig.model,
-      mission: effectiveMission,
-      missionRouted: effectiveMissionRouted,
-      causalTaskId: taskId,
-      orchestrator: agentConfig.orchestrator,
-      freeAgentMode: agentConfig.freeAgentMode,
-      resume,
-      sessionId: resume ? agentConfig.lastSessionId : undefined,
-      onOutcome: (o) => { outcome = o; },
-      ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
-        if (!admits('create', durable)) throw new Error(wakeRefusal);
-        // Owned only once creation was admitted; a terminal is created after this fence.
-        if (runtime) createdChat = runtime;
-      }, ...(effectiveMission && { beforeInput: () => {
-        if (!admits('input', durable)) throw new Error(inputRefusal);
-      } }) }),
-    });
+    const remoteTurn = currentRemoteCaller() && effectiveMission ? prepareDirectRemoteWireInput(targetId, 'prompt') : undefined;
+    try {
+      await agentSystem.spawnAgent({
+        ...(groupWakeRegistration && { groupWakeRegistration }),
+        agentId: targetId,
+        projectPath,
+        cwd: agentConfig.worktreePath || projectPath,
+        kind: 'durable',
+        model: agentConfig.model,
+        mission: effectiveMission,
+        missionRouted: effectiveMissionRouted,
+        causalTaskId: taskId,
+        orchestrator: agentConfig.orchestrator,
+        freeAgentMode: agentConfig.freeAgentMode,
+        resume,
+        sessionId: resume ? agentConfig.lastSessionId : undefined,
+        onOutcome: (o) => { outcome = o; },
+        ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
+          if (!admits('create', durable)) throw new Error(wakeRefusal);
+          // Owned only once creation was admitted; a terminal is created after this fence.
+          if (runtime) createdChat = runtime;
+        }, ...(effectiveMission && { beforeInput: () => {
+          if (!admits('input', durable)) throw new Error(inputRefusal);
+        } }) }),
+      });
+    } catch (err) {
+      if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') remoteTurn?.accepted('woke');
+      else remoteTurn?.notSubmitted();
+      throw err;
+    }
     // A terminal's first input is pasted before its process exists; later chunks go to the process this spawn left.
     if (admission && !createdChat && getAgentRuntime(targetId)?.kind === 'pty') createdTerminal = terminalProcessIdentity(targetId);
     // Returned without a running agent (#4619 review): say so, never "running".
     if (outcome?.runtime === 'not_started' || (!outcome && !isAlive(targetId))) {
+      remoteTurn?.notSubmitted();
       const failed = outcome?.notStarted === 'start_failed';
       appLog('core:mcp', 'warn', 'wake_agent: target did not start', { meta: { callerId, targetId, projectPath, notStarted: outcome?.notStarted ?? 'unknown' } });
       return jsonResult({
@@ -531,7 +558,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             : 'It is not running after the start: it may have exited at once. Check get_status for why.',
       }, failed);
     }
-    // Clear one-shot bootstrap flag and preserved queue only after the target actually started.
+    remoteTurn?.accepted('woke');
+    // Clear one-shot bootstrap flag, consumed move handoff, and preserved queue only after the target actually started.
     const moveToClear = pendingMove ?? (isPendingAutoFailover ? agentConfig.providerMove : undefined);
     if (moveToClear) {
       try {
@@ -542,6 +570,16 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         // telemetry-exempt: wake already succeeded; log metadata only.
         appLog('core:mcp', 'warn', 'wake_agent: could not clear providerMove.bootstrapPending', {
           meta: { callerId, targetId, error: errorText(err) },
+        });
+      }
+    }
+    if (moveHandoff) {
+      try {
+        await clearMoveHandoff(targetId, moveHandoff.handoffId);
+      } catch (err) {
+        // telemetry-exempt: wake already succeeded; log metadata only.
+        appLog('core:mcp', 'warn', 'wake_agent: could not clear move handoff', {
+          meta: { callerId, targetId, handoffId: moveHandoff.handoffId, error: errorText(err) },
         });
       }
     }
@@ -570,7 +608,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             taskId,
             beforeChunkInput,
           );
-        } catch {
+        } catch (error) {
+          if ((error as { code?: unknown })?.code === 'chat_input_outcome_unknown') { unknownChunkIds = nextChunk.deliveredIds; throw error; }
           // telemetry-exempt: stop chunk loop cleanly; undelivered messages remain durably on disk.
           break;
         }
@@ -597,6 +636,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           bootstrapPreservedQueued: deliveredQueuedCount,
           ...(remainingQueuedCount > 0 && { bootstrapPreservedQueuedRemaining: remainingQueuedCount }),
           bootstrapTruncated: bootstrap.truncated || remainingQueuedCount > 0,
+          ...(moveHandoff && { bootstrapHandoffDelivered: true, bootstrapHandoffId: moveHandoff.handoffId }),
         }),
         ...(!bootstrap && deliveredQueuedCount > 0 && {
           preservedQueuedDelivered: deliveredQueuedCount,
@@ -620,6 +660,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           itemCount: bootstrap.itemCount,
           preservedQueuedCount: deliveredQueuedCount,
           ...(remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
+          ...(moveHandoff && { handoffDelivered: true, handoffId: moveHandoff.handoffId }),
           truncated: bootstrap.truncated || remainingQueuedCount > 0,
         },
       }),
@@ -627,6 +668,18 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       ...(!bootstrap && remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
     });
   } catch (err) {
+    if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') {
+      // The waking gate stays closed until this saved removal finishes. Quit
+      // waits for the same write, so a later wake cannot replay this chunk.
+      const ids = unknownChunkIds.length ? unknownChunkIds : initialDeliveredIds;
+      if (ids.length) {
+        const removal = removePreservedQueueMessages(targetId, ids);
+        trackSessionCapture(targetId, removal.then(() => {}));
+        try { await removal; }
+        catch (error) { throw Object.assign(new Error(`${errorText(err)} The saved queue could not be updated; do not wake this agent again until the storage error is fixed.`), { code: 'chat_input_outcome_unknown', preservedQueueRemovalFailed: true, cause: error }); }
+      }
+      throw err;
+    }
     // telemetry-exempt: logged, and the error reaches the caller as the tool result
     const reason = errorText(err);
     if (announced) broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetId, reason);

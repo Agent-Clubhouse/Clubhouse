@@ -41,6 +41,7 @@ import {
 } from '../../shared/telemetry/settings-types';
 import { getSecretPath, getSecureStorageState, updateSecrets, type TelemetrySecrets } from './secret-store';
 import { getFramebriarTelemetrySource } from './destinations/framebriar-source';
+import { currentBoundTelemetryOperation, noteTelemetryMutation, withTelemetryMutation, type TelemetryMutationToken } from './mutation-lock';
 
 export interface AzureDestinationConfig {
   kind: 'azure';
@@ -437,6 +438,14 @@ const managed = createManagedSettings<TelemetrySettings>(TELEMETRY_SETTINGS as t
 
 export const getTelemetrySettings = managed.store.get;
 
+/** Same main-owned primary/opt-in resolution used by a conditional writer. */
+export function readTelemetrySettingsSnapshot(): TelemetrySettings {
+  getTelemetrySettings();
+  const primary = peekStoredSettingsSync(TELEMETRY_SETTINGS.filename);
+  if (primary === 'unreadable') throw new Error('Telemetry settings are unavailable.');
+  return applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState());
+}
+
 /**
  * Every save carries the markers. They can't be in the defaults, because the
  * store merges those over the file before migrating, and an old file would then
@@ -445,13 +454,17 @@ export const getTelemetrySettings = managed.store.get;
  * undone by these migrations on the next launch.
  */
 export function updateTelemetrySettings(fn: (current: TelemetrySettings) => TelemetrySettings, precondition?: SettingsCommitPrecondition): Promise<TelemetrySettings> {
-  return managed.store.update((current) => {
-    const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
-    const base = primary && primary !== 'unreadable'
-      ? applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState())
-      : current;
-    return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
-  }, precondition);
+  return withTelemetryMutation('settings', async token => {
+    precondition?.check();
+    noteTelemetryMutation('settings', token);
+    return managed.store.update((current) => {
+      const primary = precondition ? peekStoredSettingsSync(TELEMETRY_SETTINGS.filename) : undefined;
+      const base = primary && primary !== 'unreadable'
+        ? applySavedFlag(graduateExport(migrateTelemetrySettings({ ...TELEMETRY_SETTINGS.defaults, ...(primary === 'missing' ? {} : primary) }, false), readLegacyExportGate()), readSavedFlagState())
+        : current;
+      return { ...fn(base), developerRule: DEVELOPER_RULE, exportGraduation: EXPORT_GRADUATION };
+    }, precondition);
+  }, precondition?.telemetryMutation);
 }
 
 /**
@@ -517,7 +530,8 @@ export function legacySecrets(settings: TelemetrySettings = getTelemetrySettings
  * unavailable the plaintext stays put (it is the only copy) and is used for
  * this run; returns false.
  */
-export async function migrateLegacySecrets(): Promise<boolean> {
+export async function migrateLegacySecrets(token?: TelemetryMutationToken): Promise<boolean> {
+  token ??= currentBoundTelemetryOperation()?.token;
   const settings = getTelemetrySettings();
   if (!settings.legacyDestination) return true;
   if ((await getSecureStorageState()) === 'unavailable') return false;
@@ -525,12 +539,12 @@ export async function migrateLegacySecrets(): Promise<boolean> {
   await updateSecrets((current) => ({
     connectionString: current.connectionString ?? legacy.connectionString,
     otlpHeaders: current.otlpHeaders ?? legacy.otlpHeaders,
-  }));
+  }), token ? { telemetryMutation: token, check: () => {} } : undefined);
   await updateTelemetrySettings((s) => {
     const next = { ...s };
     delete next.legacyDestination;
     return next;
-  });
+  }, token ? { telemetryMutation: token, prepare: async () => {}, check: () => {} } : undefined);
   return true;
 }
 

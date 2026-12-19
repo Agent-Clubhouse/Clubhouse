@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { readCopilotHooksConfig } from '../orchestrators/copilot-hooks-config';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
@@ -272,6 +272,68 @@ describe('config-pipeline', () => {
       const written = vi.mocked(fsp.writeFile).mock.calls[0][1] as string;
       expect(written).not.toContain(STALE);
       expect(written).toContain('KEEP = "1"');
+    });
+  });
+
+  describe('snapshot-then-inject while the pipeline mutex is busy (#4475)', () => {
+    const BRIDGE_JSON = JSON.stringify({ mcpServers: { clubhouse: { command: 'node', args: ['clubhouse-mcp-bridge.js'] } } });
+    const BRIDGE_TOML = '[mcp_servers.clubhouse]\ncommand = "node"\nargs = ["clubhouse-mcp-bridge.js"]\n';
+
+    // A tiny in-memory file over the mocked fs/promises: content null = no file.
+    // Reading `gatedPath` waits on `gate`, which keeps the pipeline mutex busy.
+    function useVirtualFile(file: string, gate: Promise<void>, gatedPath: string) {
+      const state = { content: null as string | null };
+      vi.mocked(fsp.readFile).mockImplementation(async (p) => {
+        if (String(p) === gatedPath) await gate;
+        if (String(p) !== file || state.content === null) throw new Error('ENOENT');
+        return state.content;
+      });
+      vi.mocked(fsp.writeFile).mockImplementation(async (p, data) => { if (String(p) === file) state.content = String(data); });
+      vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === file) state.content = null; });
+      vi.mocked(pathExists).mockImplementation(async (p) => String(p) === file && state.content !== null);
+      return state;
+    }
+
+    afterEach(() => {
+      vi.mocked(fsp.readFile).mockImplementation(() => Promise.reject(new Error('ENOENT')));
+      vi.mocked(fsp.writeFile).mockImplementation(() => Promise.resolve(undefined));
+      vi.mocked(fsp.unlink).mockImplementation(() => Promise.resolve(undefined));
+      vi.mocked(pathExists).mockImplementation(() => Promise.resolve(false));
+    });
+
+    it.each([
+      ['JSON', path.resolve('/wt/.mcp.json'), BRIDGE_JSON],
+      ['TOML', path.resolve('/wt/.codex/config.toml'), BRIDGE_TOML],
+    ])('records "no file" for a %s config snapshotted behind a busy mutex, so restore deletes what injection created', async (_label, file, bridge) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const blocker = path.resolve('/other/.mcp.json');
+      const fake = useVirtualFile(file, gate, blocker);
+
+      // Another agent's snapshot holds the mutex (its read is pending).
+      const busy = snapshotFile('other-agent', blocker);
+      const mine = snapshotFile('agent-1', file);
+      let injected = false;
+      const startAgent = (async () => {
+        await mine; // what agent start now does before injecting
+        injected = true;
+        await fsp.writeFile(file, bridge, 'utf-8');
+      })();
+
+      await Promise.resolve();
+      expect(injected).toBe(false);
+      expect(fake.content).toBeNull();
+
+      release();
+      await busy;
+      await startAgent;
+      expect(fake.content).toBe(bridge);
+
+      await restoreForAgent('agent-1');
+
+      // Not left behind as the bridge-only file.
+      expect(fake.content).toBeNull();
+      expect(hasSnapshot(file)).toBe(false);
     });
   });
 
@@ -863,10 +925,16 @@ describe('config-pipeline', () => {
       vi.mocked(fsp.readFile).mockResolvedValue('{"hooks":{}}');
       vi.mocked(pathExists).mockResolvedValue(true as any);
 
-      // Create a delayed writeFile that tracks call order
+      let signalWriteStarted!: () => void;
+      const writeStarted = new Promise<void>((r) => { signalWriteStarted = r; });
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((r) => { releaseWrite = r; });
+
+      // Create a gated writeFile that tracks call order
       vi.mocked(fsp.writeFile).mockImplementation(async () => {
         callOrder.push('write-start');
-        await new Promise((r) => setTimeout(r, 10));
+        signalWriteStarted();
+        await writeGate;
         callOrder.push('write-end');
       });
 
@@ -877,12 +945,20 @@ describe('config-pipeline', () => {
       // Both agents exit concurrently — mutex should serialize
       const p1 = restoreForAgent('agent-a');
       const p2 = restoreForAgent('agent-b');
+      try {
+        await Promise.race([writeStarted, Promise.all([p1, p2])]);
+        for (let i = 0; i < 16; i++) await Promise.resolve();
+        expect(callOrder).toEqual(['write-start']);
+      } finally {
+        releaseWrite();
+      }
       await Promise.all([p1, p2]);
 
       // With mutex: agent-b's restore runs after agent-a completes.
       // agent-a decrements refCount to 1 (no file write).
       // agent-b decrements refCount to 0 and restores (one write).
       // Without mutex, overlapping writes would interleave.
+      expect(callOrder).toEqual(['write-start', 'write-end']);
       expect(callOrder.filter(c => c === 'write-start').length).toBeLessThanOrEqual(1);
     });
   });

@@ -42,7 +42,7 @@ export function useFollowerApprovals(): FollowerApproval[] {
       const machine = sat.fingerprint.toLowerCase();
       for (const row of [...(sat.snapshot?.grantRequests ?? []), ...(sat.snapshot?.pendingGrantRequests ?? [])]) {
         const key = `${machine}:${row.requestId}`;
-        const reason = shown.get(key) ?? (sat.needsPairing ? 'unpaired' : 'offline');
+        const reason = shown.get(key) ?? (sat.needsPairing ? 'unpaired' : sat.state === 'connected' ? 'awaiting_snapshot' : 'offline');
         next.set(key, reason);
         if (visibility.get(key) !== reason) rendererLog('core:dispatcher', 'info', shown.has(key) ? 'Remote approval shown' : 'Remote approval hidden', {
           meta: { machine, requestId: row.requestId, reason },
@@ -58,7 +58,8 @@ function followerApprovalsFrom(satellites: ReturnType<typeof useAnnexClientStore
   const out: FollowerApproval[] = [];
   const seen = new Set<string>();
   for (const sat of satellites) {
-    if (sat.state !== 'connected' || sat.needsPairing) continue;
+    // A reconnect keeps the last snapshot, so rows only count once this connection has confirmed a fresh one.
+    if (sat.state !== 'connected' || sat.needsPairing || !sat.snapshotReceipt) continue;
     const machine = sat.fingerprint.toLowerCase();
     for (const request of sat?.snapshot?.grantRequests ?? []) {
       // Snapshots already apply grantRowVisibleTo at the authenticated sender.

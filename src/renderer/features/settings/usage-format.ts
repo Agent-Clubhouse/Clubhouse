@@ -37,15 +37,10 @@ export interface BarGroup<T extends QuotaBar = QuotaBar> {
 
 export interface GroupedBars<T extends QuotaBar = QuotaBar> {
   ungrouped: T[];
-  limiting: BarGroup<T> | null;
-  others: BarGroup<T>[];
+  groups: BarGroup<T>[];
 }
 
-/**
- * Partition normalized quota bars into ungrouped windows and model groups.
- * When multiple model groups are present, the group with the lowest remaining
- * budget is surfaced as `limiting` and the rest are returned in `others`.
- */
+/** Show all groups, keeping the CLI's order within each set and reached groups last. */
 export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: number): GroupedBars<T> {
   const ungrouped: T[] = [];
   const byGroup = new Map<string, T[]>();
@@ -58,27 +53,13 @@ export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: numbe
     if (list) list.push(bar);
     else byGroup.set(bar.group, [bar]);
   }
-  const groups: BarGroup<T>[] = [...byGroup.entries()].map(([group, groupBars]) => ({ group, bars: groupBars }));
-  if (groups.length <= 1) return { ungrouped, limiting: groups[0] ?? null, others: [] };
-
-  let bestIndex = 0;
-  let bestRemaining = Infinity;
-  for (let i = 0; i < groups.length; i++) {
-    let min = Infinity;
-    for (const bar of groups[i].bars) {
-      const remaining = remainingFill(bar, now);
-      if (remaining !== null && remaining < min) min = remaining;
-    }
-    if (min < bestRemaining) {
-      bestRemaining = min;
-      bestIndex = i;
-    }
+  const groups: BarGroup<T>[] = [];
+  const reached: BarGroup<T>[] = [];
+  for (const [group, windows] of byGroup) {
+    const limited = windows.some((bar) => bar.limitReached && !hasReset(bar, now));
+    (limited ? reached : groups).push({ group, bars: windows });
   }
-  return {
-    ungrouped,
-    limiting: groups[bestIndex],
-    others: groups.filter((_, i) => i !== bestIndex),
-  };
+  return { ungrouped, groups: [...groups, ...reached] };
 }
 
 /** "Resets Mon 9:00 AM", with the date when it is more than a week away. */

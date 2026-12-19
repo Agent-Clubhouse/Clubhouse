@@ -25,6 +25,26 @@ const MAX_CATALOG_BYTES = 1024 * 1024;
 export const HELPER_CALIBRATION_CATALOG_MAX_AGE_MS = 24 * 60 * 60_000;
 const latestCatalogs = new Map<string, { list: ModelList; newestLiveAt: number }>();
 
+interface RoutingCatalogEvidence {
+  list: ModelList;
+  observedWallAt: number;
+  observedMonoAt: number;
+  initialAgeMs: number;
+  newestLiveAt: number;
+  newestLiveObservedWallAt: number;
+}
+
+const latestRoutingCatalogs = new Map<string, RoutingCatalogEvidence>();
+
+function resolveCanonicalCatalogModel(list: ModelList, model: string): { model?: string; reason: HelperCalibrationIdentityReason } {
+  const base = model.replace(/\[1m\]$/i, '');
+  const entry = list.models.find((m) => m.id === model || m.id === base || m.resolvedId === base);
+  const canonical = entry?.resolvedId ?? entry?.id;
+  if (!isPresetModel(canonical) || isClaudeModelAlias(canonical)
+    || canonical.replace(/\[1m\]$/i, '').toLowerCase() === 'auto') return { reason: 'unresolved_model' };
+  return { model: canonical, reason: 'cached_catalog' };
+}
+
 /** Evidence from reads already made by mapping validation, never another CLI call. */
 export function peekHelperCalibrationModel(provider: string, model: string, now: number): { model?: string; reason: HelperCalibrationIdentityReason } {
   const evidence = latestCatalogs.get(provider);
@@ -33,12 +53,29 @@ export function peekHelperCalibrationModel(provider: string, model: string, now:
   if (list.source !== 'live' || list.liveError) return { reason: 'fallback_catalog' };
   if (!Number.isFinite(now) || !Number.isFinite(list.fetchedAt) || list.fetchedAt < evidence.newestLiveAt
     || list.fetchedAt < 0 || list.fetchedAt > now || now - list.fetchedAt > HELPER_CALIBRATION_CATALOG_MAX_AGE_MS) return { reason: 'stale_catalog' };
-  const base = model.replace(/\[1m\]$/i, '');
-  const entry = list.models.find((m) => m.id === model || m.id === base || m.resolvedId === base);
-  const canonical = entry?.resolvedId ?? entry?.id;
-  if (!isPresetModel(canonical) || isClaudeModelAlias(canonical)
-    || canonical.replace(/\[1m\]$/i, '').toLowerCase() === 'auto') return { reason: 'unresolved_model' };
-  return { model: canonical, reason: 'cached_catalog' };
+  return resolveCanonicalCatalogModel(list, model);
+}
+
+/**
+ * Routing-identity evidence from live model-list reads already made by mapping
+ * validation. Unlike calibration evidence, a backward host-clock jump does not
+ * invalidate a recently observed live catalog or a fresh live fetch at the
+ * earlier wall-clock time; stale-cache expiry still holds via monotonic elapsed
+ * time, and future-dated or out-of-order catalogs remain rejected.
+ */
+export function peekHelperRoutingModel(provider: string, model: string, now: number): { model?: string; reason: HelperCalibrationIdentityReason } {
+  const evidence = latestRoutingCatalogs.get(provider);
+  if (!evidence) return { reason: 'missing_catalog' };
+  const { list } = evidence;
+  if (list.source !== 'live' || list.liveError) return { reason: 'fallback_catalog' };
+  if (!Number.isFinite(now) || !Number.isFinite(list.fetchedAt) || !Number.isFinite(evidence.observedWallAt)
+    || !Number.isFinite(evidence.initialAgeMs) || list.fetchedAt < 0 || evidence.initialAgeMs < 0
+    || list.fetchedAt < evidence.newestLiveAt) return { reason: 'stale_catalog' };
+  const monoElapsed = Math.max(0, performance.now() - evidence.observedMonoAt);
+  const wallElapsed = now >= evidence.observedWallAt ? now - evidence.observedWallAt : 0;
+  const elapsedMs = Math.max(wallElapsed, monoElapsed);
+  if (evidence.initialAgeMs + elapsedMs > HELPER_CALIBRATION_CATALOG_MAX_AGE_MS) return { reason: 'stale_catalog' };
+  return resolveCanonicalCatalogModel(list, model);
 }
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === 'string');
@@ -63,11 +100,48 @@ const store = createSettingsStore<CatalogFile>('helper-model-catalogs.json', { v
 /** Observe existing token-free reads only. Failed, empty and fallback reads are not baselines. */
 export async function observeHelperModelCatalog(provider: OrchestratorProvider, list: ModelList): Promise<void> {
   if (isPresetProvider(provider.id)) {
-    const liveAt = list.source === 'live' && !list.liveError && Number.isFinite(list.fetchedAt) ? list.fetchedAt : 0;
+    const clonedList: ModelList = { ...list, models: list.models.map((m) => ({ ...m })) };
+    const isLive = list.source === 'live' && !list.liveError;
+    const liveAt = isLive && Number.isFinite(list.fetchedAt) ? list.fetchedAt : 0;
     latestCatalogs.set(provider.id, {
-      list: { ...list, models: list.models.map((m) => ({ ...m })) },
+      list: clonedList,
       newestLiveAt: Math.max(latestCatalogs.get(provider.id)?.newestLiveAt ?? 0, liveAt),
     });
+
+    const observedWallAt = Date.now();
+    const observedMonoAt = performance.now();
+    const prev = latestRoutingCatalogs.get(provider.id);
+    const sameLiveSnapshot = isLive && prev !== undefined
+      && Number.isFinite(observedWallAt) && Number.isFinite(list.fetchedAt)
+      && prev.list.source === 'live' && !prev.list.liveError
+      && prev.initialAgeMs >= 0 && prev.list.fetchedAt === list.fetchedAt
+      && (list.fetchedAt > observedWallAt || observedWallAt <= prev.observedWallAt);
+    if (sameLiveSnapshot) {
+      latestRoutingCatalogs.set(provider.id, { ...prev, list: clonedList });
+    } else {
+      const initialAgeMs = isLive && Number.isFinite(observedWallAt) && Number.isFinite(list.fetchedAt)
+        ? observedWallAt - list.fetchedAt
+        : Number.NaN;
+      const freshOnNewClock = isLive && Number.isFinite(list.fetchedAt) && list.fetchedAt >= 0
+        && initialAgeMs >= 0 && initialAgeMs <= HELPER_CALIBRATION_CATALOG_MAX_AGE_MS;
+      const wallMovedBackFromNewest = prev !== undefined
+        && Number.isFinite(observedWallAt) && Number.isFinite(prev.newestLiveObservedWallAt)
+        && observedWallAt < prev.newestLiveObservedWallAt;
+      let newestLiveAt = prev?.newestLiveAt ?? 0;
+      let newestLiveObservedWallAt = prev?.newestLiveObservedWallAt ?? -Infinity;
+      if (freshOnNewClock && (wallMovedBackFromNewest || liveAt >= newestLiveAt)) {
+        newestLiveAt = liveAt;
+        newestLiveObservedWallAt = observedWallAt;
+      }
+      latestRoutingCatalogs.set(provider.id, {
+        list: clonedList,
+        observedWallAt,
+        observedMonoAt,
+        initialAgeMs,
+        newestLiveAt,
+        newestLiveObservedWallAt,
+      });
+    }
   }
   if (list.source !== 'live' || list.via !== 'handshake' || list.liveError || list.models.length === 0) return;
   try {

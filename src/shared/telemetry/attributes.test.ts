@@ -109,6 +109,10 @@ const SAMPLES: Record<keyof typeof ATTR, { good: TelAttr; key: string }> = {
   usesWorktree: { good: ATTR.usesWorktree(false), key: 'clubhouse.agent.uses_worktree' },
   hooksEnabled: { good: ATTR.hooksEnabled(true), key: 'clubhouse.hooks.enabled' },
   wrapperApplied: { good: ATTR.wrapperApplied(true), key: 'clubhouse.wrapper.applied' },
+  modelExact: { good: ATTR.modelExact('gpt-6.1-sol'), key: 'clubhouse.model.exact' },
+  turnEffort: { good: ATTR.turnEffort('high'), key: 'clubhouse.turn.effort' },
+  contextTokens: { good: ATTR.contextTokens(100), key: 'clubhouse.turn.context_tokens' },
+  contextLimit: { good: ATTR.contextLimit(200), key: 'clubhouse.turn.context_limit' },
   modelFamily: { good: ATTR.modelFamily('sonnet'), key: 'clubhouse.model.family' },
   killTrigger: { good: ATTR.killTrigger('agent_tool'), key: 'clubhouse.kill.trigger' },
   deleteMode: { good: ATTR.deleteMode('save_patch'), key: 'clubhouse.agent.delete.mode' },
@@ -476,6 +480,11 @@ describe('telemetry attribute registry', () => {
     expect(ATTR.orchestrator('my-secret-cli' as 'other').value).toBe(OTHER);
   });
 
+  it('uses the existing grant action attribute for connection viewing', () => {
+    expect(ATTR.grantAction('connection.read').key).toBe('clubhouse.grant.action');
+    expect(ATTR.grantAction('connection.read').value).toBe('connection.read');
+  });
+
   it('truncates ints and coerces bools', () => {
     expect(ATTR.exitCode(1.9).value).toBe(1);
     expect(ATTR.exceptionHandled('yes' as unknown as boolean).value).toBe(false);
@@ -839,6 +848,7 @@ describe('telemetry attribute registry', () => {
         "clubhouse.mcp.tool_kind",
         "clubhouse.mcp.tools.count_bucket",
         "clubhouse.mcp.tools.empty",
+        "clubhouse.model.exact",
         "clubhouse.model.family",
         "clubhouse.net.addr_family",
         "clubhouse.notice.result",
@@ -891,6 +901,9 @@ describe('telemetry attribute registry', () => {
         "clubhouse.tool.result",
         "clubhouse.tree.hit_cap",
         "clubhouse.tree.node_count_bucket",
+        "clubhouse.turn.context_limit",
+        "clubhouse.turn.context_tokens",
+        "clubhouse.turn.effort",
         "clubhouse.turn.end_reason",
         "clubhouse.turn.time_to_first_token_ms",
         "clubhouse.turn.tool_calls",

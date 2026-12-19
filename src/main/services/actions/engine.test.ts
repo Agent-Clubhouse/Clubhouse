@@ -3380,3 +3380,179 @@ describe('group board watchers and their readers (#3672)', () => {
     expect(h.history(action.id)).toHaveLength(1);
   });
 });
+
+describe('delayed membership, project and branch waits re-check when the delay ends (#5627)', () => {
+  /** A branch read's answer, then the run it starts, settle over several microtask turns. */
+  const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+  const gp = { kind: 'group_project', groupProjectId: 'gp1' } as const;
+  const cancelled = { outcome: 'cancelled', reason: 'What set it off no longer held when the wait ended' };
+
+  it.each([
+    ['group_project.member_joined', true, 1],
+    ['group_project.member_joined', false, 0],
+    ['group_project.member_left', false, 1],
+    ['group_project.member_left', true, 0],
+  ] as const)('%s, member when the delay ends: %s, runs: %i', async (event, memberAtEnd, runs) => {
+    const members = new Set<string>();
+    const h = setup({ facts: { isGroupMember: (id, address) => (id === 'gp1' ? members.has(address) : undefined) } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event, source: gp, delaySeconds: 30 }, steps: [notify] }, gp);
+    if (event === 'group_project.member_joined') members.add('ada');
+    h.event({ type: event, groupProjectId: 'gp1', memberAddress: 'ada' });
+    // The member reaches the saved wait.
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, groupProjectId: 'gp1', memberAddress: 'ada' }]);
+    if (memberAtEnd) members.add('ada');
+    else members.delete('ada');
+    await h.clock.advance(30_000);
+    expect(h.stepCalls).toHaveLength(runs);
+    expect(h.history(a.id)).toMatchObject([runs ? { outcome: 'done' } : cancelled]);
+    expect(h.saved.state.waits).toEqual([]);
+  });
+
+  it('runs a membership wait when membership can not be told when the delay ends', async () => {
+    const h = setup({ facts: { isGroupMember: () => undefined } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'group_project.member_left', source: gp, delaySeconds: 30 }, steps: [notify] }, gp);
+    h.event({ type: 'group_project.member_left', groupProjectId: 'gp1', memberAddress: 'ada' });
+    await h.clock.advance(30_000);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it.each([
+    // [event, project at the event, projects listed when the delay ends, runs]
+    ['project.added', { projectId: 'p9', projectPath: '/p9' }, ['p9'], 1],
+    ['project.added', { projectId: 'p9', projectPath: '/p9' }, [], 0],
+    ['project.removed', { projectId: 'p9', projectPath: '/p9' }, [], 1],
+    ['project.removed', { projectId: 'p9', projectPath: '/p9' }, ['p9'], 0],
+    // The folder came back as a new project: the setup lists '/p1' as p1.
+    ['project.removed', { projectId: 'old', projectPath: '/p1' }, [], 0],
+  ] as const)('%s %o, listed when the delay ends: %o, runs: %i', async (event, project, listedAtEnd, runs) => {
+    const listed = new Set<string>(event === 'project.added' ? [project.projectId] : []);
+    const h = setup({ facts: { projectExists: (id) => listed.has(id) } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event, source: { kind: 'app' }, delaySeconds: 30 }, steps: [notify] }, user);
+    h.event({ type: event, ...project } as AppEventInput);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, ...project }]);
+    listed.clear();
+    for (const id of listedAtEnd) listed.add(id);
+    await h.clock.advance(30_000);
+    expect(h.stepCalls).toHaveLength(runs);
+    expect(h.history(a.id)).toMatchObject([runs ? { outcome: 'done' } : cancelled]);
+  });
+
+  function branchReads() {
+    const reads: Array<{ repoPath: string; resolve: (branch: string | null) => void; reject: (error: Error) => void }> = [];
+    const currentBranch = vi.fn((repoPath: string) => new Promise<string | null>((resolve, reject) => { reads.push({ repoPath, resolve, reject }); }));
+    return { reads, currentBranch };
+  }
+  const switched = { kind: 'event', event: 'git.branch_switched', source: { kind: 'project', projectId: 'p1' }, delaySeconds: 30 } as const;
+  const toFeature = { type: 'git.branch_switched', repoPath: '/p1', branch: 'feature', previousBranch: 'main' } as const;
+
+  it.each([
+    ['still on the branch', (r: { resolve: (b: string | null) => void }) => r.resolve('feature'), 1],
+    ['switched away', (r: { resolve: (b: string | null) => void }) => r.resolve('main'), 0],
+    ['detached or unreadable', (r: { resolve: (b: string | null) => void }) => r.resolve(null), 1],
+    ['a failed read', (r: { reject: (e: Error) => void }) => r.reject(new Error('git failed')), 1],
+  ] as const)('reads the branch when the delay ends: %s', async (_label, answer, runs) => {
+    const { reads, currentBranch } = branchReads();
+    const h = setup({ facts: { currentBranch } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: switched, steps: [notify] }, user);
+    h.event(toFeature);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, repoPath: '/p1', branch: 'feature' }]);
+    await h.clock.advance(30_000);
+    expect(reads.map((r) => r.repoPath)).toEqual(['/p1']);
+    // Nothing runs, and the wait stays saved, until git answers; the timer doesn't read again.
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.saved.state.waits).toHaveLength(1);
+    await h.clock.advance(2 * MIN);
+    expect(currentBranch).toHaveBeenCalledTimes(1);
+    answer(reads[0]);
+    await settle();
+    expect(h.stepCalls).toHaveLength(runs);
+    expect(h.history(a.id)).toMatchObject([runs ? { outcome: 'done' } : cancelled]);
+    expect(h.saved.state.waits).toEqual([]);
+  });
+
+  it.each([
+    ['deleted', (h: ReturnType<typeof setup>, id: string) => h.engine.remove(id)],
+    ['turned off', (h: ReturnType<typeof setup>, id: string) => { h.engine.setEnabled(id, false); }],
+  ] as const)('ends a branch read with nothing when the Action is %s while it runs', async (_label, change) => {
+    const { reads, currentBranch } = branchReads();
+    const h = setup({ facts: { currentBranch } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: switched, steps: [notify] }, user);
+    h.event(toFeature);
+    await h.clock.advance(30_000);
+    change(h, a.id);
+    reads[0].resolve('feature');
+    await settle();
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.history(a.id)).toEqual([]);
+    expect(h.saved.state.waits).toEqual([]);
+  });
+
+  it('lets a new switch during a branch read replace its wait, which then runs once', async () => {
+    const { reads, currentBranch } = branchReads();
+    const h = setup({ facts: { currentBranch } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: switched, steps: [notify] }, user);
+    h.event(toFeature);
+    await h.clock.advance(30_000);
+    h.event({ ...toFeature, branch: 'release', previousBranch: 'feature' });
+    reads[0].resolve('release');
+    await settle();
+    expect(h.history(a.id)).toEqual([]);
+    expect(h.saved.state.waits).toMatchObject([{ branch: 'release' }]);
+    await h.clock.advance(30_000);
+    reads[1].resolve('release');
+    await settle();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('keeps a wait whose branch read outlived a stop, and re-checks it at the next launch', async () => {
+    const first = branchReads();
+    const h = setup({ facts: { currentBranch: first.currentBranch } });
+    h.engine.start();
+    const a = h.engine.create({ trigger: switched, steps: [notify] }, user);
+    h.event(toFeature);
+    await h.clock.advance(30_000);
+    h.engine.stop();
+    first.reads[0].resolve('feature');
+    await settle();
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, branch: 'feature' }]);
+
+    const second = branchReads();
+    const restarted = setup({ start: START + 5 * MIN, actions: h.saved.actions, state: h.saved.state, facts: { currentBranch: second.currentBranch } });
+    restarted.engine.start();
+    await settle();
+    expect(second.reads.map((r) => r.repoPath)).toEqual(['/p1']);
+    second.reads[0].resolve('main');
+    await settle();
+    expect(restarted.stepCalls).toHaveLength(0);
+    expect(restarted.saved.state.waits).toEqual([]);
+  });
+
+  it('runs waits saved before #5627, which name no member, project or branch, without re-checking them', async () => {
+    const h = setup();
+    h.engine.start();
+    const member = h.engine.create({ trigger: { kind: 'event', event: 'group_project.member_joined', source: gp, delaySeconds: 30 }, steps: [notify] }, gp);
+    const project = h.engine.create({ trigger: { kind: 'event', event: 'project.added', source: { kind: 'app' }, delaySeconds: 30 }, steps: [notify] }, user);
+    const branch = h.engine.create({ trigger: switched, steps: [notify] }, user);
+    const legacy = (actionId: string) => ({ actionId, startedAt: START, dueAt: START + 30_000, chain: [], detail: 'Saved by an older version' });
+    const { currentBranch } = branchReads();
+    const restarted = setup({
+      start: START + MIN, actions: h.saved.actions,
+      state: { nextAt: {}, waits: [legacy(member.id), legacy(project.id), legacy(branch.id)] },
+      // Everything now says the event was undone: an older wait can't tell, so it runs as before.
+      facts: { isGroupMember: () => false, projectExists: () => false, currentBranch },
+    });
+    restarted.engine.start();
+    await settle();
+    expect(currentBranch).not.toHaveBeenCalled();
+    expect(restarted.stepCalls).toHaveLength(3);
+    expect(restarted.saved.state.waits).toEqual([]);
+  });
+});

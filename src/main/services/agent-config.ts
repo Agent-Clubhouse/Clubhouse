@@ -13,7 +13,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { app } from 'electron';
-import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
+import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperDisposeCommit, HelperDisposeLandedProof, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
 import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigPersistence, type DurableConfigUpdateFailure, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
 import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
@@ -79,6 +79,8 @@ import { createReadOnlyMetadataBudget, readReadOnlyPrimaryMetadata } from './rea
 import { projectRegistryMutationState } from './project-store';
 import { getBaseDirPath } from './base-dir';
 import { agentRegistry } from './agent-registry';
+import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
+export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 interface DurableCreationGit {
   active?: boolean;
@@ -311,6 +313,8 @@ interface CacheEntry {
   identity?: string;
   /** Loaded when neither agents.json nor its backup was there; until a write, its empty list proves nothing (#4350). */
   unfiled?: boolean;
+  /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
+  partial?: boolean;
 }
 
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
@@ -876,13 +880,20 @@ async function readAgentsFromDisk(projectPath: string): Promise<{ agents: Durabl
   return { agents: deduped, uncertain };
 }
 
-/** A well-formed handoff record (#2229). */
+const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
+/** Safe abbreviated or full commit SHA accepted for `hand_off`'s `landingCommit` (#5883). */
+export const LANDING_COMMIT_PATTERN = /^[0-9a-f]{7,64}$/i;
+
+/** A well-formed handoff record (#2229, #5883). */
 function isHelperHandoff(value: unknown): value is HelperHandoff {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
-  return HELPER_HANDOFF_HOWS.includes(v.how as HelperHandoffHow)
-    && typeof v.note === 'string'
-    && typeof v.at === 'string' && !!v.at;
+  if (!HELPER_HANDOFF_HOWS.includes(v.how as HelperHandoffHow)
+    || typeof v.note !== 'string'
+    || typeof v.at !== 'string' || !v.at) return false;
+  if ('headSha' in v && v.headSha !== undefined && (typeof v.headSha !== 'string' || !SHA_PATTERN.test(v.headSha))) return false;
+  if ('landingCommit' in v && v.landingCommit !== undefined && (typeof v.landingCommit !== 'string' || !LANDING_COMMIT_PATTERN.test(v.landingCommit))) return false;
+  return true;
 }
 
 /**
@@ -1435,6 +1446,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     if (entry.persistence) entry.persistence = entry.persistence.filter(row => row.revision > revision);
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    if (primaryCommitted) delete entry.partial;
     // A concurrently retired newer revision was not in this committed snapshot. Retire only those remaining rows.
     retireRefusedAgentChanges(projectPath, entry);
     if (!entry.persistence?.length) delete entry.fieldOwnership;
@@ -1533,6 +1545,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       flushBarriers: 0,
       identity,
       ...(disk.unfiled && { unfiled: true }),
+      ...(disk.uncertain && { partial: true }),
     };
     configCache.set(projectPath, entry);
     if (disk.uncertain) chatTipUncertainProjects.add(projectPath);
@@ -2340,6 +2353,28 @@ export async function peekDurableConfigsChecked(
   return { agents, readable };
 }
 
+/** Whether any loaded project's agents include this id. Synchronous: reads only what is loaded. */
+export function isLoadedDurableAgentId(agentId: string): boolean {
+  for (const entry of configCache.values()) {
+    if (entry.agents.some((agent) => agent.id === agentId)) return true;
+  }
+  return false;
+}
+
+/**
+ * peekDurableConfigsChecked for a caller that must see every agent: complete only
+ * when the agents came from a cache loaded without dropping rows (or flushed since), a fully valid primary, or a readable folder
+ * with no agents file. A primary with rows it dropped, or a fallback to the backup,
+ * isn't complete. Changes nothing.
+ */
+export async function peekDurableConfigsComplete(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; complete: boolean }> {
+  // A cache loaded from a read that dropped rows lists only what survived, until a flush commits it.
+  const cached = configCache.get(projectPath);
+  if (cached?.partial) return { agents: cached.agents, complete: false };
+  const { agents, readable, source } = await inspectDurableConfigs(projectPath);
+  return { agents, complete: readable && (source === 'primary' || source === 'cache' || source === 'none') };
+}
+
 /**
  * Where a checked read's agents came from. 'cache' and 'primary' are complete:
  * an agent they don't list is gone. 'none' is a readable folder with no agents
@@ -2544,7 +2579,7 @@ async function updateDurableConfigInner(
   let agents = entry.agents;
   let agent = entry.agentsById.get(agentId);
   if (!agent) {
-    if (precondition || orchestration) throw new Error('Agent not found');
+    if (precondition || orchestration) throw new AgentNotFoundError();
     return 'not_written';
   }
   if (!precondition) {
@@ -2559,7 +2594,7 @@ async function updateDurableConfigInner(
     agent = agents.find(row => row.id === agentId)!;
     precondition?.check(agent);
   }
-  if (updates.providerTransition !== undefined) {
+  if (updates.providerTransition !== undefined && updates.providerTransition !== null) {
     const marker = updates.providerTransition;
     if (!beforeCommit || marker.version !== 2 || marker.provider !== 'codex-cli' || marker.agentId !== agentId
       || marker.delivery !== 'read_only_managed' || marker.provider !== (updates.orchestrator ?? agent.orchestrator)
@@ -2618,7 +2653,9 @@ async function updateDurableConfigInner(
     }
     agent.orchestrator = updates.orchestrator;
   }
-  if (updates.providerTransition !== undefined) {
+  if (updates.providerTransition === null) {
+    delete agent.providerTransition;
+  } else if (updates.providerTransition !== undefined) {
     agent.providerTransition = structuredClone(updates.providerTransition);
   }
   if (updates.providerMove === null) {
@@ -3370,8 +3407,6 @@ export function ownsAgentBranch(agent: Pick<DurableAgentConfig, 'branch' | 'bran
   return !!agent.worktreePath && agent.branch === `${path.basename(agent.worktreePath)}/standby`;
 }
 
-const SHA_PATTERN = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
-
 /**
  * Delete an agent's branch if Clubhouse owns it (see ownsAgentBranch), and
  * only while it still points at the commit it was created at, so work on it
@@ -3872,6 +3907,7 @@ async function runDurableCreation(
               : 'Could not find the current commit to start the branch from.'), branchFrom !== undefined ? 'validation' : 'worktree_failed');
           }
 
+          let createdFromCommit: string | undefined = sha;
           try {
             await execGitFileAsync(['branch', '--no-track', '--', branch, sha], gitRoot, undefined, signal);
             branchOwned = true;
@@ -3884,12 +3920,23 @@ async function runDurableCreation(
               throw tagError(new Error(`Could not create the branch "${branch}": ${errorMessage(err).trim()}. Choose a branch name that does not exist yet.`), 'validation');
             }
             // The default <folder>/standby branch may already exist; the worktree reuses it, but it is not ours to delete.
+            // Record the existing branch's tip as the starting commit for dispose checks (#5883).
+            try {
+              const existingTip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], gitRoot, undefined, signal)).trim();
+              createdFromCommit = SHA_PATTERN.test(existingTip) ? existingTip : undefined;
+            } catch {
+              // telemetry-exempt: best-effort starting commit record for reused branch; never blocks creation
+              checkCancelled();
+              createdFromCommit = undefined;
+            }
           }
           // Record ownership for good before the slow step, so cleanup after a quit (and any later delete) knows.
           await update((agent) => {
             agent.branchOwned = branchOwned;
             if (branchStartSha) agent.branchStartSha = branchStartSha;
             else delete agent.branchStartSha;
+            if (createdFromCommit) agent.createdFromCommit = createdFromCommit;
+            else delete agent.createdFromCommit;
           }, true);
           checkCancelled();
 
@@ -3990,6 +4037,7 @@ async function runDurableCreation(
         delete agent.branch;
         delete agent.branchOwned;
         delete agent.branchStartSha;
+        delete agent.createdFromCommit;
         const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = agent.creation ?? { startedAt: initial.createdAt, state: 'failed' as const };
         agent.creation = { ...rest, state: 'failed', stage: 'failed', reason };
       }, { flush: true });
@@ -4104,6 +4152,7 @@ export async function recoverInterruptedCreations(projectPath: string): Promise<
       delete record.branch;
       delete record.branchOwned;
       delete record.branchStartSha;
+      delete record.createdFromCommit;
       const { owner: _owner, heartbeatAt: _beat, folderOwned: _folder, ...rest } = record.creation;
       record.creation = { ...rest, state: 'failed', stage: 'failed', reason: INTERRUPTED_CREATION_REASON };
     }, { flush: true });
@@ -5483,7 +5532,7 @@ async function setParentAgentGuardedInner(
 ): Promise<void> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   if (isDisposedAgent(agent)) throw new Error('A disposed agent cannot change parent');
   const releasing = parentAgentId === null && !!agent.parentAgentId;
   if (parentAgentId === null) {
@@ -5503,22 +5552,109 @@ async function setParentAgentGuardedInner(
   if (releasing) helpersEnded([agentId]);
 }
 
+/** Parameters for atomically reassigning a helper's managing orchestrator (#5888). */
+export interface TransferHelperParentParams {
+  expectedParentId: string;
+  newParentId: string;
+  /** The new manager's project path; stored as `parentProjectPath` only when it differs from the helper's project. */
+  newParentProjectPath: string;
+  /** Optional predicate run under `withAgentActivity` right before committing; return a refusal reason to abort. */
+  guard?: (agent: Readonly<DurableAgentConfig>) => string | null;
+}
+
 /**
- * Record how a helper's parent took its work (#2229). Only a live helper of
- * `parentAgentId` can be handed off. Returns the stored record. Never disposes.
+ * Atomically reassign a helper's managing orchestrator (`parentAgentId` and
+ * `parentProjectPath`) without touching its worktree, branch, session or files
+ * (#5888). Serialized under `withAgentActivity` so concurrent config edits,
+ * wakes or disposals cannot interleave.
+ */
+async function transferHelperParentGuardedInner(
+  projectPath: string,
+  helperId: string,
+  params: TransferHelperParentParams,
+): Promise<DurableAgentConfig> {
+  const { expectedParentId, newParentId, newParentProjectPath, guard } = params;
+  const sameProject = await isSameProject(projectPath, newParentProjectPath);
+  const { agents, agentsById } = await readAgentsEntry(projectPath);
+  const agent = agentsById.get(helperId);
+  if (!agent) throw new Error('Helper not found');
+  if (isDisposedAgent(agent)) throw new Error('A disposed helper cannot be transferred');
+  if (!agent.parentAgentId) throw new Error('Only helper agents can be transferred');
+  if (agent.scribe === true) throw new Error('A Scribe helper cannot be transferred');
+  if (agent.controllerHelper === true) throw new Error('A Dispatcher controller helper cannot be transferred');
+  if (agent.parentAgentId !== expectedParentId) {
+    throw new Error('Helper ownership changed while preparing the transfer');
+  }
+  if (agent.creation?.state === 'creating') {
+    throw new Error('A helper that is still being created cannot be transferred');
+  }
+  if (agent.creation?.state === 'failed') {
+    throw new Error('A helper that failed to create cannot be transferred');
+  }
+  if (newParentId === helperId) {
+    throw new Error('A helper cannot be its own parent');
+  }
+  if (sameProject) {
+    const error = parentLinkError(agents, helperId, newParentId);
+    if (error) throw new Error(error);
+    if (isDisposedAgent(agentsById.get(newParentId))) {
+      throw new Error('A disposed agent cannot manage helpers');
+    }
+  }
+  if (guard) {
+    const refusal = guard(agent);
+    if (refusal) throw new Error(refusal);
+  }
+  agent.parentAgentId = newParentId;
+  if (sameProject) delete agent.parentProjectPath;
+  else agent.parentProjectPath = newParentProjectPath;
+  await writeAgents(projectPath, agents);
+  return cloneAgent(agent);
+}
+
+/**
+ * Record how a helper's parent took its work (#2229, #5883). Only a live helper
+ * of `parentAgentId` can be handed off. Automatically captures the helper
+ * worktree's current HEAD SHA when readable and stores an optional validated
+ * `landingCommit` hint. The hand-off record alone is never disposal proof.
+ * Returns the stored record. Never disposes.
  */
 export async function setHelperHandoff(
   projectPath: string,
   helperId: string,
   parentAgentId: string,
-  handoff: { how: HelperHandoffHow; note: string },
+  handoff: { how: HelperHandoffHow; note: string; landingCommit?: string },
 ): Promise<HelperHandoff> {
   if (!HELPER_HANDOFF_HOWS.includes(handoff.how)) throw new Error(`Unknown handoff: ${String(handoff.how)}`);
+  let landingCommit: string | undefined;
+  if (handoff.landingCommit !== undefined) {
+    const trimmed = handoff.landingCommit.trim();
+    if (!LANDING_COMMIT_PATTERN.test(trimmed)) {
+      throw new Error('Invalid landingCommit: must be a 7-64 character hex commit SHA');
+    }
+    landingCommit = trimmed.toLowerCase();
+  }
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const helper = agentsById.get(helperId);
   if (!helper || helper.parentAgentId !== parentAgentId) throw new Error('Not a helper of this agent');
   if (isDisposedAgent(helper)) throw new Error(`${helper.name} was already deleted`);
-  const record: HelperHandoff = { how: handoff.how, note: handoff.note, at: new Date().toISOString() };
+  let headSha: string | undefined;
+  const wt = helper.worktreePath;
+  if (wt && await pathExists(path.join(wt, '.git'))) {
+    try {
+      const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt)).trim();
+      if (SHA_PATTERN.test(sha)) headSha = sha.toLowerCase();
+    } catch {
+      // telemetry-exempt: HEAD SHA capture at hand-off is advisory and must never fail hand_off
+    }
+  }
+  const record: HelperHandoff = {
+    how: handoff.how,
+    note: handoff.note,
+    at: new Date().toISOString(),
+    ...(headSha ? { headSha } : {}),
+    ...(landingCommit ? { landingCommit } : {}),
+  };
   helper.handoff = record;
   await writeAgents(projectPath, agents);
   return record;
@@ -5549,7 +5685,7 @@ async function setOrchestrationConfigInner(
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   precondition?.check(agent);
   scope?.assertConsent();
   scope?.assertFilesystem();
@@ -5582,7 +5718,7 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
+  if (!agent) throw new AgentNotFoundError();
   precondition?.check(agent);
   scope?.assertConsent();
   scope?.assertFilesystem();
@@ -5677,8 +5813,8 @@ async function setClubhouseFeaturesInner(projectPath: string, agentId: string, o
   if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
-  if (!agent) throw new Error('Agent not found');
-  if (agent.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
+  if (!agent) throw new AgentNotFoundError();
+  if (agent.managed) throw new ManagedAgentClubhouseFeaturesError();
   precondition?.check(agent);
   const before = { clubhouseFeatures: agent.clubhouseFeatures };
   if (on) delete agent.clubhouseFeatures;
@@ -5915,33 +6051,274 @@ async function branchesDisposedWith(agent: DurableAgentConfig): Promise<string[]
   return names;
 }
 
+/** Most unpushed commits listed in a helper dispose refusal (#5883). */
+const MAX_LISTED_UNPUSHED_COMMITS = 10;
+
+interface RemoteDefaultBranch {
+  /** Full remote-tracking ref, e.g. `refs/remotes/origin/main`. */
+  ref: string;
+  /** Short display name, e.g. `origin/main`. */
+  name: string;
+  /** Resolved full commit SHA of `ref`. */
+  sha: string;
+}
+
+/** Resolve a ref or SHA to a full commit SHA, or null when missing. Throws on git errors. */
+async function resolveCommitSha(rev: string, cwd: string): Promise<string | null> {
+  try {
+    const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], cwd)).trim();
+    return SHA_PATTERN.test(sha) ? sha.toLowerCase() : null;
+  } catch (err) {
+    // telemetry-exempt: rev-parse --verify --quiet exits 1 for a missing ref/commit; real git failures rethrow.
+    if ((err as { code?: unknown } | null)?.code === 1) return null;
+    throw err;
+  }
+}
+
+/** Resolve a commit to its tree SHA, failing closed to null on any git error. */
+async function resolveTreeSha(commitSha: string, cwd: string): Promise<string | null> {
+  try {
+    const sha = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${commitSha}^{tree}`], cwd)).trim();
+    return SHA_PATTERN.test(sha) ? sha.toLowerCase() : null;
+  } catch (err) {
+    appLog('core:agent-config', 'warn', 'Could not resolve tree SHA for landing commit proof', {
+      meta: { commitSha, error: errorText(err) },
+    });
+    return null;
+  }
+}
+
+/** Abbreviate a full commit SHA for display, falling back to its 7-char prefix. */
+async function abbreviateSha(commitSha: string, cwd: string): Promise<string> {
+  try {
+    const short = (await execGitFileAsync(['rev-parse', '--short', commitSha], cwd)).trim();
+    return /^[0-9a-f]{4,64}$/i.test(short) ? short.toLowerCase() : commitSha.slice(0, 7);
+  } catch {
+    // telemetry-exempt: display-only abbreviation falls back to 7-char SHA prefix
+    return commitSha.slice(0, 7);
+  }
+}
+
+/** Resolve a symbolic ref target, or null when missing / not symbolic. Throws on git errors. */
+async function trySymbolicRef(ref: string, cwd: string): Promise<string | null> {
+  try {
+    const target = (await execGitFileAsync(['symbolic-ref', '--quiet', ref], cwd)).trim();
+    return target || null;
+  } catch (err) {
+    // telemetry-exempt: symbolic-ref --quiet exits 1 when missing or non-symbolic; real git errors rethrow.
+    if ((err as { code?: unknown } | null)?.code === 1) return null;
+    throw err;
+  }
+}
+
+/**
+ * Resolve the remote's default branch (e.g. `origin/main`) from local
+ * remote-tracking refs without touching the network (#5883). Prefers `origin`,
+ * or the sole configured remote when there is only one. Returns null when no
+ * remote default branch can be unambiguously resolved (fail-closed).
+ */
+async function findRemoteDefaultBranch(cwd: string, remotes: string[]): Promise<RemoteDefaultBranch | null> {
+  const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+  if (!remote) return null;
+  const symTarget = await trySymbolicRef(`refs/remotes/${remote}/HEAD`, cwd);
+  if (symTarget && symTarget.startsWith('refs/remotes/')) {
+    const sha = await resolveCommitSha(symTarget, cwd);
+    if (sha) return { ref: symTarget, name: symTarget.slice('refs/remotes/'.length), sha };
+  }
+  for (const candidate of ['main', 'master']) {
+    const ref = `refs/remotes/${remote}/${candidate}`;
+    const sha = await resolveCommitSha(ref, cwd);
+    if (sha) return { ref, name: `${remote}/${candidate}`, sha };
+  }
+  return null;
+}
+
+/** Whether `ancestorSha` is an ancestor of `descendantRef`. Throws on git errors. */
+async function isAncestorCommit(ancestorSha: string, descendantRef: string, cwd: string): Promise<boolean> {
+  try {
+    await execGitFileAsync(['merge-base', '--is-ancestor', ancestorSha, descendantRef], cwd);
+    return true;
+  } catch (err) {
+    // telemetry-exempt: merge-base --is-ancestor exits 1 when not an ancestor; real git errors rethrow.
+    if ((err as { code?: unknown } | null)?.code === 1) return false;
+    throw err;
+  }
+}
+
+/**
+ * Pick the landing commit to test landed content against (#5883).
+ * Uses `recorded` only when it is a valid commit SHA that is an ancestor of
+ * `remoteDefault.ref` (so proof still works if `main` moved on and edited the
+ * same lines). Otherwise falls back to the tip of `remoteDefault`.
+ */
+async function resolveLandingCommit(
+  recorded: string | undefined,
+  remoteDefault: RemoteDefaultBranch,
+  cwd: string,
+): Promise<string> {
+  if (recorded && LANDING_COMMIT_PATTERN.test(recorded)) {
+    const sha = await resolveCommitSha(recorded, cwd);
+    if (sha && await isAncestorCommit(sha, remoteDefault.ref, cwd)) {
+      return sha;
+    }
+  }
+  return remoteDefault.sha;
+}
+
+/**
+ * Git-proven landed-content check (#5883): returns true ONLY when
+ * `git merge-tree --write-tree <landingSha> <refSha>` exits 0 (clean merge,
+ * no conflicts) AND its output tree SHA equals `<landingSha>^{tree}`.
+ * Fails closed (returns false) on conflicts, unrelated histories, git versions
+ * lacking `merge-tree --write-tree`, or any other git error.
+ */
+async function proveRefLandedInCommit(
+  landingSha: string,
+  landingTreeSha: string,
+  refSha: string,
+  cwd: string,
+): Promise<boolean> {
+  try {
+    const out = await execGitFileAsync(['merge-tree', '--write-tree', landingSha, refSha], cwd);
+    const firstLine = (out.trim().split(/\r?\n/)[0] ?? '').trim();
+    return SHA_PATTERN.test(firstLine) && firstLine.toLowerCase() === landingTreeSha.toLowerCase();
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code !== 1) {
+      appLog('core:agent-config', 'warn', 'Could not verify landed content with git merge-tree; treating commits as unpushed', {
+        meta: { landingSha, refSha, error: errorText(err) },
+      });
+    } else {
+      // telemetry-exempt: exit 1 from merge-tree is a merge conflict, failing closed as unpushed
+    }
+    return false;
+  }
+}
+
+/**
+ * Count commits on `targetRefs` that deleting them would lose, after excluding
+ * older shared history that is BOTH an ancestor of `validStartSha` AND still
+ * reachable from another surviving local or remote ref (#5883).
+ */
+async function countRemainingUnpushed(
+  targetRefs: string[],
+  hasRemote: boolean,
+  excluded: string[],
+  validStartSha: string | null,
+  cwd: string,
+): Promise<number> {
+  const exclusions = [...new Set(excluded)].map((r) => `--exclude=${r}`);
+  if (!hasRemote) {
+    return gitCount(['rev-list', '--count', ...targetRefs, '--not', ...exclusions, '--branches'], cwd);
+  }
+  if (!validStartSha) {
+    return gitCount(['rev-list', '--count', ...targetRefs, '--not', '--remotes'], cwd);
+  }
+  // Keep every unpushed commit that is EITHER not an ancestor of validStartSha
+  // (Set A) OR not reachable from any surviving local/remote ref (Set B).
+  // Exact cardinality via inclusion-exclusion: |A ∪ B| = |A| + |B| - |A ∩ B|.
+  const notFromStart = await gitCount(['rev-list', '--count', ...targetRefs, '--not', '--remotes', validStartSha], cwd);
+  const notOnSurviving = await gitCount(['rev-list', '--count', ...targetRefs, '--not', '--remotes', ...exclusions, '--branches'], cwd);
+  if (notFromStart === 0) return notOnSurviving;
+  if (notOnSurviving === 0) return notFromStart;
+  const both = await gitCount(['rev-list', '--count', ...targetRefs, '--not', '--remotes', validStartSha, ...exclusions, '--branches'], cwd);
+  return notFromStart + notOnSurviving - both;
+}
+
+/**
+ * List up to `limit` unpushed commits causing a disposal refusal, labeled with
+ * the ref/branch where each was found (#5883). Best-effort courtesy detail:
+ * failures are logged and return whatever commits were collected without
+ * weakening the blocking count.
+ */
+async function listRemainingUnpushedCommits(
+  targets: Array<{ ref: string; label: string }>,
+  hasRemote: boolean,
+  excluded: string[],
+  validStartSha: string | null,
+  cwd: string,
+  limit = MAX_LISTED_UNPUSHED_COMMITS,
+): Promise<HelperDisposeCommit[]> {
+  const result: HelperDisposeCommit[] = [];
+  const seen = new Set<string>();
+  const exclusions = [...new Set(excluded)].map((r) => `--exclude=${r}`);
+
+  const appendFrom = async (ref: string, label: string, notArgs: string[]): Promise<void> => {
+    if (result.length >= limit) return;
+    const out = await execGitFileAsync(['log', `--max-count=${limit}`, '--format=%H%x1f%h%x1f%s', ref, '--not', ...notArgs, '--'], cwd);
+    for (const line of out.split(/\r?\n/)) {
+      if (!line) continue;
+      const parts = line.split('\x1f');
+      const fullSha = parts[0];
+      const shortSha = parts[1];
+      const subject = parts.slice(2).join('\x1f');
+      if (!fullSha || !shortSha || seen.has(fullSha)) continue;
+      seen.add(fullSha);
+      result.push({ sha: shortSha, subject, ref: label });
+      if (result.length >= limit) break;
+    }
+  };
+
+  try {
+    for (const target of targets) {
+      if (result.length >= limit) break;
+      if (!hasRemote) {
+        await appendFrom(target.ref, target.label, [...exclusions, '--branches']);
+      } else if (!validStartSha) {
+        await appendFrom(target.ref, target.label, ['--remotes']);
+      } else {
+        await appendFrom(target.ref, target.label, ['--remotes', validStartSha]);
+        await appendFrom(target.ref, target.label, ['--remotes', ...exclusions, '--branches']);
+      }
+    }
+  } catch (err) {
+    appLog('core:agent-config', 'warn', 'Could not list unpushed commit details for dispose check', {
+      meta: { error: errorText(err) },
+    });
+  }
+  return result;
+}
+
 /**
  * The refs deleting an agent destroys: the worktree's HEAD (while its folder
- * is there) and the agent's branch. `own` holds their short branch names.
+ * is there) and the agent's branch. `own` holds their short branch names;
+ * `targets` deduplicates `HEAD` and `refs/heads/<branch>` when they point to
+ * the same branch, carrying display labels for refusal commit reporting.
  * Throws when git can't answer.
  */
 async function refsDeletedWith(
   agent: DurableAgentConfig,
   cwd: string,
   wtExists: boolean,
-): Promise<{ refs: string[]; own: string[] }> {
+): Promise<{ refs: string[]; own: string[]; targets: Array<{ ref: string; label: string }> }> {
   const refs: string[] = [];
   const own: string[] = [];
+  const targets: Array<{ ref: string; label: string }> = [];
+  let branchExists = false;
   if (agent.branch && await localBranchExists(agent.branch, cwd)) {
+    branchExists = true;
     refs.push(`refs/heads/${agent.branch}`);
     own.push(agent.branch);
   }
+  let headBranch: string | undefined;
   if (wtExists) {
     refs.push('HEAD');
     try {
       const head = (await execGitFileAsync(['symbolic-ref', '--quiet', 'HEAD'], cwd)).trim();
-      if (head.startsWith('refs/heads/')) own.push(head.slice('refs/heads/'.length));
+      if (head.startsWith('refs/heads/')) {
+        headBranch = head.slice('refs/heads/'.length);
+        own.push(headBranch);
+      }
     } catch (err) {
-      // symbolic-ref exits 1 on a detached HEAD; anything else is a failure.
+      // telemetry-exempt: symbolic-ref exits 1 on a detached HEAD; anything else is a failure.
       if ((err as { code?: unknown } | null)?.code !== 1) throw err;
     }
+    targets.push({ ref: 'HEAD', label: headBranch ?? 'HEAD' });
   }
-  return { refs, own };
+  if (branchExists && agent.branch && headBranch !== agent.branch) {
+    targets.push({ ref: `refs/heads/${agent.branch}`, label: agent.branch });
+  }
+  return { refs, own, targets };
 }
 
 /**
@@ -5954,17 +6331,18 @@ async function lostCommitsRange(
   refs: string[],
   excluded: string[],
   cwd: string,
-): Promise<{ range: string[]; hasRemote: boolean }> {
-  const remotes = (await execGitFileAsync(['remote'], cwd)).trim();
-  if (remotes) {
+): Promise<{ range: string[]; hasRemote: boolean; remotes: string[] }> {
+  const rawRemotes = (await execGitFileAsync(['remote'], cwd)).trim();
+  const remotes = rawRemotes ? rawRemotes.split(/\r?\n/).map((r) => r.trim()).filter(Boolean) : [];
+  if (remotes.length > 0) {
     // A remote with no remote-tracking refs was never fetched; every commit
     // would read as unpushed, which says nothing useful.
     const tracking = (await execGitFileAsync(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes'], cwd)).trim();
     if (!tracking) throw new Error('its remote has never been fetched');
-    return { range: [...refs, '--not', '--remotes'], hasRemote: true };
+    return { range: [...refs, '--not', '--remotes'], hasRemote: true, remotes };
   }
   const exclusions = [...new Set(excluded)].map((r) => `--exclude=${r}`);
-  return { range: [...refs, '--not', ...exclusions, '--branches'], hasRemote: false };
+  return { range: [...refs, '--not', ...exclusions, '--branches'], hasRemote: false, remotes: [] };
 }
 
 /**
@@ -5993,7 +6371,7 @@ async function runDisposeChecks(
   }
   const cwd = wtExists ? wt : gitRoot;
 
-  const { refs, own } = await refsDeletedWith(agent, cwd, wtExists);
+  const { refs, own, targets } = await refsDeletedWith(agent, cwd, wtExists);
   // Without Clubhouse's own config (clubhouse-owned-files.ts); throws, and so blocks, if git fails.
   const dirty = wtExists ? (await uncommittedPorcelain(cwd)).length : 0;
   if (refs.length === 0) {
@@ -6001,17 +6379,103 @@ async function runDisposeChecks(
     return { dirty: 0, unpushed: 0, unmerged: 0 };
   }
 
-  const { range } = await lostCommitsRange(refs, [...own, ...alsoDisposed], cwd);
-  const unpushed = await gitCount(['rev-list', '--count', ...range], cwd);
+  const excluded = [...own, ...alsoDisposed];
+  const { range, hasRemote, remotes } = await lostCommitsRange(refs, excluded, cwd);
+  const rawUnpushed = await gitCount(['rev-list', '--count', ...range], cwd);
 
-  // Information only: merged into main/master, else into the parent's branch
-  // (a parent in another project, #2511, has its branch in another repository).
+  // Resolve remote default branch once when a remote exists (used for both landed-content proof and unmerged count).
+  const remoteDefault = hasRemote ? await findRemoteDefaultBranch(cwd, remotes) : null;
+
+  let unpushed = rawUnpushed;
+  let landedProof: HelperDisposeLandedProof | undefined;
+  let unpushedCommits: HelperDisposeCommit[] = [];
+
+  if (rawUnpushed > 0) {
+    // Cause 2 (#5883): exclude older shared history from the helper's starting commit
+    // ONLY when it is still reachable from at least one surviving local or remote ref.
+    const recordedStart = agent.createdFromCommit ?? agent.branchStartSha;
+    const validStartSha = hasRemote && recordedStart && SHA_PATTERN.test(recordedStart)
+      ? await resolveCommitSha(recordedStart, cwd)
+      : null;
+
+    const afterStartFilter = hasRemote && validStartSha
+      ? await countRemainingUnpushed(refs, hasRemote, excluded, validStartSha, cwd)
+      : rawUnpushed;
+
+    if (afterStartFilter === 0) {
+      unpushed = 0;
+    } else {
+      // Cause 1 (#5883): prove unpushed refs are landed on the remote default branch via
+      // `git merge-tree --write-tree <landingSha> <refSha>` === `<landingSha>^{tree}`.
+      // Every distinct ref being deleted must pass; fail closed on any conflict, git error,
+      // or missing remote default branch.
+      let unlandedTargets = targets;
+      if (hasRemote && remoteDefault) {
+        const landingSha = await resolveLandingCommit(agent.handoff?.landingCommit, remoteDefault, cwd);
+        const landingTreeSha = await resolveTreeSha(landingSha, cwd);
+        if (landingTreeSha) {
+          const remaining: Array<{ ref: string; label: string }> = [];
+          for (const target of targets) {
+            const refCount = targets.length === 1
+              ? afterStartFilter
+              : await countRemainingUnpushed([target.ref], hasRemote, excluded, validStartSha, cwd);
+            if (refCount === 0) continue;
+            const refSha = await resolveCommitSha(target.ref, cwd);
+            const proved = refSha ? await proveRefLandedInCommit(landingSha, landingTreeSha, refSha, cwd) : false;
+            if (!proved) remaining.push(target);
+          }
+          unlandedTargets = remaining;
+          if (remaining.length === 0) {
+            const shortCommit = await abbreviateSha(landingSha, cwd);
+            landedProof = {
+              commitCount: afterStartFilter,
+              commit: landingSha,
+              shortCommit,
+              remoteDefaultBranch: remoteDefault.name,
+            };
+          }
+        }
+      }
+
+      if (landedProof) {
+        unpushed = 0;
+      } else {
+        unpushed = unlandedTargets.length === targets.length
+          ? afterStartFilter
+          : await countRemainingUnpushed(unlandedTargets.map((t) => t.ref), hasRemote, excluded, validStartSha, cwd);
+        if (unpushed > 0) {
+          unpushedCommits = await listRemainingUnpushedCommits(unlandedTargets, hasRemote, excluded, validStartSha, cwd);
+        }
+      }
+    }
+  }
+
+  // Cause 3 (#5883): compare `unmerged` against the remote default branch when one exists,
+  // falling back to local main/master, then to the parent's local branch (a parent in another
+  // project, #2511, has its branch in another repository). Information only.
   const parentBranch = agent.parentAgentId && !agent.parentProjectPath ? agentsById.get(agent.parentAgentId)?.branch : undefined;
-  let base = await findLocalBase(cwd);
-  if (!base && parentBranch && await localBranchExists(parentBranch, cwd)) base = `refs/heads/${parentBranch}`;
-  const unmerged = base ? await gitCount(['rev-list', '--count', ...refs, '--not', base], cwd) : null;
+  let baseRef: string | null = remoteDefault ? remoteDefault.ref : null;
+  let unmergedBase: string | undefined = remoteDefault ? remoteDefault.name : undefined;
+  if (!baseRef) {
+    const localBase = await findLocalBase(cwd);
+    if (localBase) {
+      baseRef = localBase;
+      unmergedBase = localBase.replace(/^refs\/heads\//, '');
+    } else if (parentBranch && await localBranchExists(parentBranch, cwd)) {
+      baseRef = `refs/heads/${parentBranch}`;
+      unmergedBase = parentBranch;
+    }
+  }
+  const unmerged = baseRef ? await gitCount(['rev-list', '--count', ...refs, '--not', baseRef], cwd) : null;
 
-  return { dirty, unpushed, unmerged };
+  return {
+    dirty,
+    unpushed,
+    unmerged,
+    ...(unmergedBase ? { unmergedBase } : {}),
+    ...(landedProof ? { landedProof } : {}),
+    ...(unpushedCommits.length > 0 ? { unpushedCommits } : {}),
+  };
 }
 
 // --- Temporary worktrees in the agent's scratch folder (#5269) ---
@@ -6074,8 +6538,14 @@ async function listScratchWorktrees(gitRoot: string, agentId: string): Promise<S
 
 /**
  * What removing a scratch worktree would lose: uncommitted files, and commits
- * on its HEAD that are neither pushed nor merged into main/master. `doomed`
- * names the branches being deleted along with it.
+ * on its HEAD that are neither pushed (when a remote exists) nor reachable
+ * from a surviving local branch / local base branch (`main`/`master`).
+ *
+ * Deliberately does NOT apply the helper's `landedProof` or `createdFromCommit`
+ * exemptions: temporary scratch worktrees may hold unrelated commits, so they
+ * remain protected unless explicitly pushed or merged into a surviving base.
+ * A local base branch is never treated as surviving if it is itself checked
+ * out in this scratch worktree or in `doomed` (#5883).
  */
 async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doomed: string[]): Promise<ScratchWorktreeAtRisk> {
   const exists = await pathExists(worktree.path);
@@ -6085,9 +6555,15 @@ async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doo
   const cwd = exists ? worktree.path : gitRoot;
   const dirty = exists ? (await uncommittedPorcelain(cwd)).length : 0;
   const ref = exists ? 'HEAD' : worktree.head;
-  const { range } = await lostCommitsRange([ref], [...(worktree.branch ? [worktree.branch] : []), ...doomed], cwd);
-  const base = await findLocalBase(cwd);
-  const unpushed = await gitCount(['rev-list', '--count', ...range, ...(base ? [base] : [])], cwd);
+  const excluded = [...(worktree.branch ? [worktree.branch] : []), ...doomed];
+  const { range, hasRemote } = await lostCommitsRange([ref], excluded, cwd);
+  // With a remote, commits merged into local main/master are also kept unless
+  // that base branch itself is being deleted or checked out only in this worktree.
+  // Without a remote, `range` already excludes all non-doomed `--branches`.
+  const base = hasRemote ? await findLocalBase(cwd) : null;
+  const baseShort = base ? base.replace(/^refs\/heads\//, '') : null;
+  const survivingBase = base && baseShort && !excluded.includes(baseShort) ? base : null;
+  const unpushed = await gitCount(['rev-list', '--count', ...range, ...(survivingBase ? [survivingBase] : [])], cwd);
   return { path: worktree.path, dirty, unpushed };
 }
 
@@ -6346,7 +6822,7 @@ export async function resolveHelpersForDelete(
     const kept: string[] = [];
     // This is an explicit mutation. Verify first, then load the mutable entry
     // so its merge baseline still includes the helper links being removed.
-    if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new Error('Agent not found');
+    if (!await getDurableConfig(projectPath, agentId, { forLaunch: true })) throw new AgentNotFoundError();
     const current = await readAgents(projectPath);
     noteDeleteReviewEffect();
     await writeAgents(projectPath, releaseHelpersOf(current, agentId, kept));
@@ -6662,4 +7138,8 @@ export async function deleteUnregister(...args: Parameters<typeof deleteUnregist
 
 export async function setParentAgent(...args: Parameters<typeof setParentAgentGuardedInner>): ReturnType<typeof setParentAgentGuardedInner> {
   return withAgentActivity(args[1], () => setParentAgentGuardedInner(...args));
+}
+
+export async function transferHelperParent(...args: Parameters<typeof transferHelperParentGuardedInner>): ReturnType<typeof transferHelperParentGuardedInner> {
+  return withAgentActivity(args[1], () => transferHelperParentGuardedInner(...args));
 }

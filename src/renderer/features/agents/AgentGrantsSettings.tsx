@@ -9,9 +9,10 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantTarget } from '../../../shared/agent-grants';
 import {
-  GRANT_ACTION_LABELS, grantKey, grantTargetLabel, targetKey,
-  type AgentGrantsView, type GrantChangeMode, type GrantRow, type GrantToolMap,
+  GRANT_ACTION_LABELS, isExplicitDefaultGrantChoice, grantKey, grantTargetLabel, targetKey,
+  type AgentGrantsView, type GrantChangeHistoryEntry, type GrantChangeMode, type GrantRow, type GrantToolMap,
 } from '../../../shared/agent-grant-changes';
+import { GRANT_MODE_LABELS } from '../../../shared/grant-requests';
 import { Button } from '../../components/Button';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { Field, SectionHeading } from './agentSettingsUi';
@@ -36,11 +37,20 @@ export const SOURCE_LABEL: Record<GrantRow['source'], string | undefined> = {
   template: 'From its template',
   user: 'Set by you',
   dispatcher: 'Set by Dispatcher',
+  self: 'Changed by itself',
   none: undefined,
+};
+
+const HISTORY_ORIGIN_LABEL: Record<GrantChangeHistoryEntry['by'], string> = {
+  user: 'Set by you',
+  dispatcher: 'Set by Dispatcher',
+  self: 'Changed by itself',
+  undo: 'Undone',
 };
 
 const SET_FAILED = "Couldn't save that change, so it wasn't changed. Try again.";
 const RESET_FAILED = "Couldn't reset to defaults, so nothing changed. Try again.";
+const UNDO_FAILED = "Couldn't undo that permission change. Try again.";
 
 export interface GrantGroup {
   key: string;
@@ -87,6 +97,8 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
   // A failed change shows under its row (key); a failed reset shows at the top (key null).
   const [error, setError] = useState<{ key: string | null; message: string } | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [undoing, setUndoing] = useState<string | null>(null);
+  const [confirmSelfWriteRow, setConfirmSelfWriteRow] = useState<GrantRow | null>(null);
   // Replies can land out of order: only a reply to a later request replaces the view.
   const requestSeq = useRef(0);
   const appliedSeq = useRef(0);
@@ -97,6 +109,7 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     setPending({});
     setError(null);
     setLoadFailed(false);
+    setConfirmSelfWriteRow(null);
     if (!hasTarget) return;
     let cancelled = false;
     const seq = ++requestSeq.current;
@@ -126,10 +139,11 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     setView(next);
   };
 
-  const change = async (row: GrantRow, mode: GrantChangeMode) => {
+  const applyChange = async (row: GrantRow, mode: GrantChangeMode) => {
     if (!hasTarget) return;
     const key = grantKey(row);
     setError(null);
+    setConfirmSelfWriteRow(null);
     setPending((p) => ({ ...p, [key]: mode }));
     const seq = ++requestSeq.current;
     try {
@@ -148,6 +162,52 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
       delete rest[key];
       return rest;
     });
+  };
+
+  const change = (row: GrantRow, mode: GrantChangeMode) => {
+    if (row.action === 'grant.self.write' && mode === 'allow' && row.mode !== 'allow') {
+      setError(null);
+      setConfirmSelfWriteRow(row);
+      return;
+    }
+    void applyChange(row, mode);
+  };
+
+  const undoOne = async (historyEntryId: string) => {
+    if (!hasTarget) return;
+    setError(null);
+    setUndoing(historyEntryId);
+    const seq = ++requestSeq.current;
+    try {
+      const next = remoteTarget
+        ? await window.clubhouse.annexClient.agentUndoGrantChange(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, historyEntryId)
+        : await window.clubhouse.agent.undoGrantChange(projectPath!, agent.id, historyEntryId);
+      applyView(seq, next);
+    } catch (err) {
+      reportChromeActionFailed('agent_settings_save', err);
+      if (seq >= appliedSeq.current) setError({ key: null, message: UNDO_FAILED });
+    }
+    setUndoing(null);
+  };
+
+  const undoAllSelfChanges = async (entries: readonly GrantChangeHistoryEntry[]) => {
+    if (!hasTarget || entries.length === 0) return;
+    setError(null);
+    setUndoing('__all__');
+    try {
+      let latest: AgentGrantsView | null = null;
+      for (const entry of entries) {
+        const seq = ++requestSeq.current;
+        latest = remoteTarget
+          ? await window.clubhouse.annexClient.agentUndoGrantChange(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, entry.id)
+          : await window.clubhouse.agent.undoGrantChange(projectPath!, agent.id, entry.id);
+        applyView(seq, latest);
+      }
+    } catch (err) {
+      reportChromeActionFailed('agent_settings_save', err);
+      setError({ key: null, message: UNDO_FAILED });
+    }
+    setUndoing(null);
   };
 
   const reset = async () => {
@@ -201,16 +261,29 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
     );
   }
 
-  const changed = view.rows.some((r) => r.mode !== r.defaultMode);
+  const changed = view.rows.some((r) => r.mode !== r.defaultMode || ((isExplicitDefaultGrantChoice(r) || r.action === 'connection.read') && (r.source === 'user' || r.source === 'dispatcher' || r.source === 'self')));
   const groups = groupGrantRows(view.rows);
+  const history = [...(view.history ?? [])].reverse();
+  const activeSelfChanges = history.filter((e) => e.by === 'self' && !e.undoneAt);
+  const latestSelfEntryByKey = new Map<string, GrantChangeHistoryEntry>();
+  for (const entry of activeSelfChanges) {
+    const key = grantKey(entry);
+    if (!latestSelfEntryByKey.has(key)) latestSelfEntryByKey.set(key, entry);
+  }
+  const busy = resetting || undoing !== null;
 
   return (
     <div data-testid="agent-grants-settings">
       {intro}
       {!remoteTarget && <WaitingRequests agentId={agent.id} agentName={agent.name} onAnswered={() => setLoadAttempt((n) => n + 1)} />}
       <div className="flex items-center justify-end gap-3 min-h-[28px]">
+        {activeSelfChanges.length > 0 && (
+          <Button onClick={() => void undoAllSelfChanges(activeSelfChanges)} disabled={busy} data-testid="agent-grants-undo-all-self">
+            Undo all self-changes
+          </Button>
+        )}
         {changed && (
-          <Button onClick={() => void reset()} disabled={resetting} data-testid="agent-grants-reset">Reset to defaults</Button>
+          <Button onClick={() => void reset()} disabled={busy} data-testid="agent-grants-reset">Reset to defaults</Button>
         )}
       </div>
       {error && error.key === null && <p role="alert" className="mt-1 text-xs text-ctp-error">{error.message}</p>}
@@ -223,23 +296,73 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
           {!remoteTarget && group.rows[0].target.kind === 'connected' && <AgentConnectionSummary agentId={agent.id} onNavigate={onNavigate} />}
           {group.rows.map((row) => {
             const key = grantKey(row);
+            const selfUndoEntry = latestSelfEntryByKey.get(key);
+            const confirmSelfAllow = confirmSelfWriteRow && grantKey(confirmSelfWriteRow) === key;
             return (
-              <GrantRowField
-                key={key}
-                row={row}
-                tools={tools[row.action] ?? []}
-                targetLabel={group.label}
-                coveredBy={widerLabel(view, row.coveredBy)}
-                askedBy={widerLabel(view, row.askedBy)}
-                mode={pending[key] ?? row.mode}
-                disabled={resetting}
-                error={error?.key === key ? error.message : undefined}
-                onChange={(mode) => void change(row, mode)}
-              />
+              <div key={key}>
+                <GrantRowField
+                  row={row}
+                  tools={tools[row.action] ?? []}
+                  targetLabel={group.label}
+                  coveredBy={widerLabel(view, row.coveredBy)}
+                  askedBy={widerLabel(view, row.askedBy)}
+                  mode={pending[key] ?? row.mode}
+                  disabled={busy}
+                  error={error?.key === key ? error.message : undefined}
+                  onUndo={selfUndoEntry ? () => void undoOne(selfUndoEntry.id) : undefined}
+                  onChange={(mode) => change(row, mode)}
+                />
+                {confirmSelfAllow && (
+                  <div className="mb-2 rounded border border-ctp-warning/40 bg-ctp-warning/10 p-2.5 text-xs text-ctp-text flex flex-col gap-2" role="alert" data-testid="grant-self-write-allow-warning">
+                    <p>
+                      Setting <strong>Change own permissions</strong> to <strong>Allow</strong> lets {agent.name} raise or lower its own Clubhouse permissions immediately without asking first.
+                      Meta-permissions, raising agent deletion, and requests during remote or federated turns still require approval or are blocked. Every change is logged with one-click undo.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button kind="primary" disabled={busy} onClick={() => void applyChange(confirmSelfWriteRow, 'allow')} data-testid="grant-self-write-confirm-allow">
+                        Allow self-changes
+                      </Button>
+                      <Button kind="quiet" disabled={busy} onClick={() => setConfirmSelfWriteRow(null)} data-testid="grant-self-write-cancel-allow">
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })}
         </section>
       ))}
+      {history.length > 0 && (
+        <section className="mt-4" aria-label="Recent permission changes" data-testid="agent-grants-history">
+          <SectionHeading title="Recent permission changes" />
+          <ul className="mt-2 flex flex-col gap-2">
+            {history.map((entry) => (
+              <li key={entry.id} className="rounded border border-surface-0 bg-ctp-mantle/50 px-2.5 py-2 text-xs text-ctp-subtext1 flex items-start justify-between gap-3" data-testid={`agent-grant-history-item-${entry.id}`}>
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="text-ctp-text">
+                    <span>{GRANT_ACTION_LABELS[entry.action]}</span>
+                    {' on '}
+                    <span>{grantTargetLabel(entry.target)}</span>
+                    {': '}
+                    <span>{GRANT_MODE_LABELS[entry.beforeMode]} → {GRANT_MODE_LABELS[entry.afterMode]}</span>
+                  </div>
+                  <div className="text-ctp-overlay1">
+                    {HISTORY_ORIGIN_LABEL[entry.by]}
+                    {entry.undoneAt ? ' · Undone' : ''}
+                  </div>
+                  {entry.reason && <p className="text-ctp-subtext1">Reason: {entry.reason}</p>}
+                </div>
+                {!entry.undoneAt && entry.by !== 'undo' && (
+                  <Button kind="quiet" disabled={busy} onClick={() => void undoOne(entry.id)} data-testid={`agent-grant-history-undo-${entry.id}`}>
+                    Undo
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
@@ -263,7 +386,7 @@ function widerLabel(view: AgentGrantsView | null, key: string | undefined): stri
   return wider ? grantTargetLabel(wider.target) : undefined;
 }
 
-export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tools, mode, disabled, error, onChange }: {
+export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tools, mode, disabled, error, onUndo, onChange }: {
   row: GrantRow;
   targetLabel: string;
   /** A wider row allows this action: this row's own setting would change nothing. */
@@ -276,6 +399,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
   mode: GrantChangeMode;
   disabled: boolean;
   error: string | undefined;
+  onUndo?: () => void;
   onChange: (mode: GrantChangeMode) => void;
 }) {
   const name = useId();
@@ -287,25 +411,39 @@ export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tool
         {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
         {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
         {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
+        {row.action === 'connection.read' && row.followsConnections && mode === row.mode && <span className="text-xs text-ctp-overlay1">Follows Make and remove connections until you set it.</span>}
+        {row.action === 'grant.self.write' && mode === 'allow' && (
+          <span className="text-xs text-ctp-warning" data-testid="grant-self-write-active-warning">
+            Can change its own Clubhouse permissions immediately without asking first (except meta-permissions, raising deletion, and remote/federated turns).
+          </span>
+        )}
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
-        <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
-          {MODES.map((m) => (
-            <label
-              key={m.mode}
-              className={`flex items-center gap-1.5 text-xs ${off ? 'text-ctp-overlay0 cursor-not-allowed' : 'text-ctp-subtext1 cursor-pointer'}`}
-            >
-              <input
-                type="radio"
-                name={name}
-                value={m.mode}
-                checked={mode === m.mode}
-                disabled={off}
-                onChange={() => onChange(m.mode)}
-                className="w-3.5 h-3.5 accent-ctp-accent shrink-0 disabled:cursor-not-allowed"
-              />
-              {m.label}
-            </label>
-          ))}
+        <div className="flex items-center gap-3">
+          <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
+            {MODES.map((m) => (
+              <label
+                key={m.mode}
+                className={`flex items-center gap-1.5 text-xs ${off ? 'text-ctp-overlay0 cursor-not-allowed' : 'text-ctp-subtext1 cursor-pointer'}`}
+              >
+                <input
+                  type="radio"
+                  name={name}
+                  value={m.mode}
+                  checked={mode === m.mode}
+                  disabled={off}
+                  onClick={() => { if (row.action === 'connection.read' && m.mode === mode) onChange(m.mode); }}
+                  onChange={() => onChange(m.mode)}
+                  className="w-3.5 h-3.5 accent-ctp-accent shrink-0 disabled:cursor-not-allowed"
+                />
+                {m.label}
+              </label>
+            ))}
+          </div>
+          {onUndo && (
+            <Button kind="quiet" disabled={disabled} onClick={onUndo} data-testid={`agent-grant-row-undo-${grantKey(row)}`}>
+              Undo
+            </Button>
+          )}
         </div>
       </Field>
       {tools && (

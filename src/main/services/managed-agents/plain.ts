@@ -177,10 +177,11 @@ async function readState(deps: PlainDeps, projectPath: string, agentId: string):
   let antigravity: PlainState['antigravity'];
   let agyRestoreText: string | null = null;
   if (provider.id === ANTIGRAVITY_PROVIDER_ID) {
-    // Text outside Clubhouse's block was never taken, so it is already the person's current file.
+    // Legacy marked AGENTS.md from an earlier Clubhouse version (#3792): unwrap or strip the block.
+    // New managed Antigravity deliveries (#5893) own AGENTS.md whole without markers and use the standard path below.
     const results = await antigravityPlainResults(worktree);
-    instructionsNote = undefined;
     if (results) {
+      instructionsNote = undefined;
       const restore = !instrCopy ? null : results.outside.length > 0 ? results.outside : instrBefore !== null ? Buffer.from(instrBefore, 'utf-8') : null;
       antigravity = { current: results.current, restore, keep: results.unwrapped };
       agyRestoreText = restore?.toString('utf-8') ?? null;
@@ -250,7 +251,7 @@ async function readState(deps: PlainDeps, projectPath: string, agentId: string):
 
   // Everything the switch would write, and what it was worked out from: a setup or file change since the preview refuses it.
   const token = createHash('sha256').update(JSON.stringify([instrNow, instrCopy, instrBefore, instructionsResult, agyRestoreText, mcpNowRaw, mcp?.before?.copy ?? null, mcpCopyRaw, mcpResult])).digest('hex').slice(0, 32);
-  const agyResult = provider.id === ANTIGRAVITY_PROVIDER_ID;
+  const agyResult = !!antigravity;
   return {
     agent, provider, worktree, instructionsResult, mcpResult, manifests, ...(antigravity && { antigravity }),
     preview: {
@@ -338,7 +339,7 @@ export async function switchToPlain(
       // telemetry-exempt: collected and reported to the person below, with the reason.
       failures.push(`Its instructions file couldn't be written (${reason(err)}).`);
     }
-  } else if (choice.restoreInstructions && state.instructionsResult !== null && provider.id !== ANTIGRAVITY_PROVIDER_ID) {
+  } else if (choice.restoreInstructions && state.instructionsResult !== null) {
     try {
       await provider.writeInstructions(worktree, state.instructionsResult);
     } catch (err) {

@@ -1069,12 +1069,12 @@ export async function forwardDispatcherRead(callerId: string, targetAddress: str
 export async function forwardAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, authorize?: () => boolean, heldApproval?: HeldMessageApprovalFactory): Promise<McpToolResult> {
   const router = federationRequestRouter();
   if (tool === 'hand_off_request' && router) return router.offer(callerId, targetId, args);
-  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, () => router?.cause(callerId, args), authorize, undefined, heldApproval);
+  return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, (currentArgs = args) => router?.cause(callerId, currentArgs), authorize, undefined, heldApproval);
 }
 
 /** Main-only transport entry. A model never supplies the causal context or prepared envelope. */
 export async function forwardPreparedAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, prepared?: (id: string) => void,
-  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: () => AnnexCallContext | undefined, authorize?: () => boolean, wake?: SourceWakeCall, heldApproval?: HeldMessageApprovalFactory): Promise<McpToolResult> {
+  direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: (currentArgs?: Record<string, unknown>) => AnnexCallContext | undefined, authorize?: () => boolean, wake?: SourceWakeCall, heldApproval?: HeldMessageApprovalFactory): Promise<McpToolResult> {
   const { agentId: to } = parseAgentAddress(targetId);
   const machine = remoteMachineOf(targetId);
   const heldOwner = transport, heldStore = deliveries, heldLifecycle = lifecycle;
@@ -1136,7 +1136,7 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   // A keyed management call keeps one fixed root (#4011), so the same key in a later turn is the same call.
   const fixedRoot = FEDERATION_MANAGEMENT_TOOLS.has(tool) && args.idempotency_key !== undefined;
   if (!retainedContext && !context && !fixedRoot) {
-    try { context = resolveCause?.(); }
+    try { context = resolveCause?.(args); }
     catch (err) { return text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); } // telemetry-exempt: invalid ancestry selection is returned to the caller
   }
   context = fixedRoot ? { rootId: callId, depth: 0 } : retainedContext ?? context ?? { rootId: callId, depth: 0 };
@@ -1259,7 +1259,7 @@ export async function forwardWakeAgentCall(callerId: string, targetId: string, t
     try {
       const router = federationRequestRouter();
       return await forwardPreparedAgentCall(callerId, targetId, targetName, WAKE_TOOL, args, Date.now(), undefined, undefined, undefined,
-        () => router?.cause(callerId, args), original.authorize, original);
+        (currentArgs = args) => router?.cause(callerId, currentArgs), original.authorize, original);
     } finally {
       original.busy = false;
       if (!original.pending && sourceWakeCalls.get(callId) === original) { sourceWakeCalls.delete(callId); original.dispose?.(); }

@@ -1,5 +1,6 @@
 import { useUIStore } from '../../stores/uiStore';
 import { GrantRequestList } from '../../features/agents/GrantRequestList';
+import { McpInstallReview, useInstallationReviews } from '../../features/agents/McpInstallReview';
 import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
@@ -22,15 +23,16 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
   const appRequests = useAppGrantRequests();
+  const installations = useInstallationReviews();
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
   const reviews = approvals.filter((item) => item.request);
-  if (items.length === 0 && hostOnly.length === 0 && reviews.length === 0 && appRequests.length === 0) return null;
+  if (items.length === 0 && hostOnly.length === 0 && reviews.length === 0 && appRequests.length === 0 && installations.length === 0) return null;
   return (
     <section aria-label="Needs you" data-testid="needs-you" className="flex-shrink-0 pb-1">
       <div className="flex items-center px-3 pt-2 pb-1 text-xs font-semibold text-ctp-warning">
         <span>Needs you</span>
-        <span className="ml-auto font-normal text-ctp-subtext0">{Math.max(items.length, approvals.length) + appRequests.length}</span>
+        <span className="ml-auto font-normal text-ctp-subtext0">{Math.max(items.length, approvals.length) + appRequests.length + installations.length}</span>
       </div>
       <div className="flex flex-col gap-px px-1.5">
         {items.map((item) => {
@@ -70,6 +72,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
             </button>
           );
         })}
+        {installations.map(card => <McpInstallReview key={card.id} card={card} />)}
         {appRequests.length > 0 && <GrantRequestList agentId="__app__" agentName="Clubhouse" />}
         {/* The open Dispatcher pane owns these controls while its chat is visible. */}
         {reviews.length > 0 && !dispatcherOpen && <RemoteApprovals />}

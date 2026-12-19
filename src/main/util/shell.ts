@@ -201,7 +201,7 @@ export function invalidateShellEnvironmentCache(): void {
 }
 
 /**
- * Variables a Claude Code host session sets in its own environment. When
+ * Launch-only variables from Clubhouse or its host session. When
  * Clubhouse is launched from inside a Claude Code session (`npm start` in a
  * Claude Code terminal, or the app opened from a Claude desktop session), it
  * inherits them, and every agent it spawns would inherit them too. They
@@ -214,6 +214,9 @@ export function invalidateShellEnvironmentCache(): void {
  * so this is deliberately not a CLAUDE_CODE_* wildcard.
  */
 export const HOST_SESSION_ENV_VARS: readonly string[] = [
+  // The test launcher's update policy applies only to Clubhouse itself.
+  'CLUBHOUSE_DISABLE_AUTO_UPDATE',
+
   // Nested-agent markers: the CLI refuses to start, or starts as a child of
   // the host, when it sees these.
   'CLAUDECODE',
@@ -274,7 +277,7 @@ export function isHostSessionEnvVar(key: string): boolean {
 }
 
 /**
- * Remove inherited Claude Code host-session variables (see
+ * Remove inherited host-session variables (see
  * HOST_SESSION_ENV_VARS). Mutates and returns the given env object.
  */
 export function cleanSpawnEnv<T extends Record<string, string | undefined>>(env: T): T {

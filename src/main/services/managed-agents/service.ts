@@ -1884,7 +1884,7 @@ export function checkTemplateSettings(raw: unknown): ManagedTemplateSettings {
   if (s.grants !== undefined) {
     // Fixed rows and Helper control's rows are dropped quietly when kept; anything malformed refuses the call.
     const wellFormed = Array.isArray(s.grants)
-      && (s.grants as unknown[]).every((g) => normalizeTemplateGrants([g])?.length === 1 || isDroppedQuietly(g));
+      && (s.grants as unknown[]).every((g) => normalizeTemplateGrants([g], (g as TemplateGrant)?.action === 'connection.read')?.length === 1 || isDroppedQuietly(g));
     if (!wellFormed) bad('Clubhouse permissions aren\'t a list of an action, a target, and off, ask or allow');
   }
   if (s.orchestration !== undefined) {

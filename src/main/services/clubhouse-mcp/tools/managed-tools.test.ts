@@ -913,6 +913,53 @@ describe('templates', () => {
     ]);
   });
 
+  it.each([
+    ['lowered while the agent is made', 'before', 'off'],
+    ['lowered by a change already queued ahead of the save', 'queued', 'off'],
+    ['unchanged', 'never', 'ask'],
+  ] as const)('limits a template\'s permissions to what the creator holds as they are saved: %s', async (_name, when, mode) => {
+    const write = { action: 'settings.app.write', target: { kind: 'app' } } as const;
+    const t = await managedAgents().saveTemplate({ name: `Late ${when}`, description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: { grants: [{ ...write, mode: 'allow' }] } });
+    const service = managedAgents();
+    const saveSetup = service.saveSetup.bind(service);
+    let lowering: Promise<unknown> | undefined;
+    const spy = vi.spyOn(service, 'saveSetup').mockImplementation(async (...args: Parameters<typeof saveSetup>) => {
+      const saved = await saveSetup(...args);
+      if (when !== 'never') lowering = updateAgentGrantChanges('dispatcher', () => ({ changes: [{ ...write, mode: 'off' }] }));
+      if (when === 'before') await lowering;
+      return saved;
+    });
+    try {
+      const made = await call('create_managed_agent', { project: 'Clubhouse', name: `late-${when}`, templateId: t.id });
+      expect(made.isError).toBeFalsy();
+      expect(spy).toHaveBeenCalled();
+      expect(getAgentGrantChanges(made.json.id)?.template).toEqual([{ ...write, mode }]);
+    } finally {
+      spy.mockRestore();
+      await lowering;
+      await updateAgentGrantChanges('dispatcher', () => undefined);
+    }
+  });
+
+  it('limits permissions added to a template after the first read', async () => {
+    const write = { action: 'settings.app.write', target: { kind: 'app' } } as const;
+    const setup = { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] };
+    const t = await managedAgents().saveTemplate({ name: 'Grows', description: '', setup, settings: {} });
+    const service = managedAgents();
+    const read = service.setupFromTemplate.bind(service);
+    const spy = vi.spyOn(service, 'setupFromTemplate').mockImplementation(async (id) => {
+      await service.saveTemplate({ id: t.id, name: 'Grows', description: '', setup, settings: { grants: [{ ...write, mode: 'allow' }] } });
+      return read(id);
+    });
+    try {
+      const made = await call('create_managed_agent', { project: 'Clubhouse', name: 'grown', templateId: t.id });
+      expect(made.isError).toBeFalsy();
+      expect(spy).toHaveBeenCalled();
+      // Ask first is the most the Dispatcher holds here.
+      expect(getAgentGrantChanges(made.json.id)?.template).toEqual([{ ...write, mode: 'ask' }]);
+    } finally { spy.mockRestore(); }
+  });
+
   it('push keeps the template\'s settings when the call leaves them out', async () => {
     const t = (await call('save_agent_template', { name: 'Settings stay', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { model: 'opus', orchestration: { maxHelpers: 2 } } })).json;
     const preview = await call('push_agent_template', { id: t.id, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] });

@@ -106,11 +106,12 @@ async function runTurn(turnId: string, edit: () => void, agentId = 'agent-1'): P
   expect(!!(await listTurns(agentId)).find((t) => t.turnId === turnId)?.end).toBe(true);
 }
 async function settle(check: () => Promise<boolean>): Promise<void> {
-  for (let i = 0; i < 100; i++) {
-    if (await check()) return;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  throw new Error('timed out waiting for checkpoints');
+  await vi.waitFor(
+    async () => {
+      if (!(await check())) throw new Error('timed out waiting for checkpoints');
+    },
+    { timeout: 5_000, interval: 20 },
+  );
 }
 
 beforeEach((context) => {

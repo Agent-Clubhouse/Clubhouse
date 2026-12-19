@@ -86,7 +86,7 @@ describe('disposing a helper with temporary worktrees', () => {
     commit(dir, 'x.txt');
     git(['push', '-q', 'origin', 'HEAD:refs/heads/side'], dir);
 
-    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
+    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0, unmergedBase: 'origin/main' });
     expect((await disposeHelper(project, HELPER)).ok).toBe(true);
 
     expect(fs.existsSync(dir)).toBe(false);
@@ -172,7 +172,7 @@ describe('disposing a helper with temporary worktrees', () => {
     fs.rmSync(missing, { recursive: true, force: true });
     scratch('mine');
 
-    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
+    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0, unmergedBase: 'origin/main' });
     expect((await disposeHelper(project, HELPER)).ok).toBe(true);
 
     expect(fs.existsSync(path.join(outside, 'notes.txt'))).toBe(true);
@@ -191,6 +191,20 @@ describe('disposing a helper with temporary worktrees', () => {
     expect(fs.existsSync(path.join(dirty, 'notes.txt'))).toBe(true);
     expect(fs.existsSync(clean)).toBe(false);
     expect(fs.existsSync(path.join(project, '.clubhouse', 'agents', 'helper-a'))).toBe(false);
+  });
+
+  it('blocks on an unpushed commit made on a scratch worktree even when it checks out local main (#5883)', async () => {
+    // Detach the main repo so a scratch worktree can check out local main directly.
+    git(['checkout', '-q', '--detach', 'main']);
+    const dir = path.join(agentScratchDir(HELPER)!, 'on-main');
+    git(['worktree', 'add', '-q', dir, 'main']);
+    commit(dir, 'local-main-only.txt');
+
+    const checks = await getDisposeChecks(project, HELPER);
+    expect(checks.unpushed).toBe(1);
+    expect(checks.scratch).toEqual([{ path: real(dir), dirty: 0, unpushed: 1 }]);
+    expect((await disposeHelper(project, HELPER)).ok).toBe(false);
+    expect(fs.existsSync(dir)).toBe(true);
   });
 });
 

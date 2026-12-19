@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as replay from './annex-event-replay';
 
 describe('annex-event-replay', () => {
@@ -109,6 +109,42 @@ describe('annex-event-replay', () => {
 
     // The oldest seq should now be 2 (first event seq=1 was evicted)
     expect(replay.getOldestSeq()).toBe(2);
+  });
+
+  it('evicts only one real event for a burst larger than the entire ring', () => {
+    for (let i = 0; i < 10_000; i++) replay.pushEvent('pty:data', { data: i });
+    replay.pushEvent('chat:event', null);
+    const bytes = replay.sizeInBytes();
+    for (let i = 0; i < 10_000; i++) replay.pushEvent('chat:event', null);
+    expect(replay.getOldestSeq()).toBe(2);
+    expect(replay.size()).toBe(10_000);
+    expect(replay.sizeInBytes()).toBe(bytes);
+    const events = replay.getEventsSince(1)!;
+    expect(events[0]).toMatchObject({ seq: 2, payload: { data: 1 } });
+    expect(events.at(-2)).toMatchObject({ seq: 10_000, payload: { data: 9999 } });
+    expect(events.at(-1)).toMatchObject({ seq: 20_001, payload: null });
+  });
+
+  it('ages a gap from its newest cursor without changing earlier reads', () => {
+    const hour = 60 * 60 * 1000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const first = replay.pushEvent('chat:event', null);
+      const earlier = replay.getEventsSince(0);
+      now.mockReturnValue(hour);
+      const last = replay.pushEvent('chat:event', null);
+      now.mockReturnValue(hour + 1);
+      replay.evictStale();
+      expect(earlier).toEqual([expect.objectContaining({ seq: first })]);
+      expect(replay.getOldestSeq()).toBe(first);
+      expect(replay.getEventsSince(first)).toEqual([expect.objectContaining({ seq: last, payload: null })]);
+      now.mockReturnValue(2 * hour + 1);
+      replay.evictStale();
+      expect(replay.sizeInBytes()).toBe(0);
+      expect(replay.size()).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('clearForAgent preserves correct events after ring buffer wraps', () => {

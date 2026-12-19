@@ -72,15 +72,16 @@ afterEach(() => {
 
 const KEY = fileKey('/project', 'a.ts');
 
-/** The viewer over a fake disk, with unsaved edits typed into a.ts. */
-async function editOpenFile() {
+/** The viewer over a fake disk, optionally with unsaved edits in a.ts. */
+async function openFile(edit: boolean) {
+  let modifiedAt = 1;
   const disk: Record<string, string> = { 'a.ts': 'AS OPENED', 'b.ts': 'OTHER FILE' };
   let report = () => {};
   const api = createMockAPI({
     files: {
       ...createMockAPI().files,
       readFile: vi.fn(async (path: string) => disk[path]),
-      stat: vi.fn(async () => ({ size: 10, isDirectory: false, isFile: true, modifiedAt: 1 })),
+      stat: vi.fn(async () => ({ size: 10, isDirectory: false, isFile: true, modifiedAt })),
       watch: vi.fn((_glob: string, listener: (events: Array<{ type: 'modified'; path: string }>) => void) => {
         report = () => listener([{ type: 'modified', path: 'a.ts' }]);
         return { dispose: () => {} };
@@ -96,8 +97,8 @@ async function editOpenFile() {
     await waitFor(() => expect(fake.editors.length).toBeGreaterThan(before));
   };
   await show('a.ts');
-  act(() => fake.editors[fake.editors.length - 1].type('MY UNSAVED EDIT'));
-  return { api, disk, show, reportChange: () => act(async () => { report(); }) };
+  if (edit) act(() => fake.editors[fake.editors.length - 1].type('MY UNSAVED EDIT'));
+  return { api, disk, show, reportChange: () => act(async () => { modifiedAt++; await report(); }) };
 }
 
 function expectDraftKept() {
@@ -106,8 +107,28 @@ function expectDraftKept() {
   expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(true);
 }
 
+it.each([false, true])('handles two completed changes while the tab is away (edited: %s)', async (edit) => {
+  const { api, disk, show, reportChange } = await openFile(edit);
+  await show('b.ts');
+  vi.mocked(api.files.readFile).mockClear();
+  disk['a.ts'] = 'FIRST';
+  await reportChange();
+  disk['a.ts'] = 'SECOND';
+  await reportChange();
+  expect(api.files.readFile).toHaveBeenCalledTimes(2);
+  await show('a.ts');
+
+  if (edit) {
+    expectDraftKept();
+  } else {
+    expect(getModelContent(KEY)).toBe('SECOND');
+    expect(isModelDirty(KEY)).toBe(false);
+    expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(false);
+  }
+});
+
 it('keeps unsaved edits across switching away, a change on disk, and switching back', async () => {
-  const { api, disk, show, reportChange } = await editOpenFile();
+  const { api, disk, show, reportChange } = await openFile(true);
   await show('b.ts');
   disk['a.ts'] = 'CHANGED ON DISK';
   vi.mocked(api.files.readFile).mockClear();
@@ -133,7 +154,7 @@ it('keeps unsaved edits across switching checkout scope and back', async () => {
     activeAgentId: 'a1',
   });
   useChromeStore.setState({ projectScopeId: 'p1' });
-  const { api, disk } = await editOpenFile();
+  const { api, disk } = await openFile(true);
 
   // Select the agent: its worktree has its own set of tabs.
   act(() => useChromeStore.setState({ projectScopeId: null }));

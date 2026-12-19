@@ -105,7 +105,7 @@ describe('SessionPickerDialog', () => {
     await waitFor(() => {
       expect(screen.getByTestId('session-picker-dialog')).toBeInTheDocument();
     });
-    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalled();
   });
 

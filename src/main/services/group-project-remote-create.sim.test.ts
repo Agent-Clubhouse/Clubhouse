@@ -380,32 +380,38 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
       });
       return { calls: () => calls, heal: () => { failing = false; } };
     };
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+    // The recovery start runs behind the request that found it, so wait for what it does: its lookup, or
+    // its answer leaving the file as started. Every later request on that computer queues behind it.
+    const lookedUp = (lookup: { calls: () => number }) => vi.waitFor(() => expect(lookup.calls()).toBeGreaterThanOrEqual(1), SETTLE);
+    const startsSettled = () => vi.waitFor(async () => {
+      const { items } = JSON.parse(await fsp.readFile(answersFile(B), 'utf-8')) as { items: Array<{ started?: boolean }> };
+      expect(items.some((e) => e.started === false)).toBe(false);
+    }, SETTLE);
 
     it('stays pending after a thrown lookup, then the next request starts it exactly once', async () => {
       const { asked, made } = await crashWindow('Lookup fails once');
       const lookup = lookupFails(made.id, 'until-healed');
       expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created', groupProjectId: made.id });
-      await settle();
+      await lookedUp(lookup);
       expect(lookup.calls()).toBeGreaterThanOrEqual(1);
       expect(startedOn.get('Studio')).toBeUndefined();
       lookup.heal();
       expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created', groupProjectId: made.id });
       await vi.waitFor(() => expect(startedOn.get('Studio')).toEqual([made.id]), SETTLE);
-      await retry(A, B, asked.requestId); await settle();
-      await unload(B); await load(B); await retry(A, B, asked.requestId); await settle();
+      await retry(A, B, asked.requestId); await startsSettled();
+      await unload(B); await load(B); await retry(A, B, asked.requestId); await startsSettled();
       expect(startedOn.get('Studio')).toEqual([made.id]);
     });
 
     it('stays pending after a thrown lookup, then a restart recovers it exactly once', async () => {
       const { asked, made } = await crashWindow('Lookup fails before restart');
-      lookupFails(made.id, 'until-healed');
-      await retry(A, B, asked.requestId); await settle();
+      const lookup = lookupFails(made.id, 'until-healed');
+      await retry(A, B, asked.requestId); await lookedUp(lookup);
       expect(startedOn.get('Studio')).toBeUndefined();
       await unload(B); await load(B); // the reload drops the failing spy: the restart's lookups succeed
       await retry(A, B, asked.requestId);
       await vi.waitFor(() => expect(startedOn.get('Studio')).toEqual([made.id]), SETTLE);
-      await unload(B); await load(B); await retry(A, B, asked.requestId); await settle();
+      await unload(B); await load(B); await retry(A, B, asked.requestId); await startsSettled();
       expect(startedOn.get('Studio')).toEqual([made.id]);
     });
 
@@ -413,10 +419,10 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
       const { asked, made } = await crashWindow('Group gone');
       const lookup = lookupFails(made.id, 'absent');
       expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created', groupProjectId: made.id });
-      await settle();
+      await lookedUp(lookup);
       const settled = lookup.calls();
       expect(settled).toBeGreaterThanOrEqual(1);
-      await retry(A, B, asked.requestId); await settle();
+      await retry(A, B, asked.requestId); await startsSettled();
       expect(lookup.calls()).toBe(settled);
       expect(startedOn.get('Studio')).toBeUndefined();
     });

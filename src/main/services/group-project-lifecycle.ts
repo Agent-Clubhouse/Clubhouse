@@ -12,6 +12,7 @@ import { agentRegistry } from './agent-registry';
 import type { BindingTargetKind } from './clubhouse-mcp/types';
 import { appLog } from './log-service';
 import { getAgentRuntime } from './agent-runtime';
+import { isShellSession } from './pty-shell-sessions';
 import { getAgentOrchestrator } from './agent-registry';
 import { getProvider } from '../orchestrators/registry';
 
@@ -44,6 +45,11 @@ export function injectPtyMessage(agentId: string, message: string): void {
         meta: { agentId, error: err instanceof Error ? err.message : String(err) },
       });
     });
+    return;
+  }
+  // A plain shell under this id is someone's terminal, not the agent's.
+  if (isShellSession(agentId)) {
+    appLog('core:group-project', 'info', 'PTY injection skipped: no agent terminal under this id', { meta: { agentId } });
     return;
   }
   if (ptyManager.isStopping(agentId)) {

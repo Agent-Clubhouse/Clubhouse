@@ -245,6 +245,16 @@ describe('app-handlers', () => {
 
   // --- Core ---
 
+  it('the update gate lists agents with pending work counted, as the remote restart checks them (#4703)', () => {
+    const live: LiveAgentInfo[] = [{
+      agentId: 'accepted-not-started', projectPath: 'project', orchestrator: 'claude-code',
+      runtime: 'chat', isWorking: true, lastActivity: null, resumeStrategy: 'auto',
+    }];
+    vi.mocked(getLiveAgentsForUpdate).mockReturnValue(live);
+    expect(handleHandlers.get(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE)!({})).toBe(live);
+    expect(getLiveAgentsForUpdate).toHaveBeenCalledWith({ includePendingWork: true });
+  });
+
   describe('update gate actions', () => {
     const liveAgent: LiveAgentInfo = {
       agentId: 'update-agent', projectPath: 'project', orchestrator: 'claude-code',
@@ -458,6 +468,52 @@ describe('app-handlers', () => {
     await expect(handleHandlers.get(IPC.APP.SET_DEFAULT_ACCESS)!({}, 'bypass')).rejects.toThrow(/level must be one of/);
   });
 
+  describe('SAVE_EXPERIMENTAL_SETTINGS and "Theme gradients & fonts" (#5635)', () => {
+    // getSettings reads: before the save, after it, then the voice follow-up.
+    const saveWithFlag = async (before: Record<string, boolean>, after: Record<string, boolean>) => {
+      const experimental = await import('../services/experimental-settings');
+      vi.mocked(experimental.getSettings).mockReturnValueOnce(before as never).mockReturnValueOnce(after as never);
+      await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, after);
+    };
+    const themeBroadcasts = () => orchestrationBroadcast.mock.calls.filter(([channel]) => channel === IPC.APP.THEME_CHANGED);
+
+    it('tells every window, once, when the flag is turned off, so open pop-outs re-apply the theme', async () => {
+      await saveWithFlag({}, { themeGradients: false });
+      expect(themeBroadcasts()).toEqual([[IPC.APP.THEME_CHANGED]]);
+    });
+
+    it('tells every window when the flag is turned back on', async () => {
+      await saveWithFlag({ themeGradients: false }, { themeGradients: true });
+      expect(themeBroadcasts()).toHaveLength(1);
+    });
+
+    it('does not, when the flag is unchanged or an explicit on replaces a missing key', async () => {
+      await saveWithFlag({ themeGradients: false }, { themeGradients: false, chat: true });
+      await saveWithFlag({}, { themeGradients: true });
+      await saveWithFlag({}, { goobers: true });
+      expect(themeBroadcasts()).toHaveLength(0);
+    });
+
+    it('sends it only after the save commits, and not at all when the save fails', async () => {
+      const experimental = await import('../services/experimental-settings');
+      const order: string[] = [];
+      vi.mocked(experimental.saveSettings).mockImplementationOnce((async () => { order.push('save'); }) as never);
+      orchestrationBroadcast.mockImplementation((channel: string) => { if (channel === IPC.APP.THEME_CHANGED) order.push('broadcast'); });
+      try {
+        await saveWithFlag({}, { themeGradients: false });
+        expect(order).toEqual(['save', 'broadcast']);
+
+        orchestrationBroadcast.mockClear();
+        vi.mocked(experimental.getSettings).mockReturnValueOnce({} as never); // only the read before the save happens
+        vi.mocked(experimental.saveSettings).mockRejectedValueOnce(new Error('disk full'));
+        await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { themeGradients: false })).rejects.toThrow('disk full');
+        expect(themeBroadcasts()).toHaveLength(0);
+      } finally {
+        orchestrationBroadcast.mockReset();
+      }
+    });
+  });
+
   it('SAVE_EXPERIMENTAL_SETTINGS lets the Dispatcher follow its flag (#2535)', async () => {
     const dispatcher = await import('../services/dispatcher/dispatcher-service');
     await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { dispatcher: true });
@@ -530,6 +586,11 @@ describe('app-handlers', () => {
     const handler = handleHandlers.get(IPC.APP.SEND_NOTIFICATION)!;
     await handler({}, 'Title', 'Body', true, 'a1', 'p1');
     expect(notificationService.sendNotification).toHaveBeenCalledWith('Title', 'Body', true, 'a1', 'p1');
+  });
+
+  it('SEND_NOTIFICATION forwards an optional exact request token', async () => {
+    await handleHandlers.get(IPC.APP.SEND_NOTIFICATION)!({}, 'Title', 'Body', true, 'a1', 'p1', 'request-token');
+    expect(notificationService.sendNotification).toHaveBeenCalledWith('Title', 'Body', true, 'a1', 'p1', 'request-token');
   });
 
   it('CLOSE_NOTIFICATION delegates to notificationService.closeNotification', async () => {
@@ -637,6 +698,65 @@ describe('app-handlers', () => {
       expect(getActiveTheme()).toEqual(pack);
       expect(annexServer.broadcastThemeChanged).toHaveBeenCalledTimes(1);
       expect(logService.appLog).not.toHaveBeenCalledWith('core:theme', expect.anything(), expect.anything(), expect.anything());
+    });
+
+    describe('pop-out windows (#5635)', () => {
+      const forge = {
+        ...workshop,
+        definition: { id: 'dark', name: 'Forge', type: 'dark' as const, colors: workshop.colors, hljs: {}, terminal: {}, fonts: { ui: 'Inter' } },
+      };
+      const windowWith = (id: number) => ({ isDestroyed: () => false, webContents: { id, send: vi.fn() } });
+
+      it('hands the synced theme to GET_THEME when it is the selected one, so a pop-out can apply it', async () => {
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, forge);
+        expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: 'dark', activeTheme: forge.definition });
+      });
+
+      it.each([
+        ['a synced theme that is not the selected one', { ...forge, id: 'catppuccin-mocha' }],
+        ['a synced theme without a definition', workshop],
+      ])('leaves GET_THEME as the saved settings for %s', async (_label, theme) => {
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({}, theme);
+        expect(await handleHandlers.get(IPC.APP.GET_THEME)!({})).toEqual({ themeId: 'dark' });
+      });
+
+      it('tells every window but the sender when the selected theme changes, so a pop-out that fell back reads again', async () => {
+        const main = windowWith(7);
+        const popout = windowWith(8);
+        vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([main, popout] as never);
+
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 7 } }, forge);
+
+        expect(popout.webContents.send).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
+        expect(main.webContents.send).not.toHaveBeenCalled();
+      });
+
+      it('stays quiet for an unchanged sync, so a window re-applying what main has cannot loop', async () => {
+        const popout = windowWith(8);
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 7 } }, forge);
+        vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([popout] as never);
+        try {
+          await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 7 } }, { ...forge });
+          await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 8 } }, { ...forge });
+        } finally {
+          vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+        }
+        expect(popout.webContents.send).not.toHaveBeenCalled();
+      });
+
+      it('stays quiet for a theme that is not the selected one: SAVE_THEME notifies once it is', async () => {
+        const popout = windowWith(8);
+        vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([popout] as never);
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 7 } }, { ...forge, id: 'catppuccin-mocha' });
+        expect(popout.webContents.send).not.toHaveBeenCalled();
+      });
+
+      it('skips a destroyed window', async () => {
+        const gone = { isDestroyed: () => true, webContents: { id: 9, send: vi.fn() } };
+        vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([gone] as never);
+        await handleHandlers.get(IPC.APP.SYNC_ACTIVE_THEME)!({ sender: { id: 7 } }, forge);
+        expect(gone.webContents.send).not.toHaveBeenCalled();
+      });
     });
 
     it('logs a refused payload (#2472)', () => {
@@ -1041,7 +1161,7 @@ describe('app-handlers', () => {
     // The double-click: the state left 'ready' when the first apply began.
     vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'idle' } as never);
     const second = handleHandlers.get(IPC.APP.CONFIRM_UPDATE_RESTART)!({}, { agentNames: {} });
-    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 16; i++) await Promise.resolve();
     expect(launchesOpen()).toBe(false);
     expect(autoUpdateService.applyUpdate).toHaveBeenCalledOnce();
     expect(captureSessionState).toHaveBeenCalledOnce();

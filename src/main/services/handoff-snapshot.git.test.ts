@@ -6,8 +6,8 @@ import * as path from 'path';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { afterAll, afterEach, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
-import { canonicalHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, type HandoffWorktreeManifest } from '../../shared/handoff-manifest';
-import { checkHandoffSnapshot, prepareHandoffSnapshot, verifyHandoffSnapshot, type HandoffSnapshot, type PrepareHandoffSnapshot } from './handoff-snapshot';
+import { canonicalHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, HandoffManifestError, type HandoffWorktreeManifest } from '../../shared/handoff-manifest';
+import { checkHandoffSnapshot, HandoffSnapshotError, openHandoffSnapshotArtifact, prepareHandoffSnapshot, verifyHandoffSnapshot, type HandoffSnapshot, type PrepareHandoffSnapshot } from './handoff-snapshot';
 import { CheckpointFixtureLifetime, ownCheckpointExecFile } from '../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration, preservingFailure } from '../../../test/dispatcher-work-owner';
 import { copyGitFixture } from '../../../test/git-fixture';
@@ -1080,5 +1080,23 @@ describe('receiver byte and hash verification', () => {
       ...snapshot.manifest, files: [{ ...snapshot.manifest.files[0], sha256: hash(changed) }],
     });
     await expect(verifyHandoffSnapshot(snapshot.root, replacement, summary(snapshot.manifest))).rejects.toMatchObject({ code: 'hash_mismatch' });
+  });
+});
+
+describe('manifest error classification', () => {
+  it.each([
+    ['typed invalid_manifest with reworded message', new HandoffManifestError('invalid_manifest', 'reworded'), 'unsafe_entry'],
+    ['typed manifest_too_large with reworded message', new HandoffManifestError('manifest_too_large', 'reworded'), 'bounds_exceeded'],
+    ['plain Invalid handoff manifest. Error', new Error('Invalid handoff manifest.'), 'filesystem_failed'],
+    ['plain Handoff manifest is too large. Error', new Error('Handoff manifest is too large.'), 'filesystem_failed'],
+  ] as const)('classifies %s as %s', async (_label, thrown, expectedCode) => {
+    const rejected: unknown = await openHandoffSnapshotArtifact({
+      snapshot: { root: '', manifest: {} as HandoffWorktreeManifest },
+      file: 0,
+      handoffId: randomUUID(),
+      authorize: () => Promise.reject(thrown),
+    }).catch((error: unknown) => error);
+    expect(rejected).toBeInstanceOf(HandoffSnapshotError);
+    expect(rejected).toMatchObject({ code: expectedCode });
   });
 });

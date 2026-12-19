@@ -38,7 +38,7 @@ export function Badge({ type, value, className = '', inline = false }: BadgeProp
         data-testid="badge-count"
         className={`
           ${inline ? 'min-w-[16px] h-4 text-[9px] px-1' : 'min-w-[18px] h-[18px] text-xs px-1'}
-          rounded-full bg-ctp-error text-white font-bold
+          rounded-full bg-ctp-error text-ctp-base font-bold
           inline-flex items-center justify-center flex-shrink-0 leading-none
           ${className}
         `}

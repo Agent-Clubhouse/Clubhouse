@@ -1,3 +1,4 @@
+import { initControllerAskSync, readControllerAsks, currentControllerSnapshot, useControllerAskStore } from './features/dispatcher/controllerAsks';
 /**
  * App Event Bridge — non-rendering IPC & event listener registration.
  *
@@ -33,7 +34,6 @@ import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
 import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
 import { fileState } from './plugins/builtin/files/state';
-import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
 import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
@@ -109,8 +109,20 @@ function initWindowListeners(): (() => void)[] {
 
   // Navigate to agent when notification is clicked
   removers.push(
-    window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string) => {
+    window.clubhouse.app.onNotificationClicked((agentId: string, projectId: string, requestKey?: string) => {
       // The Dispatcher is in no project; it opens its own view (#2538).
+      if (agentId === useDispatcherStore.getState().state?.agentId) {
+        const snapshot = currentControllerSnapshot(agentId);
+        const asks = readControllerAsks();
+        const only = asks.length === 1 ? asks[0] : undefined;
+        const matches = only && requestKey === JSON.stringify([snapshot?.runId ?? null, snapshot?.sessionId ?? null, only.question ? 'question' : 'permission', only.notificationIds[0]]);
+        usePendingPermissionStore.getState().selectTarget(matches ? {
+          agentId, runId: snapshot?.runId, kind: only.question ? 'question' : 'permission', requestId: only.question?.requestId ?? only.permission?.requestId, chatRequestId: only.permission?.chatRequestId, source: only.permission?.source ?? 'chat',
+        } : null);
+        if (asks.length) openDispatcher({ helper: agentId });
+        else openDispatcher();
+        return;
+      }
       if (isDispatcherProjectId(projectId) || isDispatcherAgent({ id: agentId, projectId })) { openDispatcher(); return; }
       closeDispatcher();
       useProjectStore.getState().setActiveProject(projectId);
@@ -709,16 +721,6 @@ function initAgentStatusEmitter(): () => void {
           prevStatus: prevStatuses[id],
           name: agent.name,
         });
-
-        if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
-          // Prompt for session name if the setting is enabled for this project
-          if (agent.kind === 'durable') {
-            const project = useProjectStore.getState().projects.find((p) => p.id === agent.projectId);
-            if (project && useSessionSettingsStore.getState().shouldPrompt(project.path)) {
-              useAgentStore.getState().setSessionNamePrompt(id);
-            }
-          }
-        }
       }
 
       // A start (#4505): an agent becomes running, or first appears that way (started by main or a phone).
@@ -949,6 +951,8 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initToolActivityListener());
   cleanups.push(initProtocolActionListener());
   cleanups.push(initChatEventListener());
+  cleanups.push(initControllerAskSync());
+  cleanups.push(initControllerAskNotifications());
   // Releases chat state for agents that are gone or that nobody views (#4463).
   cleanups.push(initChatRelease());
 
@@ -960,4 +964,33 @@ export function initAppEventBridge(): () => void {
   };
   previousCleanup = teardown;
   return teardown;
+}
+
+/** Observe host snapshot cards, once per native request. */
+export function initControllerAskNotifications(): () => void {
+  const seen = new Set<string>();
+  const check = () => {
+    const state = useDispatcherStore.getState().state;
+    if (!state?.workRunning || !state.agentId) {
+      seen.clear();
+      return;
+    }
+    const id = state.agentId;
+    const active = currentControllerSnapshot(id);
+    const asks = readControllerAsks();
+    if (!useNotificationStore.getState().settings) return;
+    const key = (requestId: string) => `${id}:${active?.runId ?? ''}:${active?.sessionId ?? ''}:${requestId}`;
+    const pendingKeys = new Set(asks.flatMap((ask) => ask.notificationIds.map(key)));
+    for (const prior of seen) if (!pendingKeys.has(prior)) seen.delete(prior);
+    for (const ask of asks) {
+      const keys = ask.notificationIds.map(key);
+      const notified = keys.some((identity) => seen.has(identity));
+      keys.forEach((identity) => seen.add(identity));
+      if (!notified) useNotificationStore.getState().checkAndNotify(state.config?.name || 'Dispatcher', ask.question || ask.questionTool ? 'question' : 'permission_request', ask.questionTool ? undefined : ask.permission?.toolName, id, DISPATCHER_PROJECT_ID, undefined, JSON.stringify([active?.runId ?? null, active?.sessionId ?? null, ask.question ? 'question' : 'permission', ask.notificationIds[0]]));
+    }
+  };
+  const off = [useControllerAskStore.subscribe(check), useDispatcherStore.subscribe(check),
+    useNotificationStore.subscribe((next, previous) => { if (next.settings !== previous.settings) check(); })];
+  check();
+  return () => off.forEach((unsubscribe) => unsubscribe());
 }

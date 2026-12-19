@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatDriverId, UsageLimit } from '../../../../shared/chat';
+import { relevantUsageLimits, resolveActiveChatModel } from '../../../../shared/chat';
 import type { ChatItem, ChatSessionView } from '../../../stores/chatStore';
 import { chatDot, dispatcherDot, dispatcherWorkingText } from '../agent-status';
 import { useDispatcherStore } from '../../dispatcher/dispatcherStore';
@@ -100,12 +101,17 @@ function worstLimit(limits: UsageLimit[]): UsageLimit | undefined {
 /**
  * The toolbar's meter. The ring shows context fill; a plan limit takes over
  * when one is at warning or above (amber, red once reached), or when there is
- * no context to show. The tooltip lists context and every limit with its reset.
+ * no context to show. Limits are scoped to the active model's quota pool so an
+ * unrelated pool (e.g. Antigravity's Claude/GPT pool while running Gemini, or
+ * Claude's `week_opus` while running Sonnet) never overrides this agent's meter.
  */
-export function chatUsage(state: ChatSessionView): PaneUsage | null {
+export function chatUsage(state: ChatSessionView, fallbackModel?: string | null, fallbackProvider?: string | null): PaneUsage | null {
   const caps = state.capabilities;
   const ctx = caps && caps.usage !== 'none' ? state.usage.context : null;
-  const limits = caps?.limits ? state.usage.limits : [];
+  const activeModel = resolveActiveChatModel(state.model, fallbackModel);
+  const limits = caps?.limits
+    ? relevantUsageLimits(state.usage.limits, { model: activeModel, provider: state.provider ?? fallbackProvider })
+    : [];
   const ctxPct = ctx && ctx.size > 0 ? Math.min(100, Math.round((ctx.used / ctx.size) * 100)) : null;
   if (ctxPct === null && limits.length === 0) return null;
   const lines: string[] = [];
@@ -185,7 +191,7 @@ export function ChatHeader({ agent, state, runningTool, onSwitchToTerminal, swit
       activity={dot === ownDot ? chatActivity(state, now, runningTool !== undefined ? runningTool : runningToolTitle(state.items ?? [])) : dispatcherWorkingText(requestsUnderWay)}
       model={headerModel(state.model ?? agent.model, state.models)}
       details={chatDetails(agent, state)}
-      usage={chatUsage(state)}
+      usage={chatUsage(state, agent.model, agent.orchestrator)}
       runtime={onSwitchToTerminal
         ? { value: 'chat', onChange: onSwitchToTerminal, disabled: switching }
         : { value: 'chat' }}

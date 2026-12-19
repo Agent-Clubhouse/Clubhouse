@@ -498,8 +498,9 @@ describe('DispatcherSettingsView', () => {
       const note = screen.getByTestId('dispatcher-provider-pending');
       expect(note).toHaveTextContent('Rosie is still talking with you on Claude Code and working in the background on Copilot CLI.');
       fireEvent.click(within(note).getByRole('button', { name: 'Restart…' }));
-      await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-start-fresh-both')); });
-      expect(window.clubhouse.dispatcher.startFresh).toHaveBeenCalledWith('both');
+      expect(screen.queryByTestId('dispatcher-start-fresh-both')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-start-fresh-work')); });
+      expect(window.clubhouse.dispatcher.startFresh).toHaveBeenCalledWith('work');
     });
 
     it('names one provider when both jobs are still on it', async () => {

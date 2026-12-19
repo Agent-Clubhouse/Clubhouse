@@ -243,6 +243,123 @@ describe('themeStore', () => {
     });
   });
 
+  // ---- pop-out windows (#5635) ----
+  describe('loadTheme in a pop-out window (#5635)', () => {
+    const bridge = () => window.clubhouse as unknown as { window?: { isPopout: () => boolean } };
+    const plugin: ThemeDefinition = {
+      id: 'plugin:workshop:forge',
+      name: 'Forge',
+      type: 'dark',
+      colors: { ...THEMES['catppuccin-mocha'].colors, accent: '#ff8800' },
+      hljs: THEMES['catppuccin-mocha'].hljs,
+      terminal: THEMES['catppuccin-mocha'].terminal,
+      fonts: { ui: 'Inter' },
+      gradients: { accent: 'linear-gradient(90deg, #ff8800, #ffcc00)' },
+    };
+    const mocha = THEMES['catppuccin-mocha'];
+    beforeEach(() => { bridge().window = { isPopout: () => true }; });
+    afterEach(() => { delete bridge().window; });
+
+    it('applies the plugin theme main synced, without caching it or pushing it back', async () => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: plugin } as never);
+
+      await getState().loadTheme();
+
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(plugin, { experimentalGradients: true, persistCache: false });
+      expect(getState().theme).toBe(plugin);
+      expect(getState().themeId).toBe(plugin.id);
+      // Pushing it back would loop with main's notice; the title bar still needs its colors.
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+      expect(mockApp.updateTitleBarOverlay).toHaveBeenCalledWith({ color: plugin.colors.mantle, symbolColor: plugin.colors.text });
+    });
+
+    it('converges: the Mocha fallback before main syncs, the plugin theme once it re-reads, neither cached', async () => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id });
+      await getState().loadTheme();
+      expect(getState().theme).toBe(mocha);
+      expect(applyTheme).toHaveBeenLastCalledWith(mocha, { experimentalGradients: true, persistCache: false });
+
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme: plugin } as never);
+      await getState().loadTheme();
+      expect(getState().theme).toBe(plugin);
+      expect(applyTheme).toHaveBeenLastCalledWith(plugin, { experimentalGradients: true, persistCache: false });
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+    });
+
+    it('follows a switch between plugin themes and back to a built-in', async () => {
+      const other = { ...plugin, id: 'plugin:workshop:anvil', name: 'Anvil' } as ThemeDefinition;
+      for (const next of [plugin, other]) {
+        mockApp.getTheme.mockResolvedValueOnce({ themeId: next.id, activeTheme: next } as never);
+        await getState().loadTheme();
+        expect(getState().theme).toBe(next);
+      }
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: 'nord' });
+      await getState().loadTheme();
+      expect(getState().theme).toBe(THEMES['nord']);
+      expect(applyTheme).toHaveBeenLastCalledWith(THEMES['nord'], { experimentalGradients: true, persistCache: false });
+    });
+
+    it('applies the gradients setting to the synced theme, and again when it is toggled', async () => {
+      mockApp.getTheme.mockResolvedValue({ themeId: plugin.id, activeTheme: plugin } as never);
+      mockApp.getExperimentalSettings.mockResolvedValueOnce({ themeGradients: false });
+      try {
+        await getState().loadTheme();
+        expect(applyTheme).toHaveBeenLastCalledWith(plugin, { experimentalGradients: false, persistCache: false });
+        expect(getState().experimentalGradients).toBe(false);
+
+        await getState().loadTheme();
+        expect(applyTheme).toHaveBeenLastCalledWith(plugin, { experimentalGradients: true, persistCache: false });
+        expect(getState().experimentalGradients).toBe(true);
+      } finally {
+        mockApp.getTheme.mockReset();
+      }
+    });
+
+    it.each([
+      ['for a different theme', { ...plugin, id: 'plugin:workshop:anvil' }],
+      ['without colors', { ...plugin, colors: undefined }],
+      ['without a terminal palette', { ...plugin, terminal: undefined }],
+      ['without highlight colors', { ...plugin, hljs: undefined }],
+      ['that is not an object', 'forge'],
+    ])('falls back to Mocha, uncached and unpushed, for a synced theme %s', async (_label, activeTheme) => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: plugin.id, activeTheme } as never);
+
+      await getState().loadTheme();
+
+      expect(getState().theme).toBe(mocha);
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(mocha, { experimentalGradients: true, persistCache: false });
+      expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+      expect(mockApp.updateTitleBarOverlay).not.toHaveBeenCalled();
+    });
+
+    it('prefers its own copy of a built-in theme over anything main sent', async () => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: 'nord', activeTheme: { ...plugin, id: 'nord' } } as never);
+      await getState().loadTheme();
+      expect(getState().theme).toBe(THEMES['nord']);
+    });
+
+    it('never caches what it applies, and the error fallback does not either', async () => {
+      mockApp.getTheme.mockRejectedValueOnce(new Error('ipc failed'));
+      await getState().loadTheme();
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(mocha, { persistCache: false });
+    });
+  });
+
+  describe('loadTheme in the main window caches as before (#5635)', () => {
+    it('passes no cache option for what it applies', async () => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: 'nord', activeTheme: { ...THEMES['nord'] } } as never);
+      await getState().loadTheme();
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(THEMES['nord'], { experimentalGradients: true });
+    });
+
+    it('does not use a synced theme for an unregistered one: the main window registers its own plugins', async () => {
+      mockApp.getTheme.mockResolvedValueOnce({ themeId: 'plugin:workshop:forge', activeTheme: THEMES['nord'] } as never);
+      await getState().loadTheme();
+      expect(getState().theme).toBe(THEMES['catppuccin-mocha']);
+      expect(applyTheme).toHaveBeenCalledExactlyOnceWith(THEMES['catppuccin-mocha'], { experimentalGradients: true });
+    });
+  });
+
   // ---- setTheme ----
   describe('setTheme', () => {
     it('applies and persists a valid theme', async () => {
@@ -425,6 +542,16 @@ describe('themeStore', () => {
       gradients: { accent: 'linear-gradient(90deg, #ff8800, #ffcc00)' },
     };
 
+    const forgeDefinition = {
+      id: workshop.id,
+      name: 'Forge',
+      type: 'dark',
+      colors: workshop.colors,
+      hljs: workshop.hljs,
+      terminal: workshop.terminal,
+      gradients: workshop.gradients,
+    };
+
     afterEach(() => {
       unregisterTheme(workshop.id);
     });
@@ -439,7 +566,21 @@ describe('themeStore', () => {
         colors: workshop.colors,
         terminal: workshop.terminal,
         gradients: workshop.gradients,
+        definition: forgeDefinition,
       });
+    });
+
+    it('sends the whole plugin theme for pop-outs, whatever the gradients setting, and nothing extra for a built-in (#5635)', async () => {
+      registerTheme({ ...workshop, fonts: { ui: 'Inter' }, fontOverride: 'Fira Code', collection: 'Forge' } as ThemeDefinition);
+      useThemeStore.setState({ experimentalGradients: false });
+      await getState().setTheme(workshop.id as ThemeId);
+      const sent = mockApp.syncActiveTheme.mock.lastCall?.[0];
+      expect(sent).not.toHaveProperty('gradients');
+      expect(sent.definition).toEqual({ ...forgeDefinition, fonts: { ui: 'Inter' }, fontOverride: 'Fira Code' });
+      expect(sent.definition).not.toHaveProperty('collection');
+
+      await getState().setTheme('dracula');
+      expect(mockApp.syncActiveTheme.mock.lastCall?.[0]).not.toHaveProperty('definition');
     });
 
     it('keeps gradients from phones with the setting off, and pushes again when it changes', async () => {
@@ -447,7 +588,9 @@ describe('themeStore', () => {
       useThemeStore.setState({ experimentalGradients: false });
       mockApp.syncActiveTheme.mockClear();
       await getState().setTheme(workshop.id as ThemeId);
-      expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith({ id: workshop.id, type: 'dark', colors: workshop.colors, terminal: workshop.terminal });
+      expect(mockApp.syncActiveTheme).toHaveBeenLastCalledWith({
+        id: workshop.id, type: 'dark', colors: workshop.colors, terminal: workshop.terminal, definition: forgeDefinition,
+      });
 
       mockApp.saveExperimentalSettings = vi.fn().mockResolvedValue(undefined);
       await getState().setThemeGradients(true);

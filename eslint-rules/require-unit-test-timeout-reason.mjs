@@ -136,7 +136,7 @@ export function createUnitTestTimeoutReasonRule({ root = ROOT } = {}) {
     },
     create(context) {
       const filename = context.filename ?? context.getFilename();
-      const relative = path.relative(root, filename).replace(/\\/g, '/');
+      const relative = path.relative(root, filename).split(path.sep).join('/');
       const baseline = context.options[0]?.baseline ?? {};
       const allowed = Object.hasOwn(baseline, relative) ? baseline[relative] : 0;
       const sourceCode = context.sourceCode ?? context.getSourceCode();

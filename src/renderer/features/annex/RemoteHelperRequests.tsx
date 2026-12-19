@@ -30,6 +30,7 @@ function RemoteHelperAnswers({ satelliteId, requesterId }: { satelliteId: string
       completedResult(receipt as MobileReceipt);
       setAnswered((previous) => new Set([...previous, request.requestId]));
     } catch (failure) {
+      // telemetry-exempt: host refusals and disconnect errors are shown inline; the request stays visible to retry.
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { inFlight.current = false; setBusy(null); }
   };

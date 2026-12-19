@@ -80,7 +80,7 @@ In **Settings > Annex Network**, each computer in your network says, in two shor
 - Each device has its own key pair. After pairing, connections use mutual TLS, and each side checks the other's certificate.
 - After 3 wrong codes from one address, pairing slows down. After 6, that address is locked out for 5 minutes. After 10 wrong codes from any addresses, pairing pauses for everyone until you choose **Allow pairing again**.
 - While **Rich chat content** is on in **Settings > Agents & CLIs**, paired phones can read any file your user account can read on this computer, up to a size limit, with no prompt for each file. Turn it off to stop that.
-- **Reset Annex Network**, under **Reset**, stops Annex and deletes this computer's identity, certificate and every pairing, so every device has to pair again.
+- **Reset Annex Network**, under **Reset**, stops Annex and deletes this computer's identity, certificate and every pairing, so every device has to pair again. Your other devices still list this computer, so remove it there too: on a computer, click **Remove** next to it under **Devices**, and in Clubhouse Go, choose **Forget on this device** in its connection details. Then pair again.
 
 ## If something goes wrong
 

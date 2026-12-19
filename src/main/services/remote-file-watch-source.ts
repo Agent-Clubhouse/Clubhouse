@@ -3,7 +3,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { REMOTE_FILE_WATCH_LIMITS as LIMIT, type RemoteFileWatchEvent } from '../../shared/remote-file-watch';
 import { getAllowedRoots, isPathAllowed, resolveLocation, resolveRealPath } from './path-sandbox';
-import { compileWatchGlob, compileWatchNoiseFilter, extractBaseDir } from './file-watch-service';
+import { compileWatchGlob, compileWatchNoiseClassifier, extractBaseDir, isPlainFileEntry } from './file-watch-service';
 import { RemoteFileWatchError, type RemoteWatchSink, type RemoteWatchSource } from './remote-file-watches';
 
 export type NativeWatchFactory = (base: string, listener: fs.WatchListener<string>) => fs.FSWatcher;
@@ -35,7 +35,7 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
   if (baseStat.isFile()) { logicalBase = path.dirname(logicalBase); baseInput = `${root}${path.sep}${logicalBase}`; base = path.dirname(base); baseStat = await fsp.stat(base); }
   if (!baseStat.isDirectory()) return fail('watch_scope_changed');
   const baseIdentity = identity(baseStat), matches = compileWatchGlob(`${canonicalRoot}${path.sep}${glob}`);
-  const isNoise = compileWatchNoiseFilter(glob);
+  const classifyNoise = compileWatchNoiseClassifier(glob);
   let live = true, watcher: fs.FSWatcher | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   const check = () => { if (!live) fail('watch_retired'); current.check(); };
   const scope = async () => {
@@ -122,7 +122,15 @@ export async function openRemoteFileWatch(root: string, glob: string, current: W
   try {
     watcher = createWatcher(base, (nativeType, filename) => {
       // Dropped before queueing: an install could otherwise fill the queue and reset the stream.
-      if (filename && isNoise(nativeType, filename.toString())) return;
+      const name = filename ? filename.toString() : '';
+      const noise = name ? classifyNoise(nativeType, name) : 'keep';
+      if (noise === 'drop') return;
+      if (noise === 'drop-unless-file') {
+        // Named like a churn folder: its own 'change' is churn, a plain file's is not.
+        // Looked at before queueing too, for the same reason.
+        void isPlainFileEntry(path.join(base, name)).then(isFile => { if (isFile) enqueue(() => event(nativeType, filename)); });
+        return;
+      }
       enqueue(() => event(nativeType, filename));
     });
     watcher.on('error', () => stop());

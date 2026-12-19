@@ -131,7 +131,7 @@ it('keeps the apply error when its temporary hooks directory also cannot be remo
   expect(cleanup.refused).toHaveLength(1); cleanup.reported('apply_hooks');
 }, 60_000); // real Git prepare, receive and apply
 it('reports a completed recovery even when its temporary hooks directory cannot be removed', async () => {
-  const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
+  const options = await prepare('branch'); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
   await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);
   const cleanup = refuseHooksRemoval('recovery-hooks-');
   expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: paths.worktree, branch: paths.branch })).toBe('removed');
@@ -139,7 +139,7 @@ it('reports a completed recovery even when its temporary hooks directory cannot 
   expect(cleanup.refused).toHaveLength(1); cleanup.reported('recovery_hooks');
 }, 60_000); // real Git prepare, receive and recovery
 it('removes only an unpublished checkpoint-owned worktree during crash recovery', async () => {
-  const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
+  const options = await prepare('branch'); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
   await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);
   fs.writeFileSync(path.join(paths.pending, 'partial.txt'), 'partial apply');
   const checkpoint = { projectId: 'registered', stagingId: options.id, worktree: paths.worktree + path.sep, branch: paths.branch };

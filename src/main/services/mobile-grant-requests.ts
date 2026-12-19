@@ -1,5 +1,5 @@
 import { deleteReviewError, hasSavePatchReview } from '../../shared/delete-agents';
-import { DELETE_REVIEW_MODE, FILE_OFFER_REVIEW_MODE } from '../../shared/approval-features';
+import { DELETE_REVIEW_MODE, FILE_OFFER_REVIEW_MODE, GRANT_CHANGE_REVIEW_MODE } from '../../shared/approval-features';
 /**
  * Clubhouse permission requests for a device that controls this computer
  * (#3205): a paired phone, or a desktop or phone in its Annex Network. The
@@ -108,6 +108,7 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
     ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
     ...(!unavailable && request.browserEvaluateReview && { browserEvaluateReview: request.browserEvaluateReview }),
     ...(!unavailable && request.fileOfferReview && { fileOfferReview: request.fileOfferReview }),
+    ...(!unavailable && request.grantChangeReview && { grantChangeReview: request.grantChangeReview }),
     ...(request.update && { update: request.update }),
     kind: request.kind,
     projectId: place.projectId,
@@ -175,12 +176,27 @@ export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
 }): { grantRequests: MobileGrantRequest[]; pendingGrantRequests?: DesktopPendingGrantRequest[] } {
   const phone = viewer.surface === 'mobile' || viewer.peer?.kind === 'phone' || viewer.sessionOnly;
   const fileOffers = viewer.features?.includes(FILE_OFFER_REVIEW_MODE) ?? false;
+  const grantChangeReviews = viewer.features?.includes(GRANT_CHANGE_REVIEW_MODE) ?? false;
   return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].filter((row) => fileOffers || !row.fileOfferOutcome).map((row): MobileGrantRequest => {
     if (row.fileOfferReview && !fileOffers) {
       // An older viewer can't show what Accept does or where the file goes: it only sees that one waits.
       const { fileOfferReview: _fileOfferReview, ...fallback } = row;
       return { ...fallback, reviewUnavailable: true, summary: `A file offer waits in Needs you on ${row.origin?.name ?? viewer.hostLabel}.`,
         arguments: null, detail: null, reason: null, answers: [] };
+    }
+    if (row.grantChangeReview && !grantChangeReviews) {
+      // An older viewer cannot show exact before → after transitions or remote-turn flags (#5889): fail closed.
+      const { grantChangeReview: _grantChangeReview, ...fallback } = row;
+      return {
+        ...fallback,
+        reviewUnavailable: true,
+        reviewUnavailableReason: 'newer_client' as const,
+        summary: `Review this permission change in Needs you on ${row.origin?.name ?? viewer.hostLabel} or on a newer Clubhouse.`,
+        arguments: null,
+        detail: null,
+        reason: null,
+        answers: [],
+      };
     }
     if (!requiresFullReview(row) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
     const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, reviewUnavailableReason: _reviewUnavailableReason, ...fallback } = row;
@@ -260,6 +276,7 @@ function requiresFullReview(row: MobileGrantRequest): boolean {
 function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest, features?: readonly string[]): void {
   if (deleteReviewError(row.deleteReview, row.toolName)) throw new MobileControlError('invalid_review', 409);
   if (row.fileOfferReview && !features?.includes(FILE_OFFER_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
+  if (row.grantChangeReview && !features?.includes(GRANT_CHANGE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
   if (row.fileOfferOutcome) throw new MobileControlError('grant_answer_not_offered', 409);
   if (requiresFullReview(row) && !features?.includes(DELETE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
   const { answer, updateMode } = command;

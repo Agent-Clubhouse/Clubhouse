@@ -41,14 +41,6 @@ vi.mock('./SessionPickerDialog', () => ({
   },
 }));
 
-vi.mock('./SessionNamePromptDialog', () => ({
-  SessionNamePromptDialog: ({ onDone }: { onDone: () => void }) => (
-    <div data-testid="session-name-prompt-dialog">
-      <button data-testid="mock-prompt-done" onClick={onDone}>Done Mock</button>
-    </div>
-  ),
-}));
-
 const baseAgent: Agent = {
   id: 'agent-1',
   projectId: 'proj-1',
@@ -77,6 +69,13 @@ async function waitForReady() {
   await waitFor(() => expect(screen.getByTestId('wake-button')).not.toBeDisabled());
 }
 
+/** Flush pending Promise microtasks and React state updates after async wake/switch paths settle. */
+async function flushMicrotasks(turns = 12): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < turns; i++) await Promise.resolve();
+  });
+}
+
 async function renderComponent(agentOverrides: Partial<Agent> = {}) {
   const agent = { ...baseAgent, ...agentOverrides };
   resetStores(agentOverrides);
@@ -91,7 +90,7 @@ describe('SleepingAgent', () => {
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([]);
     window.clubhouse.agent.getSessionSummary = vi.fn().mockResolvedValue(null);
     window.clubhouse.git.info = vi.fn().mockResolvedValue(undefined);
-    useAgentStore.setState({ agentIcons: {}, sessionNamePromptFor: null });
+    useAgentStore.setState({ agentIcons: {} });
   });
 
   describe('rendering', () => {
@@ -238,7 +237,7 @@ describe('SleepingAgent', () => {
       await act(async () => { fireEvent.keyDown(screen.getByTestId('wake-task-input'), { key: 'Enter', metaKey: true }); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
-      await new Promise((r) => setTimeout(r, 20));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
       expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1);
     });
@@ -256,7 +255,7 @@ describe('SleepingAgent', () => {
       await act(async () => { fireEvent.click(screen.getAllByTestId('open-in-terminal-button')[1]); });
       release();
       await waitFor(() => expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1));
-      await new Promise((r) => setTimeout(r, 20));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.updateDurableConfig).toHaveBeenCalledTimes(1);
       expect(mockSpawnDurableAgent).toHaveBeenCalledTimes(1);
     });
@@ -717,7 +716,7 @@ describe('SleepingAgent', () => {
       const agent = { ...baseAgent, kind: 'durable' as const, status: 'sleeping' as const };
       await renderSettled(<SleepingAgent agent={agent} />);
       await act(async () => { fireEvent.click(screen.getByTestId('wake-button')); });
-      await new Promise((r) => setTimeout(r, 50));
+      await flushMicrotasks();
       expect(window.clubhouse.agent.listDurable).not.toHaveBeenCalled();
     });
   });
@@ -772,28 +771,6 @@ describe('SleepingAgent', () => {
       expect(screen.queryByTestId('session-picker-dialog')).toBeNull();
     });
   });
-
-  describe('session name prompt', () => {
-    it('shows session name prompt when sessionNamePromptFor matches agent', async () => {
-      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: vi.fn() }); });
-      await renderComponent();
-      expect(screen.getByTestId('session-name-prompt-dialog')).toBeInTheDocument();
-    });
-
-    it('does not show session name prompt when sessionNamePromptFor does not match', async () => {
-      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'other-agent', setSessionNamePrompt: vi.fn() }); });
-      await renderComponent();
-      expect(screen.queryByTestId('session-name-prompt-dialog')).toBeNull();
-    });
-
-    it('clears prompt when done', async () => {
-      const mockSetSessionNamePrompt = vi.fn();
-      await act(async () => { useAgentStore.setState({ sessionNamePromptFor: 'agent-1', setSessionNamePrompt: mockSetSessionNamePrompt }); });
-      await renderComponent();
-      await act(async () => { fireEvent.click(screen.getByTestId('mock-prompt-done')); });
-      expect(mockSetSessionNamePrompt).toHaveBeenCalledWith(null);
-    });
-  });
 });
 
 describe('SleepingAgent details (#2281)', () => {
@@ -802,7 +779,7 @@ describe('SleepingAgent details (#2281)', () => {
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([{ id: 'agent-1', lastSessionId: 's1' }]);
     window.clubhouse.agent.getSessionSummary = vi.fn().mockResolvedValue({ summary: 'Did things', filesModified: [], totalDurationMs: 600_000, totalCostUsd: 2.5 });
     window.clubhouse.git.info = vi.fn().mockResolvedValue(undefined);
-    useAgentStore.setState({ agentIcons: {}, sessionNamePromptFor: null });
+    useAgentStore.setState({ agentIcons: {} });
     useAgentDetailsStore.setState({ open: false, settingsOpen: false, focus: null });
   });
 
@@ -882,7 +859,7 @@ describe('SleepingAgent for the Dispatcher (#3184)', () => {
     window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([]);
     window.clubhouse.agent.getSessionSummary = vi.fn().mockResolvedValue(null);
     window.clubhouse.git.info = vi.fn().mockResolvedValue(undefined);
-    useAgentStore.setState({ agents: { disp: dispatcher }, agentIcons: {}, sessionNamePromptFor: null });
+    useAgentStore.setState({ agents: { disp: dispatcher }, agentIcons: {} });
     useDispatcherStore.setState({ project: { id: DISPATCHER_PROJECT_ID, name: 'Dispatcher', path: '/dispatcher' } } as never);
   });
   afterEach(() => {

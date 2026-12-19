@@ -80,6 +80,7 @@ async function startRuntime(p: Provider, fixture: string, onNativeSessionId?: (i
   const driver = p.driver();
   runtime = new ChatAgentRuntime({
     agentId: 'agent-1',
+    permissionLaunch: { kind: 'ordinary', agentId: 'agent-1' },
     provider: p.provider,
     driverId: driver.id,
     cwd,

@@ -1117,7 +1117,9 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     NUMSTAT_MAX_BUFFER,
     !!pathPrefix,
   );
-  const raw = value.ok ? value.message : '';
+  // git's own text stays in the log above; callers only learn the commit couldn't be read.
+  if (!value.ok) return { hash, files: [], unreadable: true };
+  const raw = value.message;
   const rawFiles: GitCommitFileEntry[] = [];
   if (raw.includes('\0')) {
     const parts = raw.split('\0');
@@ -1298,6 +1300,19 @@ async function readWorktrees(dirPath: string): Promise<GitWorktreeEntry[]> {
 export async function getCurrentBranch(dirPath: string): Promise<string | null> {
   const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'status');
   return head && head !== 'HEAD' ? head : null;
+}
+
+/**
+ * The branch HEAD is on, by its full ref, so it names the branch as the git watcher reports it
+ * (#5627): `rev-parse --abbrev-ref` answers `heads/x` when a tag `x` also exists. Linked worktrees
+ * read their own HEAD. Null when detached, not a repository, or git can't say.
+ */
+export async function getCheckedOutBranch(dirPath: string): Promise<string | null> {
+  const ref = await tryGitExec(['symbolic-ref', '-q', 'HEAD'], dirPath, 'status');
+  if (!ref?.startsWith('refs/heads/')) return null;
+  const branch = ref.slice('refs/heads/'.length);
+  // Reftable's placeholder HEAD, as the watcher's parseHead.
+  return branch && branch !== '.invalid' ? branch : null;
 }
 
 /**

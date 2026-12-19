@@ -164,3 +164,5 @@ An agent's orchestration settings come from its own settings, then the built-in 
 | `maxHelpers` | How many helpers at once |
 | `crossProjectHelpers` | `true` or `false`. Whether the agent can start helpers in other projects. |
 | `connectToDispatcher` | `true` or `false`. Whether the Dispatcher can message the agent and get its reports. If it isn't set, it follows `orchestrate`. A helper is never connected, whatever this says. |
+
+With Smart routing on, orchestrators default to `provider: "auto"` with a `difficulty`. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. If Auto is refused because Smart routing is off, they start again with just the difficulty.

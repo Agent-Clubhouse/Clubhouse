@@ -206,7 +206,7 @@ function CanvasTab({ canvas, active, canClose, onSelect, onRemove, onRename, onP
             onBlur={commitRename}
             onKeyDown={handleKeyDown}
             onClick={(e) => e.stopPropagation()}
-            className="bg-transparent outline-none text-xs text-ctp-text w-full min-w-[40px]"
+            className="bg-transparent focus-ring-inset rounded-sm text-xs text-ctp-text w-full min-w-[40px]"
             data-testid="canvas-tab-rename-input"
           />
         ) : (

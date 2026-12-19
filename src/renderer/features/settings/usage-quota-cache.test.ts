@@ -11,6 +11,12 @@ const shown = (): ShownQuota => nextShownQuota(undefined, view({ asOf: iso(-600_
 
 afterEach(() => { localStorage.clear(); });
 
+it('ignores v1 saved bars that may contain runtime cooldown exhaustion (#5870)', () => {
+  const old = nextShownQuota(undefined, view({ weekly: { usedPercent: 42, limitReached: true, resetsAt: iso(60_000) } }), NOW)!;
+  localStorage.setItem('clubhouse-usage-quota-v1', JSON.stringify({ 'codex-cli': old }));
+  expect(loadShownQuotas()).toEqual({});
+});
+
 describe('nextShownQuota', () => {
   const MIN = 60_000;
   const windows = (next: ShownQuota | undefined) => next!.bars.map((b) => [b.key, b.usedPercent, b.asOf]);

@@ -400,19 +400,19 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
         <div ref={xtermHostRef} className="w-full h-full" />
       </div>
       {io && remoteDrop.feedback && (
-        <div role="status" className="absolute bottom-2 left-2 z-10 bg-surface-0/90 text-xs p-2">
+        <div role="status" className="absolute bottom-2 left-2 z-raised bg-surface-0/90 text-xs p-2">
           {remoteDrop.feedback}
           {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
         </div>
       )}
       {io && dropRefusedFor === sessionId && (
-        <div role="status" className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-10 pointer-events-none">
+        <div role="status" className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-raised pointer-events-none">
           File drop is not supported on remote agents
         </div>
       )}
       {isDragOver && (
-        <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
-          <span className="text-white/90 text-sm font-medium">{io ? dropHost ? 'Drop to upload on supported hosts' : 'File drop not supported on remote' : 'Drop to insert path'}</span>
+        <div className="absolute inset-0 bg-ctp-crust/75 flex items-center justify-center pointer-events-none z-raised">
+          <span className="text-ctp-text text-sm font-medium">{io ? dropHost ? 'Drop to upload on supported hosts' : 'File drop not supported on remote' : 'Drop to insert path'}</span>
         </div>
       )}
     </div>

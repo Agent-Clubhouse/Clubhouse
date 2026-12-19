@@ -4,6 +4,7 @@ import { MAX_HELPER_LIMIT } from '../../../shared/orchestration-policy';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsInput } from './SettingsLayout';
+import { OrchestrationIntro } from './OrchestrationIntro';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 
 const pendingByHost = new Map<string, HelperSettingsIntent>();
@@ -85,6 +86,7 @@ export function RemoteHelpersSettingsView({ host, label, onDirty }: { host: stri
     void mutate({ key: 'globalHelperCap', value, expected: settings.globalHelperCap }, draftLifetime);
   };
   return <SettingsPage title={`Helpers · ${label}`} description={`Helper defaults and limits on ${label}. Existing templates are resolved by that computer.`} testId="remote-helpers-settings">
+    <OrchestrationIntro />
     <Button onClick={() => void load()} disabled={busy}>Refresh host settings</Button>
     {initialized.current && draftLifetime !== lifetime && <div role="alert">Retired helper draft kept. Its text is separate from permission to apply it on this host connection.<Button onClick={() => void readReview()}>Review current host settings for kept draft</Button></div>}
     {error && <p role="alert" className={settingsError}>{error}</p>}

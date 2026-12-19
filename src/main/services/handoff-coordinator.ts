@@ -349,18 +349,20 @@ export class HandoffCoordinator {
   /** Acknowledged, removed-peer or long-unanswered terminal history is evictable; pending decisions/commands remain durable. */
   private async prune(): Promise<void> {
     const now = (this.options.now ?? Date.now)();
+    // A peer can deliver a result days late. Older stores have only the history time.
+    const finishedAt = (record: Handoff) => this.options.store.terminalAt?.(record) ?? record.updatedAt;
     const abandoned = new Set(this.options.store.list().filter((record) => {
       if (!isTerminalHandoff(record.state) || record.from.machine === record.to.machine) return false;
       const sending = record.from.machine === this.options.machine;
       return this.options.peerRemoved?.(sending ? record.to.machine : record.from.machine)
-        || now - record.updatedAt >= (sending ? SENDER_RETENTION_MS : RECEIVER_RETENTION_MS);
+        || now - finishedAt(record) >= (sending ? SENDER_RETENTION_MS : RECEIVER_RETENTION_MS);
     }).map((record) => record.id));
     for (const command of this.options.commands.list()) if (abandoned.has(command.id)) await this.options.commands.remove(command.operationId);
     const candidates = this.options.store.list().filter((record) => isTerminalHandoff(record.state)
       && !this.options.commands.list().some((command) => command.id === record.id)
       && (abandoned.has(record.id) || record.from.machine === record.to.machine || record.state === 'cancelled' && this.options.commands.isUndelivered?.(record.id) || this.options.commands.acknowledged?.(record.id) === record.version
-        || this.acknowledged.get(record.id) === record.version)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const removed = new Set(candidates.filter((record, index) => abandoned.has(record.id) || index >= 200 || now - record.updatedAt >= 7 * 24 * 60 * 60_000).map((record) => record.id));
+        || this.acknowledged.get(record.id) === record.version)).sort((a, b) => finishedAt(b) - finishedAt(a));
+    const removed = new Set(candidates.filter((record, index) => abandoned.has(record.id) || index >= 200 || now - finishedAt(record) >= 7 * 24 * 60 * 60_000).map((record) => record.id));
     if (removed.size) await this.options.store.prune?.(removed);
     for (const id of removed) this.acknowledged.delete(id);
     await this.options.commands.prune?.(new Set([...this.options.store.list().map((record) => record.id), ...this.preparing]));

@@ -591,3 +591,51 @@ describe('#5640 phase 3: a relayed reply gives its receiver the floor', () => {
     expect(muted.addressed).toBe('a');
   });
 });
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): an offer of the floor', () => {
+  it('addresses the target for a fresh exchange and lets its waiting reply go', () => {
+    // Atlas is next for the person, so Nova's reply waits in line; the offer lets it go at once.
+    const g = floor();
+    g.personSpoke();
+    g.address('a');
+    expect(g.request('b')).toBe('hold');
+    expect(g.offerTo('b')).toEqual({ grant: 'b' });
+    expect(g.audible).toBe('b');
+    expect(g.addressed).toBe('b');
+  });
+
+  it('never to a muted participant', () => {
+    const f = floor();
+    f.setMuted('b', true);
+    expect(f.offerTo('b')).toEqual({});
+    expect(f.addressed).toBe('a');
+  });
+
+  it('withdraw sends who is next back to the fallback, only while the target is still next because of the offer', () => {
+    const f = floor();
+    f.request('a');
+    f.drained('a');
+    f.offerTo('b');
+    expect(f.addressed).toBe('b');
+    f.withdraw('b');
+    expect(f.addressed).toBe('a');
+
+    const picked = floor();
+    picked.offerTo('b');
+    picked.pick('b');
+    picked.withdraw('b');
+    expect(picked.addressed).toBe('b');
+
+    const kept = floor();
+    kept.offerTo('b');
+    kept.pick('b', true);
+    kept.withdraw('b');
+    expect(kept.addressed).toBe('b');
+
+    const other = floor();
+    other.offerTo('b');
+    other.pick('a');
+    expect(other.withdraw('b')).toEqual({});
+    expect(other.addressed).toBe('a');
+  });
+});

@@ -11,6 +11,7 @@
  * so the renderer can share it.
  */
 
+import { EXACT_MODELS, EFFORTS } from './model-values';
 import { IPC } from '../ipc-channels';
 
 /** Bump on breaking attribute changes; exported as `clubhouse.telemetry.schema`. */
@@ -42,7 +43,7 @@ import {
   USAGE_SOURCES,
 } from './helper-usage-contract';
 
-export const TELEMETRY_SCHEMA_VERSION = 1;
+export const TELEMETRY_SCHEMA_VERSION = 2;
 
 /** Maximum length of any exported string attribute (spec §5.1). */
 export const MAX_STRING_LENGTH = 128;
@@ -205,6 +206,7 @@ export const ERROR_TYPES = [
   'activate_threw',
   'base_missing',
   'create_failed',
+  'watcher_error',
   'canvas_unreadable',
   'canvas_load_failed',
   // Workspace 5b (§4.11)
@@ -419,6 +421,10 @@ export const ATTR = {
     // Managed template and builder UI action failures (§12.4, #4729).
     'managed_template_save', 'managed_template_push', 'managed_template_copy', 'managed_template_delete',
     'managed_setup_save', 'managed_part_fork', 'managed_part_back_to_shared',
+    // Group project UI action failures (§12.4, #4729).
+    'group_operation_dismiss',
+    // Terminal UI action failures (§12.4, #4729).
+    'terminal_drop_upload', 'terminal_drop_status', 'terminal_clipboard_read', 'terminal_clipboard_write',
   ]),
   // App lifecycle (§4.1)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [
@@ -559,8 +565,8 @@ export const ATTR = {
     'notify_user',
     // orchestration: hand off and dispose (#2229)
     'hand_off', 'dispose_helper',
-    // helpers (#2227)
-    'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'call_wire_tool',
+    // helpers (#2227, #5888)
+    'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'transfer_helper', 'call_wire_tool',
     // helpers in other projects (#2515)
     'list_projects',
     // models per CLI (#2569)
@@ -572,6 +578,8 @@ export const ATTR = {
     'list_agents', 'inspect_helper',
     // the Dispatcher's two agents (#3036)
     'start_work', 'read_memory', 'write_memory', 'tell_user', 'voice_call_context',
+    // a Dispatcher offers the floor on a group voice call (#5640 D2 hand-off)
+    'voice_offer_floor',
     // what the Dispatcher can do, from its grants (#3048)
     'list_abilities',
     // search over the Dispatcher's memory and transcripts (#3039)
@@ -594,7 +602,7 @@ export const ATTR = {
     'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider', 'offer_handoff_to_remote_dispatcher',
     'fetch_annex_peer_report', 'get_annex_peer_report_cached',
     'get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered',
-    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme', 'get_voice_settings', 'update_voice_settings',
+    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme', 'get_voice_settings', 'update_voice_settings', 'get_telemetry_export', 'update_telemetry_export',
     // Dispatcher controls: helper settings and links between agents (#2661, #3248)
     'set_orchestrator_helpers', 'connect_orchestrators', 'disconnect_orchestrators', 'list_orchestrator_controls', 'list_other_dispatchers', 'set_connection_tools',
     // orchestration: connection tools (#2230)
@@ -602,12 +610,14 @@ export const ATTR = {
     'create_group_project', 'add_to_group_project', 'remove_from_group_project', 'list_group_projects', 'open_group_project_directory', 'connect_agents', 'disconnect_agents', 'list_connections', 'join_group_project', 'leave_group_project',
     // actions (#2952), the permission model's action.* (#2921)
     'create_action', 'list_actions', 'update_action', 'delete_action', 'run_action', 'action_history', 'subscribe',
-    // provider changes (#2845)
-    'preview_provider', 'change_provider', 'set_agent_context_window',
+    // provider changes (#2845, #5886)
+    'preview_provider', 'change_provider', 'set_agent_context_window', 'write_move_handoff',
     // managed agents: parts, setup, templates and restart (#2900)
     'list_agent_parts', 'get_agent_part', 'create_agent_part', 'update_agent_part', 'fork_agent_part', 'delete_agent_part',
     'discover_agent_assets', 'import_agent_asset',
     'get_agent_setup', 'read_agent_config', 'get_agent_activation', 'set_agent_setup', 'switch_agent_to_managed', 'preview_agent_setup',
+    'list_mcp_installations', 'get_mcp_install_status', 'propose_mcp_install', 'apply_mcp_install',
+    'check_mcp_install_loaded', 'verify_mcp_install', 'disconnect_mcp_install', 'reload_mcp_install',
     'list_agent_templates', 'save_agent_template', 'push_agent_template', 'delete_agent_template', 'create_managed_agent',
     'restart_agent',
     // deleting an agent with its helpers (#3182)
@@ -833,7 +843,12 @@ export const ATTR = {
   helperUsageTurnsMissing: intAttr('clubhouse.helper_usage.turns_missing'),
   helperUsageSubagentExcluded: boolAttr('clubhouse.helper_usage.subagent_excluded'),
   /** Bucketed from the model string; never the raw model name. */
-  modelFamily: enumAttr('clubhouse.model.family', ['opus', 'sonnet', 'haiku', 'gpt-5', 'default', 'other']),
+  // Model/turn additions: contiguous to simplify concurrent registry merges.
+  modelExact: enumAttr('clubhouse.model.exact', EXACT_MODELS),
+  turnEffort: enumAttr('clubhouse.turn.effort', EFFORTS),
+  contextTokens: intAttr('clubhouse.turn.context_tokens'),
+  contextLimit: intAttr('clubhouse.turn.context_limit'),
+  modelFamily: enumAttr('clubhouse.model.family', ['opus', 'sonnet', 'haiku', 'gpt-5', 'gpt-6', 'default', 'other']),
   /**
    * Who asked for a kill. Renderer kills over the agent IPC (including
    * quick-agent auto-stop) are `user`; `other` is a kill that reached the
@@ -1090,6 +1105,7 @@ export const ATTR = {
     'GET /api/v1/mobile/voice/session/:id/transcript',
     'POST /api/v1/mobile/voice/session/:id/group/delegation',
     'POST /api/v1/mobile/voice/session/:id/group/relay',
+    'POST /api/v1/mobile/voice/session/:id/group/cue',
     'GET /api/v1/mobile/voice/group/hosts',
     'POST /api/v1/mobile/voice/group/prepare-add',
     'POST /api/v1/mobile/voice/group/add',
@@ -1222,6 +1238,7 @@ export const ATTR = {
     'POST /api/v1/agents/:id/sessions/:id/name',
     'POST /api/v1/projects/:id/agents/:id/grants',
     'POST /api/v1/projects/:id/agents/:id/grants/reset',
+    'POST /api/v1/projects/:id/agents/:id/grants/undo',
     'POST /api/v1/projects/:id/agent-backup/restore',
     'GET /api/v1/projects/repo-keys',
     'GET /api/v1/projects/:id/check-git',
@@ -1874,7 +1891,7 @@ export const METRICS = {
   'clubhouse.agent.tokens': {
     kind: 'counter', unit: '{token}', level: 'standard',
     description: 'Tokens used by chat turns, by type',
-    attributes: ['clubhouse.chat.driver', 'clubhouse.orchestrator', 'gen_ai.token.type'],
+    attributes: ['clubhouse.chat.driver', 'clubhouse.orchestrator', 'clubhouse.model.family', 'clubhouse.model.exact', 'clubhouse.turn.effort', 'gen_ai.token.type'],
   },
   'clubhouse.agent.cost': {
     kind: 'counter', unit: 'USD', level: 'standard',

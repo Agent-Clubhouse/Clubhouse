@@ -69,6 +69,29 @@ async function startWith(child: ScriptedChild): Promise<{ transport: ClaudeStrea
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+describe.skipIf(process.platform === 'win32')('ClaudeStreamTransport restart stop', () => {
+  it('reports unconfirmed until the child supplies an exit status', async () => {
+    const child = new ScriptedChild();
+    const { transport } = await startWith(child);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopping = transport.stopForRestart();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await stopping).toEqual({ exitConfirmed: false });
+    expect(transport.hasExited()).toBe(false);
+      const kill = vi.spyOn(child, 'kill').mockImplementation(() => {
+        child.signalCode = 'SIGTERM';
+        child.emit('exit', null, 'SIGTERM'); child.emit('close', null, 'SIGTERM'); return true;
+      });
+      const retry = transport.stopForRestart();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await retry).toEqual({ exitConfirmed: true });
+      expect(kill).toHaveBeenCalled();
+    expect(transport.hasExited()).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('ClaudeStreamTransport.close with a CLI that ignores SIGTERM (#4412)', () => {
   /** Close a child that ignores everything but what `onKill` answers. */
   async function closing(onKill: (child: ScriptedChild, signal: string) => void) {
@@ -195,6 +218,26 @@ describe('ClaudeStreamTransport process lifecycle', () => {
     expect(events[3]).toMatchObject({ kind: 'session_ended', exitCode: 0, signal: null });
   });
 
+  it('keeps long native ids out of cards and replies with the native id', async () => {
+    const child = new ScriptedChild();
+    const { transport, events, done } = await startWith(child);
+    const nativeId = 'native:/?'.repeat(300);
+    try {
+      child.line({ type: 'control_request', request_id: nativeId, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'printf synthetic' } } });
+      await tick();
+      child.line({ type: 'control_request', request_id: nativeId, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'printf replacement' } } });
+      await tick();
+      expect(events.filter((event) => event.kind === 'permission_request')).toHaveLength(1);
+      const request = events.find((event) => event.kind === 'permission_request');
+      if (request?.kind !== 'permission_request') throw new Error('Synthetic request missing');
+      expect(request.requestId.length).toBeLessThanOrEqual(256);
+      expect(request.requestId).not.toContain('native');
+      expect(transport.respondToPermission(request.requestId, { behavior: 'allow' })).toBe(true);
+      await tick();
+      expect(child.written.find((message) => message.type === 'control_response')).toMatchObject({ response: { request_id: nativeId } });
+    } finally { child.emit('close', 0, null); await done; }
+  });
+
   it('does not answer a permission request the CLI cancelled', async () => {
     const child = new ScriptedChild();
     const { transport, events } = await startWith(child);
@@ -205,7 +248,10 @@ describe('ClaudeStreamTransport process lifecycle', () => {
     await tick();
     expect(events.map((e) => e.kind)).toEqual(['initialized', 'permission_request', 'permission_cancelled']);
     // A late answer from the user is ignored too, and reported as not delivered (#4413).
-    expect(transport.respondToPermission('perm-1', { behavior: 'allow' })).toBe(false);
+    const [, request, cancelled] = events as Array<{ requestId?: string }>;
+    expect(request.requestId).toMatch(/^claude-[a-f0-9-]+-1$/);
+    expect(cancelled.requestId).toBe(request.requestId);
+    expect(transport.respondToPermission(request.requestId!, { behavior: 'allow' })).toBe(false);
     await tick();
     expect(child.written.filter((m) => m.type === 'control_response')).toEqual([]);
   });

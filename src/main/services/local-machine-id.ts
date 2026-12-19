@@ -12,6 +12,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { isValidLocalMachineId } from '../../shared/group-project-identity';
 import { annexEphemeralSession } from './annex-network-profile';
+import { renameWithRetry } from './atomic-rename-retry';
 import { appLog } from './log-service';
 
 const MACHINE_ID_FILENAME = 'local-machine-id.json';
@@ -98,7 +99,7 @@ async function createAtomically(filePath: string): Promise<string> {
         throw new Error(existing.status === 'unreadable' ? existing.error : 'local-machine-id.json disappeared during creation');
       }
       // telemetry-exempt: filesystems without hard-link support fall back to atomic rename
-      await fsp.rename(tmpPath, filePath);
+      await renameWithRetry(tmpPath, filePath);
       syncParentDirectory(dir);
       return machineId;
     }

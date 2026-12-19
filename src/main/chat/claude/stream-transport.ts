@@ -71,6 +71,7 @@ interface PendingControl {
 export class ClaudeStreamTransport extends ClaudeTransportBase {
   readonly kind = 'stream-json' as const;
   private child: ChildProcess | null = null;
+  private processExitObserved = false;
   private stdoutBuf = '';
   private nextRequestId = 1;
   private readonly pendingControl = new Map<string, PendingControl>();
@@ -100,6 +101,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       commandPrefix: opts.commandPrefix,
     });
     this.child = child;
+    child.once('exit', () => { this.processExitObserved = true; });
 
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => this.onStdout(chunk));
@@ -194,10 +196,19 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     return (await this.control({ subtype: 'mcp_status' }, 5_000)).mcpServers;
   }
 
+  hasExited(): boolean {
+    return this.processExitObserved || !!this.child && (this.child.exitCode != null || this.child.signalCode != null);
+  }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
+    await this.close();
+    return { exitConfirmed: this.hasExited() };
+  }
+
   async close(): Promise<void> {
     try {
       const child = this.child;
-      if (!child || this.isEnded) return;
+      if (!child || this.hasExited()) return;
       child.stdin?.end();
       const exited = await Promise.race([
         this.exited.then(() => true),
@@ -261,7 +272,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
         this.onControlRequest(msg);
         return;
       case 'control_cancel_request':
-        if (typeof msg.request_id === 'string') this.cancelPermission(msg.request_id);
+        if (typeof msg.request_id === 'string') this.cancelNativePermission(msg.request_id);
         return;
       default:
         this.pushWire(msg as ClaudeWireMessage);
@@ -290,7 +301,11 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     const requestId = typeof msg.request_id === 'string' ? msg.request_id : '';
     const request = isObj(msg.request) ? msg.request : {};
     if (request.subtype === 'can_use_tool') {
-      const body = permissionRequestFromWire(requestId, request);
+      if (this.hasNativePermission(requestId)) {
+        this.log('warn', 'Claude request reuses an id still in flight; ignored');
+        return;
+      }
+      const body = permissionRequestFromWire(this.chatRequestId(requestId), request);
       if (body.kind !== 'permission_request') return;
       // A request the CLI cancelled (control_cancel_request) gets no response.
       void this.awaitPermission(body).then((result) => { if (result) this.respondControl(requestId, result); });

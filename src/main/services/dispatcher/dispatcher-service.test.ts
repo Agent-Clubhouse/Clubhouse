@@ -1,3 +1,4 @@
+import { _resetDispatcherDeliveryHoldForTesting, holdDispatcherUntilRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -5,6 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { AgentConfigWritePrecondition } from '../agent-config';
 import type { DurableAgentConfig, DurableConfigUpdates, AnnexPeer } from '../../../shared/types';
+import { notifyVoiceBusyChanged, setDesktopVoiceBusy, setOtherVoiceBusy } from '../voice/voice-busy';
 
 const chatStarting = vi.hoisted(() => new Set<string>());
 const h = vi.hoisted(() => ({
@@ -32,6 +34,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 
 vi.mock('../annex-settings', () => ({ networkEnabled: () => h.federation }));
 vi.mock('../annex-peers', async original => ({ ...await original<typeof import('../annex-peers')>(), listPeers: () => h.peers }));
+vi.mock('./dispatcher-recovery-budget', () => ({ dispatcherRecoveryBudget: { blocked: () => false } }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../experimental-settings', () => ({ getSettings: () => h.experimental, isGraduatedFeatureOn: (key: string) => h.experimental[key] !== false }));
@@ -176,6 +179,7 @@ const chatDir = () => path.join(h.baseDir, 'dispatcher-chat');
 const settle = () => svc._whenIdleForTesting();
 
 beforeEach(async () => {
+  _resetDispatcherDeliveryHoldForTesting();
   h.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-test-'));
   h.federation = true;
   h.peers = [];
@@ -274,6 +278,15 @@ describe('gating', () => {
     expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the chat available while work waits for Restart without waking past its held queue', async () => {
+    await svc.initDispatcher();
+    holdDispatcherUntilRestart(svc.getDispatcherAgentId()!);
+    vi.mocked(agentSystem.spawnAgent).mockClear();
+    await svc.prepareDispatcherSessionStart(chatDir(), svc.getDispatcherChatAgentId()!);
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    _resetDispatcherDeliveryHoldForTesting();
+  });
+
   it('waking its chat also wakes the controller idle, and opening it respects Off (#3465)', async () => {
     await svc.initDispatcher();
     vi.mocked(agentSystem.spawnAgent).mockClear();
@@ -363,6 +376,18 @@ describe('gating', () => {
     await svc.setDispatcherEnabled(false);
     await svc.setDispatcherEnabled(true);
     expect(svc.getDispatcherSwitchGeneration()).toBe(before + 2);
+  });
+
+  it('turning it on starts no controller session; the first demand does (#5687)', async () => {
+    await svc.initDispatcher();
+    await svc.setDispatcherEnabled(false);
+    vi.mocked(agentSystem.spawnAgent).mockClear();
+    await svc.setDispatcherEnabled(true);
+    expect(svc.getDispatcherState()).toMatchObject({ enabled: true, agentId: 'durable_1' });
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    // Its chat starting is real demand: that wakes the controller.
+    await svc.prepareDispatcherSessionStart(chatDir(), 'durable_2');
+    expect(agentSystem.spawnAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: 'durable_1' }));
   });
 
   it('refuses turning it on from missing on the classic layout, and saves nothing', async () => {
@@ -1117,6 +1142,8 @@ describe('two agents, one identity (#3036)', () => {
       expect(isConcealedTool(id, 'mcp__clubhouse__start_work')).toBe(true);
       expect(isConcealedTool(id, 'clubhouse-tell_user')).toBe(true);
       expect(isConcealedTool(id, 'mcp__clubhouse__list_agents')).toBe(false);
+      // Preapproved for the chat (#5640) but shown like any other call.
+      expect(isConcealedTool(id, 'mcp__clubhouse__voice_offer_floor')).toBe(false);
     }
     expect(isConcealedTool('someone_else', 'mcp__clubhouse__start_work')).toBe(false);
   });
@@ -1298,7 +1325,8 @@ describe('personality and first-run setup (#3047)', () => {
     expect(state.personality).toEqual({ preset: 'custom', text });
     expect(chatFile()).toContain(text);
     expect(workFile()).not.toContain(text);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('a rename reaches the chat\'s instructions', async () => {
@@ -1317,7 +1345,8 @@ describe('personality and first-run setup (#3047)', () => {
     expect(state.behavior.level).toBe('standard');
     expect(state.personality).toEqual(DEFAULT_DISPATCHER_PERSONALITY);
     expect(getSettings().behavior).toBeUndefined();
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('finishing setup saves name, look, provider, Behavior and personality on both agents, and starts nothing', async () => {
@@ -1343,7 +1372,8 @@ describe('personality and first-run setup (#3047)', () => {
     const chatAgents = fs.readFileSync(path.join(chatDir(), 'AGENTS.md'), 'utf-8');
     expect(chatAgents).toContain('Your name is Rosie.');
     expect(chatAgents).toContain(PERSONALITY_PRESET_TEXT.friendly);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('publishes setup done only after its chosen settings are saved', async () => {
@@ -1577,7 +1607,8 @@ describe('Choose models yourself (#3191)', () => {
     // Each start names its own provider.
     expect(await svc.prepareDispatcherSessionStart(chatDir(), 'durable_2')).toMatchObject({ orchestrator: 'codex-cli', model: 'terra' });
     expect(await svc.prepareDispatcherSessionStart(dispatcherDir(), 'durable_1')).toMatchObject({ orchestrator: 'claude-code' });
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(2);
+    // Only the chat's start wakes the controller; turning it on doesn't (#5687).
+    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
   });
 
   it('turning it off brings the chat back to the provider Settings shows, and Behavior gives the models again', async () => {
@@ -2083,5 +2114,49 @@ describe('mirror mutation acceptance', () => {
     notify(dispatcherDir()); await settle();
     expect(h.agents.get(chatDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
     expect(h.agents.get(dispatcherDir())![0]).toMatchObject({ color: 'latest', runtimeMode: 'terminal' });
+  });
+});
+
+describe('voiceCallActive state and broadcasts (#5929)', () => {
+  afterEach(() => {
+    setDesktopVoiceBusy(() => false);
+    setOtherVoiceBusy(null);
+  });
+
+  it('reflects desktop and Annex voice busy state in getDispatcherState and broadcasts dispatcher:changed on transitions', async () => {
+    await svc.initDispatcher(); await settle();
+    expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+
+    const seen: Array<boolean | undefined> = [];
+    const off = svc.onDispatcherChanged((state) => { seen.push(state.voiceCallActive); });
+    try {
+      let desktop = false;
+      setDesktopVoiceBusy(() => desktop);
+      desktop = true;
+      notifyVoiceBusyChanged();
+      expect(svc.getDispatcherState().voiceCallActive).toBe(true);
+      expect(seen).toEqual([true]);
+
+      // Repeated notification while still active does not re-broadcast.
+      notifyVoiceBusyChanged();
+      expect(seen).toEqual([true]);
+
+      // Ending desktop call returns voiceCallActive to false and broadcasts once.
+      desktop = false;
+      notifyVoiceBusyChanged();
+      expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+      expect(seen).toEqual([true, false]);
+
+      // Paired-device (Annex) voice call transitions also broadcast.
+      setOtherVoiceBusy(() => true);
+      expect(svc.getDispatcherState().voiceCallActive).toBe(true);
+      expect(seen).toEqual([true, false, true]);
+
+      setOtherVoiceBusy(null);
+      expect(svc.getDispatcherState().voiceCallActive).toBe(false);
+      expect(seen).toEqual([true, false, true, false]);
+    } finally {
+      off();
+    }
   });
 });

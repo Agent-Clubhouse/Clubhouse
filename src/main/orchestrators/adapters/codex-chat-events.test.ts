@@ -21,7 +21,7 @@ describe('CodexChatEventMapper', () => {
   let mapper: CodexChatEventMapper;
 
   beforeEach(() => {
-    mapper = new CodexChatEventMapper();
+    mapper = new CodexChatEventMapper(undefined, undefined, 'run');
   });
 
   it('maps a full turn to contract events in order', () => {
@@ -368,7 +368,7 @@ describe('CodexChatEventMapper', () => {
       expect(event).toMatchObject({
         type: 'permission_request',
         data: {
-          requestId: '0',
+          requestId: 'codex-run-1',
           title: 'Run npm install',
           description: 'needs network to install deps',
           toolCallId: 'item-cmd-1',
@@ -395,25 +395,25 @@ describe('CodexChatEventMapper', () => {
     ])('resolves command option %s to the native decision', (optionId, decision, outcome) => {
       mapper.mapServerRequest(fx.commandApprovalRequest);
 
-      const resolved = mapper.resolvePermission('0', optionId);
+      const resolved = mapper.resolvePermission('codex-run-1', optionId);
 
       expect(resolved?.reply).toEqual({ id: 0, method: 'item/commandExecution/requestApproval', result: { decision } });
-      expect(resolved?.event).toEqual({ type: 'permission_resolved', data: { requestId: '0', optionId, decision: outcome, by: 'user' } });
-      expect(mapper.resolvePermission('0', optionId)).toBeUndefined();
+      expect(resolved?.event).toEqual({ type: 'permission_resolved', data: { requestId: 'codex-run-1', optionId, decision: outcome, by: 'user' } });
+      expect(mapper.resolvePermission('codex-run-1', optionId)).toBeUndefined();
     });
 
     it('maps and resolves a file-change approval', () => {
       const [event] = mapper.mapServerRequest(fx.fileChangeApprovalRequest)!;
       expect(event.type === 'permission_request' && event.data.options.map((o) => o.optionId)).toEqual(['accept', 'acceptForSession', 'decline', 'cancel']);
 
-      const resolved = mapper.resolvePermission('1', 'acceptForSession', 'annex');
+      const resolved = mapper.resolvePermission('codex-run-1', 'acceptForSession', 'annex');
       expect(resolved?.reply).toEqual({ id: 1, method: 'item/fileChange/requestApproval', result: { decision: 'acceptForSession' } });
       expect(resolved?.event.data).toMatchObject({ decision: 'allow', by: 'annex' });
     });
 
     it('rejects unknown request or option ids', () => {
       mapper.mapServerRequest(fx.fileChangeApprovalRequest);
-      expect(mapper.resolvePermission('1', 'execpolicy')).toBeUndefined();
+      expect(mapper.resolvePermission('codex-run-1', 'execpolicy')).toBeUndefined();
       expect(mapper.resolvePermission('nope', 'accept')).toBeUndefined();
     });
 
@@ -421,9 +421,9 @@ describe('CodexChatEventMapper', () => {
       mapper.mapServerRequest(fx.fileChangeApprovalRequest);
 
       expect(mapper.mapNotification(fx.serverRequestResolved)).toEqual([
-        { type: 'permission_resolved', data: { requestId: '1', decision: 'cancelled', by: 'agent' } },
+        { type: 'permission_resolved', data: { requestId: 'codex-run-1', decision: 'cancelled', by: 'agent' } },
       ]);
-      expect(mapper.resolvePermission('1', 'accept')).toBeUndefined();
+      expect(mapper.resolvePermission('codex-run-1', 'accept')).toBeUndefined();
       expect(mapper.mapNotification(fx.serverRequestResolved)).toEqual([]);
     });
 
@@ -441,7 +441,7 @@ describe('CodexChatEventMapper', () => {
         expect(mapper.mapServerRequest(request)).toEqual([{
           type: 'permission_request',
           data: {
-            requestId: '11',
+            requestId: 'codex-run-1',
             title: 'Allow network access and write access to build',
             description: 'needs to fetch deps',
             toolCallId: 'item-perm-1',
@@ -462,7 +462,7 @@ describe('CodexChatEventMapper', () => {
         ['decline', { permissions: {}, scope: 'turn' }, 'deny'],
       ])('resolves %s', (optionId, result, outcome) => {
         mapper.mapServerRequest(request);
-        const resolved = mapper.resolvePermission('11', optionId);
+        const resolved = mapper.resolvePermission('codex-run-1', optionId);
         expect(resolved?.reply).toEqual({ id: 11, method: 'item/permissions/requestApproval', result });
         expect(resolved?.event.data).toMatchObject({ decision: outcome });
       });
@@ -472,7 +472,8 @@ describe('CodexChatEventMapper', () => {
       const request = { ...fx.commandApprovalRequest, params: { ...fx.commandApprovalRequest.params, networkApprovalContext: { host: 'git.example.test', protocol: 'https' } } };
       const [event] = mapper.mapServerRequest(request)!;
       expect(event).toMatchObject({ type: 'permission_request', data: { title: 'Allow https network access to git.example.test', rawInput: { networkApprovalContext: request.params.networkApprovalContext } } });
-      expect(mapper.resolvePermission(String(request.id), 'decline')?.reply).toEqual({ id: request.id, method: request.method, result: { decision: 'decline' } });
+      expect(request.id).toBe(0);
+      expect(mapper.resolvePermission(event.type === 'permission_request' ? event.data.requestId : '', 'decline')?.reply).toEqual({ id: request.id, method: request.method, result: { decision: 'decline' } });
     });
 
     it('returns null for server requests the contract cannot express', () => {
@@ -504,7 +505,7 @@ describe('CodexChatEventMapper', () => {
       expect(mapper.mapServerRequest(request)).toEqual([{
         type: 'question',
         data: {
-          requestId: '5',
+          requestId: 'codex-run-1',
           toolCallId: 'item-q-1',
           questions: [
             { id: 'q1', prompt: 'Which package?', header: 'Scope', options: [{ id: 'app', label: 'app', description: 'The app' }, { id: 'lib', label: 'lib' }], allowFreeText: false },
@@ -518,29 +519,60 @@ describe('CodexChatEventMapper', () => {
       const id = ` ${'q'.repeat(65534)} `;
       const [question] = mapper.mapServerRequest({ ...request, params: { ...request.params, questions: [{ ...request.params.questions[1], id }] } }) as Array<{ type: 'question'; data: { questions: Array<{ id: string }> } }>;
       expect(question.data.questions[0].id).toBe(id);
-      expect(mapper.resolveQuestion('5', { [id]: 'yes' })?.reply.result).toEqual({ answers: { [id]: { answers: ['yes'] } } });
+      expect(mapper.resolveQuestion('codex-run-1', { [id]: 'yes' })?.reply.result).toEqual({ answers: { [id]: { answers: ['yes'] } } });
     });
 
     it('resolves answers into the Codex reply', () => {
       mapper.mapServerRequest(request);
 
-      const resolved = mapper.resolveQuestion('5', { q1: 'app', q2: ['no', 'thanks'] });
+      const resolved = mapper.resolveQuestion('codex-run-1', { q1: 'app', q2: ['no', 'thanks'] });
 
       expect(resolved?.reply).toEqual({
         id: 5,
         method: 'item/tool/requestUserInput',
         result: { answers: { q1: { answers: ['app'] }, q2: { answers: ['no', 'thanks'] } } },
       });
-      expect(resolved?.event).toEqual({ type: 'question_resolved', data: { requestId: '5', answers: { q1: 'app', q2: ['no', 'thanks'] } } });
-      expect(mapper.resolveQuestion('5', {})).toBeUndefined();
+      expect(resolved?.event).toEqual({ type: 'question_resolved', data: { requestId: 'codex-run-1', answers: { q1: 'app', q2: ['no', 'thanks'] } } });
+      expect(mapper.resolveQuestion('codex-run-1', {})).toBeUndefined();
     });
 
     it('a question Codex withdraws resolves as cancelled', () => {
       mapper.mapServerRequest(request);
       expect(mapper.mapNotification({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: 5 } })).toEqual([
-        { type: 'question_resolved', data: { requestId: '5', answers: {}, cancelled: true } },
+        { type: 'question_resolved', data: { requestId: 'codex-run-1', answers: {}, cancelled: true } },
       ]);
     });
+  });
+
+  it('gives each run its own request ids and replies with the native one', () => {
+    const next = new CodexChatEventMapper();
+    const ids = [new CodexChatEventMapper(), next].map((m) =>
+      (m.mapServerRequest(fx.commandApprovalRequest)![0].data as { requestId: string }).requestId);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(next.resolvePermission(ids[0], 'accept')).toBeUndefined();
+    expect(next.resolvePermission(ids[1], 'accept')?.reply.id).toBe(fx.commandApprovalRequest.id);
+  });
+
+  it('keeps typed native ids distinct through answers and withdrawals', () => {
+    const first = mapper.mapServerRequest({ ...fx.commandApprovalRequest, id: 7 })![0];
+    expect(mapper.mapServerRequest({ ...fx.commandApprovalRequest, id: 7 })).toEqual([]);
+    const second = mapper.mapServerRequest({ ...fx.commandApprovalRequest, id: '7' })![0];
+    if (first.type !== 'permission_request' || second.type !== 'permission_request') throw new Error('Synthetic requests missing');
+    expect(first.data.requestId).not.toBe(second.data.requestId);
+    expect(mapper.mapNotification({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: 7 } })).toMatchObject([{ data: { requestId: first.data.requestId } }]);
+    expect(mapper.resolvePermission(first.data.requestId, 'accept')).toBeUndefined();
+    expect(mapper.resolvePermission(second.data.requestId, 'accept')?.reply.id).toBe('7');
+  });
+
+  it('keeps typed question ids distinct through answers and withdrawals', () => {
+    const ask = (id: string | number) => mapper.mapServerRequest({ method: 'item/tool/requestUserInput', id, params: { ...at, itemId: 'q', isBlocking: true, autoResolutionMs: null, questions: [] } })![0];
+    const first = ask(7);
+    const second = ask('7');
+    if (first.type !== 'question' || second.type !== 'question') throw new Error('Synthetic questions missing');
+    expect(first.data.requestId).not.toBe(second.data.requestId);
+    expect(mapper.mapNotification({ method: 'serverRequest/resolved', params: { threadId: fx.THREAD_ID, requestId: 7 } })).toMatchObject([{ data: { requestId: first.data.requestId } }]);
+    expect(mapper.resolveQuestion(first.data.requestId, {})).toBeUndefined();
+    expect(mapper.resolveQuestion(second.data.requestId, {})?.reply.id).toBe('7');
   });
 
   it('cancelOpenRequests resolves every open approval and question once', () => {
@@ -552,11 +584,11 @@ describe('CodexChatEventMapper', () => {
     });
 
     expect(mapper.cancelOpenRequests()).toEqual([
-      { type: 'permission_resolved', data: { requestId: '0', decision: 'cancelled', by: 'agent' } },
-      { type: 'question_resolved', data: { requestId: '5', answers: {}, cancelled: true } },
+      { type: 'permission_resolved', data: { requestId: 'codex-run-1', decision: 'cancelled', by: 'agent' } },
+      { type: 'question_resolved', data: { requestId: 'codex-run-2', answers: {}, cancelled: true } },
     ]);
     expect(mapper.cancelOpenRequests()).toEqual([]);
-    expect(mapper.resolvePermission('0', 'accept')).toBeUndefined();
+    expect(mapper.resolvePermission('codex-run-1', 'accept')).toBeUndefined();
   });
 
   it('maps unrecognized messages to protocol_unknown', () => {
@@ -668,6 +700,58 @@ describe('Codex answer moderation (#3905)', () => {
     ]);
     expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
     expect(JSON.stringify(events)).not.toContain(TEXT);
+  });
+
+  it('logs the marker mode and reason kind when only turn/moderationMetadata withholds a completed answer, never its text', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(null)),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'block', kind: 'cyber', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('logs once, with the display, when both the marker and the item display withhold', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(block)),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'block', kind: 'cyber', textLength: TEXT.length }]]);
+  });
+
+  it('logs a moderated item that has no display, never its text', () => {
+    const onModerated = vi.fn();
+    const events = mapAll(new CodexChatEventMapper(undefined, onModerated), [completed(answer(moderated(null)))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'none', kind: 'no_display', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('logs the marker of an unfinished answer released at turn end, never its text', () => {
+    const onModerated = vi.fn();
+    mapAll(new CodexChatEventMapper(undefined, onModerated), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'hide', version: 1, replacement: { kind: 'wellbeingPromptHelpline' } }), turnCompleted('interrupted'),
+    ]);
+    expect(onModerated.mock.calls).toEqual([[{ mode: 'hide', kind: 'wellbeingPromptHelpline', textLength: TEXT.length }]]);
+    expect(JSON.stringify(onModerated.mock.calls)).not.toContain(TEXT);
+  });
+
+  it('keeps a marker through its turn-end release but drops it at turn end, so it never leaks into a later turn', () => {
+    const mapper = new CodexChatEventMapper();
+    mapAll(mapper, [started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), turnCompleted('interrupted')]);
+    // The same item id in a later turn is an ordinary answer.
+    const later = mapAll(mapper, [started('final_answer'), delta(TEXT), completed(answer(null))]);
+    expect(later).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  it("leaves another turn's marker alone when a turn completes", () => {
+    const mapper = new CodexChatEventMapper();
+    const otherTurnMarker: ServerNotification = {
+      method: 'turn/moderationMetadata',
+      params: { threadId: fx.THREAD_ID, turnId: 'other-turn', metadata: { final_answer_moderation: { item_id: 'm1', moderated: true, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } } } } },
+    };
+    const events = mapAll(mapper, [otherTurnMarker, turnCompleted('completed'), completed(answer(null))]);
+    expect(events.at(-1)).toEqual({ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } });
   });
 
   it('reports the mode and reason kind of a moderated answer, never its text', () => {

@@ -1,9 +1,16 @@
+import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { PendingChatRequestError } from '../../shared/chat';
+import permissionFixture from '../../../test/fixtures/annex-mobile/commands/chat.permission.json';
+import questionFixture from '../../../test/fixtures/annex-mobile/commands/chat.question.json';
+import { CodexChatEventMapper } from '../orchestrators/adapters/codex-chat-events';
+import { commandApprovalRequest } from '../orchestrators/adapters/codex-protocol/__fixtures__/app-server-session';
+vi.mock('./clubhouse-mcp/injection', () => ({ isInjectedClubhouseBridge: () => false }));
 import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
 import { _forgetSentPermissionsForTest } from './annex-chat-bounds';
 import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
+import { _resetVoiceBusyForTesting, setDesktopVoiceBusy, setDispatcherChatIdCheck, setOtherVoiceBusy, VOICE_CALL_ACTIVE_MESSAGE } from './voice/voice-busy';
 
 const command = (service: MobileCommandService, extra = {}) => ({ version: 1, epoch: service.epoch, commandId: 'cmd-1', type: 'chat.send', agentId: 'agent-1', sessionId: 'session-1', text: 'hello', ...extra });
 const event = (type: string, data: object, seq = 1) => ({ v: 1, type, data, seq, agentId: 'agent-1', sessionId: 'session-1', ts: 1 }) as ChatEvent;
@@ -825,5 +832,150 @@ describe('managed creation Context schema (#4273)', () => {
   });
   it.each([1000000, {}, []])('refuses malformed Context %j', contextWindow => {
     expect(() => parseMobileCommand({ ...command, contextWindow })).toThrow('invalid_command');
+  });
+});
+
+describe('request records across runs', () => {
+  beforeEach(() => _forgetSentPermissionsForTest(0));
+  it.each(['phone', 'paired-computer'])('refuses an old %s record before or after the transcript read', async (principal) => {
+    for (const kind of ['permission', 'question'] as const) for (const timing of ['before', 'after'] as const) for (const oldId of ['perm-1', 'acp-question-2', '7', 'codex-12345678-1234-4123-8123-123456789abc-1']) {
+      const newId = 'codex-abcdefab-abcd-4abc-8abc-abcdefabcdef-1';
+      const options = [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }];
+      const ask = (requestId: string) => event(kind === 'permission' ? 'permission_request' : 'question', kind === 'permission' ? { requestId, title: 'Synthetic command', rawInput: { command: 'printf synthetic' }, options } : { requestId, questions: [{ id: 'q', prompt: 'Synthetic choice?', allowFreeText: true, multiSelect: false }] });
+      let liveId = timing === 'before' ? newId : oldId;
+      const rt = runtime([ask(liveId)]);
+      rt.getPendingPermissionOptions = (id) => id === liveId ? options as never : undefined;
+      rt.hasPendingQuestion = (id) => id === liveId;
+      vi.mocked(rt.readTranscript).mockImplementation(async () => {
+        const events = [ask(liveId)];
+        liveId = newId;
+        return { kind: 'chat', events };
+      });
+      const service = new MobileCommandService();
+      const input = { version: 1, epoch: service.epoch, commandId: 'old-record', agentId: 'agent-1', sessionId: 'session-1', type: kind === 'permission' ? 'chat.permission' : 'chat.question', requestId: oldId, ...(kind === 'permission' ? { optionId: 'allow' } : { answers: { q: 'yes' } }) };
+      const receipt = await service.execute(principal, input, (cmd) => executeChatCommand(cmd as never, rt, async () => true), principal === 'phone' ? 'mobile' : 'annex_desktop');
+      expect(receipt.body).toMatchObject({ status: 'rejected', error: { code: 'pending_request_not_found' } });
+      expect(rt.readTranscript).toHaveBeenCalledOnce();
+      expect(liveId).toBe(newId);
+      expect(rt.respondPermission).not.toHaveBeenCalled();
+      expect(rt.answerQuestion).not.toHaveBeenCalled();
+    }
+  });
+});
+
+it('round-trips a generated request id through the existing phone command contract', async () => {
+  _forgetSentPermissionsForTest(0);
+  const [draft] = new CodexChatEventMapper().mapServerRequest({ ...commandApprovalRequest, id: 'native:/?'.repeat(300) })!;
+  if (draft.type !== 'permission_request') throw new Error('Synthetic request missing');
+  const requestId = draft.data.requestId;
+  expect(requestId.length).toBeLessThanOrEqual(256);
+  expect(requestId).toMatch(/^[a-z0-9-]+$/);
+  expect(decodeURIComponent(encodeURIComponent(requestId))).toBe(requestId);
+  expect(new URLSearchParams(new URLSearchParams({ requestId }).toString()).get('requestId')).toBe(requestId);
+  for (const fixture of [permissionFixture, questionFixture]) {
+    const accepted = fixture.cases.find((entry) => entry.name === 'accepted')!.request;
+    const service = new MobileCommandService();
+    const request = { ...accepted, epoch: service.epoch, requestId };
+    expect(JSON.parse(JSON.stringify(parseMobileCommand(request)))).toMatchObject({ requestId });
+    const desktopAnswer = Object.fromEntries(Object.entries(request).filter(([key]) => !['version', 'epoch', 'commandId'].includes(key)));
+    expect(() => assertDesktopChatAnswer(desktopAnswer)).not.toThrow();
+    const pending = request.type === 'chat.permission'
+      ? event('permission_request', { requestId, title: 'Synthetic proposal', rawInput: { command: 'printf synthetic' }, options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] })
+      : event('question', { requestId, questions: [{ id: 'which', prompt: 'Synthetic choice?', allowFreeText: true }] });
+    const rt = runtime([pending]);
+    rt.getSessionId = () => accepted.sessionId;
+    const response = await service.execute('existing-phone', JSON.parse(JSON.stringify(request)), (cmd) => executeChatCommand(cmd as never, rt, async () => true));
+    expect(response.body).toMatchObject({ status: 'completed', result: { answered: true, requestId } });
+  }
+});
+
+it('keeps the accepted sender release check after the mobile request ends', async () => {
+  const rt = runtime(); let requestOpen = true, paired = true;
+  const assertCurrent = () => { if (!requestOpen) throw new Error('request ended'); };
+  const stillAllowed = () => { if (!paired) throw new Error('original device revoked'); };
+  const cmd = parseMobileCommand(command(new MobileCommandService()));
+  await executeChatCommand(cmd as any, rt, async () => true, assertCurrent, undefined, undefined, stillAllowed);
+  requestOpen = false;
+  const release = vi.mocked(rt.sendMessage).mock.calls.at(-1)![1].stillAllowed!;
+  expect(() => release()).not.toThrow(); paired = false;
+  expect(() => release()).toThrow('original device revoked');
+});
+
+describe('Dispatcher Chat mid-call voice lock on Annex chat.send (#5929)', () => {
+  afterEach(() => {
+    _resetVoiceBusyForTesting();
+  });
+
+  it('returns 409 voice_call_active for Dispatcher Chat chat.send and /clear while a voice call is active, allows other agents and approvals, and resumes after', async () => {
+    setDispatcherChatIdCheck((id) => id === 'dispatcher-chat');
+    setDesktopVoiceBusy(() => true);
+
+    const dispatcherRt = runtime([
+      event('permission_request', { requestId: 'p1', title: 'Run check', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] }),
+    ]);
+    dispatcherRt.clearContext = vi.fn().mockResolvedValue(undefined);
+    const otherRt = runtime();
+    const service = new MobileCommandService();
+
+    // Plain send refused with 409 voice_call_active before runtime.sendMessage.
+    const sendReceipt = await service.execute(
+      'phone',
+      command(service, { commandId: 'cmd-voice-send', agentId: 'dispatcher-chat', text: 'hello' }),
+      (c) => executeChatCommand(c as never, dispatcherRt, async () => true),
+    );
+    expect(sendReceipt).toMatchObject({
+      statusCode: 409,
+      body: { status: 'rejected', error: { code: 'voice_call_active', message: VOICE_CALL_ACTIVE_MESSAGE } },
+    });
+    expect(dispatcherRt.sendMessage).not.toHaveBeenCalled();
+
+    // /clear refused with 409 voice_call_active before runtime.clearContext.
+    const clearReceipt = await service.execute(
+      'phone',
+      command(service, { commandId: 'cmd-voice-clear', agentId: 'dispatcher-chat', text: '/clear' }),
+      (c) => executeChatCommand(c as never, dispatcherRt, async () => true),
+    );
+    expect(clearReceipt).toMatchObject({
+      statusCode: 409,
+      body: { status: 'rejected', error: { code: 'voice_call_active', message: VOICE_CALL_ACTIVE_MESSAGE } },
+    });
+    expect(dispatcherRt.clearContext).not.toHaveBeenCalled();
+
+    // Re-checked after awaiting canSend() if voice starts mid-flight.
+    setDesktopVoiceBusy(() => false);
+    const midFlight = command(service, { commandId: 'cmd-voice-midflight', agentId: 'dispatcher-chat', text: 'race' });
+    await expect(executeChatCommand(midFlight as never, dispatcherRt, async () => {
+      setOtherVoiceBusy(() => true);
+      return true;
+    })).rejects.toMatchObject({ code: 'voice_call_active', statusCode: 409, detail: VOICE_CALL_ACTIVE_MESSAGE });
+    expect(dispatcherRt.sendMessage).not.toHaveBeenCalled();
+
+    // Regular project agent is unaffected during an active voice call.
+    const otherReceipt = await service.execute(
+      'phone',
+      command(service, { commandId: 'cmd-voice-other', agentId: 'agent-1', text: 'still allowed' }),
+      (c) => executeChatCommand(c as never, otherRt, async () => true),
+    );
+    expect(otherReceipt.statusCode).toBe(200);
+    expect(otherRt.sendMessage).toHaveBeenCalledOnce();
+
+    // Permission approvals on Dispatcher Chat remain allowed during a voice call.
+    const permReceipt = await service.execute(
+      'phone',
+      { version: 1, epoch: service.epoch, commandId: 'cmd-voice-perm', type: 'chat.permission', agentId: 'dispatcher-chat', sessionId: 'session-1', requestId: 'p1', optionId: 'allow' },
+      (c) => executeChatCommand(c as never, dispatcherRt, async () => true),
+    );
+    expect(permReceipt.statusCode).toBe(200);
+    expect(dispatcherRt.respondPermission).toHaveBeenCalledOnce();
+
+    // Once the voice call ends, Dispatcher Chat resumes normally.
+    setOtherVoiceBusy(null);
+    const resumedReceipt = await service.execute(
+      'phone',
+      command(service, { commandId: 'cmd-voice-resumed', agentId: 'dispatcher-chat', text: 'back after call' }),
+      (c) => executeChatCommand(c as never, dispatcherRt, async () => true),
+    );
+    expect(resumedReceipt.statusCode).toBe(200);
+    expect(dispatcherRt.sendMessage).toHaveBeenCalledOnce();
   });
 });

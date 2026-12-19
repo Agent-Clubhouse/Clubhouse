@@ -152,6 +152,39 @@ describe('fileState — tab management', () => {
     });
   });
 
+  describe('bulk close with unsaved edits', () => {
+    it.each(['closeOtherTabs', 'closeTabsToRight', 'closeAllTabs'] as const)(
+      '%s keeps drafts in display order and records only closed files',
+      (command) => {
+        const keep = fileState.openTab('keep.ts');
+        const first = fileState.openTab('first.ts');
+        const second = fileState.openTab('second.ts');
+        const clean = fileState.openTab('clean.ts');
+        fileState.reorderTab(second.id, 1);
+        fileState.setTabDirty(first.id, true);
+        fileState.setTabDirty(second.id, true);
+
+        fileState[command](keep.id);
+
+        const all = command === 'closeAllTabs';
+        expect(fileState.getOrderedTabs()).toEqual(all ? [second, first] : [keep, second, first]);
+        expect(fileState.getActiveTab()).toBe(all ? second : keep);
+        expect(fileState.selectedPath).toBe(all ? second.filePath : keep.filePath);
+        expect(fileState.isDirty).toBe(true);
+        expect(fileState.recentlyClosed).toEqual(all ? [keep.filePath, clean.filePath] : [clean.filePath]);
+      },
+    );
+
+    it('leaves an active draft selected when closing all clean tabs', () => {
+      fileState.openTab('clean.ts');
+      const draft = fileState.openTab('draft.ts');
+      fileState.setTabDirty(draft.id, true);
+      fileState.closeAllTabs();
+      expect(fileState.getActiveTab()).toBe(draft);
+      expect(fileState.selectedPath).toBe(draft.filePath);
+    });
+  });
+
   // ── activateTab ──────────────────────────────────────────────────
 
   describe('activateTab', () => {

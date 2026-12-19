@@ -1,3 +1,4 @@
+import { RepositoryImports } from './features/projects/RepositoryImports';
 import { FilePreviewHost } from './components/FilePreviewHost';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
@@ -41,7 +42,6 @@ import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
 import { RemoteProjectCloseHost } from './features/projects/RemoteProjectCloseHost';
 import { coreAppViewFor } from './chrome/coreAppViews';
-import { RepositoryImports } from './features/projects/RepositoryImports';
 
 export function App() {
   // ── Routing state (minimal selectors for view switching) ────────────────
@@ -304,7 +304,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -317,6 +316,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -336,7 +336,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -374,6 +373,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -391,7 +391,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -404,6 +403,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -421,7 +421,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -433,6 +432,7 @@ export function App() {
       <div ref={bannerRef}>
         <PermissionViolationBanner />
         <UpdateBanner />
+        <RepositoryImports variant="bar" />
         <ResumeBanner
           sessions={resumeSessions}
           onManualResume={resumeFromBanner}
@@ -451,7 +451,6 @@ export function App() {
       <FeedbackDialogHost />
       <FilePreviewHost />
       <ToastContainer />
-      <RepositoryImports />
     </div>
   );
 }

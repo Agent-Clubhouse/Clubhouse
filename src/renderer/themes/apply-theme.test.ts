@@ -196,6 +196,42 @@ describe('applyTheme', () => {
     });
   });
 
+  describe('persistCache: false (pop-outs, #5635)', () => {
+    it('applies the theme but leaves the main window\'s flash-prevention cache and font alone', () => {
+      mockLocalStorage.set('clubhouse-theme-vars', '{"--ctp-base":"plugin"}');
+      mockLocalStorage.set('clubhouse-theme-font', 'Fira Code');
+
+      applyTheme(makeTheme(), { persistCache: false });
+
+      expect(mockSetProperty).toHaveBeenCalledWith('--ctp-base', hexToRgbChannels('#1e1e2e'));
+      expect(mockClassList.remove).toHaveBeenCalledWith('theme-mono');
+      expect(mockLocalStorage.get('clubhouse-theme-vars')).toBe('{"--ctp-base":"plugin"}');
+      expect(mockLocalStorage.get('clubhouse-theme-font')).toBe('Fira Code');
+    });
+
+    it('does not write a font override either', () => {
+      applyTheme(makeTheme({ fontOverride: 'Fira Code' }), { persistCache: false });
+
+      expect(mockClassList.add).toHaveBeenCalledWith('theme-mono');
+      expect(mockLocalStorage.has('clubhouse-theme-font')).toBe(false);
+    });
+
+    it('still applies gradients while leaving the cache', () => {
+      applyTheme(makeTheme({ gradients: { background: 'linear-gradient(#000, #111)' } }), { experimentalGradients: true, persistCache: false });
+
+      expect(mockSetProperty).toHaveBeenCalledWith('--theme-gradient-bg', 'linear-gradient(#000, #111)');
+      expect(mockLocalStorage.has('clubhouse-theme-vars')).toBe(false);
+    });
+
+    it('caches as before when the option is unset or true', () => {
+      applyTheme(makeTheme());
+      expect(mockLocalStorage.has('clubhouse-theme-vars')).toBe(true);
+      mockLocalStorage.clear();
+      applyTheme(makeTheme(), { persistCache: true });
+      expect(mockLocalStorage.has('clubhouse-theme-vars')).toBe(true);
+    });
+  });
+
   describe('localStorage cache', () => {
     it('caches all CSS variables to localStorage for flash prevention', () => {
       applyTheme(makeTheme());

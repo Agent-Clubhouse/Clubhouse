@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
 import { SettingsField, SettingsSection, settingsInput, settingsLabel } from './SettingsLayout';
 import { describeReceipt, refusalCode, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
+import { grantKey, normalizeTemplateGrants, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { ACCESS_LEVELS } from '../../../shared/agent-access';
 import { SANDBOX_MODES, APPROVAL_POLICIES } from '../../../shared/execution-policy';
@@ -63,8 +64,16 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   const changeSetting = (key: string, text: string) => {
     if (!settings) return; const next = { ...settings } as Record<string, unknown>; if (text === '') delete next[key]; else next[key] = text; changeSettings(JSON.stringify(next, null, 2));
   };
-  const request = (action: LocalTemplateChange['action'], proposal = value): LocalTemplateChange => ({ target, revision: source!.revision, readProof: source!.readProof, action, draft: structuredClone(proposal),
-    ...(action === 'push' && { consumers: (source!.consumers ?? []).filter(c => chosen.includes(consumerKey(c))).map(c => ({ projectId: c.projectId, agentId: c.agentId })) }) });
+  const request = (action: LocalTemplateChange['action'], proposal = value): LocalTemplateChange => {
+    const incoming = proposal.settings.grants;
+    const sent = new Set((normalizeTemplateGrants(incoming, true) ?? []).map(grantKey));
+    const stored = normalizeTemplateGrants(source!.template?.settings.grants) ?? [];
+    const removed: TemplateGrant[] = (incoming === undefined || Array.isArray(incoming) ? stored : [])
+      .filter(g => g.action === 'connection.read' && g.mode !== null && !sent.has(grantKey(g))).map<TemplateGrant>(g => ({ ...g, mode: null }));
+    const settings = removed.length ? { ...proposal.settings, grants: [...(proposal.settings.grants ?? []), ...removed] } : proposal.settings;
+    return { target, revision: source!.revision, readProof: source!.readProof, action, draft: structuredClone({ ...proposal, settings }),
+      ...(action === 'push' && { consumers: (source!.consumers ?? []).filter(c => chosen.includes(consumerKey(c))).map(c => ({ projectId: c.projectId, agentId: c.agentId })) }) };
+  };
   const reconcile = async (t: symbol, intent: NonNullable<typeof original>, receipt: TemplateReceipt) => {
     if (!live(t)) return;
     setOriginal({ ...intent, receipt }); setNotice(describeReceipt(receipt, 'template') + (receipt.applied === true && !receipt.result?.complete ? ' Some native stages remain unconfirmed. This action will not be sent again.' : ''));

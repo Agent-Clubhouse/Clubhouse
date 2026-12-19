@@ -1,4 +1,5 @@
 import { assertHandoffControlAuthority } from './handoff-control-authority';
+import { appLog } from './log-service';
 import type { HandoffOfferStage } from '../../shared/handoff-stage-diagnostics';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
@@ -969,6 +970,7 @@ export function startHandoffs(): void {
       return false;
     }
   });
+  const warnedNotices = new Set<string>();
   const flush = (): Promise<void> => {
     if (flushWork) return flushWork;
     if (!getIdentity()) return Promise.resolve();
@@ -979,9 +981,16 @@ export function startHandoffs(): void {
         await current.coordinator.flush();
         await current.worker.flush();
         await pruneHandoffPreparations(current.store.list());
-        for (const record of current.store.list()) {
+        const records = current.store.list();
+        const retained = new Set(records.map((record) => record.id));
+        for (const id of warnedNotices) if (!retained.has(id)) warnedNotices.delete(id);
+        for (const record of records) {
           try { await notifyRecord(record); }
-          catch { /* telemetry-exempt: this notice stays undelivered and is retried; the others still go out */ }
+          catch {
+            if (warnedNotices.has(record.id)) continue;
+            warnedNotices.add(record.id);
+            appLog('core:handoff', 'warn', 'Handoff notice failed and will be retried');
+          }
         }
       } catch { /* telemetry-exempt: durable records/commands retry; tools report unreadable storage explicitly */ }
     })().finally(() => { flushWork = undefined; });

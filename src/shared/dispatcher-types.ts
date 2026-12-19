@@ -118,6 +118,8 @@ export interface DispatcherState {
    * running session, so it applies when that job restarts. Missing means none.
    */
   providerPending?: DispatcherProviderPending;
+  /** A live voice call with the Dispatcher is currently active or starting; Dispatcher Chat input is locked until the call ends. */
+  voiceCallActive?: boolean;
 }
 
 /** The provider each job's running session is still on, while its saved provider differs. */
@@ -138,12 +140,14 @@ export const DISPATCHER_OFF: DispatcherState = {
   personality: DEFAULT_DISPATCHER_PERSONALITY, setup: NO_DISPATCHER_SETUP,
 };
 
-/** What Start fresh (#3240) starts over: the Dispatcher's controller conversation, or both of its conversations. */
+/** Legacy Restart wire values. Both keep the visible chat and repair the two processes. */
 export type StartFreshScope = 'work' | 'both';
 
-/** When each conversation starts fresh: now (it was running) or at its next start. */
+/** Work starts a new conversation; the chat resumes its saved conversation. */
 export interface StartFreshResult {
   work: 'now' | 'next_start';
-  /** Set when both conversations started fresh. */
+  /** Retained for callers using the legacy both scope. */
   chat?: 'now' | 'next_start';
+  /** A terminal chat was left running with its existing conversation. */
+  chatUnchanged?: true;
 }

@@ -71,7 +71,7 @@ vi.mock('fs/promises', () => ({
 // Imports
 // ---------------------------------------------------------------------------
 
-import { getReadyUpdateProblem, getSelfUpdateUnsupportedReason, _setStatusForTesting, startPeriodicChecks, stopPeriodicChecks, shouldAutoCheckOnStartup } from './auto-update-service';
+import { getReadyUpdateProblem, getSelfUpdateUnsupportedReason, getStatus, _setStatusForTesting, startPeriodicChecks, stopPeriodicChecks, shouldAutoCheckOnStartup } from './auto-update-service';
 import type { UpdateStatus } from '../../shared/types';
 import { app } from 'electron';
 import * as fs from 'fs';
@@ -85,6 +85,7 @@ describe('startPeriodicChecks / stopPeriodicChecks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '');
     mockSettings.autoUpdate = true;
     mockSettings.previewChannel = false;
     mockSettings.lastCheck = null;
@@ -95,6 +96,14 @@ describe('startPeriodicChecks / stopPeriodicChecks', () => {
   afterEach(() => {
     stopPeriodicChecks();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it('does not start timers from a preference save on a disabled test launch', async () => {
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
+    vi.stubEnv('CLUBHOUSE_USER_DATA', '/tmp/test-profile');
+    await startPeriodicChecks();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('seeds lastSeenVersion on first launch', async () => {
@@ -150,29 +159,43 @@ describe('startPeriodicChecks / stopPeriodicChecks', () => {
 });
 
 describe('shouldAutoCheckOnStartup', () => {
-  const originalPackaged = app.isPackaged;
-  const originalEnv = process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
+  const mockApp = app as { isPackaged: boolean };
+  const originalPackaged = mockApp.isPackaged;
 
   afterEach(() => {
-    (app as { isPackaged: boolean }).isPackaged = originalPackaged;
-    if (originalEnv === undefined) delete process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
-    else process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE = originalEnv;
+    mockApp.isPackaged = originalPackaged;
+    vi.unstubAllEnvs();
   });
 
   describe('self-update support for remote requests', () => {
-    const originalPackaged = app.isPackaged;
     afterEach(() => {
-      app.isPackaged = originalPackaged;
-      vi.unstubAllEnvs();
       vi.unstubAllGlobals();
     });
 
-    it('refuses development, disabled and nonrelease integration/main/nightly builds with plain reasons', () => {
-      app.isPackaged = false;
-      expect(getSelfUpdateUnsupportedReason()).toContain('development build');
-      app.isPackaged = true;
+    it('keeps the development reason even when the test switch is set', () => {
+      mockApp.isPackaged = false;
       vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
-      expect(getSelfUpdateUnsupportedReason()).toContain('disabled');
+      vi.stubEnv('CLUBHOUSE_USER_DATA', '');
+      expect(getSelfUpdateUnsupportedReason()).toBe('This is a development build. Update it from the desktop.');
+      expect(shouldAutoCheckOnStartup()).toBe(false);
+      expect(getStatus().autoUpdatesDisabledForLaunch).toBe(true);
+    });
+
+    it('ignores a stray test switch on a packaged release', () => {
+      mockApp.isPackaged = true;
+      vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
+      vi.stubEnv('CLUBHOUSE_USER_DATA', undefined);
+      vi.stubGlobal('process', { ...process, platform: 'darwin' });
+      vi.spyOn(app, 'getName').mockReturnValue('Clubhouse');
+      vi.spyOn(app, 'getVersion').mockReturnValue('1.2.3');
+      vi.spyOn(app, 'getPath').mockReturnValue('/Applications/Clubhouse.app/Contents/MacOS/Clubhouse');
+      expect(getSelfUpdateUnsupportedReason()).toBeNull();
+      expect(shouldAutoCheckOnStartup()).toBe(true);
+      expect(getStatus().autoUpdatesDisabledForLaunch).toBe(false);
+    });
+
+    it('refuses nonrelease integration/main/nightly builds with plain reasons', () => {
+      mockApp.isPackaged = true;
       vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '');
       vi.spyOn(app, 'getName').mockReturnValue('Clubhouse');
       for (const version of ['0.0.0-integration.123.1', '1.2.3-main.45', '1.2.3-nightly.1']) {
@@ -185,7 +208,7 @@ describe('shouldAutoCheckOnStartup', () => {
     });
 
     it('checks the actual platform installer rather than allowing the relaunch-only fallback', () => {
-      app.isPackaged = true;
+      mockApp.isPackaged = true;
       vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '');
       vi.spyOn(app, 'getName').mockReturnValue('Clubhouse');
       vi.spyOn(app, 'getVersion').mockReturnValue('1.2.3-beta.1');
@@ -217,7 +240,7 @@ describe('shouldAutoCheckOnStartup', () => {
     });
 
     it('does not spawn package-manager checks on each Linux status/progress broadcast', () => {
-      app.isPackaged = true;
+      mockApp.isPackaged = true;
       vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '');
       vi.spyOn(app, 'getName').mockReturnValue('Clubhouse');
       vi.spyOn(app, 'getVersion').mockReturnValue('1.2.3');
@@ -231,20 +254,23 @@ describe('shouldAutoCheckOnStartup', () => {
   });
 
   it('returns false for an unpackaged build (dev / E2E)', () => {
-    (app as { isPackaged: boolean }).isPackaged = false;
-    delete process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
+    mockApp.isPackaged = false;
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', undefined);
     expect(shouldAutoCheckOnStartup()).toBe(false);
   });
 
   it('returns true for a packaged build', () => {
-    (app as { isPackaged: boolean }).isPackaged = true;
-    delete process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE;
+    mockApp.isPackaged = true;
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', undefined);
     expect(shouldAutoCheckOnStartup()).toBe(true);
   });
 
-  it('returns false when the E2E disable override is set, even if packaged', () => {
-    (app as { isPackaged: boolean }).isPackaged = true;
-    process.env.CLUBHOUSE_DISABLE_AUTO_UPDATE = '1';
+  it('honors the disable switch with a packaged test profile', () => {
+    mockApp.isPackaged = true;
+    vi.stubEnv('CLUBHOUSE_DISABLE_AUTO_UPDATE', '1');
+    vi.stubEnv('CLUBHOUSE_USER_DATA', '/tmp/test-profile');
+    expect(getSelfUpdateUnsupportedReason()).toBe('Updates are disabled for this build.');
     expect(shouldAutoCheckOnStartup()).toBe(false);
+    expect(getStatus().autoUpdatesDisabledForLaunch).toBe(true);
   });
 });

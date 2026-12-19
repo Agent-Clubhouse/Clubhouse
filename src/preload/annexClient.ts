@@ -223,6 +223,8 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_SET_GRANT, satelliteId, projectId, agentId, change),
   agentResetGrants: (satelliteId: string, projectId: string, agentId: string): Promise<AgentGrantsView> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESET_GRANTS, satelliteId, projectId, agentId),
+  agentUndoGrantChange: (satelliteId: string, projectId: string, agentId: string, historyEntryId: string): Promise<AgentGrantsView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_UNDO_GRANT_CHANGE, satelliteId, projectId, agentId, historyEntryId),
   agentRestoreFromBackup: (satelliteId: string, projectId: string): Promise<{ restoredCount: number; agents: DurableAgentConfig[] }> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP, satelliteId, projectId),
   appGetLoggingSettings: (satelliteId: string): Promise<RemoteLoggingSettingsResponse> =>

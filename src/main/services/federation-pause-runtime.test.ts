@@ -3,7 +3,7 @@ const m = vi.hoisted(() => ({
   value: { state: 'ok', inputs: [], value: { recorded: false, scope: 'none', reason: null, appliesToEpoch: () => false } },
   read: vi.fn(), reconcile: vi.fn(() => Promise.resolve()), effect: vi.fn(() => { throw new Error('unexpected runtime side effect'); }), stop: vi.fn(),
 }));
-vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnInputs: m.effect, startFederationTurnTracking: m.effect, withFederationInput: m.effect }));
+vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnInputs: m.effect, requireKnownFederationTurnInputs: m.effect, captureKnownFederationTurnInputs: m.effect, startFederationTurnTracking: m.effect, withFederationInput: m.effect }));
 vi.mock('../telemetry/facade', () => ({ tel: { exception: m.effect } }));
 vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordFederatedRequest: m.effect, recordFederationLimit: m.effect }));
 vi.mock('./dispatcher-federation-telemetry', () => ({ watchFederationTelemetry: () => m.stop }));

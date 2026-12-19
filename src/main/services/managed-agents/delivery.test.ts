@@ -549,7 +549,7 @@ describe('deliverManagedSetup', () => {
       expect(preview.instructions).toBe(file);
       // The note isn't a part: the raw blocks and their line ranges are unchanged.
       expect(preview.rawInstructions).not.toContain(CODEX_HELPER_TOOLS_NOTE);
-      expect(preview.blocks.at(-1)!.endLine).toBeLessThan(file.split('\n').length);
+      expect(preview.blocks[preview.blocks.length - 1]!.endLine).toBeLessThan(file.split('\n').length);
     });
 
     it('a Codex agent that is not a helper does not get it', async () => {

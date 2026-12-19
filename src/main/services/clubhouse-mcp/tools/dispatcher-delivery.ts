@@ -1,4 +1,5 @@
-import { federationTurnOpen } from '../../dispatcher-federation-context';
+import { federationTurnOpen, hasFederationInputScope, withFederationInputs } from '../../dispatcher-federation-context';
+import { hasLocalCausalCall, localCausalInputs } from '../../dispatcher-federation-local-work';
 import { LogRedactor } from '../../../../shared/log-redaction';
 /**
  * Messages from agents to the Dispatcher (#3037, part of #3034). An agent's
@@ -38,6 +39,9 @@ import type { GrantCallTarget, GrantDecision } from '../../../../shared/agent-gr
 import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../../shared/chat';
 import type { McpToolResult } from '../types';
 import { wakeWiredAgent, type WakeAgentRequest, type DurableAgentLocation } from './agent-lifecycle';
+import { dispatcherAdmissionsHeld, dispatcherNeedsRestart, dispatcherStopGeneration, holdDispatcherUntilRestart, notifyDispatcherAdmissionChange, onDispatcherAdmissionChange, releaseDispatcherAfterRestart, waitForDispatcherRestart, _resetDispatcherDeliveryHoldForTesting } from './dispatcher-delivery-hold';
+import { dispatcherRecoveryBudget } from '../../dispatcher/dispatcher-recovery-budget';
+import { bindingManager } from '../binding-manager';
 
 /** The Dispatcher as a connected agent sees it, for the wake grant. */
 const DISPATCHER_TARGET: GrantCallTarget = { kind: 'agent', relations: ['connected'], isDispatcher: true };
@@ -98,16 +102,21 @@ export interface DispatcherDeliveryRequest {
   queueRemoteNews?: boolean;
   /** Trusted receiver admission, checked after queue waits and before a wake side effect. */
   admission?: () => boolean;
-  messageOptions?: Pick<RuntimeSendOptions, 'delivery' | 'actionQueue'>;
+  /** Wake an asleep controller idle first, then deliver through runtime.sendMessage so messageOptions (such as source: 'voice') and messageId are preserved. */
+  wakeBeforeSend?: true;
+  messageOptions?: Partial<Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'source'>>;
 }
 
 export type DispatcherDelivery =
   /** `delivery`: how a running Dispatcher took it, when its runtime says. */
-  | { delivered: true; woke: boolean; delivery?: MessageDelivery }
+  | { delivered: true; woke: boolean; delivery?: MessageDelivery; messageId?: string }
   | { delivered: false; text: string };
 
 /** One delivery at a time per Dispatcher session. */
 const queues = new Map<string, Promise<unknown>>();
+const pendingAdmissions = new Map<string, number>();
+/** Admission barrier, independent of a send that may be stuck inside the old provider. */
+const recoveryHolds = new Map<string, { waiting: Promise<void>; beforeStop: number }>();
 /** Only a session started without input can be safely moved out of the terminal, whose turn state is unknown. */
 const idleStarts = new Map<string, { registration: NonNullable<ReturnType<typeof agentRegistry.get>>; requested: string }>();
 
@@ -126,13 +135,53 @@ function untouched(agentId: string): boolean {
 }
 
 class ControllerReceivedInputError extends Error {}
+class DispatcherNeedsRestartError extends Error { constructor() { super('The Dispatcher needs Restart. This message was not delivered.'); } }
+class DeliveryAdmissionRevokedError extends Error {}
 
-function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
+function captureLocalOrigin(target: string, taskId: string | undefined, payload: unknown) {
+  return hasLocalCausalCall() && !hasFederationInputScope()
+    ? localCausalInputs(target, taskId, payload).then(inputs => ({ inputs }), error => ({ error })) : undefined;
+}
+
+async function withCapturedOrigin<T>(captured: ReturnType<typeof captureLocalOrigin>, deliver: () => Promise<T>): Promise<T> {
+  if (!captured) return deliver();
+  const result = await captured;
+  if ('error' in result) throw result.error;
+  return withFederationInputs(result.inputs, deliver);
+}
+
+function inOrder<T>(key: string, fn: (heldForRestart: boolean, admit: () => void, wasHeld: boolean) => Promise<T>): Promise<T> {
+  if (dispatcherNeedsRestart(key) && !recoveryHolds.has(key)) return Promise.reject(new DispatcherNeedsRestartError());
+  pendingAdmissions.set(key, (pendingAdmissions.get(key) ?? 0) + 1);
+  let wasHeld = dispatcherAdmissionsHeld(key) || recoveryHolds.has(key);
+  let beforeStop = recoveryHolds.get(key)?.beforeStop ?? dispatcherStopGeneration(key);
+  let cancelled = false; let entered = false;
+  let refuse!: (error: Error) => void;
+  const refusal = new Promise<never>((_resolve, reject) => { refuse = reject; });
+  const check = () => { if (cancelled || dispatcherNeedsRestart(key) && !recoveryHolds.has(key)) throw new DispatcherNeedsRestartError(); };
+  const stop = onDispatcherAdmissionChange(id => { if (id === key && !entered && dispatcherNeedsRestart(key) && !recoveryHolds.has(key)) { cancelled = true; refuse(new DispatcherNeedsRestartError()); } });
+  const admitted = async () => {
+    for (;;) {
+      check();
+      if (dispatcherAdmissionsHeld(key) || recoveryHolds.has(key)) wasHeld = true;
+      const active = recoveryHolds.get(key);
+      if (active) { beforeStop = Math.min(beforeStop, active.beforeStop); await active.waiting; continue; }
+      await waitForDispatcherRestart(key);
+      check();
+      // A synchronous recovery check may have frozen admission while the
+      // preceding wait resolved. Choose the runtime only once it releases.
+      if (!dispatcherAdmissionsHeld(key)) return fn(dispatcherStopGeneration(key) > beforeStop, () => { check(); entered = true; }, wasHeld);
+    }
+  };
+  const run = (queues.get(key) ?? Promise.resolve()).then(admitted, admitted);
   const tail = run.catch((): void => undefined);
   queues.set(key, tail);
-  void tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
-  return run;
+  void tail.then(() => {
+    const pending = (pendingAdmissions.get(key) ?? 1) - 1;
+    if (pending) pendingAdmissions.set(key, pending); else pendingAdmissions.delete(key);
+    if (queues.get(key) === tail) queues.delete(key);
+  });
+  return Promise.race([run, refusal]).finally(stop);
 }
 
 function errorText(err: unknown): string {
@@ -146,11 +195,26 @@ function errorText(err: unknown): string {
  */
 export function deliverToDispatcher(req: DispatcherDeliveryRequest): Promise<DispatcherDelivery> {
   const inboxId = dispatcherInboxId(req.targetId);
-  return inOrder(inboxId, async () => {
-    const delivery = await deliver(inboxId, req);
+  if (dispatcherRecoveryBudget.blocked()) holdDispatcherUntilRestart(inboxId);
+  const captured = captureLocalOrigin(inboxId, req.taskId, req.text);
+  const { senderId, targetId, admission, wakeAsReceiver } = req;
+  const action = req.fromAction === true;
+  const stillAllowed = req.messageOptions?.stillAllowed;
+  const decisionAtAdmission = !action && !wakeAsReceiver && !isDispatcherIdentityAgentId(senderId) ? decideGrant(senderId, 'agent.message', DISPATCHER_TARGET).outcome : undefined;
+  const releaseAdmission = (requireCheck: boolean) => {
+    if (admission && !admission()) throw new Error('The controller connection was revoked before delivery.');
+    stillAllowed?.();
+    if (requireCheck && action && !admission && !stillAllowed) throw new Error('The held Action message has no current release check, so it was not sent.');
+    if (action || wakeAsReceiver || isDispatcherIdentityAgentId(senderId)) return;
+    const current = bindingManager.getBindingsForAgent(senderId).find(item => item.targetId === targetId || item.targetId === inboxId);
+    const decision = decideGrant(senderId, 'agent.message', DISPATCHER_TARGET).outcome;
+    if (!current || current.disabledTools?.includes('send_message') || decision !== 'allow' && !(decision === 'ask' && decisionAtAdmission === 'ask')) throw new Error('The connection or message permission changed before delivery.');
+  };
+  return inOrder(inboxId, async (heldForRestart, admit, wasHeld) => {
+    const delivery = await withCapturedOrigin(captured, () => { admit(); return deliver(inboxId, req, heldForRestart, () => releaseAdmission(heldForRestart), wasHeld); });
     if (delivery.delivered) recordForGroupChat(req);
     return delivery;
-  });
+  }).catch(error => { if (error instanceof DispatcherNeedsRestartError) return { delivered: false as const, text: error.message }; throw error; });
 }
 
 /** The shared wake: the Dispatcher lives outside project agent configs. */
@@ -175,7 +239,27 @@ async function wakeController(req: WakeAgentRequest): Promise<McpToolResult> {
  */
 export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?: boolean } = {}): Promise<McpToolResult> {
   const inboxId = dispatcherInboxId(req.targetId);
-  return inOrder(inboxId, async () => {
+  if (dispatcherRecoveryBudget.blocked()) holdDispatcherUntilRestart(inboxId);
+  const captured = req.mission ? captureLocalOrigin(inboxId, req.taskId, req.mission) : undefined;
+  const own = req.callerId === inboxId || isDispatcherIdentityAgentId(req.callerId);
+  const wakeAtAdmission = own ? undefined : decideGrant(req.callerId, 'agent.wake', DISPATCHER_TARGET).outcome;
+  const messageAtAdmission = own || !req.mission ? undefined : decideGrant(req.callerId, 'agent.message', DISPATCHER_TARGET).outcome;
+  const checkWake = () => {
+    if (own) return true;
+    const binding = bindingManager.getBindingsForAgent(req.callerId).find(item => item.targetId === req.targetId || item.targetId === inboxId);
+    if (!binding || binding.disabledTools?.includes('wake_agent')) return false;
+    const wake = decideGrant(req.callerId, 'agent.wake', DISPATCHER_TARGET).outcome;
+    if (wake !== 'allow' && !(wake === 'ask' && wakeAtAdmission === 'ask')) return false;
+    if (req.mission) {
+      const message = decideGrant(req.callerId, 'agent.message', DISPATCHER_TARGET).outcome;
+      if (message !== 'allow' && !(message === 'ask' && messageAtAdmission === 'ask')) return false;
+    }
+    return true;
+  };
+  const admission: NonNullable<WakeAgentRequest['admission']> = (location, context) => (!req.admission || req.admission(location, context)) && checkWake();
+  return inOrder(inboxId, async (_held, admit, wasHeld): Promise<McpToolResult> => withCapturedOrigin(captured, async (): Promise<McpToolResult> => {
+    admit();
+    if (wasHeld && !checkWake()) return { content: [{ type: 'text', text: 'The connection or permission changed. Input was not delivered.' }], isError: true };
     if (!isDispatcherEnabled()) return { content: [{ type: 'text', text: `${req.targetName} is turned off.` }], isError: true };
     if (options.refreshRuntime) {
       // A settings change only moves a controller that is already running to its new runtime.
@@ -207,8 +291,8 @@ export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?
         }
       }
     }
-    return wakeController(req);
-  });
+    return wakeController(wasHeld ? { ...req, admission } : req);
+  })).catch(error => { if (error instanceof DispatcherNeedsRestartError) return { content: [{ type: 'text' as const, text: error.message }], isError: true }; throw error; });
 }
 
 /**
@@ -223,13 +307,52 @@ function recordForGroupChat(req: DispatcherDeliveryRequest): void {
   recordAgentMessage(req.senderId, name);
 }
 
-async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise<DispatcherDelivery> {
+async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForRestart = false, releaseAdmission: () => void = () => {}, wasHeld = false): Promise<DispatcherDelivery> {
+  if (heldForRestart || wasHeld) {
+    try { releaseAdmission(); }
+    catch (error) { return { delivered: false, text: errorText(error) }; }
+  }
   if (req.admission && !req.admission()) return { delivered: false, text: 'The controller connection was revoked before delivery.' };
   const { senderId, targetName } = req;
   const meta = { sourceAgent: senderId, targetAgent: inboxId, taskId: req.taskId };
 
+  const prepareInactive = async (): Promise<{ coldStarted: boolean; refused?: string }> => {
+    if (!isDispatcherEnabled() || federationTurnOpen(inboxId)) return { coldStarted: false };
+    try {
+      const { prepareWorkAfterInactivity } = await import('../../dispatcher/dispatcher-idle-conversation');
+      const coldStarted = await prepareWorkAfterInactivity(inboxId, req.taskId, (pendingAdmissions.get(inboxId) ?? 0) > 1, {
+        assertAdmission: () => {
+          try {
+            if (heldForRestart || wasHeld) releaseAdmission();
+            else if (req.admission && !req.admission()) throw new Error('The connection was revoked before delivery.');
+          } catch (error) {
+            throw new DeliveryAdmissionRevokedError(errorText(error));
+          }
+        },
+      });
+      if (dispatcherNeedsRestart(inboxId)) return { coldStarted: false, refused: 'The Dispatcher needs Restart. This message was not delivered.' };
+      return { coldStarted };
+    } catch (error) {
+      // telemetry-exempt: revoked admission is returned to caller; other rollover failures are logged
+      if (error instanceof DeliveryAdmissionRevokedError) return { coldStarted: false, refused: error.message };
+      appLog('core:mcp', 'warn', 'send_message: quiet-day conversation rollover skipped', { meta: { ...meta, error: errorText(error) } });
+      if (dispatcherNeedsRestart(inboxId)) return { coldStarted: false, refused: 'The Dispatcher needs Restart. This message was not delivered.' };
+      return { coldStarted: false };
+    }
+  };
+
   // Running and not on its way out: deliver as send_message does to any agent.
   if (agentRegistry.get(inboxId) && !agentSystem.isAgentStopping(inboxId)) {
+    const rollover = await prepareInactive();
+    if (rollover.refused) return { delivered: false, text: rollover.refused };
+    if (heldForRestart || wasHeld) {
+      try { releaseAdmission(); }
+      catch (error) {
+        // telemetry-exempt: revoked held admission is reported to the caller as undelivered
+        return { delivered: false, text: errorText(error) };
+      }
+    }
+    if (req.admission && !req.admission()) return { delivered: false, text: 'The connection was revoked before delivery.' };
     const runtime = getAgentRuntime(inboxId);
     if (!runtime) return { delivered: false, text: `${targetName}'s runtime does not support input.` };
     // Only ordinary structured message news may queue. Handoffs/files retain
@@ -240,12 +363,22 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise
       return { delivered: false, text: 'The receiving controller is not ready for remote input.' };
     }
     idleStarts.delete(inboxId);
-    const sent = await runtime.sendMessage(req.text, {
-      source: req.messageOptions ? 'action' : 'mcp', taskId: req.taskId, submit: req.submit, routed: req.routed,
+    let queued = false;
+    const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
+    const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
       ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
       ...(req.queueRemoteNews && runtime.kind === 'chat' && { delivery: 'queued' }),
+      ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
     });
-    return { delivered: true, woke: false, ...(sent?.delivery && { delivery: sent.delivery }) };
+    queued = true;
+    return {
+      delivered: true,
+      woke: false,
+      ...(sent?.delivery && { delivery: sent.delivery }),
+      ...(sent?.messageId && { messageId: sent.messageId }),
+    };
   }
 
   if (!isDispatcherEnabled()) {
@@ -278,10 +411,70 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise
       break;
   }
 
+  const rollover = await prepareInactive();
+  if (rollover.refused) return { delivered: false, text: rollover.refused };
+  const coldStarted = rollover.coldStarted;
   appLog('core:mcp', 'info', 'send_message: waking the Dispatcher to deliver', { meta });
+  const stillAllowed = req.wakeBeforeSend ? req.messageOptions?.stillAllowed : undefined;
+  const wakeAdmission = (heldForRestart || req.admission || stillAllowed)
+    ? () => {
+      try {
+        if (heldForRestart) releaseAdmission();
+        else if (req.admission && !req.admission()) return false;
+        stillAllowed?.();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    : undefined;
+  if (req.wakeBeforeSend) {
+    const result = await wakeController({
+      callerId: req.wakeAsReceiver ? inboxId : senderId, targetId: inboxId, targetName, taskId: req.taskId,
+      ...(wakeAdmission && { admission: wakeAdmission }),
+    });
+    const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
+    if (result.isError) {
+      appLog('core:mcp', 'warn', 'send_message: the Dispatcher could not be woken', { meta: { ...meta, error: new LogRedactor([], [req.text]).text(text) } });
+      return { delivered: false, text: `${targetName} is asleep and could not be started, so the message was not delivered. ${text}` };
+    }
+    let status: unknown;
+    try {
+      ({ status } = JSON.parse(text) as { status?: unknown });
+    } catch (err) {
+      // telemetry-exempt: wakeWiredAgent always answers JSON when it succeeds; reported to the sender as undelivered
+      appLog('core:mcp', 'warn', 'send_message: unreadable wake result', { meta: { ...meta, error: errorText(err) } });
+    }
+    if (status !== 'running' && status !== 'already_running') {
+      return {
+        delivered: false,
+        text: `${targetName} is ${status === 'stopping' ? 'shutting down' : 'starting'} right now, so the message was not delivered. Try again in a moment.`,
+      };
+    }
+    const runtime = getAgentRuntime(inboxId);
+    if (!runtime || agentSystem.isAgentStopping(inboxId)) {
+      return { delivered: false, text: `${targetName}'s runtime does not support input.` };
+    }
+    idleStarts.delete(inboxId);
+    let queued = false;
+    const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
+    const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
+      taskId: req.taskId, submit: req.submit, routed: req.routed,
+      ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
+      ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+    });
+    queued = true;
+    return {
+      delivered: true,
+      woke: coldStarted || status === 'running',
+      ...(sent?.delivery && { delivery: sent.delivery }),
+      ...(sent?.messageId && { messageId: sent.messageId }),
+    };
+  }
   const result = await wakeController({
     callerId: req.wakeAsReceiver ? inboxId : senderId, targetId: inboxId, targetName, mission: req.text, missionRouted: req.routed, taskId: req.taskId,
-    ...(req.admission && { admission: req.admission }),
+    ...(wakeAdmission && { admission: wakeAdmission }),
   });
   const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
   if (result.isError) {
@@ -296,7 +489,7 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise
     // telemetry-exempt: wakeWiredAgent always answers JSON when it succeeds; reported to the sender as undelivered
     appLog('core:mcp', 'warn', 'send_message: unreadable wake result', { meta: { ...meta, error: errorText(err) } });
   }
-  if (messageDelivered === true) return { delivered: true, woke: status === 'running' };
+  if (messageDelivered === true) return { delivered: true, woke: coldStarted || status === 'running' };
   return {
     delivered: false,
     text: `${targetName} is ${status === 'stopping' ? 'shutting down' : 'starting'} right now, so the message was not delivered. Try again in a moment.`,
@@ -304,17 +497,36 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest): Promise
 }
 
 /**
- * Run `fn` with deliveries to the Dispatcher held: one under way finishes
- * first, and any that arrive wait until `fn` settles. A restart onto a new
- * provider stops the controller in here, so no hand-off reaches the old
- * conversation as it ends. `fn` must not deliver or wake, which would wait on itself.
+ * Hold new delivery admissions while `fn` runs. The runtime settles input
+ * already in flight as part of Restart. Calls through this admission queue
+ * wait until the hold ends; a normal host spawn can run inside it.
  */
-export function holdDispatcherDeliveries<T>(targetId: string, fn: () => Promise<T>): Promise<T> {
-  return inOrder(dispatcherInboxId(targetId), fn);
+export async function holdDispatcherDeliveries<T>(targetId: string, fn: () => Promise<T>): Promise<T> {
+  const key = dispatcherInboxId(targetId);
+  // Install before yielding: new admissions stop at once, even when a previous send
+  // never resolves. The runtime owns settling that send as unknown during recovery.
+  const previous = recoveryHolds.get(key);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const entry = { waiting: held, beforeStop: previous?.beforeStop ?? dispatcherStopGeneration(key) };
+  recoveryHolds.set(key, entry);
+  try {
+    await previous?.waiting;
+    const result = await fn();
+    releaseDispatcherAfterRestart(key);
+    return result;
+  } finally {
+    if (recoveryHolds.get(key) === entry) recoveryHolds.delete(key);
+    notifyDispatcherAdmissionChange(key);
+    release();
+  }
 }
 
 /** For tests. */
 export function _resetDispatcherDeliveryForTesting(): void {
+  _resetDispatcherDeliveryHoldForTesting();
   queues.clear();
+  pendingAdmissions.clear();
+  recoveryHolds.clear();
   idleStarts.clear();
 }

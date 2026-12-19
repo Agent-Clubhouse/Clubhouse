@@ -166,7 +166,7 @@ import { buildAgentDetails, buildAgentSettings, buildAgentSettingsOptions, build
 import { mobileExecutionPolicies, namesExecutionPolicy } from './mobile-execution-policy';
 import {
   DISPATCHER_CHANGED_EVENT, DISPATCHER_PRESENCE_EVENT, DISPATCHER_PROJECT_ID, activeDispatcher, assertDispatcherCommand, dispatcherCapability, dispatcherChange, dispatcherFolderProject, dispatcherProject,
-  dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherProjectId,
+  dispatcherOffFields, dispatcherRecord, dispatcherShellProject, dispatcherSnapshotFlags, isDisabledDispatcherId, isDispatcherChatLockedByVoice, isDispatcherProjectId,
   phoneChatEvent, phoneChatEvents, setDispatcherEnabledFromPhone,
 } from './mobile-dispatcher';
 import {
@@ -228,6 +228,9 @@ import * as themeService from './theme-service';
 import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-theme-store';
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
+import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
+import * as controllerShellIdentity from './controller-shell-identity';
+import { registerControllerShells } from './pty-shell-sessions';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -249,6 +252,8 @@ import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
 import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
+import type { ChatEventListener, InstallationOutput } from './agent-runtime/chat-event-bus';
+import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState } from '../../shared/chat';
@@ -587,7 +592,7 @@ function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): voi
 }
 
 async function loadVoiceBroker() {
-  voiceHost ??= await import('./annex-voice-host');
+  voiceHost ??= await (await import('./voice-loaders')).loadAnnexVoiceHost();
   return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
 }
 
@@ -919,7 +924,7 @@ function chatStateTransition(event: ChatEvent): ChatSessionState | null {
  * status the snapshot would report, as `agent:status` with `detailedStatus`.
  * Streamed chunks and other events push nothing.
  */
-function pushChatStatus(event: ChatEvent): void {
+function pushChatStatus(event: ChatEvent, audience?: LiveAudience): void {
   const agentId = event.agentId;
   if (event.type === 'session_ended') {
     lastChatStatusPush.delete(agentId);
@@ -937,8 +942,13 @@ function pushChatStatus(event: ChatEvent): void {
   if (!detailedStatus) return;
 
   const key = `${detailedStatus.state}|${detailedStatus.message}|${detailedStatus.toolName ?? ''}`;
-  if (lastChatStatusPush.get(agentId) === key) return;
-  lastChatStatusPush.set(agentId, key);
+  // Only a full broadcast can deduplicate another full broadcast. After a scoped
+  // push, even a return to the previous state must reach the original viewers.
+  if (audience) lastChatStatusPush.delete(agentId);
+  else {
+    if (lastChatStatusPush.get(agentId) === key) return;
+    lastChatStatusPush.set(agentId, key);
+  }
 
   // agent:status is in the protocol already: the iOS app decodes it and only
   // updates a quick agent's run status from it, which stays 'running' here.
@@ -951,7 +961,7 @@ function pushChatStatus(event: ChatEvent): void {
     ...(quick ? { projectId: quick.projectId, parentAgentId: quick.parentAgentId } : {}),
     detailedStatus,
     lastActivityAt: noteAgentActivity(agentId, event.ts),
-  });
+  }, undefined, audience);
 }
 
 /** Resolve the execution mode of an agent. */
@@ -2202,8 +2212,10 @@ function grantViewerOf(_built: BuiltSnapshot, ws: WebSocket): string | undefined
 const HELD_FRAMES_MAX = 10_000;
 const HELD_BYTES_MAX = 32 * 1024 * 1024;
 
+type LiveAudience = ReadonlyMap<WebSocket, () => boolean>;
+
 interface HeldFrames {
-  frames: string[];
+  frames: (string | { data: string; current: () => boolean })[];
   bytes: number;
   /** A try at the snapshot failed and another is due: replies go out so commands work, events stay back. */
   retrying: boolean;
@@ -2229,8 +2241,8 @@ const firstSnapshotWaiters = new Set<WebSocket>();
  * either. iOS can't see a close code, and a phone reconnects within a second into
  * another build.
  */
-function holdFrame(held: HeldFrames, data: string): void {
-  held.frames.push(data);
+function holdFrame(held: HeldFrames, data: string, current?: () => boolean): void {
+  held.frames.push(current ? { data, current } : data);
   held.bytes += Buffer.byteLength(data);
   if (held.frames.length <= HELD_FRAMES_MAX && held.bytes <= HELD_BYTES_MAX) return;
   appLog('core:annex', 'warn', 'Dropping held frames for a socket with no snapshot yet', {
@@ -2246,7 +2258,13 @@ function releaseFrames(ws: WebSocket): void {
   heldFrames.delete(ws);
   firstSnapshotWaiters.delete(ws);
   if (!held || ws.readyState !== WebSocket.OPEN) return;
-  for (const data of held.frames) ws.send(data);
+  for (const frame of held.frames) {
+    if (typeof frame === 'string') ws.send(frame);
+    else {
+      // Check and hand off in one main-loop turn. Bytes handed to the network cannot be recalled.
+      try { if (frame.current()) ws.send(frame.data); } catch { /* telemetry-exempt: a transport error may include the private frame. */ }
+    }
+  }
 }
 
 /** After a failed build, how long until the next. Past the end, the last one repeats. */
@@ -2365,7 +2383,7 @@ function broadcastWs(message: object): void {
   broadcastFrame((message as { type?: string }).type ?? 'other', JSON.stringify(message));
 }
 
-function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean): number {
+function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?: (client: WebSocket) => boolean, audience?: LiveAudience): number {
   if (!wss) return 0;
   const data = enforceFrameLimit(frame, type);
   noteFrameSize(data, type);
@@ -2376,10 +2394,14 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
         const held = heldFrames.get(client);
         // A socket waiting on its first snapshot gets it from the same build, with its own cursor.
         if (held && type === 'snapshot') continue;
-        if (held) holdFrame(held, data);
+        const current = audience?.get(client);
+        // Synchronous with revocation and retirement, including when a previous send retired another viewer.
+        if (audience && !current?.()) continue;
+        if (held) holdFrame(held, data, current);
         else client.send(data);
       } catch (err) {
         sendFailures++;
+        if (audience) continue;
         appLog('core:annex', 'warn', 'broadcastWs: failed to send to client', {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });
@@ -2390,8 +2412,73 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
   return sendFailures;
 }
 
+// Chat read authority = current pairing + controller auth + exact agent/session.
+// Bind the registered durable by id and project, never a name or event-provided recipient.
+function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  if (!server) return;
+  // Account for missed live output at publication even if every socket was
+  // excluded at capture. Never carry an old cursor into a restarted server.
+  const gap = () => {
+    if (wss === server && generation === serverGeneration) eventReplay.pushEvent('chat:event', null);
+  };
+  if (!server.clients.size) return gap;
+  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
+  if (!tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
+    || registration?.runtime !== 'chat' || !registration.nonce) return gap;
+  const { nonce, projectPath } = registration;
+  const projects = projectStore.projectRegistryMutationState();
+  const native = runtime.getNativeSessionId?.(), display = runtime.getDisplayRunId?.();
+  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (projects.pending || !durable || durable.id !== agentId || isDisposedAgent(durable) || durable.controllerHelper) return gap;
+  const identity = heldAgentIdentityKey(durable);
+  const readable = () => {
+    const now = projectStore.projectRegistryMutationState();
+    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
+      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
+      && !agent.controllerHelper && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
+      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
+      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId
+      && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && !origin.stale();
+  };
+  const audience = new Map<WebSocket, () => boolean>();
+  for (const ws of server.clients) {
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+    if (!fingerprint || !incarnation) continue;
+    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
+    // Each reverse subscription owns a distinct virtual socket, just like a direct connection.
+    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && pairing.current() && controlStillAllowed(ws) && readable();
+    if (current()) audience.set(ws, current);
+  }
+  if (!audience.size) return gap;
+  return event => {
+    if (event.agentId === agentId && event.sessionId === sessionId && [...audience.values()].some(current => current())) {
+      publishAnnexChat(event, audience);
+    } else gap();
+  };
+}
+
+function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
+  noteAgentActivity(event.agentId, event.ts);
+  if (event.type === 'session_ended') forgetAppendedNotes(event.agentId, event.sessionId);
+  // The Dispatcher's chat goes as its group chat shows it (#3043): fewer events, the same shape.
+  const shown = phoneChatEvent(event);
+  // Remote clients never get desktop paths or inline image bytes (#2453).
+  if (shown) broadcastAndBuffer('chat:event', { agentId: event.agentId, event: remoteChatEvent(shown) }, chatEventTraceparent(event), audience);
+  pushChatStatus(event, audience);
+}
+
 /** Broadcast a message and push it to the replay buffer. */
-function broadcastAndBuffer(type: string, payload: unknown, context?: string): void {
+function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
+  if (audience && ![...audience.values()].some(current => current())) {
+    if (wss) eventReplay.pushEvent('chat:event', null);
+    return;
+  }
   const tc = validatedTraceparent(type === 'chat:event' ? context : context ?? currentRequestTraceparent());
   // Serialized once, here, because a frame's size decides what's kept for replay as well as what's sent.
   const { payload: bounded, json: boundedJson } = boundEventPayload(type, payload);
@@ -2399,8 +2486,9 @@ function broadcastAndBuffer(type: string, payload: unknown, context?: string): v
   const frameType = omitted ? 'frame:omitted' : type;
   const kept = omitted ?? bounded;
   const json = omitted ? JSON.stringify(omitted) : boundedJson;
-  const seq = eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
-  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`);
+  // Shared replay carries only a gap. Catch-up reads the transcript under current read authority.
+  const seq = audience ? eventReplay.pushEvent('chat:event', null) : eventReplay.pushEvent(frameType, kept, tc, Buffer.byteLength(json));
+  broadcastFrame(frameType, `{"type":${JSON.stringify(frameType)},"payload":${json},"seq":${seq}${tc ? `,"tc":${JSON.stringify(tc)}` : ''}}`, undefined, undefined, audience);
 }
 
 /**
@@ -2422,7 +2510,8 @@ const FRAME_ENVELOPE_BYTES = 1024;
  * `replay:gap`. Clubhouse Go measured that phones ignore that frame's `lastSeq`, so what ends
  * this is the fresh cursor each connection takes below, not the gap's.
  */
-function cannotBeReplayed(event: { payload: unknown }): boolean {
+function cannotBeReplayed(event: { type: string; payload: unknown }): boolean {
+  if (event.payload === null && event.type === 'chat:event') return true;
   const json = JSON.stringify(event.payload) ?? '';
   return json.length * 3 + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES && Buffer.byteLength(json) + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES;
 }
@@ -2797,6 +2886,9 @@ function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
  */
 interface DetachedShell { device: ShellDevice; deadline: number; timer: ReturnType<typeof setTimeout> }
 const detachedShells = new Map<string, DetachedShell>();
+// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
+// terminal that replaces one ends the controller's claim as the shell's exit would.
+registerControllerShells({ has: (id) => shellOwners.has(id) || detachedShells.has(id), end: (id, exitCode) => { endShellClaim(id, exitCode); } });
 /** How long a detached shell waits for its device. Advertised as `shellReattach.graceSeconds`. */
 const SHELL_REATTACH_GRACE_MS = 5 * 60_000;
 /** Why a device's detached shell ended, so its reattach is told rather than answered not found. Bounded and short-lived. */
@@ -2807,6 +2899,24 @@ const SHELL_TOMBSTONE_MS = 60 * 60_000;
 const MAX_SHELL_TOMBSTONES_PER_DEVICE = 256;
 const MAX_SHELL_TOMBSTONES = 4096;
 const tombstoneKey = (fingerprint: string, sessionId: string) => `${fingerprint}\n${sessionId}`;
+
+/**
+ * A controller's shell under `id` ended: a detached one leaves its device a tombstone, an attached one tells
+ * its owner it exited. Either way no controller holds it any more. False when no controller held it.
+ */
+function endShellClaim(id: string, exitCode: number): boolean {
+  const detached = undetachShell(id);
+  if (detached) {
+    addShellTombstone(id, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
+    return true;
+  }
+  const shellOwner = shellOwners.get(id);
+  if (!shellOwner) return false;
+  shellOwners.delete(id);
+  shellReservations.delete(id);
+  safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId: id, exitCode } }));
+  return true;
+}
 
 function addShellTombstone(sessionId: string, tombstone: ShellTombstone): void {
   const key = tombstoneKey(tombstone.device.fingerprint, sessionId);
@@ -3046,6 +3156,15 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
+  // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
+  // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
+  // here, again before the claim, and inside the spawn.
+  const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
+    || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
+  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
+    return;
+  }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
   const rawWorktreeId = payload.worktreeId;
@@ -3133,14 +3252,22 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
       return;
     }
   }
+  // An agent may have taken the id meanwhile, or its inventory stopped being readable.
+  const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
   if (!shellAuthorized()) {
     sendPtyError(ws, op, 'authorization_revoked', { sessionId });
     return;
   }
+  if (agentIdTaken) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
+    return;
+  }
   // ...and a second spawn for the same id may have taken it,
   const current = shellOwners.get(sessionId);
-  if (current ? current !== ws : ptyManager.isRunning(sessionId)) {
+  // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
+  const wasRunning = ptyManager.isRunning(sessionId);
+  if (current ? current !== ws : wasRunning) {
     sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
@@ -3156,10 +3283,20 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   // Checked again inside the spawn, after its cwd check and just before anything under this id is
   // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
   // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
+  const projects = projectStore.projectRegistryMutationState();
   const beforeSpawn = () => {
     if (!shellAuthorized()) throw new Error('authorization_revoked');
     if (ws.readyState !== WebSocket.OPEN || shellOwners.get(sessionId) !== ws || shellReservations.get(sessionId) !== reservation) {
       throw new Error('session_not_owned');
+    }
+    // What's in memory now, and no project added or removed since the full check.
+    const projectsNow = projectStore.projectRegistryMutationState();
+    if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
+    // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
+    if (!wasRunning && ptyManager.isRunning(sessionId)) {
+      shellOwners.delete(sessionId);
+      shellReservations.delete(sessionId);
+      throw new Error('session_in_use');
     }
   };
   try {
@@ -3241,12 +3378,23 @@ async function handleAttachWs(ws: WebSocket, payload: Record<string, unknown>): 
 // Permission response (Issue 4)
 // ---------------------------------------------------------------------------
 
-function handlePermissionResponse(
-  res: http.ServerResponse,
+/** Whether a queued request's own agent is a Dispatcher helper; unreadable ownership counts as one. */
+async function isDispatcherHelperRequest(agentId: string): Promise<boolean> {
+  try {
+    return (await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId)).ids.has(agentId);
+  } catch (err) {
+    // telemetry-exempt: the allow is refused as for a helper; deny still settles it.
+    appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
+    return true;
+  }
+}
+
+async function handlePermissionResponse(
+  ctx: AnnexRouteContext,
   agentId: string,
   body: Record<string, unknown>,
-  principal?: string,
-): void {
+): Promise<void> {
+  const { req, res, mobilePrincipal: principal } = ctx;
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
 
@@ -3260,9 +3408,46 @@ function handlePermissionResponse(
     return;
   }
 
+  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
+  if (scoped !== undefined) {
+    const pairing = captureRoutePairing(ctx);
+    const authorized = () => !!principal && principal === ctx.principal?.fingerprint && !!pairing?.current()
+      && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps);
+    if (!scoped || !authorized() || !scoped.current()) {
+      sendJson(res, 404, { error: 'request_not_found' });
+      return;
+    }
+    if (decision === 'allow' && incompleteInstallationPrompt(scoped.request)) {
+      sendJson(res, 409, { error: 'incomplete_representation', message: 'This approval cannot be completed on this viewer.' });
+      return;
+    }
+    if (!scoped.decide(decision, authorized)) {
+      sendJson(res, 404, { error: 'request_not_found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
   // A frame this came from left out most of a large input, so it can't be approved from here.
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
-  if (decision === 'allow' && queued && boundToolInput(queued.toolInput).toolInputTruncated
+  const truncated = !!queued && !!boundToolInput(queued.toolInput).toolInputTruncated;
+  // A Dispatcher helper's cut request is never allowed remotely, whatever was reviewed: its whole input isn't served (#5685).
+  if (decision === 'allow' && queued && truncated) {
+    const helper = await isDispatcherHelperRequest(queued.agentId);
+    // Ownership reads can outlast this request's authorization, whichever identity they return.
+    const recheck = ctx.reauthorize();
+    if (isRefusal(recheck)) {
+      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
+      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
+      return;
+    }
+    if (helper) {
+      sendJson(res, 409, { error: 'incomplete_representation' });
+      return;
+    }
+  }
+  if (decision === 'allow' && queued && truncated
     && !wasReviewed(principal, mobileCommands.epoch, queuedPermissionReview(queued), typeof body.reviewedDigest === 'string' ? body.reviewedDigest : undefined)) {
     sendJson(res, 409, { error: 'incomplete_representation' });
     return;
@@ -3711,6 +3896,47 @@ async function handleProjectAgentsRoute(ctx: AnnexRouteContext, match: RegExpMat
   sendJson(ctx.res, 200, durables.map((d) => mapDurableAgent(d, projectId, policies, project.path)));
 }
 
+/** A live chat runtime's session id, for the helper identity check. */
+function liveChatSessionId(agentId: string): string | null {
+  const runtime = getAgentRuntime(agentId);
+  return runtime?.kind === 'chat' ? runtime.getSessionId?.() ?? null : null;
+}
+
+/**
+ * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
+ * Check the device's access again before that response. Only terminal reads
+ * (null target) can use the fallback when ownership is unreadable.
+ * Helper identity comes from main-side ownership, never the request, and is
+ * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
+ */
+async function refusedAsDispatcherHelper(
+  res: http.ServerResponse, agentId: string, target: { sessionId?: string } | null, ctx: AnnexRouteContext,
+): Promise<boolean> {
+  let helper: boolean;
+  try {
+    const identity = await mobileDispatcherHelpers.dispatcherHelperIdentity(liveChatSessionId);
+    helper = identity.ids.has(agentId) || (!!target?.sessionId && identity.sessionIds.has(target.sessionId));
+  } catch (err) {
+    // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
+    appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
+    // A terminal route still answers for an id that is provably not a helper.
+    helper = !(target === null && await knownNonHelperTerminal(agentId).catch(() => false));
+  }
+  if (helper && refuseIfTerminalReadRevoked(ctx)) return true;
+  if (helper) sendJson(res, 404, { error: 'agent_not_found' });
+  return helper;
+}
+
+/**
+ * A project agent, the Dispatcher, a tracked quick agent or a shell: never a Dispatcher
+ * helper, whose records live only in the helper store. Used when that store can't be read.
+ */
+async function knownNonHelperTerminal(id: string): Promise<boolean> {
+  // A shell's id is the client's choice, so one named after a known helper proves nothing.
+  if (mobileDispatcherHelpers.isKnownHelperId(id)) return false;
+  return shellOwners.has(id) || detachedShells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
+}
+
 /**
  * Whether `principal` may read terminal `id` over REST. A controller's shell
  * (attached or detached) is private to the device that spawned it, as on the
@@ -3730,19 +3956,32 @@ function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): 
   return !!owner && !!fingerprint && sameDevice({ fingerprint, pin: wsPeerPins.get(owner) }, asker);
 }
 
+function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
+  const recheck = ctx.reauthorize();
+  if (!isRefusal(recheck)) return false;
+  logRefusedPeer('rest', recheck, ctx.req.socket.remoteAddress);
+  sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message });
+  return true;
+}
+
 /** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
+  if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
 }
 
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
   const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   if (!snapshot) {
     sendJson(ctx.res, 503, { error: TERMINAL_UNAVAILABLE });
     return;
@@ -4267,6 +4506,7 @@ async function handleHostOperationRoute(ctx: AnnexRouteContext, match: RegExpMat
   } catch (error) {
     const raw = error instanceof HostOperationError ? error.code : '';
     const code = raw.startsWith(`${feature.prefix}_`) ? raw : raw ? `${feature.prefix}_${raw}` : `${feature.prefix}_unavailable`;
+    if (code === 'managed_templates_connection_read_update_required') { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: code, message: 'Update Clubhouse on the other computer to change who can view connections.' }); return; }
     if (ctx.method === 'POST') sendJsonAndDrain(ctx.req, ctx.res, hostOperationStatus(code), { error: code });
     else sendJson(ctx.res, hostOperationStatus(code), { error: code });
   }
@@ -5240,24 +5480,33 @@ async function handleSessionResumeRoute(ctx: AnnexRouteContext, match: RegExpMat
 async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   const limit = parseInt(url.searchParams.get('limit') || '100', 10);
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, paginateEvents(events, offset, limit));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'read_transcript_failed' });
   }
 }
@@ -5265,24 +5514,92 @@ async function handleSessionTranscriptRoute(ctx: AnnexRouteContext, match: RegEx
 async function handleSessionSummaryRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
   const sessionId = decodeURIComponent(match[2]);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, { sessionId }, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const projectId = url.searchParams.get('projectId');
   const orchestrator = url.searchParams.get('orchestrator') || undefined;
   if (!projectId) { sendJson(ctx.res, 400, { error: 'projectId_required' }); return; }
-  const project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
-  if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+  let project: Project | undefined;
   try {
+    project = dispatcherFolderProject(projectId) ?? await findProjectById(projectId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     const config = await agentConfig.getDurableConfig(project.path, agentId);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     const provider = await resolveOrchestrator(project.path, orchestrator || config?.orchestrator);
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!isSessionCapable(provider)) { sendJson(ctx.res, 200, null); return; }
     const cwd = config?.worktreePath || project.path;
     const rawEvents = await provider.readSessionTranscript(sessionId, cwd, { maxBytes: SUMMARY_TRANSCRIPT_MAX_BYTES });
+    if (refuseIfTerminalReadRevoked(ctx)) return;
     if (!rawEvents) { sendJson(ctx.res, 200, null); return; }
     const events = normalizeSessionEvents(rawEvents);
     sendJson(ctx.res, 200, buildSessionSummary(events, provider.id));
   } catch (err) {
+    if (refuseIfTerminalReadRevoked(ctx)) return;
+    if (!project) throw err;
     sendJson(ctx.res, 500, { error: err instanceof Error ? err.message : 'get_summary_failed' });
   }
+}
+
+function incompleteInstallationPrompt(request: permissionQueue.PendingPermission): boolean {
+  return !!boundToolInput(request.toolInput).toolInputTruncated
+    || Buffer.byteLength(request.toolName) > 1024 || Buffer.byteLength(request.message ?? '') > 4096;
+}
+
+/** Bind a live prompt to this server run, registered durable, runtime and original paired viewers. */
+function captureInstallationPermission(origin: permissionQueue.InstallationPermissionOrigin) {
+  const { agentId, sessionId } = origin;
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const runtime = getAgentRuntime(agentId), registration = agentRegistry.get(agentId);
+  if (!server || !tlsServer || runtime?.kind !== 'chat' || !origin.isRuntime(runtime)
+    || registration?.runtime !== 'chat' || !registration.nonce) return;
+  const { projectPath, nonce } = registration;
+  const projects = projectStore.projectRegistryMutationState();
+  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  if (projects.pending || !durable || durable.id !== agentId || durable.controllerHelper || isDisposedAgent(durable)) return;
+  const identity = heldAgentIdentityKey(durable);
+  const currentAgent = () => {
+    const now = projectStore.projectRegistryMutationState();
+    const agent = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+    return !!tlsServer && wss === server && generation === serverGeneration && epoch === mobileCommands.epoch
+      && !now.pending && now.generation === projects.generation && agent?.id === agentId && !isDisposedAgent(agent)
+      && !agent.controllerHelper && !isDisabledDispatcherId(agentId) && !activeDispatcher(agentId) && !mobileDispatcherHelpers.isKnownHelperId(agentId)
+      && heldAgentIdentityKey(agent) === identity && agentRegistry.get(agentId) === registration
+      && registration.nonce === nonce && registration.projectPath === projectPath && registration.runtime === 'chat'
+      && getAgentRuntime(agentId) === runtime && runtime.agentId === agentId && runtime.isRunning()
+      && !['sleeping', 'error'].includes(runtime.getState()) && runtime.getSessionId?.() === sessionId && origin.current();
+  };
+  if (!currentAgent()) return;
+  const viewers = new Map<WebSocket, { fingerprint: string; current: () => boolean }>();
+  for (const ws of server.clients) {
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws);
+    if (!fingerprint || !incarnation) continue;
+    const pairing = humanPairings.capture(fingerprint), connection = statusConnections.get(ws);
+    const current = () => server.clients.has(ws) && ws.readyState === WebSocket.OPEN && statusConnections.get(ws) === connection
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && pairing.current() && controlStillAllowed(ws) && currentAgent();
+    if (current()) viewers.set(ws, { fingerprint, current });
+  }
+  return {
+    readable: (fingerprint: string) => [...viewers.values()].some(viewer => viewer.fingerprint === fingerprint && viewer.current()),
+    deliver(request: permissionQueue.PendingPermission, current: () => boolean) {
+      const audience = new Map<WebSocket, () => boolean>();
+      for (const [ws, viewer] of viewers) audience.set(ws, () => viewer.current() && current());
+      if (![...audience.values()].some(check => check())) return;
+      const incomplete = incompleteInstallationPrompt(request);
+      const payload = {
+        requestId: request.requestId, agentId,
+        toolName: Buffer.byteLength(request.toolName) <= 1024 ? request.toolName : 'Tool',
+        ...boundToolInput(request.toolInput),
+        message: incomplete ? 'This approval cannot be completed on this viewer.' : request.message,
+        timeout: request.timeoutMs, deadline: request.createdAt + request.timeoutMs,
+        remainingMs: Math.max(0, request.createdAt + request.timeoutMs - Date.now()),
+      };
+      broadcastFrame('permission:request', JSON.stringify({ type: 'permission:request', payload }), undefined, undefined, audience);
+    },
+  };
 }
 
 /** Whole queued request, fetched over the same authenticated pinned route as its answer. */
@@ -5293,6 +5610,29 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
   let agentId: string, requestId: string;
   try { agentId = decodeURIComponent(match[1]); requestId = decodeURIComponent(match[2]); }
   catch { sendJson(ctx.res, 400, { error: 'invalid_path' }); return; } // telemetry-exempt: malformed path has no request content to log.
+  const scoped = permissionQueue.installationPrompt(agentId, requestId, principal);
+  const pairing = scoped && captureRoutePairing(ctx);
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, {}, ctx)) return;
+  if (refuseIfTerminalReadRevoked(ctx)) return;
+  if (scoped !== undefined) {
+    const current = () => ctx.principal?.via === 'direct' && principal === ctx.principal.fingerprint
+      && !!pairing?.current() && !isRefusal(ctx.reauthorize()) && stillAuthorized(ctx.principal, authorizerDeps)
+      && scoped?.current() === true;
+    if (!scoped || !current()) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
+    try {
+      const body = JSON.stringify({ version: 1, request: scoped.request });
+      const bytes = Buffer.byteLength(body);
+      if (!current()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (bytes > FULL_EVENT_MAX_BYTES) { sendJson(ctx.res, 413, { error: 'event_too_large' }); return; }
+      ctx.res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      ctx.res.end(current() ? body : undefined);
+    } catch {
+      // telemetry-exempt: private responses never log transport or serialization errors.
+      if (!ctx.res.headersSent) sendJson(ctx.res, 404, { error: 'request_not_found' });
+      else ctx.res.destroy();
+    }
+    return;
+  }
   const request = permissionQueue.listPending().find(item => item.requestId === requestId && item.agentId === agentId);
   if (!request) { sendJson(ctx.res, 404, { error: 'request_not_found' }); return; }
   const event = queuedPermissionReview(request);
@@ -5308,7 +5648,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
 async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
+  readJsonBody(ctx, (body) => handlePermissionResponse(ctx, agentId, body));
 }
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -6148,6 +6488,10 @@ const handleAgentSetGrantRoute = agentParityWriteRoute(
 const handleAgentResetGrantsRoute = agentParityWriteRoute(
   (_ctx, match, body, authorized) => annexAgentParity.resetAgentGrants(match[1], match[2], body, authorized),
   'reset_grants_failed',
+);
+const handleAgentUndoGrantChangeRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAgentParity.undoAgentGrantChange(match[1], match[2], body, authorized),
+  'undo_grant_change_failed',
 );
 const handleProjectAgentBackupRestoreRoute = agentParityWriteRoute(
   (_ctx, match, body, authorized) => annexAgentParity.restoreFromBackup(match[1], body, authorized),
@@ -8245,8 +8589,18 @@ async function handleGroupProjectRolesRoute(ctx: AnnexRouteContext, match: RegEx
   }
 }
 
+/** Restart release uses the accepted device's pin and pairing, not a live request or socket. */
+function captureRestartSender(principal: AnnexPrincipal): () => void {
+  const original = { ...principal };
+  const pairing = humanPairings.capture(original.fingerprint);
+  return () => {
+    if (!pairing.key || !pairing.current() || !stillAuthorized(original, authorizerDeps)) throw new MobileControlError('authorization_revoked', 403);
+  };
+}
+
 async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) return;
+  const stillAllowed = captureRestartSender(ctx.principal);
   readJsonBody(ctx, async (body) => {
     const agentId = body.agentId as string;
     const message = body.message as string;
@@ -8265,7 +8619,7 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
         const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
         await injectPtyText(agentId, message, timing);
       } else if (runtime) {
-        await runtime.sendMessage(message, { source: 'annex' });
+        await runtime.sendMessage(message, { source: 'annex', stillAllowed });
       }
       sendJson(ctx.res, 200, { ok: true });
     } catch (err) {
@@ -8914,7 +9268,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     providerControlV2: { version: 2, requestContractVersion: 2, preview: 'agent.providerPreview', change: 'agent.providerChange', selection: 'tagged_model_nullable_effort', applyStartsAgent: false, managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability() },
     providerStartV2: { version: 2, requestContractVersion: 2, command: 'agent.start', requiredPreconditions: ['expectedProvider', 'expectedNextWake', 'expectedState'], managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability(), creationEvidence: 'pty_created_selection' },
     // Every agent's live state in one read, for catching up after a reconnect.
-    agentState: { version: 1, path: '/api/v1/mobile/agents/state' },
+    agentState: { version: 1, path: '/api/v1/mobile/agents/state', dispatcherHelpers: { version: 1 } },
     // Machine-qualified agent addresses (#3063): a command's agentId may carry the machine.
     agentAddress: { version: 1, format: '{agentId}@{machine}', snapshotField: 'machine', wrongMachineCode: 'wrong_machine' },
     // Annex Network (#3062): the machines in this phone's network, and joining through the phone.
@@ -9138,6 +9492,23 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         status: isAgentRunning(d.id) ? 'running' : 'sleeping',
         hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
         ...state(d.id),
+      });
+    }
+    // A running Dispatcher helper's approvals, shown as the Dispatcher asking; its chat routes stay closed (#5685).
+    // The Dispatcher's name as the snapshot shows it, on or off.
+    const dispatcherName = dispatcherRecord()?.name;
+    for (const helper of await mobileDispatcherHelpers.runningDispatcherHelpers()) {
+      const helperId = helper.id;
+      const { detailedStatus, pendingPermission } = state(helperId);
+      const queued = permissionQueue.listPendingForAgent(helperId);
+      // No session id: a helper's sessions aren't readable from a phone.
+      const pendingPermissionEvent = mobileDispatcherHelpers.oldestPermissionEvent(helperId, null, queued, helper.name);
+      const agentLabel = mobileDispatcherHelpers.dispatcherHelperLabel(dispatcherName, mobileDispatcherHelpers.oldestPermissionRequest(helperId, queued), helper);
+      agents.push({
+        agentId: helperId, projectId: DISPATCHER_PROJECT_ID, kind: 'durable', status: 'running',
+        controllerHelper: true, agentLabel,
+        detailedStatus, pendingPermission, pendingQuestion: false, lastActivityAt: lastActivityAt(helperId),
+        ...(pendingPermissionEvent && { pendingPermissionEvent }),
       });
     }
     for (const quick of trackedQuickAgents.values()) {
@@ -9911,7 +10282,7 @@ function localizeCommandAgent<T extends MobileCommand>(command: T): T {
   return address.agentId === command.agentId ? command : { ...command, agentId: address.agentId } as T;
 }
 
-async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], patchCaller?: HumanPatchReviewCaller): Promise<unknown> {
+async function runMobileCommand(input: MobileCommand, assertAuthorized: () => void, principal: string, features: readonly string[] = [], patchCaller?: HumanPatchReviewCaller, stillAllowed?: () => void): Promise<unknown> {
   assertAuthorized();
   if (input.type === DELETE_PATCH_COMMAND) {
     if (!patchCaller) throw new MobileControlError('authorization_revoked', 403);
@@ -9973,7 +10344,8 @@ async function runMobileCommand(input: MobileCommand, assertAuthorized: () => vo
       assertLocalTarget();
       if (getAgentRuntime(command.agentId) !== runtime) throw new MobileControlError('session_mismatch');
     }, (ids, caps) => mobileAttachments.resolveFor(principal, command.agentId, ids, caps),
-    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted));
+    (request, quoted) => wasReviewed(principal, mobileCommands.epoch, request, quoted), stillAllowed,
+    () => isDispatcherChatLockedByVoice(command.agentId));
   }
   if (command.type === 'project.setPinned' || command.type === 'project.setInactive') {
     const project = await findProjectById(command.projectId);
@@ -10369,7 +10741,7 @@ async function handleMobileCommandRoute(ctx: AnnexRouteContext, dedicatedPatch =
       catch { const denied = mobileCommands.reject('authorization_revoked', 403); reply(denied.statusCode, denied.body); return; } // telemetry-exempt: pre-body original authority retired before ledger admission.
     }
     const patchCaller = dedicatedPatch ? { owner: { host: patchHost, requester: ctx.mobilePrincipal, pairing: originalHumanPairing.key! }, current: patchOwner! } : undefined;
-    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), patchCaller),
+    const response = await mobileCommands.execute(principal, input, (command) => runMobileCommand(command, assertAuthorized, principal!, approvalFeatures(ctx.req.headers[APPROVAL_FEATURES_HEADER]), patchCaller, captureRestartSender(ctx.principal)),
       peer ? controllerSurface(peer) : 'mobile', pairing, originalLifetime ? originalHumanPairing.key : undefined);
     if (principal && (commandPairing(ctx) !== pairing || mobileCommands.epoch !== epoch || originalLifetime && !originalHumanPairing.current())) {
       if (response.body.status === 'rejected' && response.body.error?.code === 'authorization_revoked') {
@@ -11100,6 +11472,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?]+)\/sessions\/([^/?]+)\/name$/, handler: handleAgentSessionNameRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/undo$/, handler: handleAgentUndoGrantChangeRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/repo-keys$/, handler: handleProjectRepoKeysRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/check-git$/, handler: handleProjectCheckGitRoute },
@@ -12636,15 +13009,7 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('pty:data', { agentId, data, ...(outputSeq !== undefined && { outputSeq }) });
   });
 
-  unsubChatEvent = onChatEvent((event) => {
-    noteAgentActivity(event.agentId, event.ts);
-    if (event.type === 'session_ended') forgetAppendedNotes(event.agentId, event.sessionId);
-    // The Dispatcher's chat goes as its group chat shows it (#3043): fewer events, the same shape.
-    const shown = phoneChatEvent(event);
-    // Remote clients never get desktop paths or inline image bytes (#2453).
-    if (shown) broadcastAndBuffer('chat:event', { agentId: event.agentId, event: remoteChatEvent(shown) }, chatEventTraceparent(event));
-    pushChatStatus(event);
-  });
+  unsubChatEvent = onChatEvent(publishAnnexChat, captureInstallationChat);
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);
@@ -12659,18 +13024,7 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
-    const detached = undetachShell(agentId);
-    if (detached) {
-      addShellTombstone(agentId, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
-      return;
-    }
-    const shellOwner = shellOwners.get(agentId);
-    if (shellOwner) {
-      shellOwners.delete(agentId);
-      shellReservations.delete(agentId);
-      safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId, exitCode } }));
-      return;
-    }
+    if (endShellClaim(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
     eventReplay.clearForAgent(agentId);
@@ -12715,6 +13069,7 @@ function startServer(strict = false): Promise<void> {
     broadcastAndBuffer('agent:spawned', { id: agentId, kind, projectId, ...meta });
   });
 
+  const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);
   const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
@@ -12729,7 +13084,7 @@ function startServer(strict = false): Promise<void> {
     });
   });
   const offPermissionChange = permissionQueue.onChange(() => broadcastSnapshotRefresh());
-  unsubPermissionRequest = () => { offPermissionRequest(); offPermissionChange(); };
+  unsubPermissionRequest = () => { offInstallationPermission(); offPermissionRequest(); offPermissionChange(); };
 
   unsubGroupProjectChanged = annexEventBus.onGroupProjectChanged((action, project) => {
     broadcastWs({ type: 'group-project:changed', payload: { action, project } });

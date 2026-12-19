@@ -50,7 +50,11 @@ describe('linking the same project on two computers (#3066)', () => {
   it('leaves out a computer that was unpaired, though its list is still in memory', async () => {
     useAnnexClientStore.setState({ satellites: [] } as never);
     const { container } = render(<><LinkSuggestionLine /><LinkedProjectsSection projectId="p1" /></>);
-    await new Promise((r) => setTimeout(r, 10));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(window.clubhouse.project.getRepoKeys).not.toHaveBeenCalled();
     expect(container).toBeEmptyDOMElement();
   });
 

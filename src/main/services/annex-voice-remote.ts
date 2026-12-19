@@ -23,13 +23,13 @@
 import { randomUUID } from 'crypto';
 import {
   REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
-  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupCuePath, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
   type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
 import {
-  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupRelay, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
+  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupCue, type VoiceBrokerGroupRelay, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
 } from '../../shared/voice-broker';
 
 export interface RemoteVoiceRequest {
@@ -246,6 +246,34 @@ export class RemoteVoiceCaller {
     } catch (err) {
       // telemetry-exempt: a relay that doesn't arrive is skipped; only the error's kind is logged.
       this.deps.log('info', 'Group relay not delivered', { machine: session.machine, kind: errorKind(err) });
+      return false;
+    }
+  }
+
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): this computer hosts the group
+   * call; the offer-the-floor cue for one of its legs, POSTed to that leg's
+   * host as exactly { callId, cueSeq, from }. Only the owner's own live
+   * session. Never throws, never retried, and never logs the label: false
+   * when it didn't apply there.
+   */
+  async cueGroupLeg(owner: RemoteVoiceOwner, sessionId: string, cue: VoiceBrokerGroupCue): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner || session.ended) return false;
+    try {
+      const response = await this.deps.request(session.machine, {
+        method: 'POST', path: remoteVoiceGroupCuePath(sessionId), body: JSON.stringify({ callId: cue.callId, cueSeq: cue.cueSeq, from: cue.from }),
+        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
+      });
+      if (response.status < 200 || response.status >= 300) {
+        this.deps.log('info', 'Group cue refused by the host', { machine: session.machine, status: response.status });
+        return false;
+      }
+      const body = parseJson(response.body);
+      return !!body && typeof body === 'object' && (body as { applied?: unknown }).applied === true;
+    } catch (err) {
+      // telemetry-exempt: a cue that doesn't arrive is not retried; only the error's kind is logged.
+      this.deps.log('info', 'Group cue not delivered', { machine: session.machine, kind: errorKind(err) });
       return false;
     }
   }

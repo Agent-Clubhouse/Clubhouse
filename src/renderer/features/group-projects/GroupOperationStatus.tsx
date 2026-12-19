@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GroupOperationSection, GroupProjectOperation } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { time } from './useGroupRoster';
 
@@ -54,7 +55,10 @@ export function GroupOperationStatus({ groupProjectId, sections, label }: {
     const group = groupProjectId;
     setPending(operationId); setError(null);
     try { await dismissUnknown(group, operationId); }
-    catch { if (currentGroup.current === group) setError('Could not dismiss this status. It remains Unknown.'); }
+    catch (err) {
+      reportChromeActionFailed('group_operation_dismiss', err);
+      if (currentGroup.current === group) setError('Could not dismiss this status. It remains Unknown.');
+    }
     finally { if (currentGroup.current === group) setPending(null); }
   };
   if (operations.length === 0) return null;

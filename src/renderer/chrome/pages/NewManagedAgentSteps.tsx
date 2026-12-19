@@ -87,10 +87,10 @@ export function templateSummary(t: Pick<ManagedTemplate, 'setup' | 'settings'>):
  * line, and the full list by target when expanded. From the same default
  * grants the call-time check uses, with the template's own over them.
  */
-function TemplateGrants({ template }: { template: Pick<ManagedTemplate, 'id' | 'settings'> }) {
+function TemplateGrants({ template, projectPath }: { template: Pick<ManagedTemplate, 'id' | 'settings'>; projectPath: string }) {
   const { line, groups } = useMemo(
-    () => templateGrantSummary(template.settings.orchestration, template.settings.grants),
-    [template.settings.orchestration, template.settings.grants],
+    () => templateGrantSummary(template.settings.orchestration, template.settings.grants, projectPath),
+    [template.settings.orchestration, template.settings.grants, projectPath],
   );
   return (
     <details className="text-xs text-ctp-overlay1 leading-normal" data-testid={`managed-template-grants-${template.id}`}>
@@ -126,9 +126,10 @@ function ErrorLine({ error }: { error: string | null }) {
 
 // ── Start with template ─────────────────────────────────────────────────────
 
-export function TemplateStep({ name, projectName, busy, error, onCreate, onCustomize, onBack, onCancel }: {
+export function TemplateStep({ name, projectName, projectPath, busy, error, onCreate, onCustomize, onBack, onCancel }: {
   name: string;
   projectName: string;
+  projectPath: string;
   busy: boolean;
   error: string | null;
   onCreate: (t: ManagedTemplate) => void;
@@ -164,7 +165,7 @@ export function TemplateStep({ name, projectName, busy, error, onCreate, onCusto
                     </div>
                     {t.description && <div className="text-xs text-ctp-subtext0 leading-normal">{t.description}</div>}
                     <div className="text-xs text-ctp-overlay1 truncate">{templateSummary(t)}</div>
-                    <TemplateGrants template={t} />
+                    <TemplateGrants template={t} projectPath={projectPath} />
                   </div>
                   <div className="flex items-center gap-2 pt-0.5">
                     <Button kind="ghost" onClick={() => onCustomize(t)} disabled={busy} aria-label={`Customize ${t.name}`} className="focus-ring">Customize</Button>

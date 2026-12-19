@@ -469,6 +469,59 @@ describe('an owner the call gate keeps closed', () => {
 });
 
 describe('answer_helper_question', () => {
+  it.each(['answer', 'escalate'] as const)('refuses a saved question from a previous run when asked to %s', async (action) => {
+    const id = await ask(helper, 'acp-question-old-run-1', [BRANCH], orch);
+    helper.pending.clear();
+    helper.pending.add('acp-question-new-run-1');
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, ...(action === 'answer' ? { answer: 'main' } : { escalate: true }) });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('no longer open');
+    expect(helper.pending.has('acp-question-new-run-1')).toBe(true);
+    expect(helper.answers).toEqual([]);
+    expect(helper.escalated).toEqual([]);
+  });
+
+  it.each(['perm-1', 'acp-question-2', '7'].flatMap((oldId) => ['answer', 'escalate'].map((action) => [oldId, action])))('refuses the saved old id %s after loading the inbox again (%s)', async (oldId, action) => {
+    const id = await ask(helper, oldId, [BRANCH], orch);
+    await flushOwnerInbox();
+    _reloadOwnerInboxForTesting();
+    helper = fakeRuntime('helper');
+    helper.pending.add('acp-question-12345678-1234-4123-8123-123456789abc-1');
+    expect(listRoutedQuestions().some((entry) => entry.id === id && entry.requestId === oldId)).toBe(true);
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, ...(action === 'answer' ? { answer: 'main' } : { escalate: true }) });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('no longer open');
+    expect(helper.pending.size).toBe(1);
+    expect(helper.answers).toEqual([]);
+    expect(helper.escalated).toEqual([]);
+  });
+
+  it.each(['stops', 'wakes'] as const)('refuses an old saved question when its owner %s', async (transition) => {
+    if (transition === 'wakes') runtimes.delete('orch');
+    helper.pending.add('7');
+    await routeHelperQuestion('helper', question('7', [BRANCH]));
+    const id = listRoutedQuestions()[0].id;
+    await flushOwnerInbox();
+    _reloadOwnerInboxForTesting();
+    helper.pending.clear();
+    helper.pending.add('acp-question-new-run-1');
+    if (transition === 'stops') {
+      for (const listener of [...orch.exitListeners]) listener();
+      await vi.waitFor(() => expect(listRoutedQuestions()).toEqual([]));
+    } else {
+      const woken = fakeRuntime('orch');
+      await drainOwner('orch');
+      await flushHelperUpdates('orch');
+      expect(woken.sent).toEqual([]);
+    }
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/No open helper question|no longer open/);
+    expect(helper.pending.has('acp-question-new-run-1')).toBe(true);
+    expect(helper.answers).toEqual([]);
+    expect(helper.escalated).toEqual([]);
+  });
+
   it('reports a human answer race in friendly words and removes the routed question', async () => {
     const id = await ask(helper, 'q-race', [BRANCH], orch);
     helper.racedAnswer = true;

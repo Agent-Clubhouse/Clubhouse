@@ -26,7 +26,8 @@ import * as path from 'path';
 import { LOG_RETENTION_TIERS, type LogRetention } from '../../shared/types';
 import type { BackfillOffer, BackfillRange, BackfillStatus, TelemetryDestinationEntry } from '../../shared/telemetry/settings-types';
 import * as logSettings from '../services/log-settings';
-import { replayToDestination, sendTestEvent } from './bootstrap';
+import { bindReplayDestination, destinationGeneration, getActiveDestinations, invalidateDestination, replayToDestination, sendTestEvent, type ReplayDestinationBinding } from './bootstrap';
+import type { TelemetryRuntime } from './types';
 import { getRuntime } from './facade';
 import { countOfflineItems, getOfflineDir } from './offline';
 import { isValidIdentity } from './ids';
@@ -51,22 +52,95 @@ type Kind = 'span' | 'log' | 'metric';
 type Progress = NonNullable<TelemetryDestinationEntry['backfillProgress']>;
 
 /** Per destination: when it was turned on, and once a send started, the window's start (a resume keeps it). */
-const enabledAt = new Map<string, { until: number; from?: number }>();
-const running = new Map<string, { abort: AbortController; status: BackfillStatus }>();
+const enabledAt = new Map<string, { until: number; from?: number; generation: object; binding: ReplayDestinationBinding }>();
+type RunningBackfill = { abort: AbortController; status: BackfillStatus; binding: ReplayDestinationBinding };
+const running = new Map<string, RunningBackfill>();
+const latestRun = new Map<string, RunningBackfill>();
 const finished = new Map<string, BackfillStatus>();
 
 const FILE = /^telemetry-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{1,3})?)(?:\.(\d+))?\.jsonl$/;
 
 /** The user turned this destination on from off, in Settings, at `at`: history before then may be offered. Never for the developer destination. */
-export function noteDestinationEnabled(destinationId: string, kind: string, at = Date.now()): void {
+export function noteDestinationEnabled(destinationId: string, kind: string, at = Date.now(), expectedGeneration?: object): void {
   if (kind === 'framebriar') return;
-  enabledAt.set(destinationId, { until: at });
+  if (expectedGeneration !== undefined && destinationGeneration(destinationId) !== expectedGeneration) return;
+  const binding = bindReplayDestination(destinationId);
+  if (!binding) return;
+  const current = binding.isCurrent() && (expectedGeneration === undefined || binding.generation === expectedGeneration);
+  binding.release();
+  if (!current) return;
+  const generation = invalidateDestination(destinationId);
+  // Retain the originating runtime even before Send. Rebind the same runtime
+  // under the new offer generation so retirement also expires unstarted offers.
+  const offerBinding = bindReplayDestination(destinationId);
+  if (!offerBinding || offerBinding.runtime !== binding.runtime || offerBinding.generation !== generation) {
+    offerBinding?.release();
+    dismissBackfill(destinationId);
+    return;
+  }
+  enabledAt.get(destinationId)?.binding?.release();
+  enabledAt.set(destinationId, { until: at, generation, binding: offerBinding });
   finished.delete(destinationId);
 }
 
 /** "Not now": no offer until the destination is turned on again. */
 export function dismissBackfill(destinationId: string): void {
+  enabledAt.get(destinationId)?.binding?.release();
   enabledAt.delete(destinationId);
+}
+
+// Shared prerequisite: delayed Off bookkeeping belongs to the captured destination and run.
+export function captureDestinationDisabled(
+  destinationId: string,
+  stopped: { destination: TelemetryDestinationEntry | undefined; runtime: TelemetryRuntime | null },
+): { finish(stoppedAt?: number): Promise<void> } | null {
+  if (!stopped.destination?.enabled) return null;
+  // A delayed caller must not retire a runtime which already replaced its target.
+  const runtime = getRuntime();
+  if (runtime !== null && runtime !== stopped.runtime) return null;
+  const offer = enabledAt.get(destinationId);
+  const run = running.get(destinationId);
+  const lastRun = latestRun.get(destinationId);
+  const generation = invalidateDestination(destinationId);
+  // Capture is synchronous: no next batch can pass the binding's signal check.
+  if (run?.binding.runtime === stopped.runtime) run.abort.abort();
+  const destinationKey = (d: TelemetryDestinationEntry) => {
+    const { enabled: _enabled, backfillProgress: _progress, backfilledThrough: _through, ...config } = d;
+    return JSON.stringify(config);
+  };
+  const key = destinationKey(stopped.destination);
+  let used = false;
+  return {
+    async finish(stoppedAt = Date.now()): Promise<void> {
+      if (used) return;
+      used = true;
+      const superseded = new Error('destination_changed');
+      const isCurrent = (settings = getTelemetrySettings()) => {
+        const currentOffer = enabledAt.get(destinationId);
+        const currentRuntime = getRuntime();
+        const current = settings.destinations.find((d) => d.id === destinationId);
+        return generation === destinationGeneration(destinationId) && latestRun.get(destinationId) === lastRun
+          && (currentOffer === undefined || currentOffer === offer)
+          // A shared-runtime restart for other destinations completes this stop.
+          // Only a replacement exporter for this destination supersedes its ticket.
+          && (currentRuntime === null || currentRuntime === stopped.runtime
+            || !getActiveDestinations().some((d) => d.id === destinationId))
+          && !!current && !current.enabled && destinationKey(current) === key;
+      };
+      try {
+        // Recheck in the queued updater and again at the store's pre-rename fence.
+        await updateTelemetrySettings((settings) => {
+          if (!isCurrent(settings)) return settings;
+          if (enabledAt.get(destinationId) === offer) dismissBackfill(destinationId);
+          return { ...settings, destinations: settings.destinations.map((d) => d.id === destinationId ? {
+            ...d, backfilledThrough: Math.max(d.backfilledThrough ?? 0, stoppedAt), backfillProgress: undefined,
+          } : d) };
+        }, { prepare: async () => {}, check: () => { if (!isCurrent()) throw superseded; } });
+      } catch (err) {
+        if (err !== superseded) throw err;
+      }
+    },
+  };
 }
 
 /**
@@ -76,10 +150,12 @@ export function dismissBackfill(destinationId: string): void {
  * Never throws.
  */
 export async function noteDestinationDisabled(destinationId: string, at = Date.now()): Promise<void> {
-  dismissBackfill(destinationId);
-  cancelBackfill(destinationId);
   try {
-    await updateEntry(destinationId, (d) => ({ ...d, backfilledThrough: Math.max(d.backfilledThrough ?? 0, at), backfillProgress: undefined }));
+    const destination = entryOf(destinationId);
+    // Legacy callers report a completed stop, after its enabled flag was cleared.
+    await captureDestinationDisabled(destinationId, {
+      destination: destination && { ...destination, enabled: true }, runtime: getRuntime(),
+    })?.finish(at);
   } catch {
     // telemetry-exempt: at worst, history sent live is offered again later, and only if the user accepts
   }
@@ -167,19 +243,19 @@ export interface BackfillStartPrecondition {
  * than stop. Reachable means: a live export succeeded in the last ten minutes,
  * none failed since, and the offline queue is empty (nothing is waiting to retry).
  */
-async function azureReachable(destinationId: string, probe = false, beforeProbe?: () => void): Promise<boolean> {
+async function azureReachable(destinationId: string, binding: ReplayDestinationBinding, probe = false, beforeProbe?: () => void): Promise<boolean> {
   const recent = () => {
     const health = getRuntime()?.destinationHealth()[destinationId];
     return !!health?.lastSuccessAt && Date.now() - health.lastSuccessAt <= AZURE_REACHABLE_WITHIN_MS
       && (health.lastFailureAt ?? 0) <= health.lastSuccessAt;
   };
-  if ((await queuedOffline()) !== 0) return false;
+  if ((await queuedOffline()) !== 0 || !binding.isCurrent()) return false;
   if (recent()) return true;
   // Just turned on, nothing exported yet: one test event, as "Send test event" sends, settles it.
   if (!probe) return false;
   beforeProbe?.();
-  const test = await sendTestEvent(destinationId).catch(() => ({ ok: false }));
-  return test.ok && recent() && (await queuedOffline()) === 0;
+  const test = await sendTestEvent(destinationId, 10_000, binding).catch(() => ({ ok: false }));
+  return binding.isCurrent() && test.ok && recent() && (await queuedOffline()) === 0;
 }
 
 async function queuedOffline(): Promise<number> {
@@ -199,9 +275,15 @@ function floorFor(destinationId: string): number {
 export async function getBackfillOffer(destinationId: string): Promise<BackfillOffer | null> {
   const pending = enabledAt.get(destinationId);
   if (!pending || running.has(destinationId)) return null;
+  if (pending.generation !== destinationGeneration(destinationId) || !pending.binding.isCurrent()) {
+    dismissBackfill(destinationId);
+    return null;
+  }
   const floor = floorFor(destinationId);
   if (floor >= pending.until) return null;
   const files = await historyFiles(floor, pending.until);
+  if (enabledAt.get(destinationId) !== pending || pending.generation !== destinationGeneration(destinationId)
+    || !pending.binding.isCurrent()) return null;
   if (files.length === 0) return null;
   const oldest = Math.max(floor, Math.min(...files.map((f) => f.startMs)));
   if (oldest >= pending.until) return null;
@@ -262,7 +344,9 @@ function afterProgress(lines: Parsed[], progress: Progress): Parsed[] {
  * Each run's lines are sorted by time and sent as slices of one kind, up to 256
  * lines: exactly one export each, which the destination confirms or not. After
  * each confirmed slice the kind's progress mark moves past it. After a failure or
- * a cancel the offer stays, and starting again resumes after the marks.
+ * a cancel the offer stays, and starting again resumes after the marks, only
+ * while the same resolved runtime remains current. Replacement or restart
+ * requires a new offer and Send. Already sent or accepted batches cannot be recalled.
  */
 export async function startBackfill(
   destinationId: string,
@@ -274,11 +358,23 @@ export async function startBackfill(
   if (!pending) return { ok: false, reason: 'no_offer' };
   if (running.has(destinationId)) return { ok: false, reason: 'already_running' };
   precondition?.check();
+  if (pending.generation !== destinationGeneration(destinationId) || !pending.binding.isCurrent()) {
+    dismissBackfill(destinationId);
+    return { ok: false, reason: 'no_offer' };
+  }
+  const binding = pending.binding;
   const azure = entryOf(destinationId)?.kind === 'azure';
   // Claimed before the first wait, so a second start (a double click) is refused.
   const abort = new AbortController();
   const status: BackfillStatus = { destinationId, state: 'running', spans: 0, logs: 0, metricPoints: 0, filtered: 0, runsDone: 0, runsTotal: 0 };
-  running.set(destinationId, { abort, status });
+  const record: RunningBackfill = { abort, status, binding };
+  running.set(destinationId, record);
+  latestRun.set(destinationId, record);
+  const sameRecipient = () => binding.isCurrent() && pending.generation === destinationGeneration(destinationId)
+    && enabledAt.get(destinationId) === pending;
+  const current = () => !abort.signal.aborted && sameRecipient();
+  const updateRunEntry = (fn: (d: TelemetryDestinationEntry) => TelemetryDestinationEntry) =>
+    updateEntry(destinationId, (d) => sameRecipient() ? fn(d) : d);
   const changed = () => { try { onChange?.({ ...status }); } catch { /* a listener must never stop the send */ } };
 
   let until: number;
@@ -286,7 +382,7 @@ export async function startBackfill(
   let files: RecordFile[];
   let runs: string[];
   try {
-    if (azure && !await azureReachable(destinationId, true, () => {
+    if (azure && !await azureReachable(destinationId, binding, true, () => {
       precondition?.check();
       precondition?.committed?.();
     })) {
@@ -304,6 +400,10 @@ export async function startBackfill(
       files = [];
     }
     precondition?.check();
+    if (!current()) {
+      running.delete(destinationId);
+      return { ok: false, reason: 'cancelled' };
+    }
     finished.delete(destinationId);
     pending.from = candidateFrom;
     precondition?.committed?.();
@@ -321,13 +421,14 @@ export async function startBackfill(
       // Up to and including this time was already sent, by an earlier backfill or live.
       const sentUpTo = entryOf(destinationId)?.backfilledThrough ?? 0;
       for (const run of runs) {
-        if (abort.signal.aborted) { status.state = 'cancelled'; break; }
+        if (!current()) { status.state = 'cancelled'; break; }
         let session: string | undefined;
         const parsed: Parsed[] = [];
         // Every line of the run, for the error-tail decision; only those in the window are sent.
         const failedTraces = new Set<string>();
         for (const f of files.filter((x) => x.run === run)) {
           const text = await fsp.readFile(f.file, 'utf-8').catch(() => '');
+          if (!current()) break;
           for (const line of text.split('\n')) {
             if (!line) continue;
             if (line.startsWith('{"t":"session"')) { session ??= line; continue; }
@@ -353,15 +454,16 @@ export async function startBackfill(
         if (slice.length > 0) slices.push(slice);
 
         for (const s of slices) {
-          if (abort.signal.aborted) { status.state = 'cancelled'; break; }
+          if (!current()) { status.state = 'cancelled'; break; }
           const kind = s[0].kind;
           const remaining = kind === 'span' ? limits.spans - status.spans : kind === 'log' ? limits.logs - status.logs : Infinity;
           if (remaining > 0) {
             const queuedBefore = azure ? await queuedOffline() : 0;
+            if (!current()) { status.state = 'cancelled'; break; }
             const report = await replayToDestination(destinationId, [session, ...s.map((p) => p.line)], {
               signal: abort.signal, errorTraceIds: failedTraces, state,
               ...(kind === 'span' && { maxSpans: remaining }), ...(kind === 'log' && { maxLogs: remaining }),
-            });
+            }, binding);
             status.spans += report.spans;
             status.logs += report.logs;
             status.metricPoints += report.metricPoints;
@@ -378,7 +480,7 @@ export async function startBackfill(
               const before = progress[kind];
               const atLast = s.filter((p) => p.t === last).length;
               progress[kind] = { t: last, n: before && before.t === last ? before.n + atLast : atLast };
-              await updateEntry(destinationId, (d) => ({ ...d, backfillProgress: { ...progress } }));
+              await updateRunEntry((d) => ({ ...d, backfillProgress: { ...progress } }));
               status.state = 'failed';
               status.reason = 'not_reachable';
               break;
@@ -392,7 +494,7 @@ export async function startBackfill(
           const before = progress[kind];
           const atLast = s.filter((p) => p.t === last).length;
           progress[kind] = { t: last, n: before && before.t === last ? before.n + atLast : atLast };
-          await updateEntry(destinationId, (d) => ({ ...d, backfillProgress: { ...progress } }));
+          await updateRunEntry((d) => ({ ...d, backfillProgress: { ...progress } }));
           changed();
           // A pause between slices, so a backfill never floods a destination (Azure queues what fails to its own disk).
           await new Promise((resolve) => setTimeout(resolve, limits.pauseMs));
@@ -401,19 +503,20 @@ export async function startBackfill(
         status.runsDone++;
         changed();
       }
+      if (status.state === 'running' && !current()) status.state = 'cancelled';
       if (status.state === 'running') {
         status.state = 'done';
         // Nothing left before the destination was turned on: never offered again.
-        await updateEntry(destinationId, (d) => ({ ...d, backfilledThrough: Math.max(d.backfilledThrough ?? 0, until), backfillProgress: undefined }));
-        enabledAt.delete(destinationId);
+        await updateRunEntry((d) => ({ ...d, backfilledThrough: Math.max(d.backfilledThrough ?? 0, until), backfillProgress: undefined }));
+        if (enabledAt.get(destinationId) === pending) dismissBackfill(destinationId);
       }
     } catch (err) {
       // telemetry-exempt: the status says it failed; nothing more is sent and it never retries on its own
       status.state = 'failed';
       status.reason = err instanceof Error ? err.name : 'unknown';
     } finally {
-      running.delete(destinationId);
-      finished.set(destinationId, { ...status });
+      if (running.get(destinationId) === record) running.delete(destinationId);
+      if (latestRun.get(destinationId) === record) finished.set(destinationId, { ...status });
       changed();
     }
   })();
@@ -430,6 +533,8 @@ export function _resetBackfillForTests(): void {
   limits = { spans: BACKFILL_MAX_SPANS, logs: BACKFILL_MAX_LOGS, pauseMs: 50 };
   for (const r of running.values()) r.abort.abort();
   running.clear();
+  latestRun.clear();
+  for (const offer of enabledAt.values()) offer.binding?.release();
   enabledAt.clear();
   finished.clear();
 }

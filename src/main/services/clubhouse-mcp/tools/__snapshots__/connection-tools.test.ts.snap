@@ -24,7 +24,7 @@ exports[`ordinary agents with connection.manage (#3336) > describes the availabl
   ],
   [
     "list_connections",
-    "Read your saved connections, their sources, switches and whether you may change each direction. Naming another agent, including an address on a network computer, requires connection.manage on it.",
+    "View saved connections, sources, switches and whether you may change each direction. Follows connection.manage until connection.read is set. Leave agent out or pass your exact id to view your own without asking by default. Saved choices still apply. Where the default would ask first, skipping that also needs agent.read on yourself to be allowed. Names and addresses keep their existing checks. Changes need connection.manage.",
   ],
 ]
 `;

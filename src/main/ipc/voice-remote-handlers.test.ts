@@ -12,7 +12,7 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import type { RemoteVoiceDeps, RemoteVoiceRequest } from '../services/annex-voice-remote';
+import { RemoteVoiceCaller, type RemoteVoiceDeps, type RemoteVoiceRequest } from '../services/annex-voice-remote';
 import { _resetVoiceRemoteHandlersForTesting, registerVoiceRemoteHandlers } from './voice-remote-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
@@ -50,7 +50,7 @@ beforeEach(() => {
     log,
     sendFrame: (_machine, frame) => { frames.push(frame); },
   };
-  registerVoiceRemoteHandlers(deps);
+  registerVoiceRemoteHandlers(new RemoteVoiceCaller(deps));
 });
 afterEach(() => { vi.useRealTimers(); });
 

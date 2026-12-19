@@ -267,9 +267,15 @@ describe('GitWatcher', () => {
       if (event.type === 'git.commit' && event.repoPath === repo) published.resolve();
     } }).setPaths([repo]);
     commit(repo, 'b.txt');
-    for (const w of watches) w.fire();
-    await awaitCompletion(published.promise);
-    await new Promise((r) => setTimeout(r, 60));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (const w of watches) w.fire();
+      await vi.advanceTimersByTimeAsync(20);
+      await published.promise;
+      await vi.advanceTimersByTimeAsync(60);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(events).toEqual([{ type: 'git.commit', repoPath: repo, branch: 'main' }]);
   });
 
@@ -391,9 +397,19 @@ describe('GitWatcher', () => {
 
   it('skips a poll\'s full read when nothing looks changed, and reads when something did', async () => {
     const { repo } = makeRepo();
+    // Backdate baseline stat targets so a subsequent commit moves directory mtimes deterministically.
+    const past = new Date(Date.now() - 5_000);
+    for (const rel of [
+      'HEAD',
+      'packed-refs',
+      'refs',
+      path.join('refs', 'heads'),
+      path.join('refs', 'heads', 'main'),
+    ]) {
+      const target = path.join(repo, '.git', rel);
+      if (fs.existsSync(target)) fs.utimesSync(target, past, past);
+    }
     await newWatcher().setPaths([repo]);
-    // Let the mtimes of the baseline settle behind us.
-    await new Promise((r) => setTimeout(r, 20));
     vi.mocked(fsp.readFile).mockClear();
     await watcher!.pollOnce();
     expect(vi.mocked(fsp.readFile)).not.toHaveBeenCalled();
@@ -509,11 +525,16 @@ describe('GitWatcher, one recursive watch per repo (macOS, #3230)', () => {
     } });
     await w.setPaths([repo, wt]);
     commit(wt, 'b.txt');
-    watches[0].fire('objects/ab/cdef');
-    watches[0].fire(path.join('worktrees', 'a1', 'index'));
-    watches[0].fire('logs/HEAD');
-    await new Promise((r) => setTimeout(r, 80));
-    expect(events).toEqual([]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      watches[0].fire('objects/ab/cdef');
+      watches[0].fire(path.join('worktrees', 'a1', 'index'));
+      watches[0].fire('logs/HEAD');
+      await vi.advanceTimersByTimeAsync(80);
+      expect(events).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     watches[0].fire(path.join('refs', 'heads', 'agent.lock'));
     await awaitCompletion(published.promise);
     expect(events).toEqual([{ type: 'git.commit', repoPath: wt, branch: 'agent' }]);
@@ -606,9 +627,14 @@ describe('GitWatcher, one recursive watch per repo (macOS, #3230)', () => {
     try {
       await awaitCompletion(readingHead.promise);
       commit(wt, 'during-update.txt');
-      watches[0].fire('refs/heads/agent');
-      await new Promise((r) => setTimeout(r, 30));
-      expect(events).toEqual([]);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        watches[0].fire('refs/heads/agent');
+        await vi.advanceTimersByTimeAsync(30);
+        expect(events).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       release();
       try {
@@ -689,17 +715,20 @@ describe('startGitWatcher', () => {
       originalLog?.(...args);
       if (args[0] === 'core:app-events' && args[1] === 'info' && args[2] === 'The git watcher rebuilt its repo list') rebuilt.resolve();
     });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       // agents.json is written about five times while a helper is created.
       for (let i = 0; i < 5; i++) {
         configListeners[0]();
-        await new Promise((r) => setTimeout(r, 100));
+        await vi.advanceTimersByTimeAsync(100);
       }
       expect(rebuilds()).toBe(before);
-      await awaitCompletion(rebuilt.promise, 5_000);
-      await new Promise((r) => setTimeout(r, 1_200));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rebuilt.promise;
+      await vi.advanceTimersByTimeAsync(1_200);
       expect(rebuilds()).toBe(before + 1);
     } finally {
+      vi.useRealTimers();
       if (originalLog) log.mockImplementation(originalLog);
       else log.mockReset();
     }

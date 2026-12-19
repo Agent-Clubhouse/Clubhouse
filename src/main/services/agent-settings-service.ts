@@ -159,7 +159,7 @@ async function managedSkillFolders(skillsDir: string): Promise<Set<string>> {
   }
 }
 
-type SafeEntryKind = 'skill' | 'agent template' | 'mission';
+export type SafeEntryKind = 'skill' | 'agent template' | 'mission';
 
 interface DirWitnessEntry {
   dirPath: string;
@@ -182,13 +182,27 @@ function errCode(err: unknown): string {
   return (err as NodeJS.ErrnoException)?.code ?? 'UNKNOWN';
 }
 
-function invalidEntryPath(kind: SafeEntryKind): Error {
-  return new Error(`Invalid ${kind} path.`);
+export class InvalidEntryPathError extends Error {
+  constructor(readonly kind: SafeEntryKind) {
+    super(`Invalid ${kind} path.`);
+    this.name = 'InvalidEntryPathError';
+  }
+}
+
+export class InvalidEntryNameError extends Error {
+  constructor(readonly kind: SafeEntryKind) {
+    super(`Invalid ${kind} name.`);
+    this.name = 'InvalidEntryNameError';
+  }
+}
+
+function invalidEntryPath(kind: SafeEntryKind): InvalidEntryPathError {
+  return new InvalidEntryPathError(kind);
 }
 
 function assertSafeEntryName(name: unknown, kind: SafeEntryKind): asserts name is string {
   if (!isProviderSkillName(name) || WINDOWS_RESERVED_NAME_RE.test(name)) {
-    throw new Error(`Invalid ${kind} name.`);
+    throw new InvalidEntryNameError(kind);
   }
 }
 
@@ -388,7 +402,7 @@ async function readSafeLeafFile(
     }
     return content;
   } catch (err) {
-    if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
     appLog(LOG_NS, 'warn', `Failed to read ${logLabel}`, { meta: { code: errCode(err) } });
     return '';
   } finally {
@@ -544,7 +558,7 @@ async function writeSafeEntryContent(
       }
     } catch (err) {
       if (!isEnoent(err)) {
-        if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+        if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
         throw invalidEntryPath(kind);
       }
     }
@@ -584,7 +598,7 @@ async function writeSafeEntryContent(
     }
   } catch (err) {
     if (!isEnoent(err)) {
-      if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+      if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
       throw invalidEntryPath(kind);
     }
   }
@@ -611,7 +625,7 @@ async function writeSafeEntryContent(
       }
     } catch (err) {
       if (!isEnoent(err)) {
-        if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+        if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
         throw invalidEntryPath(kind);
       }
     }
@@ -630,7 +644,7 @@ async function writeSafeEntryContent(
         // telemetry-exempt: never unlink through an altered parent chain.
       }
     }
-    if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
     throw new Error(`Failed to write ${kind}.`);
   }
 }
@@ -753,7 +767,7 @@ export async function listSkills(worktreePath: string, conv?: SettingsConvention
     }));
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof Error && err.message === 'Invalid skill path.') return [];
+    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
     appLog(LOG_NS, 'warn', 'Failed to list skills', { meta: { code: errCode(err) } });
     return [];
   }
@@ -947,7 +961,7 @@ async function resolveSourceSubdirSegments(
     if (isEnoent(err)) {
       return ['.clubhouse', ...splitSafeRelativeSubdir(defaultSubdir, kind)];
     }
-    if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+    if (err instanceof InvalidEntryPathError && err.kind === kind) throw err;
     throw invalidEntryPath(kind);
   }
   const settings = await readSettings(clubhouse.canonicalBase);
@@ -1041,7 +1055,7 @@ export async function listSourceSkills(projectPath: string): Promise<SkillEntry[
     }));
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof Error && err.message === 'Invalid skill path.') return [];
+    if (err instanceof InvalidEntryPathError && err.kind === 'skill') return [];
     appLog(LOG_NS, 'warn', 'Failed to list source skills', { meta: { code: errCode(err) } });
     return [];
   }
@@ -1070,7 +1084,7 @@ export async function listSourceAgentTemplates(projectPath: string): Promise<Age
     }));
   } catch (err) {
     // telemetry-exempt: symlink/containment failures fail closed; other errors log sanitized code only.
-    if (err instanceof Error && err.message === 'Invalid agent template path.') return [];
+    if (err instanceof InvalidEntryPathError && err.kind === 'agent template') return [];
     appLog(LOG_NS, 'warn', 'Failed to list source agent templates', { meta: { code: errCode(err) } });
     return [];
   }

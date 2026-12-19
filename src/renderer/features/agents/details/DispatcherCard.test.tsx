@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { GrantAction, GrantTarget } from '../../../../shared/agent-grants';
-import type { AgentGrantsView, GrantChangeMode, GrantRow } from '../../../../shared/agent-grant-changes';
+import { grantRows, type AgentGrantsView, type GrantChangeMode, type GrantRow } from '../../../../shared/agent-grant-changes';
 import type { AgentCardView } from '../../../../shared/dispatcher-agent-card';
+import { defaultGrants } from '../../../../shared/default-grants';
 import { DISPATCHER_OFF } from '../../../../shared/dispatcher-types';
 import type { OrchestrationPolicyPatch, ResolvedOrchestrationPolicy } from '../../../../shared/orchestration-policy';
 import { ToastContainer } from '../../../components/ToastContainer';
@@ -33,7 +34,7 @@ const ANY: GrantTarget = { kind: 'any' };
 function grantsView(overrides: GrantRow[] = []): AgentGrantsView {
   const rows = [
     row('agent.read', CONNECTED), row('agent.message', CONNECTED), row('agent.wake', CONNECTED), row('agent.sleep', CONNECTED),
-    row('agent.reset', CONNECTED), row('agent.display', CONNECTED), row('agent.configure', CONNECTED), row('connection.manage', CONNECTED),
+    row('agent.reset', CONNECTED), row('agent.display', CONNECTED), row('agent.configure', CONNECTED), row('connection.read', CONNECTED), row('connection.manage', CONNECTED),
     row('agent.read', ANY), row('agent.display', ANY), row('agent.grant', ANY), row('agent.restart', ANY),
     row('agent.wake', { kind: 'connected', onlyDispatcher: true }),
   ];
@@ -106,14 +107,21 @@ describe('the Dispatcher card (#3049)', () => {
   });
 
   it('Off: the header says not connected, and no card or permissions are read', async () => {
-    render(<Harness initial={false} />);
+    const effectsCommitted = vi.fn();
+    function OffHarness() {
+      useEffect(() => { effectsCommitted(); }, []);
+      return <Harness initial={false} />;
+    }
+    // The child's passive effects run before this marker. Awaited act also drains
+    // the promise-based bridge reads those effects would queue without their guards.
+    await act(async () => { render(<OffHarness />); });
+    expect(effectsCommitted).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('region', { name: 'Rosie' })).toBeInTheDocument();
     expect(screen.getByTestId('details-card-dispatcher-summary')).toHaveTextContent('not connected');
     expect(screen.getByTestId('dispatcher-card-switch')).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByTestId('dispatcher-card-switch')).toHaveAccessibleName('Connect epic-lead to Rosie');
     expect(screen.getByText('Turn this on so Rosie can message epic-lead and get its reports.')).toBeInTheDocument();
     expect(screen.queryByTestId('dispatcher-card-edit')).not.toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 0));
     expect(window.clubhouse.dispatcher.getAgentCard).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.getGrants).not.toHaveBeenCalled();
   });
@@ -125,7 +133,7 @@ describe('the Dispatcher card (#3049)', () => {
     // The Dispatcher's name, not the agent's card text (#3249).
     expect(screen.getByTestId('details-card-dispatcher-summary')).toHaveTextContent('Rosie, your dispatcher');
     expect(screen.getByTestId('details-card-dispatcher-summary')).not.toHaveTextContent('Runs the web app epic');
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('Rosie canMessage it, wake it, put it to sleep and 7 more.'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('Rosie canMessage it, wake it, put it to sleep and 8 more.'));
     expect(window.clubhouse.agent.getGrants).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp');
     expect(window.clubhouse.dispatcher.getAgentCard).toHaveBeenCalledWith('lead');
     expect(screen.getByTestId('dispatcher-card-edit')).toBeInTheDocument();
@@ -217,7 +225,7 @@ describe('the Dispatcher card (#3049)', () => {
 
   it('Permissions: a popover of what reaches this agent, changed on the connected row, with a link to all of them', async () => {
     render(<Harness />);
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('7 more'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('8 more'));
     fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
     const popover = await screen.findByTestId('dispatcher-card-permissions-popover');
     expect(popover).toHaveTextContent('What Rosie can do to epic-lead');
@@ -250,10 +258,56 @@ describe('the Dispatcher card (#3049)', () => {
     expect(await within(modal).findByTestId('agent-grants-settings')).toBeInTheDocument();
   });
 
+  it('shows the following note until a view choice is saved, including an unchanged Allow', async () => {
+    const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const initial = { ...grantsView(), rows: grantRows(defaults, undefined) };
+    const explicit = { ...initial, rows: grantRows(defaults, { changes: [{ action: 'connection.read', target: CONNECTED, mode: 'allow' }] }) };
+    window.clubhouse.agent.getGrants = vi.fn(async () => initial);
+    window.clubhouse.agent.setGrant = vi.fn(async () => explicit);
+    render(<Harness />);
+    await waitFor(() => expect(window.clubhouse.agent.getGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
+    const row = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
+    const hint = 'Follows Make and remove connections until you set it.';
+    expect(row.getByText(hint)).toBeInTheDocument();
+    expect(row.queryByText('Set for every agent. Change it in all permissions.')).not.toBeInTheDocument();
+    fireEvent.click(row.getByRole('radio', { name: 'Allow' }));
+    await waitFor(() => expect(row.getByRole('radio', { name: 'Allow' })).toBeEnabled());
+    expect(row.queryByText(hint)).not.toBeInTheDocument();
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp', { action: 'connection.read', target: CONNECTED, mode: 'allow' });
+    expect(reachRows(explicit).find(r => r.action === 'connection.read')?.followsConnections).toBe(false);
+  });
+
+  it('shows the wider explicit view note without a following note', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: ANY, mode: 'allow' }] });
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({ ...grantsView(), rows }));
+    render(<Harness />);
+    await waitFor(() => expect(window.clubhouse.agent.getGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
+    const row = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
+    expect(row.getByText('Set for every agent. Change it in all permissions.')).toBeInTheDocument();
+    expect(row.queryByText('Follows Make and remove connections until you set it.')).not.toBeInTheDocument();
+  });
+
+  it('shows connected view Off without locking it to the following any Ask', async () => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [{ action: 'connection.read', target: CONNECTED, mode: 'off' }] });
+    const view = { ...grantsView(), rows };
+    expect(reachRows(view).find(r => r.action === 'connection.read')).toMatchObject({ mode: 'off', everyAgent: false });
+    window.clubhouse.agent.getGrants = vi.fn(async () => view);
+    render(<Harness />);
+    await waitFor(() => expect(window.clubhouse.agent.getGrants).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
+    const group = within(await screen.findByTestId('dispatcher-card-permission-connection.read'));
+    expect(group.getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(group.getByRole('radio', { name: 'Ask' })).toBeEnabled();
+    fireEvent.click(group.getByRole('radio', { name: 'Ask' }));
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(DISPATCHER_PATH, 'disp', { action: 'connection.read', target: CONNECTED, mode: 'ask' });
+  });
+
   it('a failed permission change says so and leaves the row as it was', async () => {
     window.clubhouse.agent.setGrant = vi.fn(async () => { throw new Error('nope'); });
     render(<Harness />);
-    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('7 more'));
+    await waitFor(() => expect(screen.getByTestId('dispatcher-card-reach')).toHaveTextContent('8 more'));
     fireEvent.click(screen.getByTestId('dispatcher-card-permissions'));
     const wake = within(await screen.findByTestId('dispatcher-card-permission-agent.wake'));
     fireEvent.click(wake.getByRole('radio', { name: 'Off' }));
@@ -305,15 +359,26 @@ describe('the card\'s words', () => {
   });
 
   it('summarizes what reaches the agent from the real rows', () => {
-    expect(reachSummary(reachRows(grantsView()))).toBe('Message it, wake it, put it to sleep and 7 more.');
+    expect(reachSummary(reachRows(grantsView()))).toBe('Message it, wake it, put it to sleep and 8 more.');
     const narrow = grantsView([
       row('agent.sleep', CONNECTED, 'ask'), row('agent.reset', CONNECTED, 'off'), row('agent.display', CONNECTED, 'off'),
-      row('agent.configure', CONNECTED, 'off'), row('connection.manage', CONNECTED, 'off'), row('agent.grant', ANY, 'off'),
+      row('agent.configure', CONNECTED, 'off'), row('connection.read', CONNECTED, 'off'), row('connection.manage', CONNECTED, 'off'), row('agent.grant', ANY, 'off'),
       row('agent.restart', ANY, 'ask'), row('agent.read', ANY, 'off'), row('agent.display', ANY, 'off'),
     ]);
     expect(reachSummary(reachRows(narrow))).toBe('Message it, wake it and see its status and output. Asks you first to put it to sleep and restart it.');
     const none = grantsView(grantsView().rows.map((r) => ({ ...r, mode: 'off' as const })));
     expect(reachSummary(reachRows(none))).toBe('Nothing on this agent.');
+  });
+
+  it.each([
+    { wide: 'allow', mode: 'allow', locked: true },
+    { wide: 'ask', mode: 'ask', locked: false },
+  ] as const)('uses explicit wider view $wide but locks only Allow', ({ wide, mode, locked }) => {
+    const rows = grantRows(defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false }), { changes: [
+      { action: 'connection.read', target: CONNECTED, mode: 'off' },
+      { action: 'connection.read', target: ANY, mode: wide },
+    ] });
+    expect(reachRows({ rows }).find(r => r.action === 'connection.read')).toMatchObject({ mode, everyAgent: locked });
   });
 
   it('locks a row only when every agent has it at least as strongly', () => {

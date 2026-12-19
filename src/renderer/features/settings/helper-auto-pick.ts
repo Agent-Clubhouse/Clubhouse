@@ -58,7 +58,7 @@ export function useAutoPick(): string | null | undefined {
     Promise.resolve()
       .then(() => read())
       .then((settings) => { if (alive && settings?.providers) setPick(autoPickFrom(settings)); })
-      .catch(() => { /* telemetry-exempt: the help line keeps its general wording. */ });
+      .catch(() => { /* the help line keeps its general wording. */ });
     return () => { alive = false; };
   }, []);
   return pick;

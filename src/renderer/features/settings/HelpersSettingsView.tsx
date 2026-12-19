@@ -22,6 +22,7 @@ import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsHe
 import { errorText, managed, unwrap, useManagedTemplates } from '../managed/managedApi';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
+import { OrchestrationIntro } from './OrchestrationIntro';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 
 interface OrphanRow {
@@ -240,6 +241,8 @@ function LocalHelpersSettingsView({ onDirty }: { onDirty(dirty: boolean): void }
       description="Limits for agents that orchestrate helpers. Each agent’s own switches are in its Orchestration card and on its Helpers settings page."
       testId="helpers-settings"
     >
+      <OrchestrationIntro />
+
       <SettingsSection title="Limits">
         <SettingsField
           label="Helpers running at once"

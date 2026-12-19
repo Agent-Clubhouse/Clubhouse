@@ -51,7 +51,7 @@ vi.mock('../dispatcher/dispatcher-settings', () => ({
 
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { FEDERATION_TOOLS, FEDERATION_DISABLED_TOOLS, setFederationLookup } from '../dispatcher-federation-policy';
-import { registerToolTemplate, registerGlobalTool, getConnectionToolCatalog, getScopedToolList, callTool, refusalReasonOf, buildToolName, buildToolKey, parseToolName, shortHash, invalidateToolListCache, agentsWiredTo, sanitizeWireInstruction, _resetForTesting } from './tool-registry';
+import { registerToolTemplate, registerGlobalTool, getConnectionToolCatalog, getScopedToolList, callTool, refusalReasonOf, buildToolName, buildToolKey, parseToolName, shortHash, invalidateToolListCache, agentsWiredTo, sanitizeWireInstruction, prefersCallWireTool, _resetForTesting } from './tool-registry';
 import { bindingManager } from './binding-manager';
 import { MCP_CALLER_UNKNOWN_MESSAGE } from '../../../shared/orchestration-policy';
 import { registerBuiltinProviders } from '../../orchestrators';
@@ -2101,6 +2101,22 @@ describe('ToolRegistry', () => {
           registerCaller('claude-code');
           expect(suffixes('dispatcher')).not.toContain('fixed_only');
           expect(refusalReasonOf(await callTool('dispatcher', 'fixed_only', {}))).toBe('group_off');
+        });
+
+        it('prefers call_wire_tool and opens fixedToolList on Antigravity CLI (#5887)', async () => {
+          registerBuiltinProviders({ antigravity: true });
+          registerGlobalTool('fixed_only', def, async () => ok, { group: 'fixedToolList', grant: 'called_tool' });
+          registerCaller('antigravity-cli');
+          expect(prefersCallWireTool('dispatcher')).toBe(true);
+          expect(suffixes('dispatcher')).toContain('fixed_only');
+          expect((await callTool('dispatcher', 'fixed_only', {})).isError).toBeUndefined();
+
+          for (const other of ['codex-cli', 'claude-code', 'copilot-cli']) {
+            registerCaller(other);
+            expect(prefersCallWireTool('dispatcher')).toBe(false);
+          }
+          agentRegistry.untrack('dispatcher');
+          expect(prefersCallWireTool('dispatcher')).toBe(false);
         });
       });
 

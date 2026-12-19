@@ -54,6 +54,45 @@ describe('durable handoff cancellation and notification claims', () => {
     } finally { now.mockRestore(); }
   });
 
+  it('keeps the retry interval after a failed delivery acknowledgement (#5724)', async () => {
+    const store = new HandoffCommandStore();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const key = `${randomUUID()}:receiver`;
+    expect(await store.claimNotice(key, 1)).toBe(true);
+    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
+    await expect(store.deliveredNotice(key, 1)).rejects.toThrow('write failed');
+    expect(store.hasNotice(key, 1)).toBe(false);
+    expect(await store.claimNotice(key, 1)).toBe(false);
+    now.mockReturnValue(1_120_000);
+    expect(await store.claimNotice(key, 1)).toBe(true);
+  });
+
+  it('does not delay a retry when writing the new claim failed (#5724)', async () => {
+    const store = new HandoffCommandStore();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const key = `${randomUUID()}:receiver`;
+    expect(await store.claimNotice(key, 1)).toBe(true);
+    now.mockReturnValue(1_120_000);
+    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('write failed'));
+    await expect(store.claimNotice(key, 1)).rejects.toThrow('write failed');
+    expect(await store.claimNotice(key, 1)).toBe(true);
+  });
+
+  it('keeps clocks only for retained pending notice versions (#5724)', async () => {
+    const store = new HandoffCommandStore();
+    const keep = randomUUID(), other = randomUUID();
+    const key = `${keep}:receiver`;
+    await store.claimNotice(key, 1);
+    await store.claimNotice(key, 2);
+    expect(store['claimedAt'].size).toBe(1);
+    await store.claimNotice(`${other}:receiver`, 1);
+    await store.prune(new Set([keep]));
+    expect(store['claimedAt'].size).toBe(1);
+    expect(await store.claimNotice(key, 2)).toBe(false);
+    await store.prune(new Set());
+    expect(store['claimedAt'].size).toBe(0);
+  });
+
   it('fails closed on malformed storage without overwriting evidence, and never stores secret reasons', async () => {
     const store = new HandoffCommandStore();
     expect(() => store.put({ ...command(), reason: `ghp_${'a'.repeat(36)}` })).toThrow('Invalid');

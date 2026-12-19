@@ -96,6 +96,20 @@ describe('update restart: chat agents with held queued messages (#4703)', () => 
     expect(working()).toBe(true);
   });
 
+  it('counts a message the CLI accepted before its turn starts only with pending work (the desktop gate asks for it)', async () => {
+    await runtime.sendMessage('new work', { source: 'user' });
+    await flush();
+    expect(driver.last.sent).toHaveLength(1);
+    // No turn_started yet: the state still reads idle, so only pending work shows it.
+    expect(runtime.getState()).toBe('idle');
+    expect(getLiveAgentsForUpdate().find((a) => a.agentId === 'chat-1')?.isWorking).toBe(false);
+    expect(working()).toBe(true);
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+    await flush();
+    expect(working()).toBe(false);
+  });
+
   it('still counts a turn that runs after work closed', async () => {
     closeAgentWork();
     driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });

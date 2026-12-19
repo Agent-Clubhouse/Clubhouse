@@ -17,6 +17,7 @@ import {
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentStore } from '../../stores/agentStore';
+import { initialsTextColor } from '../../../shared/agent-avatar';
 import { getAgentColorHex } from '../../../shared/name-generator';
 import { EmptyState } from '../../components/EmptyState';
 import { AgentAvatar } from '../agents/AgentAvatar';
@@ -354,8 +355,8 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
         </div>
         <div className="flex items-center gap-3 mb-6">
           <div
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-white flex-shrink-0"
-            style={{ backgroundColor: colorHex }}
+            className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0"
+            style={{ backgroundColor: colorHex, color: initialsTextColor(colorHex) }}
           >
             {satellite?.icon ? (
               <span className="text-lg">{satellite.icon}</span>
@@ -397,7 +398,7 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
 
         {projects.length > 0 && (
           <>
-            <h2 className="text-sm font-semibold text-ctp-subtext1 uppercase tracking-wider mb-3">Projects</h2>
+            <h2 className="text-[13px] font-semibold text-ctp-text mb-3">Projects</h2>
             <div className="flex flex-col gap-3">
               {projects.map((p) => (
                 <RemoteProjectCard

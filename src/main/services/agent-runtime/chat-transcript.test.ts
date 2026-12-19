@@ -4,7 +4,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent } from '../../../shared/chat';
-import { MINIMAL_CHAT_CAPABILITIES, CHAT_CONTRACT_VERSION } from '../../../shared/chat';
+import { MINIMAL_CHAT_CAPABILITIES, CHAT_CONTRACT_VERSION, isChatEvent } from '../../../shared/chat';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-transcript-'));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -71,6 +71,56 @@ describe('chat transcript', () => {
     await appendChatEvent(ev(2, 's1', 'agent-torn'));
     await appendChatEvent(ev(3, 's1', 'agent-torn'));
     expect((await readChatTranscript('agent-torn')).map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+
+  it('stops parsing as soon as the requested matching rows are found', async () => {
+    await appendChatEvent(ev(1));
+    const file = transcriptPath('agent-1', 's1');
+    fs.appendFileSync(file, Array.from({ length: 500 }, (_, i) => JSON.stringify(ev(i + 2)) + '\n').join(''));
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const result = await readChatTranscript('agent-1', { tail: 1 });
+      expect(parse.mock.calls.filter(([line]) => line.includes('"agentId":"agent-1"'))).toHaveLength(1);
+      expect(result).toEqual([ev(501)]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each(['\n', '\r\n'])('matches the old read window and filter order with %j separators', async (eol) => {
+    await appendChatEvent(ev(1));
+    const file = transcriptPath('agent-1', 's1');
+    const rows = Array.from({ length: 1600 }, (_, i) => i % 37 === 0 ? '{"broken":' :
+      JSON.stringify(ev(i + 1, i % 5 ? 's1' : 'foreign')));
+    const large = JSON.stringify({ ...ev(1601), type: 'agent_message', data: { messageId: 'big', text: '🌿'.repeat(40_000) } });
+    for (const suffix of ['', eol, eol + '{"torn":', eol + large]) {
+      const bytes = Buffer.from(rows.join(eol) + suffix);
+      fs.writeFileSync(file, bytes);
+      for (const tail of [1, 2, 40, 600, 601, 1200, 2000]) {
+        // Reference: take 64 KiB steps until more than tail newlines,
+        // discard a split first row, then filter *before* taking the tail.
+        let start = bytes.length;
+        let text: string;
+        do {
+          start = Math.max(0, start - 64 * 1024);
+          text = bytes.toString('utf8', start);
+        } while (start > 0 && text.split('\n').length <= tail + 1);
+        const lines = text.split('\n').slice(start ? 1 : 0);
+        const valid = lines.flatMap((line) => {
+          try {
+            const value: unknown = JSON.parse(line);
+            return isChatEvent(value) && value.sessionId === 's1' ? [value] : [];
+          } catch {
+            return [];
+          }
+        });
+        for (const afterSeq of [undefined, 1595]) {
+          const actual = await readChatTranscript('agent-1', { tail, afterSeq });
+          const expected = valid.filter((event) => afterSeq === undefined || event.seq > afterSeq).slice(-tail);
+          expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+        }
+      }
+    }
   });
 
   it('reads a tail from the end of a large transcript', async () => {
@@ -191,6 +241,42 @@ describe('session storage and migration', () => {
     expect(await lastSeqFor('agent-1', 's1')).toBe(1);
     await listChatSessions('agent-1');
     expect(read.mock.calls.some(([file]) => String(file).endsWith('.jsonl'))).toBe(false);
+  });
+
+  it('repairs in bounded reads and preserves the whole-file index bytes across a torn last line', async () => {
+    const file = transcriptPath('agent-1', 's1');
+    const index = path.join(path.dirname(file), 'index.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const prefix = JSON.stringify(start(1, 's1', 1)) + '\r\n{"bad":\n';
+    const info = JSON.stringify({ ...ev(2), type: 'session_info', data: { nativeSessionId: '🌿' } });
+    // Split the four-byte character across the first two scan reads.
+    const pad = ' '.repeat(1024 * 1024 - Buffer.byteLength(prefix + info.split('🌿')[0]) - 2);
+    const ended = JSON.stringify({ ...ev(10), type: 'session_ended', data: {} });
+    const raw = prefix + pad + info + '\n' + JSON.stringify(ev(3, 's2')) + '\n' + ended + '\n{"broken"';
+    fs.writeFileSync(file, raw);
+    const read = vi.mocked(fsp.readFile).mockClear();
+    // Golden output of the former readFile + parseEvents repair. Mixed sessions
+    // are recorded in order and the first valid event owns the file size.
+    const golden = (size: number, last: number) => JSON.stringify({
+      version: 1, currentSessionId: 's2', sessions: [
+        { sessionId: 's1', startedAt: 1, lastActiveAt: last, lastSeq: last, bytes: size, lastStartedAt: 1,
+          driver: 'claude_agent_sdk', provider: 'claude-code', nativeSessionId: '🌿', endedAt: 10 },
+        { sessionId: 's2', startedAt: 3, lastActiveAt: 3, lastSeq: 3, bytes: 0 },
+      ], legacyBytes: 0,
+    });
+    await chatTranscriptHead('agent-1');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw), 10));
+    expect(read.mock.calls.some(([name]) => name === file)).toBe(false);
+
+    resetTranscriptCache({ crash: true });
+    const extra = '\n' + JSON.stringify(ev(12)); // valid, without a final LF
+    fs.appendFileSync(file, extra);
+    vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('rename interrupted'));
+    await expect(chatTranscriptHead('agent-1')).rejects.toThrow('rename interrupted');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw), 10));
+    await chatTranscriptHead('agent-1');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw + extra), 12));
+    expect(fs.readFileSync(file, 'utf8')).toBe(raw + extra);
   });
 
   it('rebuilds malformed index entries from intact session files', async () => {

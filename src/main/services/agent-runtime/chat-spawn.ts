@@ -1,3 +1,4 @@
+import { carryInstallation, installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from '../remote-management-authority';
 import { copilotProtocolRecovery } from '../../chat/copilot/compatibility';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
@@ -58,8 +59,10 @@ import { codePart, recordBreadcrumb } from '../breadcrumbs';
 import { routeHelperQuestion } from '../clubhouse-mcp/tools/helper-question-tools';
 import { cleanSpawnEnv, getShellEnvironment, summarizeSpawnEnv } from '../../util/shell';
 import { missingEnvNotice, missingMcpEnv } from '../../../shared/mcp-start-problems';
+import { MobileControlError } from '../mobile-control';
 
 export interface ChatSpawnParams extends ExecutionPolicy {
+  installation?: InstallationLaunch;
   agentId: string;
   projectPath: string;
   cwd: string;
@@ -79,6 +82,8 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   access?: PermissionLevel;
   resume?: boolean;
   strictResume?: boolean;
+  /** Strict v2 managed delivery: require a live Clubhouse MCP bridge rather than skipping on failure. */
+  strictManagedMcp?: boolean;
   sessionId?: string;
   extraArgs?: string[];
   /** Clubhouse MCP tools the CLI runs without its own check: the Dispatcher chat's own (#3578), else none. */
@@ -89,10 +94,14 @@ export interface ChatSpawnParams extends ExecutionPolicy {
   interactive?: boolean;
   /** Main-only; a refusal fails this launch, never another driver or CLI fallback. */
   beforeCreate?: (runtime?: AgentRuntime) => void;
+  /** Main-only Restart queue installation before a candidate driver opens. */
+  prepareRestartCandidate?: (runtime: AgentRuntime) => Promise<void>;
   /** Main-only authority for the initial mission, distinct from process creation. */
   beforeInput?: () => void;
   /** New runtime only, after start; no reuse, new launch guard or driver authority. */
   observeStarted?: (runtime: AgentRuntime) => void;
+  /** Passive exact-candidate observation, including starts that fail before input settles. */
+  observeCandidate?: (runtime: AgentRuntime) => void;
 }
 
 /** Free Agent Mode maps onto the permission ladder; otherwise ask first. */
@@ -231,10 +240,10 @@ interface DriverCheck {
 }
 
 /** Paused after repeated failures, handshake, then version policy. Never spends tokens. */
-async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string): Promise<DriverCheck> {
+async function checkDriver(driver: ChatDriver, key: string, binaryPath: string, env?: Record<string, string>, commandPrefix?: string, installation?: InstallationLaunch): Promise<DriverCheck> {
   const paused = driverPausedReason(key, Date.now(), binaryPath);
   if (paused) return { ok: false, reason: `${driverLabel(driver)} chat is paused after repeated failures (${paused})`, why: 'paused', notices: [] };
-  const probe = await probeDriver(driver, binaryPath, env, commandPrefix);
+  const probe = installation ? installation.probe(binaryPath) : await probeDriver(driver, binaryPath, env, commandPrefix);
   if (!probe.handshakeOk) {
     return {
       ok: false,
@@ -297,6 +306,8 @@ interface InflightStart {
   projectPath: string;
   /** Set before the abort: a kill, or a newer start for the agent. */
   cancelReason?: 'killed' | 'superseded';
+  /** Keep a cancelled opening registered until Restart proves its process exited. */
+  confirmRestartExit?: boolean;
 }
 
 /** One chat start at a time per agent. */
@@ -309,23 +320,28 @@ const inflightStarts = new Map<string, InflightStart>();
  * cancelled start then returns 'cancelled' and never falls back. Returns
  * false when no start was in progress.
  */
-export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: boolean } = {}): Promise<boolean> {
+export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: boolean; confirmRestartExit?: boolean } = {}): Promise<boolean> {
   const start = inflightStarts.get(agentId);
   if (!start) return false;
-  inflightStarts.delete(agentId);
+  if (!opts.confirmRestartExit) inflightStarts.delete(agentId);
   appLog('core:chat', 'info', 'Cancelling chat start', { meta: { agentId, reason: 'killed', runtimeRegistered: !!start.runtime } });
   start.cancelReason = 'killed';
+  start.confirmRestartExit ||= opts.confirmRestartExit;
   start.controller.abort();
   if (start.runtime) {
-    await start.runtime.stop(opts);
+    if (opts.confirmRestartExit) {
+      const result = await start.runtime.stopForRestart();
+      if (!result.exitConfirmed) throw new Error('The starting process has not confirmed exit. Press Restart to try again.');
+    } else await start.runtime.stop(opts);
   } else {
     if (start.prepared) configPipeline.restoreForAgent(agentId);
     untrackAgent(agentId);
     // Sent before the exit, so the renderer reads it as a deliberate stop, not a failed launch (#2127).
     const sleep = chatSleepInfo('stopped', 0, takeKillRequest(agentId), undefined);
-    if (sleep) void recordSleep(start.projectPath, agentId, sleep);
+    if (sleep) trackSessionCapture(agentId, recordSleep(start.projectPath, agentId, sleep));
     broadcastAgentExit(agentId, 0);
   }
+  if (inflightStarts.get(agentId) === start) inflightStarts.delete(agentId);
   return true;
 }
 
@@ -382,6 +398,7 @@ export async function tryStartChatAgent(
   onStarting?: () => void,
   facts: ChatStartFacts = { attempts: [] },
 ): Promise<ChatStartResult> {
+  installationDelivery.require(params.agentId, params.installation);
   const remote = captureRemoteManagementAuthority();
   if (remote) {
     remote();
@@ -394,9 +411,14 @@ export async function tryStartChatAgent(
   const recoveryAttempt = params.kind === 'durable' ? beginProviderAttempt(params.agentId, provider.id) : undefined;
   try {
   const resolved = resolveRuntimeMode(provider.id, durableConfig?.runtimeMode);
+  params.installation?.route(provider.id, resolved, !!(params.resume || params.sessionId || commandPrefix || !durableConfig?.managed));
   if (resolved.mode !== 'chat') return 'terminal';
   if (provider.id === 'copilot-cli') await assertNoCopilotTerminalHooksForChat(params.cwd);
   const candidates = chatDriverCandidates(provider.id, resolved.driver);
+  if (params.installation) {
+    if (candidates[0]?.id !== 'claude_agent_sdk' || !provider.getBinaryPath) params.installation.refuse();
+    candidates.splice(1);
+  }
   const unavailablePreference = resolved.driver && candidates[0]?.id !== resolved.driver
     ? `${DRIVER_LABELS[resolved.driver] ?? resolved.driver} is not registered for ${cliLabel(provider.id)}`
     : undefined;
@@ -426,7 +448,7 @@ export async function tryStartChatAgent(
     });
     recordBreadcrumb('error', `chat.binary_missing.${codePart(provider.id)}`);
     facts.reason = 'binary_missing';
-    if (chatFailsExplicitly(provider.id)) {
+    if (params.installation || chatFailsExplicitly(provider.id)) {
       return chatStartFailed(facts, provider.id, `${cliLabel(provider.id)} wasn't found`);
     }
     facts.terminalReason = `${cliLabel(provider.id)} wasn't found`;
@@ -461,7 +483,7 @@ export async function tryStartChatAgent(
     facts.reason = start.cancelReason ?? 'killed';
     return 'cancelled';
   } finally {
-    if (inflightStarts.get(params.agentId) === start) inflightStarts.delete(params.agentId);
+    if (!start.confirmRestartExit && inflightStarts.get(params.agentId) === start) inflightStarts.delete(params.agentId);
   }
   } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
@@ -514,6 +536,7 @@ async function runChatStart(
   const checkpoint = () => {
     assertRemoteManagementAuthority();
     if (signal.aborted) throw new ChatStartCancelledError();
+    params.installation?.check();
   };
 
   // Electron's inherited PATH may not contain Node for npm CLI shims. Match
@@ -540,7 +563,7 @@ async function runChatStart(
   for (const [index, driver] of candidates.entries()) {
     const key = driverHealthKey(driver, binaryPath, launchEnv, commandPrefix);
     const checkStartedAt = Date.now();
-    const check = await checkDriver(driver, key, binaryPath, launchEnv, commandPrefix);
+    const check = await checkDriver(driver, key, binaryPath, launchEnv, commandPrefix, params.installation);
     checkpoint();
     const attempt: ChatDriverAttempt = {
       driver: driver.id,
@@ -629,7 +652,7 @@ async function runChatStart(
   }
   facts.reason = facts.attempts[facts.attempts.length - 1]?.reason ?? 'error';
   if (login && recoveryAttempt) noteProviderRecovery(params.agentId, recoveryAttempt, 'login_required');
-  if (chatFailsExplicitly(provider.id)) {
+  if (params.installation || chatFailsExplicitly(provider.id)) {
     return chatStartFailed(facts, provider.id, skipped.join('; ') || 'the chat session ended before it started');
   }
   facts.terminalReason = login ? `${cliLabel(provider.id)} requires sign-in` : skipped.join('; ') || 'the chat session ended before it started';
@@ -650,7 +673,7 @@ async function runChatStart(
     // Every agent gets the bridge and its MCP servers: the Clubhouse MCP always runs.
     // Resolve before bridge injection or any write, including on a missing local file.
     const mcpNotices: ChatRuntimeNotice[] = [];
-    const configuredServers = await resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, { cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }) });
+    const configuredServers = await resolveAgentMcpServers(params.projectPath, durableConfig ?? undefined, { ...(params.installation && { installation: params.installation }), cwd: params.cwd, conventions: provider.conventions, onNotice: (message) => mcpNotices.push({ level: 'warn', code: 'mcp_configuration', message }) });
     checkpoint();
     const explicitMcp = chatFailsExplicitly(provider.id);
     if (explicitMcp) {
@@ -668,22 +691,34 @@ async function runChatStart(
     const mcpJsonPath = path.join(params.cwd, provider.conventions.mcpConfigFile || '.mcp.json');
     // Antigravity chat gets the bridge only in session/new: the workspace file
     // too would put two `clubhouse` servers in one session.
-    const injectFile = provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
-    if (injectFile) configPipeline.snapshotFile(params.agentId, mcpJsonPath);
+    const injectFile = !params.installation && provider.conventions.settingsFormat !== 'toml' && !explicitMcp;
+    if (injectFile) await configPipeline.snapshotFile(params.agentId, mcpJsonPath);
     let mcpPort = 0;
     try {
       // A cancel ends the wait at once; the shared bridge keeps starting for everyone else.
       mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
+      if (params.strictManagedMcp && mcpPort <= 0) throw new MobileControlError('managed_mcp_unavailable');
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);
     } catch (err) {
-      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError) throw err;
+      if (err instanceof ChatStartCancelledError || err instanceof RemoteManagementAuthorityError || err instanceof MobileControlError) {
+        if (err instanceof MobileControlError && injectFile) configPipeline.restoreForAgent(params.agentId);
+        throw err;
+      }
       // Antigravity refused its config (#3793): starting would run an unintended MCP setup.
       if (err instanceof AntigravityMcpConfigError) throw err;
+      if (params.strictManagedMcp) {
+        if (injectFile) configPipeline.restoreForAgent(params.agentId);
+        throw new MobileControlError('managed_mcp_unavailable');
+      }
       appLog('core:mcp', 'warn', 'MCP bridge injection skipped for chat agent', {
         meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
       });
+    }
+    if (params.strictManagedMcp && mcpPort <= 0) {
+      if (injectFile) configPipeline.restoreForAgent(params.agentId);
+      throw new MobileControlError('managed_mcp_unavailable');
     }
     const mcpServers = {
       ...configuredServers,
@@ -769,6 +804,10 @@ async function runChatStart(
       provider: provider.id,
       driverId: driver.id,
       cwd: params.cwd,
+      permissionLaunch: params.installation
+        ? Object.freeze({ kind: 'installation' as const, agentId: params.agentId, installation: params.installation })
+        : Object.freeze({ kind: 'ordinary' as const, agentId: params.agentId }),
+      ...(params.installation && { installationOwnsOutput: params.installation.ownsOutput }),
       richMedia: () => isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG),
       // Read from the env the CLI runs with: COPILOT_HOME moves it.
       sessionOutputDir: (nativeSessionId) => sessionOutputDir(provider.id, nativeSessionId, env),
@@ -791,9 +830,11 @@ async function runChatStart(
       // period after its last helper stops.
       shouldIdleSleep: () => !hasActiveHelpers(params.agentId),
       startSession: async (resumeId, startSignal, assertAuthorized) => {
-        if (guardPending && params.beforeCreate) {
+        if (params.installation && (!guardPending || resumeId || assertAuthorized)) params.installation.refuse();
+        if (guardPending && (params.beforeCreate || params.prepareRestartCandidate)) {
           try {
-            params.beforeCreate(runtime);
+            await params.prepareRestartCandidate?.(runtime);
+            params.beforeCreate?.(runtime);
             if (getAgentRuntime(params.agentId) !== runtime) throw new Error('The chat runtime changed before process creation.');
           } catch (error) {
             guardFailed = true;
@@ -811,6 +852,7 @@ async function runChatStart(
         const launchedAt = Date.now();
         const session = await driver.start({
         agentId: params.agentId,
+        ...carryInstallation(params.installation),
         provider: provider.id,
         cwd: params.cwd,
         binaryPath,
@@ -880,6 +922,7 @@ async function runChatStart(
 
     registerChatRuntime(runtime);
     start.runtime = runtime;
+    params.observeCandidate?.(runtime);
     // The agent's own auto-sleep (#2143): read from its config now, and
     // applied live when the details card or settings change it.
     setAgentIdleSleep(params.agentId, durableConfig?.idleSleep);
@@ -903,12 +946,15 @@ async function runChatStart(
       if (signal.aborted || runtime.wasStopped) {
         // Killed or replaced mid-start. stop() already ended it the usual way;
         // a replaced start is abandoned here, without onEnded.
-        await runtime.abandon();
-        unregisterChatRuntime(params.agentId, runtime);
+        if (!start.confirmRestartExit) {
+          await runtime.abandon();
+          unregisterChatRuntime(params.agentId, runtime);
+        }
         if (guardFailed) {
           await cleanupGuardFailure();
           throw err;
         }
+        if ((err as { code?: unknown })?.code === 'chat_input_outcome_unknown') throw err;
         throw new ChatStartCancelledError();
       }
       // Close the chat CLI without firing onEnded: a fallback reuses this

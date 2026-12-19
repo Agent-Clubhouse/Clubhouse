@@ -122,8 +122,11 @@ it.each(OWN_TOOLS)('is single use for %s: a second, nested, parallel, late or af
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
   let late: Promise<unknown> | undefined;
-  await runOwnDispatcherControl(own(tool), async () => { late = new Promise((resolve) => setTimeout(resolve, 5)).then(() => captureOwn(tool)); });
+  await runOwnDispatcherControl(own(tool), async () => { late = gate.then(() => captureOwn(tool)); });
+  release();
   await expect(late).rejects.toThrow('permission_revoked');
   expect(() => held!.assertAuthorized()).toThrow('permission_revoked');
   expect(() => captureOwn(tool)).toThrow('permission_revoked');

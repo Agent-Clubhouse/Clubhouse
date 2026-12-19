@@ -104,7 +104,7 @@ class FakeClock implements ScribeRuntimeClock {
       this.timers.delete(next.id);
       this.currentMs = Math.max(this.currentMs, next.dueAt);
       next.fn();
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 16; i++) await Promise.resolve();
     }
     this.currentMs = target;
   }
@@ -608,11 +608,16 @@ describe('ScribeRuntime (#4755)', () => {
     await runtime.start();
     const expiresAt = new Date(clock.now() + 60 * 60_000).toISOString();
 
-    const resolvers: Array<() => void> = [];
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        resolvers.push(() => resolve({ helperAgentId: `h_${req.scribeId}`, completed: true }));
-      });
+    let releasePasses!: () => void;
+    const gate = new Promise<void>((resolve) => { releasePasses = resolve; });
+    let signalAllEntered!: () => void;
+    const allEntered = new Promise<void>((resolve) => { signalAllEntered = resolve; });
+    let entered = 0;
+    passHandler = async (req) => {
+      if (++entered === MAX_CONCURRENT_SCRIBE_PASSES) signalAllEntered();
+      await gate;
+      return { helperAgentId: `h_${req.scribeId}`, completed: true };
+    };
 
     for (let i = 1; i <= MAX_CONCURRENT_SCRIBE_PASSES + 1; i++) {
       const id = `concurrent-${i}`;
@@ -628,14 +633,24 @@ describe('ScribeRuntime (#4755)', () => {
     const runs = Array.from({ length: MAX_CONCURRENT_SCRIBE_PASSES + 1 }, (_, idx) =>
       runtime.runPass(`concurrent-${idx + 1}`),
     );
-    for (let spin = 0; spin < 50 && launchedPasses.length < MAX_CONCURRENT_SCRIBE_PASSES; spin++) {
-      await new Promise((r) => setTimeout(r, 5));
+    const unexpected = new Promise<never>((_, reject) => {
+      let capped = 0;
+      // One pass may report the concurrency cap before the others enter.
+      for (const run of runs) {
+        void run.then(({ status, reason }) => {
+          if (status === 'skipped' && reason === 'concurrency_cap' && ++capped === 1) return;
+          reject(new Error(`Pass settled before all passes entered: ${status}${reason ? ' (' + reason + ')' : ''}`));
+        }, reject);
+      }
+    });
+    try {
+      await Promise.race([allEntered, unexpected]);
+      // Only MAX_CONCURRENT_SCRIBE_PASSES run simultaneously; the 4th is skipped/deferred cleanly.
+      expect(launchedPasses).toHaveLength(MAX_CONCURRENT_SCRIBE_PASSES);
+    } finally {
+      releasePasses();
+      await Promise.allSettled(runs);
     }
-
-    // Only MAX_CONCURRENT_SCRIBE_PASSES run simultaneously; the 4th is skipped/deferred cleanly.
-    expect(launchedPasses).toHaveLength(MAX_CONCURRENT_SCRIBE_PASSES);
-
-    for (const resolve of resolvers) resolve();
     const results = await Promise.all(runs);
     expect(results.filter((r) => r.status === 'skipped' && r.reason === 'concurrency_cap')).toHaveLength(1);
 
@@ -757,22 +772,34 @@ describe('ScribeRuntime (#4755)', () => {
     });
     await store.appendRawEvent('shutdown-watch', makeRawEvent(1, clock.now()));
 
+    let signalSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => { signalSpawned = resolve; });
     let releasePass!: () => void;
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        req.onHelperSpawned?.('inflight_helper_1');
-        releasePass = () => resolve({ helperAgentId: 'inflight_helper_1', completed: true });
-      });
+    const gate = new Promise<void>((resolve) => { releasePass = resolve; });
+    passHandler = async (req) => {
+      req.onHelperSpawned?.('inflight_helper_1');
+      signalSpawned();
+      await gate;
+      return { helperAgentId: 'inflight_helper_1', completed: true };
+    };
 
     const passPromise = runtime.runPass('shutdown-watch');
-    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 5));
+    try {
+      await Promise.race([
+        spawned,
+        passPromise.then(({ status, reason }) => {
+          throw new Error(`Pass settled before helper spawned: ${status}${reason ? ' (' + reason + ')' : ''}`);
+        }),
+      ]);
+
+      // Shutdown disposes the in-flight helper immediately.
+      runtime.stop();
+      expect(disposedHelpers).toContain('inflight_helper_1');
+    } finally {
+      releasePass();
+      await Promise.allSettled([passPromise]);
     }
 
-    // Shutdown disposes the in-flight helper immediately.
-    runtime.stop();
-    expect(disposedHelpers).toContain('inflight_helper_1');
-    releasePass();
     await passPromise;
 
     // Simulate a crash leaving a verified scribe helperAgentId on disk -> start() reaps and clears it.
@@ -875,25 +902,35 @@ describe('ScribeRuntime (#4755)', () => {
       evidenceRefs: [{ eventSeq: 1, agentId: 'worker-1' }],
     });
 
+    let signalSpawned!: () => void;
+    const spawned = new Promise<void>((resolve) => { signalSpawned = resolve; });
     let releasePass!: () => void;
-    passHandler = (req) =>
-      new Promise<ScribePassLaunchResult>((resolve) => {
-        req.onHelperSpawned?.('midpass_helper_1');
-        releasePass = () => resolve({ helperAgentId: 'midpass_helper_1', completed: true });
-      });
+    const gate = new Promise<void>((resolve) => { releasePass = resolve; });
+    passHandler = async (req) => {
+      req.onHelperSpawned?.('midpass_helper_1');
+      signalSpawned();
+      await gate;
+      return { helperAgentId: 'midpass_helper_1', completed: true };
+    };
 
     const passPromise = runtime.runPass('mid-pass-stop');
-    for (let i = 0; i < 20 && launchedPasses.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 5));
+    try {
+      await Promise.race([
+        spawned,
+        passPromise.then(({ status, reason }) => {
+          throw new Error(`Pass settled before helper spawned: ${status}${reason ? ' (' + reason + ')' : ''}`);
+        }),
+      ]);
+
+      // Stop the scribe while its pass is still mid-flight.
+      const stopped = await runtime.stopScribe('mid-pass-stop', { reason: 'stopped' });
+      expect(stopped.status).toBe('stopped');
+      expect(disposedHelpers).toEqual(['midpass_helper_1']);
+    } finally {
+      releasePass();
+      await Promise.allSettled([passPromise]);
     }
 
-    // Stop the scribe while its pass is still mid-flight.
-    const stopped = await runtime.stopScribe('mid-pass-stop', { reason: 'stopped' });
-    expect(stopped.status).toBe('stopped');
-    expect(disposedHelpers).toEqual(['midpass_helper_1']);
-
-    // Now the in-flight pass settles: status stays 'stopped', helper is NOT disposed a second time, and open findings stay intact.
-    releasePass();
     await passPromise;
     expect((await store.getScribe('mid-pass-stop'))?.status).toBe('stopped');
     expect(disposedHelpers).toEqual(['midpass_helper_1']);

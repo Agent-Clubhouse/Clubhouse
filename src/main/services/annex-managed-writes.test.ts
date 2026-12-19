@@ -50,7 +50,8 @@ vi.mock('./managed-agents/state-store', async (importOriginal) => ({
 }));
 
 import * as agentConfig from './agent-config';
-import { templateLayerGrants } from './agent-grants-service';
+import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
+import { carriedAgentGrants, templateLayerGrants } from './agent-grants-service';
 import { createAssetCatalogStore } from './asset-catalog/store';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation } from './managed-agents/agents';
 import { withSwitchLock } from './managed-agents/auto-migrate';
@@ -129,7 +130,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       setManagedSetup: async (pp, id, setup) => {
         if (pp !== projectPath) throw new Error('Unknown project');
         const current = agents.get(id);
-        if (!current) throw new Error('Agent not found');
+        if (!current) throw new AgentNotFoundError();
         if (setup) current.managed = structuredClone(setup);
         else delete current.managed;
       },
@@ -864,6 +865,23 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       }, () => true))).status).toBe(400);
       expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { unknownField: 1 } }, () => true))).status).toBe(400);
 
+      // Older partial writes retain explicit view rows; unreviewed null removals refuse whole.
+      const view = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+      expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { grants: [view] } }, () => true))).status).toBe(200);
+      for (const settings of [
+        { idleSleep: null },
+        { grants: [] },
+        { grants: [{ action: 'connection.manage', target: { kind: 'self' }, mode: 'allow' }] },
+        { grants: [{ action: 'connection.manage', target: { kind: 'self' }, mode: null }] },
+      ]) {
+        expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings }, () => true))).status).toBe(200);
+        expect(templateLayerGrants(nova.id)).toContainEqual(view);
+      }
+      const beforeViewRemoval = templateLayerGrants(nova.id);
+      expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { model: 'should-not-save', grants: [{ ...view, mode: null }] } }, () => true))).toEqual({ status: 400, body: { error: 'invalid_body', message: 'Update Clubhouse on the other computer to change who can view connections.' } });
+      expect(templateLayerGrants(nova.id)).toEqual(beforeViewRemoval);
+      expect((await agentConfig.getDurableConfig(realRepo, nova.id))?.model).toBeUndefined();
+
       let apply403Allowed = true;
       const apply403Host = createAnnexManagedWritesHost({
         listProjects: async () => realProjects,
@@ -992,6 +1010,15 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         id: dupBlock2.id, expectedRevision: dupBlock2.revision, expectedRemoved,
       });
       expect(clientRemoval.removed).toBe(expectedRemoved);
+      // The old desktop's ordinary payloads keep an explicit row on this updated host.
+      const viewChoice = { action: 'connection.read', target: { kind: 'self' }, mode: 'off' } as const;
+      const source = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-real', { name: 'ViewChoiceSource', color: 'cyan', settings: { grants: [viewChoice] } });
+      expect(carriedAgentGrants(source.id)).toEqual([viewChoice]);
+      const asTemplate = await asRemoteHuman(() => pr2Host.templateFromAgent('proj-real', source.id, { name: 'Saved view choice' }, () => true));
+      expect(asTemplate.status).toBe(200);
+      expect((asTemplate.body as { template: { settings: { grants: unknown[] } } }).template.settings.grants).toEqual([viewChoice]);
+      const copied = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-real', { name: 'ViewChoiceCopy', color: 'cyan', settings: { grants: carriedAgentGrants(source.id) } });
+      expect(templateLayerGrants(copied.id)).toEqual([viewChoice]);
     } finally {
       await agentConfig.flushAllAgentConfigs().catch(() => {});
       await fsp.rm(realRoot, { recursive: true, force: true });
@@ -1138,7 +1165,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         setManagedSetup: async (pp, id, setup) => {
           if (pp !== projectPath) throw new Error('Unknown project');
           const current = agents.get(id);
-          if (!current) throw new Error('Agent not found');
+          if (!current) throw new AgentNotFoundError();
           if (setup) current.managed = structuredClone(setup);
           else delete current.managed;
         },
@@ -1312,5 +1339,33 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
     } finally {
       storeSpy.mockRestore();
     }
+  });
+
+  it('classifies AgentNotFoundError and ManagedAgentClubhouseFeaturesError by error class, not plain Error message text (#4524)', async () => {
+    agents.set('agent-1', makeAgent('agent-1', 'Ada', projectPath));
+    const setClubhouseFeaturesMock = vi.fn();
+    const typedErrHost = createAnnexManagedWritesHost({
+      getService: async () => service,
+      listProjects: async () => projects,
+      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      setClubhouseFeatures: setClubhouseFeaturesMock,
+      broadcastManagedChanged: async () => {},
+    });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new AgentNotFoundError());
+    expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .toEqual({ status: 404, body: { error: 'agent_not_found' } });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new ManagedAgentClubhouseFeaturesError());
+    expect(await asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .toEqual({ status: 400, body: { error: 'invalid', message: "Clubhouse features are part of a managed agent's setup" } });
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new Error('Agent not found'));
+    await expect(asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .rejects.toThrow('Agent not found');
+
+    setClubhouseFeaturesMock.mockRejectedValueOnce(new Error("Clubhouse features are part of a managed agent's setup"));
+    await expect(asRemoteHuman(() => typedErrHost.setClubhouseFeatures('proj-1', 'agent-1', { on: false }, () => true)))
+      .rejects.toThrow("Clubhouse features are part of a managed agent's setup");
   });
 });

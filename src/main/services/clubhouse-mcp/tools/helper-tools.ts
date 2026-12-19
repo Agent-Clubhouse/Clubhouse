@@ -124,6 +124,7 @@ import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/he
 import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { getAgentGrantRevision } from '../../agent-grants-store';
+import type { TemplateGrant } from '../../../../shared/agent-grant-changes';
 import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
 import { cachedComputers } from './remote-snapshots';
 import { isDispatcherAgent, isDispatcherChatAgent } from '../dispatcher-gate';
@@ -871,7 +872,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
     // An explicit start isn't blocked by quota or a cooldown, only told, from what is already known.
     if (plan?.provider && !plan.pendingAuto) {
-      quotaWarning = await providerStartWarning(plan.provider);
+      quotaWarning = await providerStartWarning(plan.provider, plan.model);
       if (quotaWarning) plan = { ...plan, routing: { ...plan.routing, warning: quotaWarning } };
     }
   }
@@ -1007,7 +1008,9 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       }, agentRegistry.get(orchestratorId)?.launchCap, launch.access);
       assertExecutionPolicy(helperProvider, 'chat', executionPolicy);
       // The helper template's Clubhouse permissions, capped by what the orchestrator holds (#2971).
-      const helperGrants = capToHolder(orchestratorId, templateSettings?.grants ?? [], { elsewhere: target.cross });
+      // Capped again as they are saved: the orchestrator's can be lowered while the helper is made.
+      const capGrants = (grants: readonly TemplateGrant[]) => capToHolder(orchestratorId, grants, { elsewhere: target.cross });
+      const helperGrants = capGrants(templateSettings?.grants ?? []);
       // The approval setting and orchestration can change while this start
       // waits above: they are read again under the policy lock, and checked
       // once more, synchronously, as the helper's first record is accepted.
@@ -1015,7 +1018,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         inject: async (created) => {
           await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
-          if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants);
+          if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants, undefined, capGrants);
         },
         injectRequired: true,
         writePrecondition,
@@ -1925,7 +1928,7 @@ export function registerHelperTools(): void {
         'reply with message_parent, and you can message it over the connection Clubhouse adds between you. ' +
         'If you have call_wire_tool, your tool list is fixed at session start, so reach that connection with it, using the helper id. ' +
         'With difficulty, Clubhouse picks a model and effort for the helper\'s CLI from the user\'s helper presets. Anything you name wins, and "routing" in the result says what was used and why. ' +
-        'provider "auto" with difficulty also picks the CLI, and re-evaluates on wake if Smart routing conditions change. ' +
+        'When Smart routing is on, default to provider "auto" with difficulty; it picks the CLI and re-evaluates on wake if Smart routing conditions change. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. If Auto is refused because Smart routing is off, start again with just the difficulty. ' +
         'Its access is never more than yours. If you are set to ask the user before starting helpers, ' +
         'it returns "needs_approval" with a requestId instead, and you get a message when the user ' +
         'approves or declines. With project, the helper is created in another Clubhouse project ' +
@@ -1945,7 +1948,7 @@ export function registerHelperTools(): void {
           removeParts: { type: 'array', items: { type: 'string' }, description: `${NEEDS_MANAGED} Agent part ids from the template to leave out for this helper only. To swap a part, remove one and add another. The Clubhouse MCP part can't be removed.` },
           provider: {
             type: 'string',
-            description: 'Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours. Or "auto", with difficulty, if Smart routing is on for you. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.',
+            description: 'Optional CLI id for the helper, for example claude-code, codex-cli or copilot-cli. Defaults to yours when omitted. When Smart routing is on for you, default to "auto" with difficulty. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. Clubhouse picks Claude Code or Codex, favoring the CLI that has used less of its plan limit. This balances plan use, not cost. Copilot is a last resort if allowed in Settings. Its quota is unknown, and it never outranks another eligible CLI, even one with low or temporarily unreadable quota. It refuses if Smart routing is off.',
           },
           cli: {
             type: 'string',

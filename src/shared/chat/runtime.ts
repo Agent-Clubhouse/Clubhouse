@@ -165,6 +165,10 @@ export interface RuntimeSendOptions {
   /** Keep queued input in the runtime so removeQueued can retract it, even
    * when the driver supports a native queue. Main-owned setup requests only. */
   clientQueue?: true;
+  /** Main-only held Restart admission: preserve its place behind input awaiting a turn start. */
+  restartQueue?: true;
+  /** Recheck the original sender only when Restart releases held input. */
+  stillAllowed?: () => void;
   /** For agent-to-agent messages; PTY runtimes ignore it. */
   taskId?: string;
   /** Who sent the message and its text without routing, for chat to show. Never reaches the agent. */
@@ -268,6 +272,14 @@ export interface PreservedQueuedMessage {
 }
 
 /** Read-only snapshot of unsettled approvals, questions, and queued messages in a live runtime (#4765). */
+/** Local, read-only pending cards for one live session; no transcript history. */
+export interface ChatPendingAsksSnapshot {
+  runId: string;
+  sessionId: string;
+  permissions: (ChatEventDataMap['permission_request'] & { ts: number; turnId?: string })[];
+  questions: (ChatEventDataMap['question'] & { ts: number; turnId?: string })[];
+}
+
 export interface RuntimePendingSnapshot {
   pendingPermissionIds: string[];
   pendingQuestionIds: string[];
@@ -282,6 +294,35 @@ export interface QueueStopFreezeHandle {
   snapshot(): RuntimePendingSnapshot;
   /** Release the freeze. When `discard` is false, restores live queue draining if still running. */
   release(discard?: boolean): void;
+}
+
+/** Main-only handle for queued input and its metadata, transferred without reconstruction. */
+export interface ChatRestartCustody {
+  readonly hadOriginInput?: boolean;
+  readonly restoredMessageIds: readonly string[];
+  readonly restoredTaskIds: readonly string[];
+  /** Preparing input proven not submitted; the sender retains it for an explicit retry. */
+  readonly provenUnsentMessageIds?: readonly string[];
+  readonly provenUnsentTaskIds?: readonly string[];
+  readonly unknownMessageIds: readonly string[];
+  readonly unknownTaskIds: readonly string[];
+  readonly withdrawnApprovalCount: number;
+}
+
+/** Facts for this exact source process, retained through runtime retirement. */
+export interface RestartSourceFacts {
+  exitProven: boolean;
+  stopHandleAvailable: boolean;
+  noHandleLeft: boolean;
+}
+
+/** Live evidence used by the Dispatcher's quiet-progress notice. */
+export interface RestartNoticeSnapshot {
+  turnLive: boolean;
+  lastRealProgressAt: number | null;
+  toolOrHelperRunning: boolean;
+  personVisibleRequestWaiting: boolean;
+  messagesWaiting: number;
 }
 
 export interface AgentRuntime {
@@ -311,6 +352,8 @@ export interface AgentRuntime {
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
   /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
   getPendingSnapshot?(): RuntimePendingSnapshot;
+  getPendingAsks?(): ChatPendingAsksSnapshot | undefined;
+  getRequestRunId?(): string;
   /**
    * The messages a turn carried (what started it, and steers that joined it), the
    * current turn when no id is given. Read-only; chat runtimes keep the last few turns.
@@ -343,13 +386,50 @@ export interface AgentRuntime {
   stop(opts?: { graceful?: boolean; throwOnFailure?: boolean }): Promise<void>;
   /** Start a fresh context (Claude /clear, a new Codex thread, a new ACP session). */
   clearContext(assertAuthorized?: () => void): Promise<void>;
+  /** Detach only proven-unsent input under a persistent runtime hold. */
+  takeQueueForRestart?(options: {
+    assertAuthorized?: () => void;
+    /** Never withdraw a person's pending permission or question. */
+    automatic?: boolean;
+    /** Proven work-stall recovery may settle unacknowledged pending dispatch/input with no live turn. */
+    allowStalledPending?: boolean;
+  }): Promise<ChatRestartCustody>;
+  /** Install custody and its ownership fence before a new provider can emit events; transfer exactly once. */
+  restoreQueueAfterRestart?(custody: ChatRestartCustody): Promise<void>;
+  ownsRestartQueue?(custody: ChatRestartCustody): boolean;
+  /** Retain the resumed session input guard even when its held queue has ended. */
+  prepareRestartResume?(hadOriginInput: boolean): void;
+  endHeldQueueForRestart?(custody: ChatRestartCustody): Promise<{ notSentMessageIds: readonly string[]; notSentTaskIds: readonly string[] }>;
+  getRestartSourceFacts?(): RestartSourceFacts;
+  authorizeRestartQueueWithoutExit?(custody: ChatRestartCustody, assertAuthorized: () => void): void;
+  combineRestartQueues?(custodies: readonly ChatRestartCustody[]): ChatRestartCustody;
+  reclaimQueueAfterRestart?(custody: ChatRestartCustody): Promise<void>;
+  restoreTakenQueueAfterRestartDecline?(custody: ChatRestartCustody): void;
+  getRestartNoticeSnapshot?(): RestartNoticeSnapshot;
+  /** Failed candidate cleanup returns held queued input before another driver is tried. */
+  abandon?(): Promise<ChatRestartCustody | undefined>;
+  /** Strict restart-only stop: false means the old process must still be treated as live. */
+  stopForRestart?(): Promise<{ exitConfirmed: boolean }>;
+  /** Hold unsent work for explicit recovery; does not interrupt or settle input in flight. */
+  setRecoveryHold?(held: boolean): void;
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**
-   * Queue or update a bounded call-end summary and saved transcript pointer.
+   * Queue or update a bounded call-end summary, redacted full transcript,
+   * open Controller request IDs, unspoken updates, and saved transcript pointer.
    * Sends nothing; context accompanies the next eligible person's message.
    */
-  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }, updateOnly?: boolean): void;
+  addVoiceCallContext?(
+    call: {
+      callId: string;
+      summary?: string;
+      page?: string;
+      transcript?: string;
+      openRequestIds?: string[];
+      unspokenUpdates?: string[];
+    },
+    updateOnly?: boolean,
+  ): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 
@@ -547,6 +627,8 @@ export interface ChatNonAdmissionOptions {
  * closed-transport checks.
  */
 export interface ChatDriverSendOptions {
+  /** Private input identity for stream consumption receipts; never a display message id. */
+  inputId?: string;
   /** Attempt identifier bound onto any typed ChatNonAdmissionError. */
   attemptId?: string;
   /**
@@ -602,6 +684,17 @@ export interface ChatSendReceipt {
   nativeTurn?: { id: string; completed: boolean };
 }
 
+/** Main-only evidence of the complete inputs consumed by one provider turn. */
+export interface ChatTurnInputReceipt {
+  turnId: string;
+  /** Undefined means the provider supplied incomplete or invalid evidence. */
+  inputIds?: readonly string[];
+  /** Explicit contradictory or unusable evidence, distinct from no receipt yet. */
+  invalid?: boolean;
+  /** The evidence conflicts with input identity already established for this session. */
+  contradiction?: boolean;
+}
+
 export interface ChatDriverSession {
   /**
    * Values known at start. Either may change later: the driver then emits a
@@ -639,6 +732,8 @@ export interface ChatDriverSession {
    * even if this session was replaced while the provider was answering.
    */
   sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<ChatSendReceipt>;
+  /** Consumption receipts arrive in stream order; registration replays retained receipts. */
+  onTurnInputReceipt?(listener: (receipt: ChatTurnInputReceipt) => void): () => void;
   /**
    * True once the transport has ended or is ending (the process exited, the
    * stream closed), so nothing more can reach the provider. In-process only,
@@ -671,6 +766,10 @@ export interface ChatDriverSession {
   resolveMediaAsset?(assetId: string): Promise<ChatMediaAssetResult>;
   /** Stop the CLI process. Resolves when it has exited. */
   close(): Promise<void>;
+  /** Positive child-exit observation; stream closure alone is insufficient. */
+  hasExited?(): boolean;
+  /** Restart-only proof. Absent support is never evidence of process exit. */
+  stopForRestart?(): Promise<{ exitConfirmed: boolean }>;
 }
 
 export interface ChatDriverProbe {

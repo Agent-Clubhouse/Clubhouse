@@ -94,14 +94,24 @@ describe('no-chat selected-host Dispatcher role consumer', () => {
   });
 
   it.each(['forbidden', 'error', 'offline', 'rate_limited'] as const)('keeps role %s distinct from empty cards and never revives snapshot peers as a fallback', async (status) => {
-    api.mockResolvedValue({ status, retryAfterMs: 1000 });
-    render(<RemoteDispatcherDetails machineId="target" />);
-    await screen.findByRole('button', { name: 'Refresh Dispatcher details' });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('HOST_MODEL')).not.toBeInTheDocument(); expect(screen.queryByTestId('other-machine-HOST_PRIVATE_PEER')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('other-machines-empty')).not.toBeInTheDocument();
-    expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('unavailable');
+    const retryAfterMs = 1000;
+    api.mockResolvedValue({ status, retryAfterMs });
+    vi.useFakeTimers();
+    const view = render(<RemoteDispatcherDetails machineId="target" />);
+    try {
+      expect(screen.getByRole('button', { name: 'Refresh Dispatcher details' })).toBeDisabled();
+      // Enter and settle the role read's 150ms debounce before observing no retry.
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(api).toHaveBeenCalledExactlyOnceWith('target');
+      expect(screen.getByRole('button', { name: 'Refresh Dispatcher details' })).toBeEnabled();
+      // Cover the supplied retry delay and a subsequent role-read debounce.
+      await act(async () => { await vi.advanceTimersByTimeAsync(retryAfterMs + 150); });
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Refresh Dispatcher details' })).toBeEnabled();
+      expect(screen.queryByText('HOST_MODEL')).not.toBeInTheDocument(); expect(screen.queryByTestId('other-machine-HOST_PRIVATE_PEER')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('other-machines-empty')).not.toBeInTheDocument();
+      expect(screen.getByTestId('details-card-settings-summary')).toHaveTextContent('unavailable');
+    } finally { view.unmount(); vi.useRealTimers(); }
   });
 
   it('shows only positive-receipt snapshot fields when an older host lacks the role read, and withholds them without that receipt', async () => {
@@ -170,11 +180,12 @@ describe('no-chat selected-host Dispatcher role consumer', () => {
     let finish!: (value: unknown) => void;
     api.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; })).mockResolvedValue({ status: 'ok', value: role('role1', 'OTHER_HOST_MODEL') });
     const view = render(<RemoteDispatcherDetails machineId="target" />);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await waitFor(() => expect(api).toHaveBeenCalledExactlyOnceWith('target'));
     act(() => useAnnexClientStore.setState({ satellites: [satellite(), satellite({ id: 'other', fingerprint: 'OTHER', alias: 'Other host', snapshotReceipt: 'other-snapshot', snapshot: snapshot({ dispatcherPresence: { remotes: [remote('OTHER_PEER')] } }) })] }));
     view.rerender(<RemoteDispatcherDetails machineId="other" />); await screen.findByText('OTHER_HOST_MODEL');
     await act(async () => { finish({ status: 'ok', value: role('role1', 'STALE_HOST_MODEL') }); });
     expect(api).toHaveBeenLastCalledWith('other'); expect(screen.queryByText('STALE_HOST_MODEL')).not.toBeInTheDocument();
+    expect(api).toHaveBeenCalledTimes(2); expect(screen.getByText('OTHER_HOST_MODEL')).toBeInTheDocument();
     expect(screen.queryByTestId('other-machine-HOST_PRIVATE_PEER')).not.toBeInTheDocument(); expect(screen.getByTestId('other-machine-OTHER_PEER')).toBeInTheDocument();
   });
 
@@ -182,11 +193,13 @@ describe('no-chat selected-host Dispatcher role consumer', () => {
     let finish!: (value: unknown) => void;
     api.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; })).mockResolvedValue({ status: 'ok', value: role('role2', 'CURRENT_MODEL') });
     render(<RemoteDispatcherDetails machineId="target" />);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await waitFor(() => expect(api).toHaveBeenCalledExactlyOnceWith('target'));
     act(() => setHost({ connectionGeneration: 1, snapshotReceipt: undefined }));
+    expect(screen.getByTestId('remote-dispatcher-role-status')).toHaveTextContent('Reading Dispatcher details');
     await screen.findByText('CURRENT_MODEL');
     await act(async () => { finish({ status: 'ok', value: role('role1', 'EXPIRED_MODEL') }); });
     expect(screen.queryByText('EXPIRED_MODEL')).not.toBeInTheDocument();
+    expect(screen.getByText('CURRENT_MODEL')).toBeInTheDocument();
     expect(screen.queryByTestId('other-machine-HOST_PRIVATE_PEER')).not.toBeInTheDocument();
     expect(api).toHaveBeenCalledTimes(2);
   });
@@ -305,7 +318,9 @@ describe('no-chat selected-host Dispatcher role consumer', () => {
   it.each(['inventoryPageOnly', 'helperPageOnly', 'connectionPageOnly'] as const)('rejects malformed partial-envelope injection %s at the renderer boundary', async (flag) => {
     const value = role(); Object.assign(value.details, { [flag]: true }); api.mockResolvedValue({ status: 'ok', value });
     render(<RemoteDispatcherDetails machineId="target" />);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await screen.findByText('Couldn’t read current Dispatcher details from the host.', { selector: 'p[role="status"]' });
+    expect(api).toHaveBeenCalledExactlyOnceWith('target');
+    expect(screen.getByRole('button', { name: 'Refresh Dispatcher details' })).toBeEnabled();
     expect(screen.queryByText('HOST_MODEL')).not.toBeInTheDocument(); expect(screen.queryByTestId('other-machine-HOST_PRIVATE_PEER')).not.toBeInTheDocument();
     expect(screen.getByTestId('remote-dispatcher-role-status')).toHaveTextContent('Couldn’t read current Dispatcher details');
   });

@@ -22,6 +22,7 @@ import { readAgentAccessForDisplay, getPermissionMode } from './free-agent-setti
 import { assetCatalogDir } from './asset-catalog/store';
 import { readSetupLibraryForDisplay } from './asset-catalog/display-metadata';
 import { readTemplatePrimary } from './managed-template-files';
+import { grantKey, type TemplateGrant } from '../../shared/agent-grant-changes';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { HostOperationError } from './annex-host-operations';
 const fail = (reason: string): never => { throw new HostOperationError(`${PREFIX}_${reason}`); };
@@ -56,6 +57,11 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
     const templates = [...builtinTemplates().filter(isListed).map(t => clean(t, t.id, true)), ...Object.entries(savedTemplates).map(([id, raw]) => clean(raw, id, false))];
     if (new Set(templates.map(t => t.id)).size !== templates.length) return fail('unavailable');
     const template = target.templateId ? templates.find(t => t.id === target.templateId) ?? fail('target_unavailable') : null;
+    const checkViewChoices = (incoming: readonly TemplateGrant[] | undefined) => {
+      const stored = new Set((template?.settings.grants ?? []).filter(g => g.action === 'connection.read' && g.mode !== null).map(grantKey));
+      const sent = new Map((incoming ?? []).filter(g => g.action === 'connection.read').map(g => [grantKey(g), g]));
+      if ([...stored].some(key => !sent.has(key)) || [...sent].some(([key, g]) => g.mode === null && !stored.has(key))) return fail('connection_read_update_required');
+    };
     const library = await readSetupLibraryForDisplay(deps.catalogDir()); current();
     const generation = deps.generation(), projectSources: ProjectSource[] = [];
     let registryFile: Primary | undefined, consumers: TemplateConsumer[] | null = [];
@@ -129,6 +135,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         if (templates.some(t => t.name.toLowerCase() === change.draft.name.trim().toLowerCase() && (change.action === 'create' || change.action === 'copy' || t.id !== target.templateId))) return fail('name_taken');
         if (deps.mode() !== mode) return fail('stale');
         checkTemplateSettings(change.draft.settings);
+        checkViewChoices(change.draft.settings.grants);
         const svc = deps.service();
         if (change.action !== 'push') { await svc.checkSetup(change.draft.setup); assertLive(); return { action: change.action, draft: structuredClone(change.draft), consumers: [], changes: [], requiredAccess: [] }; }
         if (consumers === null) return fail('unavailable');
@@ -143,6 +150,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => c.kind === 'setting' ? `${c.label ?? c.key}: ${c.from} → ${c.to}` : c.kind === 'order' ? 'Reorder instruction blocks' : `${c.kind === 'add' ? 'Add' : 'Remove'} ${c.name}`), requiredAccess: requirements };
       },
       async apply(change: TemplateChange, fence: () => void, authority: (level: AccessLevel) => void) {
+        checkViewChoices(change.draft.settings.grants);
         const svc = deps.service(), records: TemplateResult['consumers'] = [], rows = change.action === 'push' ? selectedRows(change) : [];
         let phase: 'setup' | 'settings' = 'setup';
         let attempted = false, committed = false, templateSaved = false, drainFailed = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;

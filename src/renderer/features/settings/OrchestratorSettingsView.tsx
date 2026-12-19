@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useOrchestratorStore, DEFAULT_HOOK_SERVER_ORCHESTRATOR } from '../../stores/orchestratorStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useHeadlessStore, SpawnMode } from '../../stores/headlessStore';
-import { useSessionSettingsStore } from '../../stores/sessionSettingsStore';
 import { useDefaultAccessStore } from '../../stores/defaultAccessStore';
 import { Toggle } from '../../components/Toggle';
 import { useUIStore } from '../../stores/uiStore';
@@ -199,9 +198,6 @@ function AppAgentSettings() {
   const checkAllAvailability = useOrchestratorStore((s) => s.checkAllAvailability);
   const defaultMode = useHeadlessStore((s) => s.defaultMode);
   const setDefaultMode = useHeadlessStore((s) => s.setDefaultMode);
-  const promptForName = useSessionSettingsStore((s) => s.promptForName);
-  const setPromptForName = useSessionSettingsStore((s) => s.setPromptForName);
-  const loadSessionSettings = useSessionSettingsStore((s) => s.loadSettings);
   const defaultAccess = useDefaultAccessStore((s) => s.defaultAccess);
   const setDefaultAccess = useDefaultAccessStore((s) => s.setDefaultAccess);
   const loadDefaultAccess = useDefaultAccessStore((s) => s.loadDefaultAccess);
@@ -251,9 +247,8 @@ function AppAgentSettings() {
 
   useEffect(() => {
     loadSettings().then(() => checkAllAvailability());
-    loadSessionSettings();
     void loadDefaultAccess();
-  }, [loadSettings, checkAllAvailability, loadSessionSettings, loadDefaultAccess]);
+  }, [loadSettings, checkAllAvailability, loadDefaultAccess]);
 
   return (
     <>
@@ -293,14 +288,8 @@ function AppAgentSettings() {
         </SettingsField>
       </SettingsSection>
 
-      <SettingsSection title="Durable agents">
-        <SettingsField
-          label="Prompt for session name when an agent sleeps"
-          help="Projects can override this."
-        >
-          <Toggle aria-label="Prompt for session name when an agent sleeps" checked={promptForName} onChange={setPromptForName} />
-        </SettingsField>
-        {chatEnabled && (
+      {chatEnabled && (
+        <SettingsSection title="Durable agents">
           <SettingsField
             label="Sleep idle chat agents after"
             help="A chat agent with no turn for this long goes to sleep."
@@ -318,8 +307,8 @@ function AppAgentSettings() {
               ))}
             </select>
           </SettingsField>
-        )}
-      </SettingsSection>
+        </SettingsSection>
+      )}
 
       {chatResolved && (
         <SettingsSection title="Chat">
@@ -467,16 +456,6 @@ function ProjectAgentSettings({ projectId }: { projectId: string }) {
   const setProjectMode = useHeadlessStore((s) => s.setProjectMode);
   const clearProjectMode = useHeadlessStore((s) => s.clearProjectMode);
 
-  const sessionPromptGlobal = useSessionSettingsStore((s) => s.promptForName);
-  const sessionOverrides = useSessionSettingsStore((s) => s.projectOverrides);
-  const setSessionOverride = useSessionSettingsStore((s) => s.setProjectOverride);
-  const clearSessionOverride = useSessionSettingsStore((s) => s.clearProjectOverride);
-  const loadSessionSettings = useSessionSettingsStore((s) => s.loadSettings);
-
-  useEffect(() => {
-    loadSessionSettings();
-  }, [loadSessionSettings]);
-
   if (!project) return null;
 
   const projectPath = project.path;
@@ -490,16 +469,6 @@ function ProjectAgentSettings({ projectId }: { projectId: string }) {
     if (value === 'global') clearProjectMode(projectPath);
     else setProjectMode(projectPath, value as SpawnMode);
   };
-
-  // Session name
-  const sessionOverride = sessionOverrides[projectPath];
-  const currentSessionMode = sessionOverride === undefined ? 'global' : (sessionOverride ? 'on' : 'off');
-  const handleSessionModeChange = (value: string) => {
-    if (value === 'global') clearSessionOverride(projectPath);
-    else setSessionOverride(projectPath, value === 'on');
-  };
-
-  const onOff = (v: boolean) => (v ? 'On' : 'Off');
 
   return (
     <>
@@ -529,19 +498,6 @@ function ProjectAgentSettings({ projectId }: { projectId: string }) {
             <option value="global">Global default ({headlessDefaultMode.charAt(0).toUpperCase() + headlessDefaultMode.slice(1)})</option>
             <option value="interactive">Interactive</option>
             <option value="headless">Headless</option>
-          </select>
-        </SettingsField>
-
-        <SettingsField label="Session name when an agent sleeps" help="Ask to name the session when a durable agent goes to sleep." htmlFor={`${idBase}-session`}>
-          <select
-            id={`${idBase}-session`}
-            value={currentSessionMode}
-            onChange={(e) => handleSessionModeChange(e.target.value)}
-            className={SELECT_CLASS}
-          >
-            <option value="global">Global default ({onOff(sessionPromptGlobal)})</option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
           </select>
         </SettingsField>
       </SettingsSection>

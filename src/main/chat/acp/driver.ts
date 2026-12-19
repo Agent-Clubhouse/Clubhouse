@@ -56,6 +56,9 @@ import {
   toChatQuestions,
   toElicitationContent,
   toPermissionOptions,
+  toToolContent,
+  locations,
+  hasUnshownToolContent,
   toStopReason,
 } from './mapper';
 import {
@@ -222,10 +225,17 @@ class AcpChatDriver implements ChatDriver {
   }
 }
 
+class AcpProtocolVersionError extends Error {
+  constructor(protocolVersion: unknown) {
+    super(`ACP agent answered protocol version ${protocolVersion ?? 'none'}; Clubhouse speaks ${ACP_PROTOCOL_VERSION}`);
+    this.name = 'AcpProtocolVersionError';
+  }
+}
+
 function checkProtocolVersion(init: InitializeResponse | null | undefined): asserts init is InitializeResponse {
   // The agent answers with the version it chose; the client SHOULD disconnect if it can't speak it.
   if (!init || init.protocolVersion !== ACP_PROTOCOL_VERSION) {
-    throw new Error(`ACP agent answered protocol version ${init?.protocolVersion ?? 'none'}; Clubhouse speaks ${ACP_PROTOCOL_VERSION}`);
+    throw new AcpProtocolVersionError(init?.protocolVersion);
   }
 }
 
@@ -234,7 +244,7 @@ function probeErrorCode(err: unknown): ChatDriverProbe['errorCode'] {
   if (err instanceof AcpDisconnectedError) return err.end.spawn ? 'spawn_failed' : 'process_exited';
   if (err instanceof RpcError) return 'protocol_error';
   if (err instanceof Error && 'code' in err && (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EINVAL')) return 'spawn_failed';
-  if (err instanceof Error && err.message.startsWith('ACP agent answered protocol version')) return 'protocol_error';
+  if (err instanceof AcpProtocolVersionError) return 'protocol_error';
   return 'unknown';
 }
 
@@ -259,6 +269,12 @@ interface OpenTurn {
   startedAt: number;
   /** Prompts written into this turn and not answered yet. */
   outstanding: number;
+}
+
+/** The model a start asked for, or undefined when it asked for none: blank or "default" (any case) leaves the CLI on its own model. */
+function requestedModelId(model: string | undefined): string | undefined {
+  const trimmed = model?.trim();
+  return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : undefined;
 }
 
 /** The requested model isn't one the session offers this account. */
@@ -313,6 +329,8 @@ class AcpDriverSession implements ChatDriverSession {
   private readonly permissions = new Map<string, PendingPermission>();
   private readonly questions = new Map<string, PendingQuestion>();
   private requestCounter = 0;
+  /** In every request id, so a later run of the same session never repeats one. */
+  private readonly requestTag = randomUUID();
   private binaryPath: string | undefined;
   private cwd: string | undefined;
   private planLimitsAbort: AbortController | undefined;
@@ -536,26 +554,29 @@ class AcpDriverSession implements ChatDriverSession {
   }
 
   private async applyRequestedModel(opts: ChatDriverStartOptions): Promise<void> {
+    // "default" (and blank) means no choice was made: leave the CLI on its own model, as the Claude and Copilot drivers do.
+    const model = requestedModelId(opts.model);
     if (this.facts.legacyModels) {
-      if (opts.model) await this.setModel(opts.model).catch((err: Error) => { throw new AcpModelUnavailableError(opts.model!, err.message); });
+      // setModel already throws AcpModelUnavailableError for an unoffered model: rethrow it as is, wrap only other failures.
+      if (model) await this.setModel(model).catch((err: Error) => { throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message); });
       if (opts.effort) await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
       return;
     }
-    if (opts.model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
-      && !configChoices(this.facts.configOptions).models.some((m) => m.id === opts.model)) {
-      throw new AcpModelUnavailableError(opts.model);
+    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')
+      && !configChoices(this.facts.configOptions).models.some((m) => m.id === model)) {
+      throw new AcpModelUnavailableError(model);
     }
     // Refusing needs a model option to judge by: a session with none (effort
     // only) keeps the not-applied notice below and runs on its own model.
-    if (opts.model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
+    if (model && this.spec.unofferedModel === 'refuse' && selectOption(this.facts.configOptions, 'model')) {
       // Under 'refuse' the requested model is applied or the start fails: never
       // a session quietly running on a model the person didn't choose.
-      await this.setConfig('model', opts.model).catch((err: Error) => {
+      await this.setConfig('model', model).catch((err: Error) => {
         this.log('warn', 'Requested model not applied; refusing the start', { error: err.message });
-        throw new AcpModelUnavailableError(opts.model!, err.message);
+        throw err instanceof AcpModelUnavailableError ? err : new AcpModelUnavailableError(model, err.message);
       });
-    } else if (opts.model) {
-      await this.setConfig('model', opts.model).catch((err: Error) => this.notApplied('model', opts.model!, err));
+    } else if (model) {
+      await this.setConfig('model', model).catch((err: Error) => this.notApplied('model', model, err));
     }
     if (opts.effort) {
       await this.setConfig('thought_level', opts.effort).catch((err: Error) => this.notApplied('effort', opts.effort!, err));
@@ -882,11 +903,19 @@ class AcpDriverSession implements ChatDriverSession {
     return this.ended;
   }
 
-  async close(): Promise<void> {
-    if (this.closing) return this.ended;
+  hasExited(): boolean { return this.conn.hasExited(); }
+
+  async stopForRestart(): Promise<{ exitConfirmed: boolean }> {
     this.closing = true;
     this.planLimitsAbort?.abort();
-    if (!this.conn.ended && this.sessionId && this.negotiated?.close) {
+    return this.conn.stopForRestart();
+  }
+
+  async close(): Promise<void> {
+    const alreadyClosing = this.closing;
+    this.closing = true;
+    this.planLimitsAbort?.abort();
+    if (!alreadyClosing && !this.conn.ended && this.sessionId && this.negotiated?.close) {
       await this.conn.request(ACP_AGENT_METHODS.sessionClose, { sessionId: this.sessionId }, { timeoutMs: this.timeouts.closeMs })
         .catch((err: Error) => this.log('debug', 'session/close not confirmed', { error: err.message }));
     }
@@ -964,7 +993,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (this.closing || req?.sessionId !== this.sessionId || !Array.isArray(req.options)) {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     }
-    const requestId = `acp-permission-${++this.requestCounter}`;
+    const requestId = `acp-permission-${this.requestTag}-${++this.requestCounter}`;
     const turnId = this.turn?.id;
     const toolCall = req.toolCall ?? { toolCallId: '' };
     return new Promise((resolve) => {
@@ -982,6 +1011,11 @@ class AcpDriverSession implements ChatDriverSession {
           ...(toolCall.toolCallId && { toolCallId: toolCall.toolCallId }),
           ...(typeof toolCall.name === 'string' && { toolName: toolCall.name }),
           ...(toolCall.rawInput !== undefined && { rawInput: toolCall.rawInput }),
+          content: toToolContent(toolCall.content),
+          locations: locations(toolCall),
+          ...(toolCall.kind && { toolKind: toolCall.kind }),
+          toolCallReported: this.mapper.reportedToolCall(toolCall.toolCallId),
+          contentUnavailable: hasUnshownToolContent(toolCall.content),
           options: toPermissionOptions(req.options),
         },
       });
@@ -995,7 +1029,7 @@ class AcpDriverSession implements ChatDriverSession {
       this.push({ type: 'notice', data: { level: 'warn', code: 'question_unsupported', message: `The agent asked "${req.message}" with a form chat can't show, so it was declined.` } });
       return Promise.resolve({ action: 'decline' });
     }
-    const requestId = `acp-question-${++this.requestCounter}`;
+    const requestId = `acp-question-${this.requestTag}-${++this.requestCounter}`;
     const turnId = this.turn?.id;
     return new Promise((resolve) => {
       this.questions.set(requestId, { request: req, resolve, ...(turnId && { turnId }) });

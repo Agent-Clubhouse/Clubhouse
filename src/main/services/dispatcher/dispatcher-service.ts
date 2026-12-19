@@ -47,7 +47,7 @@
  * and the configs alone, so turning it back on resumes where it left off. MCP going off
  * at app level derives it off and stops nothing: a running Dispatcher keeps
  * running, loses its connections, and can't be started again until MCP is back,
- * when it returns to what its saved values say and wakes the controller idle.
+ * when it returns to what its saved values say; the controller stays asleep until real demand wakes it (#4368).
  */
 import { pickDispatcherDefault } from './dispatcher-default';
 import { withSavedAccess } from '../free-agent-settings';
@@ -78,6 +78,8 @@ import { getDispatcherChatPath, getDispatcherPath, isDispatcherChatPath, isDispa
 import { isEmptyMirror, mirrorUpdates } from './dispatcher-identity';
 import { registerConcealedTools } from '../agent-runtime/concealed-tools';
 import { hasChatStartInFlight } from '../agent-runtime/chat-spawn';
+import { dispatcherNeedsRestart } from '../clubhouse-mcp/tools/dispatcher-delivery-hold';
+import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
 import { dispatcherEnablement, getSettings as getDispatcherSettings, isDispatcherEnabled, updateSettings } from './dispatcher-settings';
 import { behaviorAuto, getDispatcherBehavior, resolveDispatcherModels, saveDispatcherBehavior } from './dispatcher-behavior';
 import { onHelperRoutingChanged } from '../helper-routing';
@@ -96,6 +98,7 @@ import {
   saveDispatcherSetupStatus,
 } from './dispatcher-setup';
 import { onRequestsChanged, requestsUnderWay } from './dispatcher-requests';
+import { isAnyVoiceCallActive, onVoiceBusyChanged, setDispatcherChatIdCheck } from '../voice/voice-busy';
 
 export {
   getDispatcherPath, getDispatcherChatPath, getDispatcherHelpersPath, getDispatcherNotesPath, getDispatcherNotesArchivePath, getDispatcherMemoryPath,
@@ -226,6 +229,8 @@ export function getDispatcherChatConfig(): DurableAgentConfig | null {
 export function isDispatcherChatAgentId(agentId: string | undefined | null): boolean {
   return !!agentId && agentId === chatConfig?.id;
 }
+// So lightweight callers (chat IPC, mobile-control) can check the mid-call lock without importing this module (#5929).
+setDispatcherChatIdCheck(isDispatcherChatAgentId);
 
 /** True for either of the Dispatcher's agents. */
 export function isDispatcherIdentityAgentId(agentId: string | undefined | null): boolean {
@@ -261,7 +266,9 @@ export async function prepareDispatcherSessionStart(projectPath: string, agentId
   // Verify before controller wakes, model preparation or instruction writes can read/recover storage.
   const verified = await agentConfig.getDurableConfig(projectPath, agentId, { forLaunch: true });
   if (!verified) return null;
-  if (isDispatcherChatPath(projectPath)) await wakeDispatcherController();
+  // The chat must remain available to explain and finish a held work restart.
+  const workNeedsRestart = !!config && (dispatcherNeedsRestart(config.id) || dispatcherRecoveryBudget.blocked());
+  if (isDispatcherChatPath(projectPath) && !workNeedsRestart) await wakeDispatcherController();
   const dir = isDispatcherChatPath(projectPath) ? getDispatcherChatPath() : getDispatcherPath();
   const role: DispatcherRole = isDispatcherChatPath(projectPath) ? 'chat' : 'work';
   return enqueue(async () => {
@@ -306,6 +313,7 @@ export function getDispatcherState(): DispatcherState {
     personality: getDispatcherPersonality(),
     setup: getDispatcherSetup(),
     providerPending: { chat: runningOnOtherProvider(chatConfig), work: runningOnOtherProvider(config) },
+    voiceCallActive: isAnyVoiceCallActive(),
   };
 }
 
@@ -821,6 +829,9 @@ function emitChanged(): void {
   }
 }
 
+// Broadcast Dispatcher state whenever a desktop or Annex voice call starts or ends (#5929).
+onVoiceBusyChanged(() => emitChanged());
+
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn, fn);
   queue = run.catch((): void => undefined);
@@ -842,7 +853,7 @@ async function readConfig(dir: string = getDispatcherPath()): Promise<DurableAge
     // telemetry-exempt: no folder means it was never turned on
     return null;
   }
-  // Reconciliation can immediately wake the controller. Discovery must not
+  // The config read here can feed a later controller launch. Discovery must not
   // repair a corrupt primary from an older backup before launch verification.
   const agents = await agentConfig.peekDurableConfigs(dir);
   if (agents[0]) return agentConfig.getDurableConfig(dir, agents[0].id, { forLaunch: true });
@@ -1187,7 +1198,7 @@ export function initDispatcher(): Promise<void> {
  * Turn the Dispatcher on or off from Settings > Dispatcher or a phone. Resolves
  * with the new state. Off always works. On is refused, with nothing saved, where
  * it couldn't take effect: in the classic layout unless its saved value is
- * already on (#2565).
+ * already on (#2565). On doesn't start the controller (#5687).
  */
 export async function setDispatcherEnabled(on: boolean): Promise<DispatcherState> {
   if (on && getDispatcherSettings().enabled !== true) {
@@ -1196,7 +1207,8 @@ export async function setDispatcherEnabled(on: boolean): Promise<DispatcherState
   if (on !== isDispatcherEnabled()) switchGeneration++;
   await updateSettings((current) => ({ ...current, enabled: on }));
   await enqueue(reconcile);
-  await wakeDispatcherController();
+  // Turning it on makes it available; its controller still waits for real demand (a message, a delivery,
+  // its chat starting or an explicit wake), as after #4368, so the switch alone opens no session (#5687).
   return getDispatcherState();
 }
 

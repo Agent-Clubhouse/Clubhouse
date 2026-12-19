@@ -19,6 +19,7 @@ import { registerGroupProjectDirectoryTools } from './group-project-directory-to
 import { registerNotifyTools } from './notify-tools';
 import { registerHelperDisposeTools } from './helper-dispose-tools';
 import { registerHelperTools } from './helper-tools';
+import { registerHelperTransferTools } from './helper-transfer';
 import { registerModelTools } from './model-tools';
 import { registerDispatcherTools } from './dispatcher-tools';
 import { registerDispatcherChatTools } from './dispatcher-chat-tools';
@@ -28,6 +29,7 @@ import { registerSettingsReadTools } from './settings-read-tools';
 import { registerDispatcherControlTools } from './dispatcher-control-tools';
 import { registerDispatcherPresenceTools } from './dispatcher-presence-tools';
 import { registerManagedTools } from './managed-tools';
+import { registerMcpInstallationTools } from './mcp-installation-tools';
 import { registerHelperQuestionTools } from './helper-question-tools';
 import { registerConnectionTools } from './connection-tools';
 import { registerActionTools } from './action-tools';
@@ -46,7 +48,10 @@ import { registerAnnexNetworkTools } from './annex-network-tools';
 import { registerAnnexStatusTools } from './annex-status-tools';
 import { registerScribeTools } from './scribe-tools';
 import { registerVoiceContextTools } from './voice-context-tools';
+import { registerVoiceOfferTools } from './voice-offer-tools';
 import { registerVoiceSettingsTools } from './voice-settings-tools';
+import { registerTelemetryExportTools } from './telemetry-export-tools';
+import { registerMoveHandoffTools } from './move-handoff-tools';
 
 export function registerClubhouseMcpTools(): void {
   registerProviderUsageTools();
@@ -64,16 +69,19 @@ export function registerClubhouseMcpTools(): void {
   registerNotifyTools();
   registerHelperDisposeTools();
   registerHelperTools();
+  registerHelperTransferTools();
   registerModelTools();
   registerDispatcherTools();
   registerDispatcherChatTools();
   registerVoiceContextTools();
+  registerVoiceOfferTools();
   registerDispatcherSearchTools();
   registerAppearanceTools();
   registerSettingsReadTools();
   registerDispatcherControlTools();
   registerDispatcherPresenceTools();
   registerManagedTools();
+  registerMcpInstallationTools();
   registerHelperQuestionTools();
   registerConnectionTools();
   registerActionTools();
@@ -92,5 +100,7 @@ export function registerClubhouseMcpTools(): void {
   registerAnnexPeerReportTools();
   registerThemeTools();
   registerVoiceSettingsTools();
+  registerTelemetryExportTools();
   registerScribeTools();
+  registerMoveHandoffTools();
 }

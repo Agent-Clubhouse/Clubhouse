@@ -132,3 +132,21 @@ describe('ClaudeSdkTransport.close on Windows', () => {
     expect(h.execFile).toHaveBeenCalledWith('taskkill', ['/PID', '4242', '/T', '/F'], expect.anything(), expect.any(Function));
   });
 });
+
+
+describe('ClaudeSdkTransport restart stop', () => {
+  it('reports only observed process exit as confirmed', async () => {
+    const { loader } = fakeSdk();
+    const transport = new ClaudeSdkTransport({ binary: 'claude', cwd: '.', permissionMode: 'default' }, loader);
+    await transport.start();
+    const stopping = transport.stopForRestart();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await stopping).toEqual({ exitConfirmed: false });
+    expect(transport.hasExited()).toBe(false);
+    const child = h.child as ReturnType<typeof fakeChild>;
+    Object.assign(child, { exitCode: 0 });
+    child.emit('exit', 0, null); child.emit('close', 0, null);
+    expect(await transport.stopForRestart()).toEqual({ exitConfirmed: true });
+    expect(transport.hasExited()).toBe(true);
+  });
+});

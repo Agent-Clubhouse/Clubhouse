@@ -14,7 +14,12 @@ vi.mock('./agent-config', () => ({ getDurableConfig: vi.fn(async () => mocks.con
 vi.mock('./orchestration-policy', () => ({ setOrchestrationPolicy: mocks.setOrchestrationPolicy }));
 vi.mock('./agent-grants-store', () => ({
   getAgentGrantChanges: () => mocks.changes,
-  updateAgentGrantChanges: vi.fn(async (_id: string, fn: (c: unknown) => unknown) => { mocks.changes = fn(mocks.changes); }),
+  getAgentGrantHistory: () => [],
+  readAgentGrantChangesForDisplay: () => ({ state: 'ok', value: mocks.changes, inputs: [] }),
+  updateAgentGrantChanges: vi.fn(async (_id: string, fn: (c: unknown, rev: string, hist: readonly unknown[]) => unknown) => {
+    mocks.changes = fn(mocks.changes, 'rev-0', []);
+    return mocks.changes;
+  }),
 }));
 const changes = vi.hoisted(() => [] as unknown[]);
 vi.mock('./grant-telemetry', () => ({ recordGrantChange: (c: unknown) => { changes.push(c); } }));
@@ -23,7 +28,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
   resolveDispatcherIdentity: (projectPath: string, agentId: string) => ({ projectPath, agentId }),
 }));
 
-import { agentHoldsAction, effectiveAgentGrants, readAgentGrants, setAgentGrant } from './agent-grants-service';
+import { agentHoldsAction, applyTemplateGrants, effectiveAgentGrants, readAgentGrants, setAgentGrant } from './agent-grants-service';
 
 const row = (view: Awaited<ReturnType<typeof readAgentGrants>>, action: string, kind: string) =>
   view.rows.find((r) => r.action === action && r.target.kind === kind);
@@ -32,6 +37,30 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.config = { id: 'o1', name: 'Orch', orchestration: { orchestrate: true, control: 'hands-off' } } as Partial<DurableAgentConfig>;
   mocks.changes = undefined;
+});
+
+describe('a template\'s permissions are limited as they are saved', () => {
+  const read = { action: 'connection.read', target: { kind: 'any' } } as const;
+
+  it('works the limit out when the save runs, and records what was saved', async () => {
+    let limit: 'allow' | 'off' = 'allow';
+    const { updateAgentGrantChanges } = await import('./agent-grants-store');
+    vi.mocked(updateAgentGrantChanges).mockImplementationOnce(async (_id, fn) => {
+      limit = 'off';
+      const next = fn(mocks.changes as never, 'rev-0', []);
+      mocks.changes = next;
+      return next;
+    });
+    changes.length = 0;
+    await applyTemplateGrants('o1', [{ ...read, mode: 'allow' }], undefined, (grants) => grants.map((g) => ({ ...g, mode: limit })));
+    expect(mocks.changes).toEqual({ changes: [], template: [{ ...read, mode: 'off' }] });
+    expect(changes).toEqual([{ agentId: 'o1', layer: 'template', mode: 'off', actions: ['connection.read'] }]);
+  });
+
+  it('saves what it was given when there is no limit', async () => {
+    await applyTemplateGrants('o1', [{ ...read, mode: 'allow' }]);
+    expect(mocks.changes).toEqual({ changes: [], template: [{ ...read, mode: 'allow' }] });
+  });
 });
 
 describe('start and dispose rows follow the approval setting (#2970)', () => {
@@ -150,4 +179,30 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe', target: { kind: 'app' }, mode: 'off' });
     expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');
   });
+});
+
+it.each(['connection.manage', 'connection.read'] as const)('locks a narrower view only under an explicit wider view Allow: %s', async action => {
+  mocks.changes = { changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] };
+  const view = await readAgentGrants('/p', 'o1');
+  const own = row(view, 'connection.read', 'self');
+  expect(own?.coveredBy).toBe(action === 'connection.read' ? 'connection.read@any' : undefined);
+  const save = setAgentGrant('/p', 'o1', { action: 'connection.read', target: { kind: 'self' }, mode: 'off' });
+  if (action === 'connection.read') {
+    await expect(save).rejects.toThrow('A wider permission');
+    expect(mocks.changes).toEqual({ changes: [{ action, target: { kind: 'any' }, mode: 'allow' }] });
+  } else {
+    const own = row(await save, 'connection.read', 'self');
+    expect(own).toMatchObject({ mode: 'off', source: 'user' });
+    expect(own?.coveredBy).toBeUndefined();
+  }
+});
+
+it.each(['ask', 'off'] as const)('uses the agent project for its own view row when that project is explicitly %s', async mode => {
+  mocks.changes = { changes: [{ action: 'connection.read', target: { kind: 'project', project: { path: '/p' } }, mode }] };
+  const here = await readAgentGrants('/p', 'o1');
+  expect(row(here, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
+  const elsewhere = await readAgentGrants('/q', 'o1');
+  expect(row(elsewhere, 'connection.read', 'self')).toMatchObject({ mode: 'allow', followsConnections: true });
+  const saved = await setAgentGrant('/p', 'o1', { action: 'settings.app.write', target: { kind: 'app' }, mode: 'ask' });
+  expect(row(saved, 'connection.read', 'self')).toMatchObject({ mode, followsConnections: false });
 });

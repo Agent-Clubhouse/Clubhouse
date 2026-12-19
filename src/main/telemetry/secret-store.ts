@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { app, safeStorage } from 'electron';
 import type { SecureStorageState } from '../../shared/telemetry/settings-types';
+import { noteTelemetryMutation, withTelemetryMutation, type TelemetryMutationToken } from './mutation-lock';
 
 export interface TelemetrySecrets {
   connectionString?: string;
@@ -20,6 +21,8 @@ export interface TelemetrySecrets {
 export interface SecretCommitPrecondition {
   check(): void;
   committed?(): void;
+  telemetryMutation?: TelemetryMutationToken;
+  logicalCommit?(commit: () => void): void;
 }
 
 const FILE_MODE = 0o600;
@@ -131,17 +134,25 @@ export async function readSecrets(): Promise<TelemetrySecrets> {
   // Best effort, under the lock so it can't overwrite a newer save. The old
   // ciphertext still decrypts if this fails.
   if (reencrypt) {
-    serialized(async () => {
+    withTelemetryMutation('secrets', token => serialized(async () => {
       const current = await load();
-      if (current.reencrypt) await writeSecrets(current.secrets);
-    }).catch(() => {}); // telemetry-exempt: the stored secrets stay readable
+      if (current.reencrypt) await writeSecrets(current.secrets, { telemetryMutation: token, check: () => {} });
+    })).catch(() => {}); // telemetry-exempt: the stored secrets stay readable
   }
   return secrets;
 }
 
 export async function writeSecrets(secrets: TelemetrySecrets, precondition?: SecretCommitPrecondition): Promise<void> {
+  return withTelemetryMutation('secrets', async token => {
+    precondition?.check();
+    await writeSecretsOwned(secrets, precondition, token);
+  }, precondition?.telemetryMutation);
+}
+
+async function writeSecretsOwned(secrets: TelemetrySecrets, precondition: SecretCommitPrecondition | undefined, token: TelemetryMutationToken): Promise<void> {
   const cleaned = clean(secrets);
   const file = getSecretPath();
+  const commitRevision = () => noteTelemetryMutation('secrets', token);
   if (!cleaned.connectionString && !cleaned.otlpHeaders) {
     let existed = false;
     try {
@@ -151,7 +162,8 @@ export async function writeSecrets(secrets: TelemetrySecrets, precondition?: Sec
       existed = false;
     }
     precondition?.check();
-    await deleteSecrets();
+    if (precondition?.logicalCommit) precondition.logicalCommit(commitRevision); else commitRevision();
+    await fs.promises.rm(file, { force: true });
     if (existed) precondition?.committed?.();
     return;
   }
@@ -168,6 +180,7 @@ export async function writeSecrets(secrets: TelemetrySecrets, precondition?: Sec
     await fs.promises.writeFile(tmp, encrypted, { mode: FILE_MODE });
     if (process.platform !== 'win32') await fs.promises.chmod(tmp, FILE_MODE);
     precondition?.check();
+    if (precondition?.logicalCommit) precondition.logicalCommit(commitRevision); else commitRevision();
     await fs.promises.rename(tmp, file);
     precondition?.committed?.();
   } catch (err) {
@@ -189,15 +202,18 @@ export function updateSecrets(
   fn: (current: TelemetrySecrets) => TelemetrySecrets,
   precondition?: SecretCommitPrecondition,
 ): Promise<TelemetrySecrets> {
-  return serialized(async () => {
+  return withTelemetryMutation('secrets', token => serialized(async () => {
     precondition?.check();
     // Writing always re-encrypts, so a rotated key needs nothing extra here.
     const next = clean(fn((await load()).secrets));
-    await (precondition ? writeSecrets(next, precondition) : writeSecrets(next));
+    await writeSecrets(next, { ...precondition, check: () => precondition?.check(), telemetryMutation: token });
     return next;
-  });
+  }), precondition?.telemetryMutation);
 }
 
-export async function deleteSecrets(): Promise<void> {
-  await fs.promises.rm(getSecretPath(), { force: true });
+export async function deleteSecrets(token?: TelemetryMutationToken): Promise<void> {
+  return withTelemetryMutation('secrets', async own => {
+    noteTelemetryMutation('secrets', own);
+    await fs.promises.rm(getSecretPath(), { force: true });
+  }, token);
 }

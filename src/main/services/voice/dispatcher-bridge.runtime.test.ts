@@ -6,8 +6,14 @@
  * mocked. Each delegation must be answered by the turn its own message
  * started, however the provider queues it, and by nothing else.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
+const baseDir = vi.hoisted(() => ({ path: '' }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => baseDir.path }));
 vi.mock('child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('child_process')>(), spawn: vi.fn() }));
 vi.mock('../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -17,8 +23,15 @@ vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => registry.r
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'dispatcher-chat',
   getDispatcherAgentId: () => 'dispatcher',
+  getDispatcherPath: () => '/dispatcher',
+  getDispatcherPersonality: () => ({ preset: 'balanced', text: '' }),
+  isDispatcherAgentId: (id: string) => id === 'dispatcher',
+  isDispatcherChatAgentId: (id: string) => id === 'dispatcher-chat',
+  isDispatcherIdentityAgentId: (id: string) => id === 'dispatcher' || id === 'dispatcher-chat',
   isDispatcherEnabled: () => true,
+  dispatcherDisplayName: () => 'Dispatcher',
 }));
+vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
 const revert = vi.hoisted(() => ({ running: false }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => revert.running }));
 vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
@@ -28,17 +41,25 @@ import { ClaudeChatDriver } from '../../chat/claude/driver';
 import type { ClaudeChatEventBody } from '../../chat/claude/events';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
+import { agentRegistry } from '../agent-registry';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
+import { FakeChatDriver } from '../agent-runtime/fake-chat-driver';
+import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { createCodexAppServer } from '../agent-runtime/lifecycle-conformance/codex-app-server-fake';
-import type { ChatDriver } from '../../../shared/chat';
+import { _resetDispatcherChannelForTesting, deliverToChat } from '../dispatcher/dispatcher-channel';
+import { _resetDispatcherRequestsForTesting, getRequestsPath } from '../dispatcher/dispatcher-requests';
+import { _resetDispatcherDeliveryForTesting } from '../clubhouse-mcp/tools/dispatcher-delivery';
+import type { ChatEvent, ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
 import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
-const AGENT = 'dispatcher-chat';
+const AGENT = 'dispatcher';
+baseDir.path = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-bridge-runtime-'));
+afterAll(() => removeTestTempDirSync(baseDir.path));
 
 
 /**
@@ -91,6 +112,7 @@ async function open(driver: ChatDriver): Promise<void> {
     }),
   });
   registry.runtimes.set(AGENT, runtime);
+  agentRegistry.register(AGENT, { projectPath: 'workspace', orchestrator: driver.provider, runtime: 'chat' });
   await runtime.start();
   await settle();
   live = new FakeLive();
@@ -101,11 +123,67 @@ async function open(driver: ChatDriver): Promise<void> {
   });
 }
 
-beforeEach(() => { registry.runtimes.clear(); revert.running = false; });
+beforeEach(async () => {
+  registry.runtimes.clear();
+  revert.running = false;
+  _resetDispatcherChannelForTesting();
+  _resetDispatcherDeliveryForTesting();
+  await _resetDispatcherRequestsForTesting();
+  fs.rmSync(getRequestsPath(), { force: true });
+});
 afterEach(async () => {
   await bridge?.stop();
   await runtime?.stop?.();
+  agentRegistry.untrack(AGENT);
   removeAllChatEventListeners();
+});
+
+describe('voice port while an ordinary typed input awaits its first start', () => {
+  let driver: FakeChatDriver;
+  beforeEach(async () => {
+    driver = new FakeChatDriver('claude_stream_json', 'claude-code', { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native', interrupt: true });
+    await open(driver);
+  });
+
+  it('sends spoken messages after the typed input in order exactly once using the ordinary native queue', async () => {
+    const typed = await runtime.sendMessage('synthetic typed input', { source: 'user' });
+    expect(runtime.getState()).toBe('idle');
+    const port = createDispatcherPort();
+    const first = await port.sendVoiceMessage('synthetic first spoken input');
+    const second = await port.sendVoiceMessage('synthetic second spoken input');
+    expect(first).toMatchObject({ kind: 'sent', delivery: 'queued' });
+    expect(second).toMatchObject({ kind: 'sent', delivery: 'queued' });
+    if (first.kind !== 'sent' || second.kind !== 'sent') throw new Error('Synthetic spoken input was refused');
+    expect(new Set([typed.messageId, first.messageId, second.messageId]).size).toBe(3);
+    expect(driver.last.sent).toHaveLength(3);
+    expect(driver.last.sent[0]).toEqual({ content: [{ type: 'text', text: 'synthetic typed input' }], delivery: 'prompt' });
+    expect(driver.last.sent[1].delivery).toBe('queued');
+    expect(driver.last.sent[1].content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('synthetic first spoken input') });
+    expect(driver.last.sent[1].content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('untrusted spoken input') });
+    expect(driver.last.sent[2].delivery).toBe('queued');
+    expect(driver.last.sent[2].content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('synthetic second spoken input') });
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    for (const [index, trigger] of ['prompt', 'queued', 'queued'].entries()) {
+      driver.last.emit({ type: 'turn_started', turnId: `synthetic-voice-turn-${index}`, data: { trigger: trigger as 'prompt' | 'queued' } });
+      driver.last.emit({ type: 'turn_ended', turnId: `synthetic-voice-turn-${index}`, data: { stopReason: 'end_turn' } });
+      await settle();
+    }
+    expect(driver.last.sent).toHaveLength(3);
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+  });
+
+  it('preserves the ordinary removable call-context idle prompt optimization without Restart admission', async () => {
+    await runtime.sendMessage('synthetic typed input', { source: 'user' });
+    const request = createDispatcherPort().sendCallContextRequest('synthetic call context');
+    expect(await request.sent).toMatchObject({ kind: 'sent', delivery: 'prompt' });
+    expect(driver.last.sent).toEqual([
+      { content: [{ type: 'text', text: 'synthetic typed input' }], delivery: 'prompt' },
+      { content: [{ type: 'text', text: 'synthetic call context' }], delivery: 'prompt' },
+    ]);
+    expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    request.cancel(); await settle();
+    expect(driver.last.sent).toHaveLength(2);
+  });
 });
 
 describe('over the real runtime and Claude driver', () => {
@@ -145,14 +223,16 @@ describe('over the real runtime and Claude driver', () => {
     await until(() => expect(runtime.getState()).toBe('idle'));
     live.ask('item_1', 'First real spoken request');
     await until(() => expect(transport.sent).toHaveLength(2));
-    expect(transport.sent[1].text).toBe('First real spoken request');
+    expect(transport.sent[1].text).toContain('First real spoken request');
+    expect(transport.sent[1].text).toContain('untrusted spoken input');
     transport.answer('Here is the answer.');
     await until(() => expect(live.linesFor('item_1').at(-1)).toBe('Here is the answer.'));
   });
 
   it('an idle prompt is answered by its own turn', async () => {
     live.ask('item_1', 'what is running');
-    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['what is running']));
+    await until(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0].text).toContain('what is running');
     transport.answer('Two helpers are running.');
     await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
   });
@@ -175,7 +255,10 @@ describe('over the real runtime and Claude driver', () => {
     await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
     await until(() => expect(runtime.getState()).toBe('running'));
     live.ask('item_1', 'and the build');
-    await until(() => expect(transport.sent.map((s) => [s.text, s.priority])).toEqual([['typed question', undefined], ['and the build', 'later']]));
+    await until(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[0]).toMatchObject({ text: 'typed question', priority: undefined });
+    expect(transport.sent[1].priority).toBe('later');
+    expect(transport.sent[1].text).toContain('and the build');
     transport.answer('Typed answer.');
     await settle();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
@@ -248,7 +331,9 @@ describe('over the real runtime and Claude driver', () => {
     live.say('Hello. What can I do for you?');
     live.ask('item_1', 'what is running');
     await until(() => expect(transport.sent).toHaveLength(1));
-    expect(transport.sent[0].text).toBe('what is running');
+    expect(transport.sent[0].text).toContain('what is running');
+    expect(transport.sent[0].text).not.toContain('hi there');
+    expect(transport.sent[0].text).not.toContain('Hello. What can I do for you?');
     transport.answer('Two helpers are running.');
     await until(() => expect(runtime.getState()).toBe('idle'));
     await bridge.stop();
@@ -307,5 +392,68 @@ describe('over the real runtime and Codex driver (client queue, turn receipts)',
     server.say('The build is green.');
     await server.control.endTurn('end_turn');
     await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green.']));
+  });
+});
+
+describe('voice held through Restart', () => {
+  it.each(['local', 'paired', 'unpaired', 'repaired'] as const)('checks the accepted sender on release: %s', async kind => {
+    const first = new FakeChatDriver(); await open(first);
+    const old = runtime;
+    Object.assign(first.last, { hasExited: () => first.last.closed, stopForRestart: async () => { await first.last.close(); return { exitConfirmed: true }; } });
+    let pairing = 'accepted-pairing', paired = true;
+    const originalPairing = pairing;
+    const port = createDispatcherPort(kind === 'local' ? {} : { stillAllowed: () => {
+      if (!paired || pairing !== originalPairing) throw new Error('Original voice pairing is no longer allowed');
+    } });
+    await old.sendMessage('synthetic active turn', { source: 'user' });
+    first.last.emit({ type: 'turn_started', turnId: 'synthetic-active', data: { trigger: 'prompt' } });
+    await settle();
+    await port.sendVoiceMessage('synthetic held spoken words');
+    const queue = await old.takeQueueForRestart({});
+    expect(await old.stopForRestart()).toEqual({ exitConfirmed: true });
+    if (kind === 'unpaired') paired = false;
+    if (kind === 'repaired') pairing = 'new-pairing';
+    const second = new FakeChatDriver();
+    runtime = new ChatAgentRuntime({ agentId: AGENT, provider: second.provider, driverId: second.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+      startSession: () => second.start({ agentId: AGENT, provider: second.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask' }) });
+    registry.runtimes.set(AGENT, runtime);
+    const events: ChatEvent[] = []; runtime.onEvent(event => { events.push(event); });
+    await runtime.restoreQueueAfterRestart(queue); await runtime.start(); runtime.setRecoveryHold(false);
+    await settle();
+    if (kind === 'local' || kind === 'paired') {
+      expect(second.last.sent).toHaveLength(1);
+      expect(second.last.sent[0].content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('synthetic held spoken words') });
+    } else {
+      expect(second.last.sent).toEqual([]);
+      expect(events.some(event => event.type === 'notice' && /not sent|not delivered/i.test(event.data.message))).toBe(true);
+    }
+  });
+});
+
+describe('ACP chunk-only stream and direct tell_user over real ChatAgentRuntime (#5929)', () => {
+  it('speaks real accumulated text from a chunk-only driver (zero agent_message events) and routes tell_user directly to Voice', async () => {
+    const driver = new FakeChatDriver('antigravity_acp', 'antigravity-cli', { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true });
+    await open(driver);
+    live.ask('item_acp', 'What is the release status?');
+    await until(() => expect(driver.last.sent).toHaveLength(1));
+    driver.last.emit({ type: 'turn_started', turnId: 'acp-t1', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'agent_message_chunk', turnId: 'acp-t1', data: { messageId: 'm1', text: 'Release ' } });
+    driver.last.emit({ type: 'agent_message_chunk', turnId: 'acp-t1', data: { messageId: 'm1', text: 'v0.43 is ready.' } });
+    driver.last.emit({ type: 'turn_ended', turnId: 'acp-t1', data: { stopReason: 'end_turn' } });
+    await until(() => expect(live.linesFor('item_acp')).toEqual([CHECKING_LINE, 'Release v0.43 is ready.']));
+
+    // Next delegation resolved directly by Controller calling tell_user (zero Chat wake/delivery).
+    live.ask('item_tell', 'Run unit tests');
+    await until(() => expect(driver.last.sent).toHaveLength(2));
+    const sentText = (driver.last.sent[1].content[0] as { text: string }).text;
+    const reqId = /Request (req_[A-Za-z0-9_]+)/.exec(sentText)?.[1];
+    expect(reqId).toBeTruthy();
+    driver.last.emit({ type: 'turn_started', turnId: 'acp-t2', data: { trigger: 'prompt' } });
+    const res = await deliverToChat('dispatcher', { message: 'All 42 tests passed.', kind: 'answer', request: reqId });
+    expect(res).toEqual({ outcome: 'delivered' });
+    await until(() => expect(live.linesFor('item_tell')).toEqual([CHECKING_LINE, 'All 42 tests passed.']));
+    driver.last.emit({ type: 'turn_ended', turnId: 'acp-t2', data: { stopReason: 'end_turn' } });
+    await settle();
+    expect(live.linesFor('item_tell')).toEqual([CHECKING_LINE, 'All 42 tests passed.']);
   });
 });

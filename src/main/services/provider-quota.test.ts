@@ -42,7 +42,9 @@ import {
   QUOTA_CACHE_MS, QUOTA_COOLDOWN_RECHECK_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, recheckProviderQuotaCooldown, watchSessionQuota, type ProviderQuotaSignal,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
-import { antigravityAutoQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { antigravityAutoQuota, poolQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { evaluateQuotaForAgent } from '../../shared/quota-stall-alert';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 
 const NOW = 1_800_000_000_000;
 const reading = (usedPercent: number, extra: object = {}): PlanQuotaReading => ({
@@ -487,10 +489,10 @@ describe('failures and cooldowns', () => {
     expect(await isProviderCoolingDown('claude-code')).toBe(false);
   });
 
-  it('a quota failure is the provider saying so: exhausted, until the cooldown ends or a read disagrees', async () => {
+  it('a quota failure without usage cools down without declaring exhaustion', async () => {
     await noteProviderFailure('claude-code', 'quota');
     W.read = async () => { throw new Error('no read'); };
-    expect(await readProviderQuota('claude-code')).toMatchObject({ state: 'exhausted', source: 'session_event' });
+    expect(await readProviderQuota('claude-code')).toMatchObject({ state: 'unknown' });
     vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
     expect(await isProviderCoolingDown('claude-code')).toBe(false);
     expect((await readProviderQuota('claude-code')).state).not.toBe('exhausted');
@@ -649,6 +651,54 @@ it('watchSessionQuota preserves Antigravity bucket readings when a chat session 
 });
 
 describe('Antigravity quota failures and samples (#4769)', () => {
+  it('names the limited group and reset on explicit starts without declaring the provider exhausted', async () => {
+    vi.setSystemTime(AGY_QUOTA_AS_OF);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+    const warning = await providerStartWarning('antigravity-cli');
+    expect(warning?.message).toMatch(/Limit reached for Claude and GPT models\. Resets .+Other models/);
+    expect(warning?.message).not.toContain('antigravity-cli reports its plan limit reached');
+  });
+
+  it('scopes providerStartWarning to the requested model pool (#5906)', async () => {
+    vi.setSystemTime(AGY_QUOTA_AS_OF);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+
+    // Gemini Neon uses the healthy Gemini Models pool -> no false exhaustion warning.
+    expect(await providerStartWarning('antigravity-cli', 'gemini-4-neon-high')).toBeUndefined();
+    expect(await providerStartWarning('antigravity-cli', 'neon')).toBeUndefined();
+
+    // Claude / GPT models use the exhausted Claude and GPT models pool -> warns.
+    const claudeWarn = await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6');
+    expect(claudeWarn).toMatchObject({ code: 'quota_exhausted' });
+    expect(claudeWarn?.message).toMatch(/Limit reached for Claude and GPT models/);
+
+    const gptWarn = await providerStartWarning('antigravity-cli', 'gpt-5');
+    expect(gptWarn).toMatchObject({ code: 'quota_exhausted' });
+    expect(gptWarn?.message).toMatch(/Limit reached for Claude and GPT models/);
+
+    // Unknown or default model falls back to provider-wide mixed-pool warning.
+    const unknownWarn = await providerStartWarning('antigravity-cli', 'unknown-model');
+    expect(unknownWarn?.message).toMatch(/Limit reached for Claude and GPT models\. Resets .+Other models/);
+
+    // Near-limit on Gemini Models warns for Gemini model, not for healthy Claude/GPT model.
+    const reset = AGY_QUOTA_AS_OF + 86_400_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [
+        { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 96, resetsAt: reset, asOf: AGY_QUOTA_AS_OF },
+        { name: 'agy_bucket', group: 'Claude and GPT models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: reset, asOf: AGY_QUOTA_AS_OF },
+      ],
+    });
+    await forceProviderQuota('antigravity-cli');
+    expect(await providerStartWarning('antigravity-cli', 'gemini-4-neon-high')).toMatchObject({
+      code: 'quota_near_limit',
+      message: expect.stringContaining('Gemini Models'),
+    });
+    expect(await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6')).toBeUndefined();
+  });
+
   it.each<[unknown, string]>([
     [new Error('RESOURCE_EXHAUSTED: quota exceeded for 5-hour window'), 'quota'],
     [new Error('HTTP 429 Too Many Requests'), 'quota'],
@@ -715,6 +765,49 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     expect(await isProviderCoolingDown('antigravity-cli')).toBe(false);
   });
 
+  it.each(['noteProviderFailure', 'rate_limited', 'RESOURCE_EXHAUSTED'])('preserves scoped provider limits through %s without exhausting other pools (#5760)', async (producer) => {
+    const now = AGY_QUOTA_AS_OF;
+    vi.setSystemTime(now);
+    W.read = async () => ({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+    await readProviderQuota('antigravity-cli');
+    const before = peekProviderQuota('antigravity-cli');
+    expect(before.unscopedLimitReached).toBe(false);
+    expect(poolQuota('antigravity-cli', before, 'Gemini Models', now).quota.state).toBe('known');
+    expect(evaluateQuotaForAgent('antigravity-cli', before, now, { model: 'gemini-3-pro' }).kind).toBe('healthy');
+
+    if (producer === 'noteProviderFailure') {
+      await noteProviderFailure('antigravity-cli', 'quota');
+    } else {
+      const unsubscribe = watchSessionQuota();
+      try {
+        W.registrations.set('gemini-session', { projectPath: '/p', orchestrator: 'antigravity-cli' });
+        W.chat!({ type: 'error', agentId: 'gemini-session', data: producer === 'rate_limited'
+          ? { code: 'rate_limited' }
+          : { code: 'unknown', message: 'RESOURCE_EXHAUSTED: quota exceeded' } });
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        unsubscribe();
+      }
+    }
+
+    const quota = peekProviderQuota('antigravity-cli');
+    expect(quota).toMatchObject({ state: 'exhausted', unscopedLimitReached: false });
+    // The existing partner bucket still anchors the reset; no artificial window was inserted.
+    expect(quota.buckets).toHaveLength(4);
+    expect(quota.resetsAt).toBe('2026-12-18T19:29:00.000Z');
+    expect(quota.otherWindows).toHaveLength(4);
+    const remote = JSON.parse(JSON.stringify(maskSyntheticQuotaView('antigravity-cli', quota))) as typeof quota;
+    expect(remote.unscopedLimitReached).toBe(false);
+    expect(poolQuota('antigravity-cli', remote, 'Gemini Models', now).quota.state).toBe('known');
+    expect(evaluateQuotaForAgent('antigravity-cli', remote, now, { model: 'gemini-3-pro' }).kind).toBe('healthy');
+
+    // A new authoritative reading preserves the same scoped provider limit.
+    vi.setSystemTime(now + 1);
+    const refreshed = (await forceProviderQuota('antigravity-cli')).quota;
+    expect(refreshed.unscopedLimitReached).toBe(false);
+    expect(poolQuota('antigravity-cli', refreshed, 'Gemini Models', now + 1).quota.state).toBe('known');
+  });
+
   it('preserves the real window name on noteProviderFailure instead of reporting limitingWindow=other', async () => {
     W.read = async () => ({
       kind: 'windows',
@@ -726,7 +819,7 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     await readProviderQuota('claude-code');
     await noteProviderFailure('claude-code', 'quota');
     expect(peekProviderQuota('claude-code', { now: NOW })).toMatchObject({
-      state: 'exhausted',
+      state: 'low',
       limitingWindow: 'fiveHour',
     });
   });
@@ -816,7 +909,7 @@ it('says when each cached window was read, by window key, without reading (#4788
   expect(peekQuotaWindowTimes('claude-code')).toEqual({ weekly: NOW, fiveHour: NOW + 60_000 });
 });
 
-it('emits quota signals on reads, session usage, and non-retrying rate_limited errors while flagging synthetic cooldown resets (#4764)', async () => {
+it('emits quota signals on reads, session usage, and non-retrying rate_limited errors without exporting cooldowns as plan windows (#4764, #5870)', async () => {
   const signals: ProviderQuotaSignal[] = [];
   const unsub = onProviderQuotaSignal((signal) => signals.push(signal));
   try {
@@ -834,19 +927,19 @@ it('emits quota signals on reads, session usage, and non-retrying rate_limited e
     W.chat!({ type: 'error', agentId: 'a1', data: { code: 'rate_limited', message: 'retry', willRetry: true } });
     expect(signals).toHaveLength(countBefore);
 
-    // Non-retrying rate_limited emits runtime_rate_limited; synthetic cooldown is flagged.
+    // Non-retrying rate_limited emits the affected-session signal only.
     _resetProviderQuotaForTesting();
     W.chat!({ type: 'error', agentId: 'a1', data: { code: 'rate_limited', message: 'stopped', willRetry: false } });
     expect(signals.at(-1)).toEqual({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'a1', now: NOW });
-    expect(isSyntheticQuotaReset('claude-code', NOW + AUTO_COOLDOWN_QUOTA_MS)).toBe(true);
+    expect(isSyntheticQuotaReset('claude-code', NOW + AUTO_COOLDOWN_QUOTA_MS)).toBe(false);
 
-    // Masking for remote export strips only the synthetic window reset while preserving real resets.
+    // Remote export retains the real reading and contains no cooldown window.
     const realFiveHourReset = NOW + 2 * 60 * 60_000;
     W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2, resetsAt: realFiveHourReset }] } });
     const masked = maskSyntheticQuotaView('claude-code', peekProviderQuota('claude-code'));
-    expect(masked.resetsAt).toBeNull();
+    expect(masked.resetsAt).toBe(new Date(realFiveHourReset).toISOString());
     expect(masked.fiveHour?.resetsAt).toBe(new Date(realFiveHourReset).toISOString());
-    expect(masked.otherWindows?.[0]?.resetsAt).toBeNull();
+    expect(masked.otherWindows ?? []).toHaveLength(0);
   } finally {
     unsub();
   }

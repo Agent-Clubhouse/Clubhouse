@@ -36,6 +36,7 @@ export interface ClaudeEventEnvelope {
 }
 
 export type ClaudeChatEventBody =
+  | { kind: 'input_receipt'; inputIds: unknown }
   | {
       kind: 'session_started';
       model: string;

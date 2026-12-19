@@ -510,6 +510,8 @@ export interface QuotaWindow {
   resetsAt?: number;
   /** The provider itself said this limit is reached. Used percent alone never sets this. */
   limitReached?: boolean;
+  /** Runtime exhaustion had no group scope, even if its reset was anchored to this bucket. */
+  unscopedLimitReached?: true;
   /** Internal provenance: true when `resetsAt` came from a fallback cooldown rather than the provider. */
   syntheticReset?: boolean;
   /** Epoch milliseconds: when this window was last heard. */
@@ -544,6 +546,8 @@ export interface QuotaView {
   /** Other plan durations, without the provider's arbitrary window labels. */
   otherWindows?: QuotaWindowView[];
   buckets?: Array<QuotaWindowView & { group: string; bucket: string; window: string }>;
+  /** True: exhaustion applies to every group. False: bucket-only evidence. Absent: legacy/unknown scope. */
+  unscopedLimitReached?: boolean;
   /** Limits for one model. They don't set this state, because they only apply to that model. */
   modelWindows?: Array<QuotaWindowView & { name: string }>;
   /** Windows that exist but couldn't be read, so the others decided. */
@@ -615,6 +619,9 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     .map(([group]) => group);
   const listed = {
     ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, bucket: w.bucket!, window: w.window! })) }),
+    ...(current.some((w) => w.name === 'agy_bucket') && {
+      unscopedLimitReached: readable.some((w) => w.limitReached && (w.name !== 'agy_bucket' || w.unscopedLimitReached)),
+    }),
     ...(incomplete.length > 0 && { incompleteWindows: incomplete }),
     ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
     weekly: windowView(current.find((w) => w.name === 'week')),
@@ -668,9 +675,9 @@ export function antigravityGroupForModel(
   const exact = groups.find((g) => g.toLowerCase() === normalized);
   if (exact) return exact;
   const tokens: string[] = [];
-  if (normalized.includes('gemini')) tokens.push('gemini');
+  if (normalized.includes('gemini') || /(?:^|[-_/:.\s(])(?:neon|hydrogen|carbon)(?:$|[-_/:.\s)])/.test(normalized)) tokens.push('gemini');
   else if (/claude|opus|sonnet|haiku|fable/.test(normalized)) tokens.push('claude');
-  else if (/^(?:gpt|o\d)|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
+  else if (/(?:^|[-_/:.\s(])(?:gpt|o\d)(?:$|[-_/:.\s)\d])|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
   else {
     const prefix = normalized.split(/[-_/:.\s]/)[0];
     if (prefix && prefix.length >= 3) tokens.push(prefix);
@@ -768,7 +775,13 @@ export function antigravityAutoQuota(
   }
 
   const mapped: QuotaWindow[] = [...weeklyWindows, ...fiveHourWindows];
-  if (quota.state === 'exhausted' && !mapped.some((w) => w.limitReached)) {
+  // An aggregate reached bucket only exhausts its own group. Keep runtime
+  // failures with no bucket scope, including when another bucket is also out.
+  // Legacy remote readings without provenance retain conservative exhaustion.
+  const exhaustionApplies = quota.unscopedLimitReached !== false
+    || !allBuckets.some((b) => b.limitReached)
+    || scopedBuckets.some((b) => b.limitReached);
+  if (quota.state === 'exhausted' && exhaustionApplies && !mapped.some((w) => w.limitReached)) {
     const resetsAt = parseFiniteMs(quota.resetsAt);
     mapped.push({
       name: 'window',
@@ -802,6 +815,7 @@ export function antigravityAutoQuota(
     ...classifyQuota(mapped, now),
     source: quota.source,
     ...(quota.buckets && { buckets: quota.buckets }),
+    ...(quota.unscopedLimitReached !== undefined && { unscopedLimitReached: quota.unscopedLimitReached }),
     ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
   };
 }

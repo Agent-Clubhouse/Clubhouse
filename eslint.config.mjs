@@ -5,10 +5,11 @@ import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
 import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint-rules/no-message-literal-match.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
-import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
+import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline, unitTestLiteralSleepBaselineScopes } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
+import { annexRequestBoundary } from './eslint-rules/annex-request-boundary.mjs';
 import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
 import { VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX, VOICE_CONSENT_ARBITER, VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
 
@@ -213,18 +214,12 @@ export default tseslint.config(
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
-    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
-    // A named import of request/get from http(s) is caught by the client's TLS source check.
-    files: ['src/main/services/annex-client*.ts'],
+    // A separate rule preserves the global no-restricted-imports restrictions.
+    // All value import forms must go through annex-request.ts (#4406, #5698).
+    files: ['src/main/services/annex-client*.ts', 'src/main/services/annex-startup-probe.ts'],
     ignores: ['**/*.test.ts'],
-    rules: {
-      'no-restricted-properties': ['error',
-        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
-      ],
-    },
+    plugins: { 'clubhouse-annex': { rules: { 'annex-request-boundary': annexRequestBoundary } } },
+    rules: { 'clubhouse-annex/annex-request-boundary': 'error' },
   },
   {
     files: [
@@ -244,9 +239,15 @@ export default tseslint.config(
     files: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'test/**/*.test.ts'],
     plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': noUnitTestLiteralSleep } } },
     rules: {
-      'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: loadUnitTestLiteralSleepBaseline() }],
+      'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: {} }],
     },
   },
+  // Each baselined file's resolved options carry only its own allowance, so a row edit
+  // invalidates only that file's warm ESLint result (#4524). Absent rows stay at zero.
+  ...unitTestLiteralSleepBaselineScopes(loadUnitTestLiteralSleepBaseline()).map(({ files, baseline }) => ({
+    files,
+    rules: { 'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline }] },
+  })),
   {
     // A numeric test timeout says why (#4529). Same unit-test files as above;
     // existing unexplained ones are counted per file.
@@ -300,6 +301,8 @@ export default tseslint.config(
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
       'src/renderer/features/scribe/**/*.{ts,tsx}',
       'src/renderer/features/help/**/*.{ts,tsx}',
+      'src/renderer/features/managed/**/*.{ts,tsx}',
+      'src/renderer/features/annex/**/*.{ts,tsx}',
       'src/renderer/features/skills/**/*.{ts,tsx}',
       'src/renderer/features/feedback/**/*.{ts,tsx}',
       'src/renderer/features/app/**/*.{ts,tsx}',
@@ -307,17 +310,24 @@ export default tseslint.config(
       'src/renderer/features/plugins/**/*.{ts,tsx}',
       'src/renderer/features/popout/**/*.{ts,tsx}',
       'src/renderer/features/projects/**/*.{ts,tsx}',
+      'src/renderer/features/group-projects/**/*.{ts,tsx}',
+      'src/renderer/features/terminal/**/*.{ts,tsx}',
       'src/renderer/features/agents/chat/**/*.{ts,tsx}',
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
       'src/renderer/features/agents/settings/**/*.{ts,tsx}',
       'src/renderer/features/agents/states/**/*.{ts,tsx}',
+      'src/main/services/actions/**/*.ts',
+      'src/main/services/asset-catalog/**/*.ts',
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
       'src/main/services/helper-ownership/**/*.ts',
+      'src/main/services/mcp-installations/**/*.ts',
+      'src/main/services/project-import/**/*.ts',
       'src/main/services/scribe/**/*.ts',
+      'src/main/services/voice/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },

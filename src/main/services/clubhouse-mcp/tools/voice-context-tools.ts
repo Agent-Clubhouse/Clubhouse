@@ -1,7 +1,7 @@
 import { registerGlobalTool } from '../tool-registry';
 import { writeVoiceCallContext } from '../../voice/voice-call-context';
 
-/** Only the running Dispatcher chat is offered this one-shot background writer. */
+/** Only the running Dispatcher controller is offered this one-shot background writer. */
 export function registerVoiceContextTools(): void {
   registerGlobalTool('voice_call_context', {
     description: 'Write the starting background for the connecting desktop voice call Clubhouse requested. '
@@ -25,5 +25,5 @@ export function registerVoiceContextTools(): void {
     }
     const accepted = writeVoiceCallContext(args.callId, args.text);
     return { content: [{ type: 'text', text: accepted ? 'Call background accepted.' : 'That call is no longer waiting for background, or its id does not match.' }], ...(!accepted && { isError: true }) };
-  }, { group: 'dispatcherChat', grant: { actions: ['agent.message'], target: 'self' } });
+  }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
 }

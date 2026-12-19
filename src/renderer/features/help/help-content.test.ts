@@ -4,6 +4,17 @@ import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { PREPARE_HANDOFF_SKILL_MD } from '../../../shared/prepare-handoff-skill';
 
 describe('help-content', () => {
+  it('explains write-only Dispatcher telemetry export and human approval in both layouts', () => {
+    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
+      const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
+      expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
+      expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
+      expect(article).toContain('Recorded history is sent only for events recorded as exportable.');
+      expect(article).toContain('Each history send stays tied to its approved destination.');
+      expect(article).toContain('Changing or turning off a destination stops any history send to it.');
+      expect(article).toContain('Continuing requires a new **Send**.');
+    }
+  });
   it('has 6 sections', () => {
     expect(HELP_SECTIONS).toHaveLength(6);
   });
@@ -301,7 +312,7 @@ describe('help-content in the new shell', () => {
   it('describes what the Dispatcher does today, in plain words (#3053)', () => {
     const content = DISPATCHER_TOPIC.content;
     for (const part of [
-      'on by default', 'Set up later', 'Try it out', 'What else can you do?', 'in the Dispatcher\'s words', 'Check-ins', 'Start new chat', 'Restart Dispatcher', 'Restart, keep chat', 'Restart and start new chat',
+      'on by default', 'Set up later', 'Try it out', 'What else can you do?', 'in the Dispatcher\'s words', 'Check-ins', 'Start new chat', 'Restart Dispatcher', 'Queued messages continue in order',
       'wakes it', '| Light | Standard | Thorough |', '~/.clubhouse/dispatcher/memory/', 'Forget everything', 'Dispatcher card',
       'Asking what it does…', 'tell me when main is pushed', 'adds or opens a project', 'Needs you', 'Runs on',
       'conversations and background work', 'On your phone',

@@ -1,14 +1,16 @@
-/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
-import { describe, it, expect } from 'vitest';
-import * as fs from 'fs';
-import * as path from 'path';
+import React from 'react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, fireEvent, cleanup, act } from '@testing-library/react';
+import { WireConfigPopover } from './WireConfigPopover';
+import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
+import type { McpBindingEntry } from '../../../stores/mcpBindingStore';
 import { clampMenuPosition, resolveRadialRootId } from './canvas-operations';
 
 /**
  * Tests for Mission 40 canvas UX fixes:
  * (a) ELK radial center fallback chain — behavioral tests on resolveRadialRootId
  * (b) Context menu bounds clamping — behavioral tests on clampMenuPosition
- * (c) Wire disconnect single-click — structural verification (PR #1299)
+ * (c) Wire disconnect single-click — rendered behavioral test (PR #1299)
  */
 
 // ── (a) ELK radial layout center fallback ──────────────────────────
@@ -96,30 +98,57 @@ describe('clampMenuPosition', () => {
   });
 });
 
-// ── (c) Wire disconnect (PR #1299 verification — structural) ──────
+// ── (c) Wire disconnect (PR #1299 verification) ───────────────────
 
 describe('Wire disconnect (PR #1299 verification)', () => {
-  it('onRemoveWireDefinition is called before unbind in handleDisconnect', () => {
-    // PR #1299 fixed the double-click wire disconnect by moving
-    // onRemoveWireDefinition before await unbind() to prevent
-    // onBindingsChanged from overwriting state.
-    // Structural verification is acceptable here — we're confirming
-    // another PR's fix is still in place.
-    const popoverSource = fs.readFileSync(
-      path.resolve(__dirname, 'WireConfigPopover.tsx'),
-      'utf-8',
+  const binding: McpBindingEntry = {
+    agentId: 'agent-1',
+    targetId: 'browser-1',
+    targetKind: 'browser',
+    label: 'My Browser',
+  };
+  const originalUnbind = useMcpBindingStore.getState().unbind;
+
+  afterEach(() => {
+    cleanup();
+    useMcpBindingStore.setState({ bindings: [], unbind: originalUnbind });
+  });
+
+  it('onRemoveWireDefinition is called before unbind resolves in handleDisconnect', async () => {
+    // PR #1299 fixed the double-click wire disconnect by removing the wire
+    // definition before awaiting unbind(), so onBindingsChanged cannot
+    // overwrite state while the unbind is still pending.
+    const callOrder: string[] = [];
+    let resolveUnbind: () => void = () => {};
+    const unbind = vi.fn((_agentId: string, _targetId: string) => {
+      callOrder.push('unbind');
+      return new Promise<void>((resolve) => { resolveUnbind = resolve; });
+    });
+    const onRemoveWireDefinition = vi.fn((_agentId: string, _targetId: string) => {
+      callOrder.push('onRemoveWireDefinition');
+    });
+    const onClose = vi.fn();
+    useMcpBindingStore.setState({ bindings: [binding], unbind });
+
+    const { getByTestId } = render(
+      React.createElement(WireConfigPopover, {
+        binding,
+        x: 100,
+        y: 200,
+        onClose,
+        onRemoveWireDefinition,
+      }),
     );
 
-    const disconnectBlock = popoverSource.slice(
-      popoverSource.indexOf('handleDisconnect'),
-      popoverSource.indexOf('handleDisconnect') + 300,
-    );
+    fireEvent.click(getByTestId('wire-disconnect'));
 
-    const removeIdx = disconnectBlock.indexOf('onRemoveWireDefinition');
-    const unbindIdx = disconnectBlock.indexOf('await unbind');
-    expect(removeIdx).toBeGreaterThan(-1);
-    expect(unbindIdx).toBeGreaterThan(-1);
-    // onRemoveWireDefinition must come BEFORE await unbind
-    expect(removeIdx).toBeLessThan(unbindIdx);
+    // unbind is still pending here: the definition must already be removed.
+    expect(callOrder).toEqual(['onRemoveWireDefinition', 'unbind']);
+    expect(onRemoveWireDefinition).toHaveBeenCalledWith('agent-1', 'browser-1');
+    expect(unbind).toHaveBeenCalledWith('agent-1', 'browser-1');
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => { resolveUnbind(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

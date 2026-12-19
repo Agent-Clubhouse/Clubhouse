@@ -3,6 +3,11 @@ import { attachClipboardHandlers, readClipboard, readClipboardImage, writeClipbo
 
 // --- Mocks ---
 
+const mockReportChromeActionFailed = vi.hoisted(() => vi.fn());
+vi.mock('../../chrome/telemetry', () => ({
+  reportChromeActionFailed: mockReportChromeActionFailed,
+}));
+
 let mockPlatform = 'win32' as string;
 const mockReadClipboardText = vi.fn<() => Promise<string>>(async () => '');
 const mockReadClipboardImage = vi.fn<() => Promise<{ base64: string; mimeType: string } | null>>(async () => null);
@@ -10,6 +15,7 @@ const mockReadClipboardImage = vi.fn<() => Promise<{ base64: string; mimeType: s
 // Override the default setup-renderer stub with a getter so tests can swap platform
 // Installed per test: the renderer setup replaces the bridge before each one.
 beforeEach(() => {
+  mockReportChromeActionFailed.mockClear();
   Object.defineProperty(window, 'clubhouse', {
     configurable: true,
     get: () => ({
@@ -56,7 +62,9 @@ function createContainer(): HTMLDivElement {
 // --- Helpers ---
 
 /** Flush microtasks (await clipboard reads/writes). */
-const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+};
 
 describe('clipboard — keyboard shortcuts', () => {
   let writeToPty: ReturnType<typeof vi.fn>;
@@ -512,6 +520,7 @@ describe('readClipboardImage', () => {
     clipboardRead.mockRejectedValue(new Error('denied'));
     const result = await readClipboardImage();
     expect(result).toBeNull();
+    expect(mockReportChromeActionFailed).not.toHaveBeenCalled();
   });
 
   it('returns null when clipboard is empty', async () => {
@@ -554,6 +563,7 @@ describe('readClipboard', () => {
     clipboardReadText.mockRejectedValue(new Error('denied'));
     mockReadClipboardText.mockRejectedValue(new Error('pasteboard unavailable'));
     expect(await readClipboard()).toBe('');
+    expect(mockReportChromeActionFailed).toHaveBeenCalledWith('terminal_clipboard_read', expect.any(Error));
   });
 });
 
@@ -570,6 +580,7 @@ describe('writeClipboard', () => {
   it('silently ignores write failures', async () => {
     clipboardWriteText.mockRejectedValue(new Error('denied'));
     await expect(writeClipboard('test')).resolves.toBeUndefined();
+    expect(mockReportChromeActionFailed).toHaveBeenCalledWith('terminal_clipboard_write', expect.any(Error));
   });
 });
 
@@ -582,16 +593,14 @@ describe('pasteIntoTerminal', () => {
   it('reads clipboard and calls writeToPty', async () => {
     const term = createMockTerminal();
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).toHaveBeenCalledWith('paste me');
   });
 
   it('wraps in bracketed paste when mode is active', async () => {
     const term = createMockTerminal({ bracketedPasteMode: true });
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).toHaveBeenCalledWith('\x1b[200~paste me\x1b[201~');
   });
 
@@ -600,8 +609,7 @@ describe('pasteIntoTerminal', () => {
     mockReadClipboardText.mockResolvedValue('');
     const term = createMockTerminal();
     const writeToPty = vi.fn();
-    pasteIntoTerminal(term as any, writeToPty);
-    await flush();
+    await pasteIntoTerminal(term as any, writeToPty);
     expect(writeToPty).not.toHaveBeenCalled();
   });
 
@@ -615,7 +623,6 @@ describe('pasteIntoTerminal', () => {
     const writeToPty = vi.fn();
     const onImagePaste = vi.fn();
     await pasteIntoTerminal(term as any, writeToPty, onImagePaste);
-    await flush();
 
     expect(writeToPty).not.toHaveBeenCalled();
     expect(onImagePaste).toHaveBeenCalledTimes(1);
@@ -629,7 +636,6 @@ describe('pasteIntoTerminal', () => {
     const writeToPty = vi.fn();
     const onImagePaste = vi.fn();
     await pasteIntoTerminal(term as any, writeToPty, onImagePaste);
-    await flush();
 
     expect(writeToPty).toHaveBeenCalledWith('some text');
     expect(onImagePaste).not.toHaveBeenCalled();

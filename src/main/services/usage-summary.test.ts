@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { classifyQuota } from '../../shared/helper-routing';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 
 vi.mock('../telemetry/local-control', () => ({ getLogDir: () => '/nonexistent-log-dir' }));
 vi.mock('./log-settings', () => ({ getSettings: () => ({ enabled: true, namespaces: {}, minLogLevel: 'info' }) }));
@@ -10,6 +12,7 @@ vi.mock('./quota-history', () => ({ quotaHistory: vi.fn(() => ({})) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { forceProviderQuota, readProviderQuota } from './provider-quota';
+import { readProviderUsage } from './provider-usage';
 import { readUsageRecords, readUsageSummary } from './usage-summary';
 
 const NOW = Date.parse('2026-11-24T12:00:00.000Z');
@@ -21,6 +24,33 @@ const line = (meta: Record<string, unknown>, ts = '2026-11-24T10:00:00.000Z') =>
 const quota = { state: 'known' as const, source: 'cli_query' as const, asOf: null, limitingWindow: 'weekly' as const, weekly: { usedPercent: 40, resetsAt: null } };
 
 describe('readUsageSummary', () => {
+  it.each([false, true])('reports provider availability with named limits for Usage and Dispatcher (all reached: %s)', async (allReached) => {
+    const now = AGY_QUOTA_AS_OF;
+    const windows = AGY_GROUP_QUOTA_WINDOWS.map((w) => allReached && w.window === 'weekly'
+      ? { ...w, limitReached: true, usedPercent: 100 } : w);
+    const raw = { ...classifyQuota(windows, now), source: 'cli_query' as const };
+    const summary = await readUsageSummary(1, { dir, now, readQuota: async () => raw });
+    const view = summary.providers.find((p) => p.id === 'antigravity-cli')!.quota!;
+    expect(view.state).toBe(allReached ? 'exhausted' : 'known');
+    expect(view.buckets).toContainEqual(expect.objectContaining({
+      group: 'Claude and GPT models', limitReached: true, resetsAt: '2026-12-18T19:29:00.000Z',
+    }));
+    expect(view.resetsAt).toBe(allReached ? raw.resetsAt : undefined);
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.mocked(readProviderQuota).mockResolvedValue(raw);
+    try {
+      const report = (await readProviderUsage(1)).providers.find((p) => p.provider === 'antigravity-cli')!;
+      expect(report.quota.state).toBe(view.state);
+      expect(report.quota.buckets).toContainEqual(expect.objectContaining({
+        group: 'Claude and GPT models', remainingPercent: 0, limitReached: true, resetsAt: '2026-12-18T19:29:00.000Z',
+      }));
+    } finally {
+      clock.mockRestore();
+      vi.mocked(readProviderQuota).mockReset();
+    }
+  });
+
   it('lists every provider, reads limits only where they can be read, and totals usage by provider and role', async () => {
     fs.writeFileSync(path.join(dir, 'telemetry-a.jsonl'), [
       JSON.stringify({ t: 'signal', name: 'other' }),

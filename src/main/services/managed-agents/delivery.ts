@@ -1,4 +1,4 @@
-import { sameExactFileIdentity } from '../../util/exact-file-identity';
+import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
@@ -15,7 +15,6 @@ import { agentAccess } from '../free-agent-settings';
 import { resolveRuntimeMode } from '../chat-runtime-settings';
 import { accessLevelsFor, isAccessLevel, startableAccess } from '../../../shared/agent-access';
 import * as fsp from 'fs/promises';
-import { constants as fsConstants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
@@ -43,7 +42,7 @@ import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../../shared/skills-folder';
 import { helperTemplateFor } from './helpers';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
-import { commitAntigravityInstructions, hasAntigravityMarkerLine, parseAntigravityInstructions, planAntigravityInstructions, removeAntigravityInstructionsBlock, type AntigravityInstructionsReceipt } from './antigravity-instructions';
+import { commitAntigravityInstructions, planAntigravityInstructions, removeAntigravityInstructionsBlock, type AntigravityInstructionsReceipt } from './antigravity-instructions';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 import { withCodexHelperNote } from './codex-helper-note';
 
@@ -186,9 +185,9 @@ export async function managedSettingsRows(service: ManagedAgentsService, agent: 
 }
 
 /** The MCP servers a managed agent gets, as the providers' launch code takes them. The Clubhouse bridge is separate. */
-export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
+export function mcpServersOf(resolved: Resolved, installation?: InstallationLaunch): Record<string, McpServerDef> {
   const servers: Record<string, McpServerDef> = {};
-  for (const mcp of resolved.mcps) {
+  for (const mcp of installation ? installation.ordinary(resolved.mcps) : resolved.mcps) {
     if (mcp.id === CLUBHOUSE_MCP_PART_ID || mcp.content.serverKey === 'clubhouse') continue;
     const c = mcp.content;
     const def: McpServerDef = c.transport === 'stdio'
@@ -203,7 +202,9 @@ export function mcpServersOf(resolved: Resolved): Record<string, McpServerDef> {
 
 export async function resolveManagedMcpServers(service: ManagedAgentsService, agent: DurableAgentConfig): Promise<Record<string, McpServerDef>> {
   if (!agent.managed) return {};
-  return mcpServersOf(await resolveSetup(service, agent.managed, agent));
+  const resolved = await resolveSetup(service, agent.managed, agent);
+  installationDelivery.require(agent.id);
+  return mcpServersOf(resolved);
 }
 
 function insideDir(dir: string, rel: string): string {
@@ -863,10 +864,13 @@ export async function deliverManagedSetup(params: {
   provider: OrchestratorProvider;
   /** Where a skill folder Clubhouse didn't write is moved before a managed one replaces it. */
   backupRoot?: string;
+  installation?: InstallationLaunch;
 }): Promise<DeliveryRecord | null> {
   const { service, projectPath, agent, provider } = params;
   if (!agent.managed || !agent.worktreePath) return null;
   const resolved = await resolveSetup(service, agent.managed, agent);
+  installationDelivery.require(agent.id, params.installation);
+  const servers = mcpServersOf(resolved, params.installation);
   if (resolved.missing.length > 0) {
     appLog('core:managed', 'warn', 'Managed setup lists parts that no longer exist; skipped', { meta: { agentId: agent.id, missing: resolved.missing.length } });
   }
@@ -880,7 +884,7 @@ export async function deliverManagedSetup(params: {
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
   // Antigravity: every check runs before anything is written, so a refusal leaves the folder as it was (#3792).
   const agyInstructions = antigravity ? await planAntigravityInstructions(worktree, instructions) : null;
-  const servers = mcpServersOf(resolved);
+  params.installation?.check();
   // Antigravity's MCP file holds the person's servers too: the managed ones are merged in, never written over it.
   // The merge checks before it writes, so it runs before anything else is written.
   if (antigravity) await mergeAntigravityMcp(worktree, servers);
@@ -888,8 +892,6 @@ export async function deliverManagedSetup(params: {
   try {
     if (agyInstructions) await commitAntigravityInstructions(agyInstructions);
     else {
-      // Codex writes AGENTS.md whole, as it always has. An AGENTS.md from an Antigravity start is checked first (#3792).
-      if (provider.id === CODEX_ID) await keepTextBesideAntigravityBlock(agent.id, worktree);
       assertRemoteManagementAuthority();
       await provider.writeInstructions(worktree, instructions);
     }
@@ -902,7 +904,7 @@ export async function deliverManagedSetup(params: {
       // A built-in skill folder name, never project content.
       appLog('core:managed', 'info', `${projectOwnSkillNote(folder)}; its built-in isn't delivered`, { meta: { agentId: agent.id, folder } });
     }
-    if (!antigravity) await writeMcpFile(worktree, provider, servers);
+    if (!antigravity && !params.installation) await writeMcpFile(worktree, provider, servers);
     if (provider.id === CLAUDE_CODE_ID) await writeClaudeExcludes(worktree, provider);
     // Another CLI doesn't read them, so the entries Clubhouse added for Claude Code come out.
     else await removeManagedClaudeExcludes(worktree);
@@ -914,19 +916,20 @@ export async function deliverManagedSetup(params: {
         appLog('core:managed', 'warn', 'Could not take Clubhouse\'s servers out of the Antigravity MCP file', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
       });
     }
-    // Another CLI that doesn't write AGENTS.md whole gets Clubhouse's Antigravity block taken out; the rest stays. Codex replaces the file, as before.
+    // Another CLI that doesn't use AGENTS.md cleans up a stale untracked managed AGENTS.md (or strips any legacy Antigravity block from a tracked one). Codex replaces AGENTS.md whole.
     if (!antigravity && provider.id !== CODEX_ID) {
       await removeAntigravityInstructionsBlock(worktree, (rel) => isTrackedFile(worktree, rel)).catch((err: unknown) => {
         // telemetry-exempt: logged; this CLI's start goes ahead as it did before #3792.
-        appLog('core:managed', 'warn', 'Could not take Clubhouse\'s Antigravity block out of AGENTS.md', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
+        appLog('core:managed', 'warn', 'Could not clean up AGENTS.md from an earlier Antigravity start', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });
       });
     }
   } catch (err) {
     if (!antigravity || isManagedStartRefused(err)) throw err;
     // Part of the setup may be on disk: the start doesn't go ahead on it.
     throw new ManagedStartRefused('antigravity_delivery_incomplete',
-      `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again; text outside Clubhouse's block in AGENTS.md is kept.`, { cause: err });
+      `The agent's setup couldn't be written in full (${err instanceof Error ? err.message : String(err)}), so it did not start. Wake it again.`, { cause: err });
   }
+  params.installation?.check();
   const record = setupFingerprint(agent, resolved);
   return {
     ...record,
@@ -943,97 +946,6 @@ export async function deliverManagedSetup(params: {
     ...(resolved.missing.length > 0 && { missing: resolved.missing.length }),
     ...(agyInstructions && { instructionsLimit: agyInstructions.receipt }),
   };
-}
-
-/**
- * Before Codex writes AGENTS.md whole, over a file an Antigravity start left
- * (#3792): with the person's text beside a valid Clubhouse block, the file's
- * exact bytes are copied to app data (never over an earlier copy); a copy
- * that can't be made refuses the start, so nothing is overwritten. Markers
- * that can't be read, or a link whose file has markers, also refuse with how
- * to fix it. So does an AGENTS.md whose text can't be known: unreadable, a
- * link Clubhouse can't follow, or something other than a plain file or
- * folder (never read, since that could block). An AGENTS.md that is
- * missing, a folder, a link to nothing, or text without Antigravity markers
- * is Codex's as before.
- */
-/** For tests. */
-export const _keepTextBesideAntigravityBlockForTesting = (agentId: string, worktree: string) => keepTextBesideAntigravityBlock(agentId, worktree);
-
-async function keepTextBesideAntigravityBlock(agentId: string, worktree: string): Promise<void> {
-  const file = path.join(worktree, ANTIGRAVITY_PATHS.instructions);
-  const unknown = (why: string) => new ManagedStartRefused('antigravity_instructions_unsafe',
-    `Clubhouse can't read ${ANTIGRAVITY_PATHS.instructions} (${why}), so it can't tell whether an Antigravity start left your text in it, and Codex won't write over it. Nothing was written and the agent did not start. Make AGENTS.md a plain, readable file (or remove it), then wake it again.`);
-  const code = (err: unknown) => (err as NodeJS.ErrnoException).code ?? 'unknown';
-  let st;
-  try {
-    st = await fsp.lstat(file, { bigint: true });
-  } catch (err) {
-    if (code(err) === 'ENOENT') return;
-    throw unknown(code(err));
-  }
-  // A folder can't be written over (Codex's write fails, as before); any other non-file is never read, which could block.
-  if (st.isDirectory()) return;
-  // What the read must find: the plain file lstat saw, or the link's target.
-  let expected = st;
-  if (st.isSymbolicLink()) {
-    let target;
-    try {
-      target = await fsp.stat(file, { bigint: true });
-    } catch (err) {
-      // A link to nothing holds no text to lose: Codex's write goes ahead as before.
-      if (code(err) === 'ENOENT') return;
-      throw unknown(`a link Clubhouse can't follow: ${code(err)}`);
-    }
-    if (!target.isFile()) throw unknown('a link to something other than a plain file');
-    expected = target;
-  } else if (!st.isFile()) {
-    throw unknown('not a plain file');
-  }
-  // Read through a handle, and only if it is the file checked above: a plain
-  // file is opened without following links, and a swap in between refuses.
-  let bytes: Buffer;
-  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
-  try {
-    const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (st.isSymbolicLink() ? 0 : (fsConstants.O_NOFOLLOW ?? 0));
-    handle = await fsp.open(file, flags);
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || !sameExactFileIdentity(opened, expected)) throw unknown('it changed while Clubhouse read it');
-    bytes = await handle.readFile();
-  } catch (err) {
-    if (isManagedStartRefused(err)) throw err;
-    throw unknown(code(err));
-  } finally {
-    await handle?.close();
-  }
-  if (st.isSymbolicLink()) {
-    // Read through the link only to see whether an Antigravity start wrote there; never written through when it did.
-    if (!hasAntigravityMarkerLine(bytes)) return;
-    throw new ManagedStartRefused('antigravity_instructions_unsafe',
-      `${ANTIGRAVITY_PATHS.instructions} is a link and has Clubhouse's Antigravity block markers, so Codex won't write over it. Nothing was written and the agent did not start. Replace the link with a plain file, or take the clubhouse-managed block out of the file it points to.`);
-  }
-  if (!hasAntigravityMarkerLine(bytes)) return;
-  let outside: Buffer;
-  try {
-    const parsed = parseAntigravityInstructions(bytes);
-    outside = parsed.hasBlock ? Buffer.concat([parsed.before, parsed.after]) : bytes;
-  } catch (err) {
-    if (!isManagedStartRefused(err)) throw err;
-    throw new ManagedStartRefused('antigravity_instructions_markers',
-      `${ANTIGRAVITY_PATHS.instructions} has Clubhouse's Antigravity block markers repeated, out of order or edited, so Codex won't write over it: your text in it could be lost. Nothing was written and the agent did not start. Leave one BEGIN and one END clubhouse-managed line exactly as Clubhouse wrote them, or remove both.`);
-  }
-  if (outside.length === 0) return;
-  // Loaded here, not at the top: before-managed reads state-store, which already imports this module through service.
-  const { backupInstructions } = await import('./before-managed');
-  let kept: string | null;
-  try {
-    kept = await backupInstructions(agentId, ANTIGRAVITY_PATHS.instructions, bytes);
-  } catch (err) {
-    throw new ManagedStartRefused('antigravity_codex_backup_failed',
-      `Clubhouse couldn't keep a copy of ${ANTIGRAVITY_PATHS.instructions} (${err instanceof Error ? err.message : String(err)}), which has your text beside the Antigravity block, so Codex won't write over it. Nothing was written and the agent did not start. Move your text out of AGENTS.md, or free space in Clubhouse's app data, then wake it again.`, { cause: err });
-  }
-  // A file name in app data only, never content.
-  appLog('core:managed', 'info', 'Kept a copy of AGENTS.md before Codex replaces it', { meta: { agentId, copy: kept } });
 }
 
 /** Whether git tracks `rel` in `worktree`; null when git can't say. */

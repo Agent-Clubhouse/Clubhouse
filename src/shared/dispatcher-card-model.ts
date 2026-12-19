@@ -22,6 +22,7 @@ export const DISPATCHER_REACH: ReadonlyArray<{ action: GrantAction; verb: string
   { action: 'agent.display', verb: 'change its name and look', label: 'Change name and look' },
   { action: 'agent.configure', verb: 'change its model', label: 'Change CLI and model' },
   { action: 'agent.grant', verb: 'change its setup and permissions', label: 'Change setup and permissions' },
+  { action: 'connection.read', verb: 'view its connections', label: 'View connections' },
   { action: 'connection.manage', verb: 'connect it to other agents', label: 'Make connections' },
 ];
 
@@ -35,6 +36,8 @@ export interface ReachRow {
   mode: GrantChangeMode;
   /** Set on every agent, so it can only change in all of its permissions. */
   everyAgent: boolean;
+  /** Viewing still follows connection management on this target. */
+  followsConnections?: boolean;
 }
 
 const RANK: Record<GrantChangeMode, number> = { off: 0, ask: 1, allow: 2 };
@@ -54,8 +57,11 @@ export function reachRows(view: Pick<AgentGrantsView, 'rows'>): ReachRow[] {
     const any = view.rows.find((r: GrantRow) => r.action === action && r.target.kind === 'any');
     const connectedMode = connected?.mode ?? 'off';
     const anyMode = any?.mode ?? 'off';
-    const everyAgent = anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
-    return { action, label, verb, mode: everyAgent ? anyMode : connectedMode, everyAgent };
+    const explicitAny = action !== 'connection.read' || any?.source === 'user' || any?.source === 'dispatcher' || any?.source === 'self' || any?.source === 'template';
+    const widerApplies = explicitAny && anyMode !== 'off' && RANK[anyMode] >= RANK[connectedMode];
+    const everyAgent = widerApplies && (action !== 'connection.read' || anyMode === 'allow');
+    return { action, label, verb, mode: widerApplies ? anyMode : connectedMode, everyAgent,
+      ...(action === 'connection.read' && { followsConnections: connected?.followsConnections === true && !widerApplies }) };
   });
 }
 

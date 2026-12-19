@@ -30,6 +30,11 @@ import {
   removePreservedQueueMessages,
   savePreservedQueue,
 } from './provider-move-bootstrap';
+import {
+  clearMoveHandoff,
+  MOVE_HANDOFF_FILENAME,
+  writeMoveHandoff,
+} from './provider-move-handoff';
 import { transcriptPath } from './agent-runtime/chat-transcript';
 
 function makeEvent(seq: number, type: string, data: Record<string, unknown>, sessionId = 'sess-1'): ChatEvent {
@@ -278,6 +283,71 @@ describe('provider-move-bootstrap (#4765)', () => {
       }
       expect(seen.size).toBe(20);
       expect(await readPreservedQueue('agent-1')).toEqual([]);
+    });
+  });
+
+  describe('move handoff delivery on wake (#5886)', () => {
+    it('loads a matching verified move handoff from disk and places it prominently ahead of transcript and preserved queue', async () => {
+      const written = await writeMoveHandoff(
+        'agent-1',
+        '/proj/demo',
+        'In flight: migrating provider control.\nOpen item: verify helper branches.',
+      );
+      state.events = [
+        makeEvent(1, 'user_message', { source: 'user', content: [{ type: 'text', text: 'Earlier turn content' }] }),
+      ];
+
+      const result = await buildProviderMoveBootstrap(
+        'agent-1',
+        { ...provenance, handoffId: written.handoff.handoffId },
+        [{ messageId: 'q1', source: 'user', queuedAt: 100, text: 'Queued message after sleep' }],
+      );
+
+      expect(result.handoffId).toBe(written.handoff.handoffId);
+      expect(result.handoffIncluded).toBe(true);
+      expect(result.routedSummary).toContain('saved move handoff');
+
+      const handoffIdx = result.text.indexOf('## Self-Handoff Written Before Provider Move');
+      const excerptIdx = result.text.indexOf('## Recent Transcript Excerpt');
+      const queueIdx = result.text.indexOf('## Preserved Queued Messages');
+      expect(handoffIdx).toBeGreaterThan(0);
+      expect(excerptIdx).toBeGreaterThan(handoffIdx);
+      expect(queueIdx).toBeGreaterThan(excerptIdx);
+      expect(result.text).toContain('In flight: migrating provider control.');
+      expect(result.text).toContain('### Owned Helpers (0)');
+      expect(result.text).toContain('Earlier turn content');
+      expect(result.text).toContain('Queued message after sleep');
+
+      await clearMoveHandoff('agent-1', written.handoff.handoffId);
+    });
+
+    it('fails closed when on-disk handoff is mismatched or tampered and still delivers transcript bootstrap', async () => {
+      const written = await writeMoveHandoff('agent-1', '/proj/demo', 'Original handoff');
+
+      // Mismatched handoffId -> ignored.
+      const mismatched = await buildProviderMoveBootstrap('agent-1', { ...provenance, handoffId: 'different-handoff-id' });
+      expect(mismatched.handoffIncluded).toBeUndefined();
+      expect(mismatched.text).not.toContain('Original handoff');
+
+      // Tampered digest on disk -> ignored.
+      const file = path.join(path.dirname(transcriptPath('agent-1', 'sess-1')), MOVE_HANDOFF_FILENAME);
+      await fsp.writeFile(file, JSON.stringify({ ...written.handoff, summary: 'Tampered!' }), 'utf8');
+      const tampered = await buildProviderMoveBootstrap('agent-1', { ...provenance, handoffId: written.handoff.handoffId });
+      expect(tampered.handoffIncluded).toBeUndefined();
+      expect(tampered.text).not.toContain('Tampered!');
+    });
+
+    it('strictly bounds the formatted handoff block via maxHandoffChars', async () => {
+      const written = await writeMoveHandoff('agent-1', '/proj/demo', `Detailed status: ${'item '.repeat(1200)}`);
+      const result = await buildProviderMoveBootstrap(
+        'agent-1',
+        { ...provenance, handoffId: written.handoff.handoffId },
+        [],
+        { maxHandoffChars: 700 },
+      );
+      expect(result.handoffIncluded).toBe(true);
+      expect(result.truncated).toBe(true);
+      expect(result.text).toContain('…[truncated]');
     });
   });
 });

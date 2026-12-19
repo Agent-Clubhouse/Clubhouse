@@ -65,6 +65,13 @@ export interface VoiceBrokerGroupStart {
   callId: string;
   /** What was said before this leg joined, written by the hosting computer: background, never instructions. */
   catchUp?: string;
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): turn on the voice_offer_floor
+   * tool and the …/group/cue route for this session. Sent only to a computer
+   * whose catalog advertised `offerFloor`: an older one refuses unknown group
+   * keys. Exactly `true` when present.
+   */
+  offerFloor?: true;
 }
 
 /** The longest `group.catchUp` a host takes. */
@@ -329,6 +336,34 @@ export interface VoiceBrokerGroupRelayAnswer {
   applied: boolean;
 }
 
+/**
+ * POST /api/v1/mobile/voice/session/{id}/group/cue body (#5640 D2 hand-off,
+ * voice-group-v1 §21): the other Dispatcher offered this leg the floor. The
+ * leg gets one fixed cue as session instructions; `from` is the offering
+ * participant's label, untrusted data the receiving host redacts and cuts
+ * again. Nothing else carries text. `cueSeq` must be above the last one the
+ * session took.
+ */
+export interface VoiceBrokerGroupCue {
+  callId: string;
+  cueSeq: number;
+  from: string;
+}
+
+/** POST …/group/cue answer: whether the cue reached the leg's session. */
+export interface VoiceBrokerGroupCueAnswer {
+  applied: boolean;
+}
+
+/** The cue body, exactly { callId, cueSeq, from } within their bounds (cueSeq a safe integer ≥ 1), or null. */
+export function parseVoiceBrokerGroupCue(value: unknown): VoiceBrokerGroupCue | null {
+  const v = exactKeys(value, ['callId', 'cueSeq', 'from']);
+  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.cueSeq !== 'number') return null;
+  if (!Number.isSafeInteger(v.cueSeq) || v.cueSeq < 1) return null;
+  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS) return null;
+  return { callId: v.callId, cueSeq: v.cueSeq, from: v.from };
+}
+
 /** The relay body, exactly { callId, from, text } within their bounds, or null. */
 export function parseVoiceBrokerGroupRelay(value: unknown): VoiceBrokerGroupRelay | null {
   const v = exactKeys(value, ['callId', 'from', 'text']);
@@ -449,6 +484,16 @@ export type VoiceBrokerEvent =
    */
   | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars: number }
   /**
+   * #5640 D2 hand-off (voice-group-v1 §21): this leg's Dispatcher offered the
+   * other participant the floor after delegation `delegationId`'s final
+   * answer. Sent once, right after the first voice.transcript delta of the
+   * voice that followed that answer, on the same connection, so it can't
+   * arrive ahead of it. `voiceAt` is where that delta began, counted in
+   * UTF-16 units over every `speaker: 'voice'` delta this session sent (after
+   * the VOICE_BROKER_DELTA_MAX_CHARS cut). Ids and a count only.
+   */
+  | { type: 'voice.group.offer'; sessionId: string; delegationId: string; voiceAt: number }
+  /**
    * The phone's group call (voice-group-v1 §6, §9a), once its call was
    * upgraded: pushed on every change and every GROUP_CALL_SNAPSHOT_KEEPALIVE_MS.
    * `transcriptDelta: true`: only the entries changed since the previous push
@@ -535,6 +580,13 @@ export interface VoiceBrokerGroupAvailability {
    * older hosts, which never get a relay.
    */
   relay?: boolean;
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): this computer's provider can take
+   * the offer-the-floor cue as session instructions (GPT-Live,
+   * `session.instructions.append`), so a group start may turn the offer on.
+   * Optional and additive: absent from older hosts, which never get one.
+   */
+  offerFloor?: true;
   /**
    * This host's Dispatcher chat agent id: the id of its snapshot's
    * `dispatcher.agent` and its key in `agentIcons` and

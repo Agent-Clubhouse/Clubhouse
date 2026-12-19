@@ -35,7 +35,6 @@ import { ActionsSettingsView } from '../features/actions/ActionsSettingsView';
 import { DispatcherSettingsView } from '../features/settings/DispatcherSettingsView';
 import { PartLibraryView } from '../features/managed/PartLibraryView';
 import { TemplatesSettingsView } from '../features/managed/TemplatesSettingsView';
-import { OrchestrationSettingsView } from '../features/managed/OrchestrationSettingsView';
 import { SwitchAgentsSettingsView } from '../features/managed/SwitchAgentsSettingsView';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId } from '../stores/remoteProjectStore';
 import { AnnexDisabledView } from './AnnexDisabledView';
@@ -101,7 +100,7 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'dispatcher') return <RemoteDispatcherSettingsView key={key} satelliteId={props.satelliteId} hostName={props.hostName} />;
   if (settingsSubPage === 'smart-selection') return <RemoteSmartRoutingSettingsView key={key} satelliteId={props.satelliteId} hostName={props.hostName} />;
   if (settingsSubPage === 'updates') return <RemoteUpdatesSettingsView key={key} satelliteId={props.satelliteId} fingerprint={props.fingerprint} hostName={props.hostName} />;
-  if (settingsSubPage === 'helpers') return <RemoteHelpersPage key={key} {...props} />;
+  if (settingsSubPage === 'helpers' || settingsSubPage === 'managed-orchestration') return <RemoteHelpersPage key={key} {...props} />;
   if (settingsSubPage === 'actions') return <ActionsSettingsView key={key} remoteHost={{ host: props.fingerprint, label: props.hostName }} />;
   if (settingsSubPage === 'orchestrators') return <RemoteOrchestratorSettingsView key={key} {...props} />;
   if (settingsSubPage === 'display') return <RemoteDisplaySettingsView key={key} {...props} />;
@@ -111,7 +110,6 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'managed-blocks') return <RemoteManagedPartLibraryView key={`${key}:block`} kind="block" {...props} />;
   if (settingsSubPage === 'managed-skills') return <RemoteManagedPartLibraryView key={`${key}:skill`} kind="skill" {...props} />;
   if (settingsSubPage === 'managed-mcp') return <RemoteManagedPartLibraryView key={`${key}:mcp`} kind="mcp" {...props} />;
-  if (settingsSubPage === 'managed-orchestration') return <OrchestrationSettingsView />;
   if (settingsSubPage === 'managed-switch') {
     return (
       <RemoteReadOnlySettingsPage
@@ -401,7 +399,8 @@ export function MainContentView() {
       if (settingsSubPage === 'keyboard-shortcuts') return <KeyboardShortcutsSettingsView />;
       if (settingsSubPage === 'experimental') return <ExperimentalSettingsView />;
       if (settingsSubPage === 'goobers') return <GoobersSettingsView />;
-      if (settingsSubPage === 'helpers') return <HelpersSettingsView hideComputerSelect={hideNestedHostSelect} />;
+      // Orchestration was folded into Helpers (#3926); the old page id still opens it.
+      if (settingsSubPage === 'helpers' || settingsSubPage === 'managed-orchestration') return <HelpersSettingsView hideComputerSelect={hideNestedHostSelect} />;
       if (settingsSubPage === 'smart-selection') return <SmartSelectionSettingsView />;
       if (settingsSubPage === 'usage') return <UsageSettingsView />;
       if (settingsSubPage === 'dispatcher') return <DispatcherSettingsView />;
@@ -411,7 +410,6 @@ export function MainContentView() {
       if (settingsSubPage === 'managed-skills') return <PartLibraryView key="skill" kind="skill" />;
       if (settingsSubPage === 'managed-mcp') return <PartLibraryView key="mcp" kind="mcp" />;
       if (settingsSubPage === 'managed-templates') return <TemplatesSettingsView />;
-      if (settingsSubPage === 'managed-orchestration') return <OrchestrationSettingsView />;
       if (settingsSubPage === 'managed-switch') return <SwitchAgentsSettingsView />;
       if (settingsSubPage === 'feedback') return <FeedbackSettingsView />;
       if (settingsSubPage === 'about') return <AboutSettingsView />;

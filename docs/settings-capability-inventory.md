@@ -87,14 +87,15 @@ The review covers the controls in `AppAgentSettings`:
 
 - Default access
 - Default quick agent mode
-- Prompt for session name
 - Sleep idle chat agents after
 - Chat view
 - Rich chat content
 - The per-CLI enable toggle, View and Hook server rows
 - CLI availability, which is a non-persisted status
 
-`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row was removed, while the store, the read and the resolution order are unchanged.
+`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row and its unused `source_control` settings channels were removed, while the store, the startup copy and the resolution order are unchanged.
+
+`app.orchestrators.prompt-for-session-name` (the sleep-time session name prompt and its Settings rows) was retired in #4747: the sleep-time prompt dialog, trigger, renderer store and app/project/remote Settings rows were removed, while the persisted `session-settings.json` store, IPC channels and Annex paired-host routes remain for backward compatibility with older peers.
 
 Each row names its persisted file and field, default, inheritance, lifecycle,
 local write channel, audit key and revision behavior. Its remote reads are the
@@ -246,6 +247,50 @@ it and stays unclassified.
 `log-settings.ts` and `local-control.ts` are pinned. This review adds no new
 capability.
 
+The specialized `app.telemetry-export.dispatcher` entry separately classifies
+`get_telemetry_export` and `update_telemetry_export`. They reuse the existing
+telemetry controls, validator and encrypted secret store. Reads expose hosts,
+levels, on/off, closed health states and set/not-set credential status only.
+Writes require the existing app settings ability and exact-call human approval
+in Needs you, including when the ability is Allow; the preview names recipients
+and consent/storage warnings. No new remote, helper-content or history-export
+authority is added. Both privacy display integrations must be installed before
+the write tool admits a call. Source pins cover the service, schema and display
+projection. Independent review and live desktop/provider acceptance are deferred.
+
+The Dispatcher operation now derives its preview and execution target from one
+immutable primary-settings/secret snapshot. Revisions use process-private keyed
+fingerprints and writer generations; they are never credential digests exposed
+to a caller. Target evidence includes backend, scheme, host and effective port.
+`telemetry/mutation-lock.ts` serializes supported mutations; preview waits release
+the holder. A private operation token fences logical commits and exporter/test
+dispatch after asynchronous preparation. Logical cache commit and asynchronous
+durability remain separate; this is not a multi-file atomicity claim. An enabled
+destination is durably paused before replacement, so partial persistence leaves
+that destination off. Internal pause/reconfiguration never creates a history offer.
+
+Writer inventory for this operation:
+
+- `telemetry/settings.ts:updateTelemetrySettings`: UI and IPC control actions,
+  remote settings control actions, graduation and developer-rule migration,
+  legacy-secret migration cleanup, backfill bookkeeping, startup host adoption,
+  install identity save/reset/delete, and `recordAppSession` version metadata.
+- `telemetry/secret-store.ts:writeSecrets/updateSecrets/deleteSecrets`: UI/IPC
+  credential changes and clears, legacy migration, direct main callers, and
+  safeStorage key-rotation re-encryption. The same safeStorage file and 0600 mode
+  remain in use.
+- `experimental-settings.ts:updateFlags`: `setStoredFlag` (including telemetry
+  opt-in) and the ordinary Settings save that preserves main-owned flags or marks
+  them unknown after an unreadable primary. Both serialize; only changes to the
+  telemetry flag advance its revision.
+- `bootstrap.ts`: startup, enable/restart/disable and test dispatch serialize.
+  Identity generation, values and rotation stay with their existing helpers;
+  only the existing identity settings update receives the holder's precondition.
+
+Real-store/precondition interleavings are exercised by
+`telemetry-export-settings.interleavings.test.ts`, with fake encryption/exporters
+and sentinel credentials. No live endpoint or recorded-history sender is used.
+
 ### About (`app.about`)
 
 This review lists every component in `AboutSettingsView.tsx`. The panels the
@@ -264,9 +309,9 @@ patches section) are not part of it and stay unclassified.
 
 ### Helpers (`app.helpers`)
 
-This review lists every component in `HelpersSettingsView.tsx`. The
-paired-host view the Computer select switches to (`RemoteHelpersSettingsView`)
-is in its own file and stays unclassified here.
+This review lists every component in `HelpersSettingsView.tsx` and
+`OrchestrationIntro.tsx`. The paired-host view the Computer select switches to
+(`RemoteHelpersSettingsView`) is in its own file and stays unclassified here.
 
 - Default helper template and Let orchestrators choose helper templates are
   saved in the managed-agents `state.json` (`defaultHelperTemplateId`,
@@ -282,6 +327,12 @@ is in its own file and stays unclassified here.
 - Deleted helpers without an orchestrator lists deleted helpers whose
   orchestrator is gone. Remove and Clear all ask first, then remove those
   records. They are local only.
+- The Orchestration section (`OrchestrationIntro.tsx`, rendered at the top of
+  both `HelpersSettingsView` and `RemoteHelpersSettingsView`) explains that
+  orchestration is turned on in each agent's own Helpers page (with its
+  per-agent helper limit) and that templates can turn it on, with an Open Smart
+  routing button. The former `managed-orchestration` page id stays an alias
+  that opens Helpers (#3926).
 
 ### Smart routing (`app.smart-selection`)
 
@@ -379,12 +430,6 @@ presence list, is not part of it.
 `agent-provider-control.ts` and
 `orchestration-policy.ts` are pinned. This review
 adds no new capability.
-
-### Orchestration (`app.managed-orchestration`)
-
-The page has no settings. It explains that orchestration is turned on in each
-agent's own Helpers page, and that templates can turn it on. Its two buttons
-open the Helpers and Smart routing pages.
 
 ### Move to managed (`app.managed-switch`)
 

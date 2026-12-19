@@ -253,20 +253,37 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     expect(launchRes.completed).toBe(false);
     expect(launchRes.error).toBe('judge_aborted');
 
+    let releaseKill!: () => void;
+    const killGate = new Promise<void>((resolve) => { releaseKill = resolve; });
+    killAgentMock.mockImplementationOnce(() => killGate);
     let disposeDone = false;
     const disposePromise = defaultDisposeJudgeHelper('judge-inflight-1').then(() => {
       disposeDone = true;
     });
-    await new Promise((r) => setTimeout(r, 15));
-    // defaultDisposeJudgeHelper MUST wait for the in-flight spawn rather than seeing isAgentRunning()===false early!
-    expect(disposeDone).toBe(false);
+    try {
+      // defaultDisposeJudgeHelper MUST wait for the in-flight spawn rather than seeing isAgentRunning()===false early!
+      expect(getDurableConfigMock).not.toHaveBeenCalled();
+      expect(disposeDone).toBe(false);
 
-    // Now spawnAgent resolves and the process starts -> both launcher cleanup and dispose kill + dispose it.
-    releaseSpawn();
-    await disposePromise;
+      releaseSpawn();
+      await vi.waitFor(() => expect(killAgentMock).toHaveBeenCalledTimes(1));
+      expect(getDurableConfigMock).not.toHaveBeenCalled();
+      expect(disposeHelperMock).not.toHaveBeenCalled();
+      expect(disposeDone).toBe(false);
+      releaseKill();
+      await disposePromise;
+    } finally {
+      releaseSpawn();
+      releaseKill();
+      await Promise.allSettled([disposePromise]);
+    }
     expect(disposeDone).toBe(true);
     expect(killAgentMock).toHaveBeenCalledWith('judge-inflight-1', '/tmp/fake-dispatcher-helpers');
     expect(disposeHelperMock).toHaveBeenCalledWith('/tmp/fake-dispatcher-helpers', 'judge-inflight-1');
+    expect(killAgentMock).toHaveBeenCalledTimes(2);
+    expect(disposeHelperMock).toHaveBeenCalledTimes(2);
+    expect(getDurableConfigMock).toHaveBeenCalledTimes(1);
+    expect(disposeHelperMock.mock.invocationCallOrder[0]!).toBeLessThan(getDurableConfigMock.mock.invocationCallOrder[0]!);
   });
 
   it('bounds the in-flight spawn wait in defaultDisposeJudgeHelper so a stalled spawnAgent never wedges disposal (#4897 final #1)', async () => {

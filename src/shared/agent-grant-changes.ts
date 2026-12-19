@@ -1,4 +1,4 @@
-import { isGrantAction, SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
+import { evaluateGrant, targetCovers, isGrantAction, SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
 
 /**
  * Changes to an agent's Clubhouse permissions (#2971, part of #2921), saved
@@ -21,9 +21,30 @@ export interface GrantChange {
   target: GrantTarget;
   mode: GrantChangeMode;
   /** Who made it, shown beside it. */
-  by?: 'user' | 'dispatcher';
+  by?: 'user' | 'dispatcher' | 'self';
   /** ISO time, for "changed 2m ago". */
   at?: string;
+}
+
+export type GrantChangeOrigin = 'user' | 'dispatcher' | 'self' | 'undo';
+
+/** One recorded permission change in app-data history, for audit display and lossless one-click undo. */
+export interface GrantChangeHistoryEntry {
+  id: string;
+  at: string;
+  action: GrantAction;
+  target: GrantTarget;
+  beforeMode: GrantChangeMode;
+  afterMode: GrantChangeMode;
+  by: GrantChangeOrigin;
+  /** Prior own-change entry before this change (absent when none existed, e.g. connection.read following connection.manage). */
+  beforeOwnChange?: GrantChange;
+  /** Optional bounded reason supplied by the agent. */
+  reason?: string;
+  /** ISO time this entry was undone, if undone. */
+  undoneAt?: string;
+  /** History entry id that undid this change, if undone. */
+  undoneByEntryId?: string;
 }
 
 export interface AgentGrantChanges {
@@ -92,16 +113,28 @@ export function templateBase(defaults: readonly Grant[], saved: AgentGrantChange
   return overlay(defaults, saved?.template, () => 'template', facts);
 }
 
+function ownChangeSource(by: GrantChange['by']): 'user' | 'dispatcher' | 'self' {
+  if (by === 'dispatcher') return 'dispatcher';
+  if (by === 'self') return 'self';
+  return 'user';
+}
+
 /** The grants an agent has: its defaults, its template's layer, then its own changes. */
 export function applyGrantChanges(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): Grant[] {
-  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => (c.by === 'dispatcher' ? 'dispatcher' : 'user'), facts);
+  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => ownChangeSource(c.by), facts);
 }
 
 /** What an agent carries over its defaults, the template's and its own together (its own win): for Copy and Save as template. */
 export function carriedGrants(saved: AgentGrantChanges | undefined): GrantChange[] {
   const out = new Map<string, GrantChange>();
   for (const c of [...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
-    if (!isFixedGrant(c) && !isHelperControlRow(c)) out.set(grantKey(c), { action: c.action, target: c.target, mode: c.mode });
+    if (isFixedGrant(c) || isHelperControlRow(c)) continue;
+    // Never carry self-permission auto-apply (`grant.self.write = allow`) into copies or templates.
+    if (c.action === 'grant.self.write' && c.mode === 'allow') {
+      out.delete(grantKey(c));
+      continue;
+    }
+    out.set(grantKey(c), { action: c.action, target: c.target, mode: c.mode });
   }
   return [...out.values()];
 }
@@ -136,7 +169,7 @@ function parseEntries(list: unknown, withWho: boolean): GrantChange[] {
     if (!isGrantAction(action) || !isGrantTarget(target) || (mode !== 'allow' && mode !== 'ask' && mode !== 'off')) continue;
     out.push({
       action, target: rebuildTarget(target), mode,
-      ...(withWho && (by === 'user' || by === 'dispatcher') && { by }),
+      ...(withWho && (by === 'user' || by === 'dispatcher' || by === 'self') && { by }),
       ...(withWho && typeof at === 'string' && at.length <= 40 && { at }),
     });
   }
@@ -204,15 +237,202 @@ function isGrantTarget(t: unknown): t is GrantTarget {
   }
 }
 
+/** The saved rows and main-owned facts used by every connection-view query. */
+export interface ConnectionReadEvidence {
+  caller: GrantCaller;
+  grants: readonly Grant[];
+  saved?: AgentGrantChanges;
+  verified: boolean;
+  dispatcher?: boolean;
+  scribe?: boolean;
+}
+
+/** Explicit view choices after the template and own layers, including Off. */
+function explicitConnectionReads(evidence: ConnectionReadEvidence): GrantChange[] {
+  const rows = new Map<string, GrantChange>();
+  for (const g of [...evidence.grants, ...(evidence.saved?.template ?? []), ...(evidence.saved?.changes ?? [])]) {
+    if (g.action === 'connection.read') rows.set(grantKey(g), g);
+  }
+  return [...rows.values()];
+}
+
+/** Availability only: every call still checks its resolved target. */
+export function hasConnectionRead(evidence: ConnectionReadEvidence): boolean {
+  if (evidence.scribe) return false;
+  const rows = explicitConnectionReads(evidence);
+  if (rows.some(g => g.mode !== 'off')) return true;
+  if (rows.some(g => g.target.kind === 'any')) return false;
+  return evidence.grants.some(g => g.action === 'connection.manage');
+}
+
+const CONNECTION_MODE_RANK = { off: 0, ask: 1, allow: 2 } as const;
+
+/** A conservative ceiling for a whole scope, without enumerating possible calls. */
+export function connectionReadScope(evidence: ConnectionReadEvidence, target: GrantTarget): GrantChangeMode {
+  if (evidence.scribe) return 'off';
+  const rows = explicitConnectionReads(evidence);
+  const covering = rows.filter(g => widerOrSame(g.target, target));
+  const highest = (grants: readonly { mode: GrantChangeMode }[]) => grants.reduce<GrantChangeMode>((best, g) => CONNECTION_MODE_RANK[g.mode] > CONNECTION_MODE_RANK[best] ? g.mode : best, 'off');
+  if (covering.length) return highest(covering);
+  let mode = highest(evidence.grants.filter(g => g.action === 'connection.manage' && widerOrSame(g.target, target)));
+  for (const g of rows) {
+    if (connectionTargetsOverlap(g.target, target) && CONNECTION_MODE_RANK[g.mode] < CONNECTION_MODE_RANK[mode]) mode = g.mode;
+  }
+  return mode;
+}
+
+/** Conservative overlap for the holder's viewing ceiling. */
+function connectionTargetsOverlap(a: GrantTarget, b: GrantTarget): boolean {
+  if (a.kind === 'project' && b.kind === 'project' && typeof a.project !== 'string' && typeof b.project !== 'string') {
+    return targetCovers(a, { kind: 'agent' }, { kind: 'agent', projectPath: b.project.path }, 'connection.read');
+  }
+  return true;
+}
+
+/** Viewing follows changing until an explicit view row covers the target. */
+export function connectionReadDecision(
+  evidence: ConnectionReadEvidence,
+  target: GrantCallTarget,
+  originalArgs?: Readonly<Record<string, unknown>>,
+): { decision: GrantDecision; follows: boolean } {
+  const { caller, grants, saved } = evidence;
+  const refused = { decision: { outcome: 'refuse', reason: 'no_grant' } as GrantDecision, follows: false };
+  if (evidence.scribe) return refused;
+  const explicit = explicitConnectionReads(evidence);
+  const covering = explicit.filter(g => targetCovers(g.target, caller, target, 'connection.read'));
+  if (covering.length) {
+    const readable: Grant[] = covering.flatMap(g => g.mode === 'off' ? [] : [{ action: g.action, target: g.target, mode: g.mode }]);
+    return { decision: evaluateGrant({ caller, action: 'connection.read', target }, readable), follows: false };
+  }
+  const decision = evaluateGrant({ caller, action: 'connection.manage', target }, grants);
+  if (decision.outcome !== 'ask' || !originalArgs || !caller.agentId
+    || (originalArgs.agent !== undefined && originalArgs.agent !== caller.agentId)
+    || target.agentId !== caller.agentId || !target.relations?.includes('self') || !evidence.verified) return { decision, follows: true };
+  const management = grants.filter(g => g.action === 'connection.manage' && targetCovers(g.target, caller, target, g.action));
+  if (!management.length || management.some(g => g.source !== 'every_agent'
+    && !(evidence.dispatcher && g.source === 'structural' && g.target.kind === 'any' && g.mode === 'ask'))) return { decision, follows: true };
+  if ([...(saved?.template ?? []), ...(saved?.changes ?? [])].some(g => (g.action === 'connection.manage' || evidence.dispatcher && g.action === 'agent.read')
+    && (g.mode === 'ask' || g.mode === 'off') && targetCovers(g.target, caller, target, g.action))) return { decision, follows: true };
+  if (evaluateGrant({ caller, action: 'agent.read', target }, grants).outcome !== 'allow') return { decision, follows: true };
+  return { decision: { outcome: 'allow' }, follows: true };
+}
+
+/** Representative call coordinates for a permission row. */
+export function connectionReadTarget(scope: GrantTarget, caller: GrantCaller): GrantCallTarget {
+  switch (scope.kind) {
+    case 'self': return { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: caller.projectPath };
+    case 'parent': return { kind: 'agent', relations: ['parent'] };
+    case 'my_helpers': return { kind: 'agent', relations: ['my_helper'] };
+    case 'created_by_me': return { kind: 'agent', relations: ['created_by_me'] };
+    case 'connected': return { kind: 'agent', relations: ['connected'], isDispatcher: scope.onlyDispatcher === true, wakeOn: scope.wakeOn === true };
+    case 'group_members': return { kind: 'agent', relations: ['group_member'] };
+    case 'remote_dispatcher': return { kind: 'agent', remoteDispatcher: true, isDispatcher: true };
+    case 'project': return scope.project === 'any' ? { kind: 'agent' }
+      : { kind: 'agent', projectPath: scope.project === 'own' ? caller.projectPath : scope.project.path };
+    case 'group_project': return { kind: 'group_project', ...('id' in scope ? { groupProjectId: scope.id } : { groupRole: scope.role }) };
+    case 'app': return { kind: 'app' };
+    case 'action': return { kind: 'action', actionId: scope.id };
+    case 'any': return { kind: 'agent', relations: [] };
+  }
+}
+
+type ConnectionRelation = NonNullable<GrantCallTarget['relations']>[number];
+
+const CONNECTION_WITNESS_PATH = '\0another-project';
+
+/**
+ * Concrete agents a view call can reach, one per case saved rows can tell
+ * apart (#5869): every row checks only relations, Dispatcher, Wake it on,
+ * remote Dispatcher and project folder, so these stand in for every agent.
+ * A Dispatcher is never a helper nor made in this call; Wake it on needs a connection.
+ */
+function connectionReadWitnesses(caller: GrantCaller, rows: readonly { target: GrantTarget }[]): GrantCallTarget[] {
+  const paths = new Set<string>([...(caller.projectPath ? [caller.projectPath] : []), CONNECTION_WITNESS_PATH]);
+  for (const g of rows) if (g.target.kind === 'project' && typeof g.target.project !== 'string') paths.add(g.target.project.path);
+  const relationSets: ConnectionRelation[][] = [['created_by_me']];
+  const related = ['parent', 'my_helper', 'connected', 'group_member'] as const;
+  for (let bits = 0; bits < 1 << related.length; bits++) {
+    const set: ConnectionRelation[] = related.filter((_, i) => bits & (1 << i));
+    if (!(set.includes('parent') && set.includes('my_helper'))) relationSets.push(set);
+  }
+  const out: GrantCallTarget[] = [
+    { kind: 'agent', agentId: caller.agentId, relations: ['self'], projectPath: caller.projectPath },
+    { kind: 'agent', remoteDispatcher: true, isDispatcher: true },
+  ];
+  for (const relations of relationSets) {
+    for (const projectPath of paths) {
+      for (const isDispatcher of [false, true]) {
+        if (isDispatcher && (relations.includes('my_helper') || relations.includes('created_by_me'))) continue;
+        for (const wakeOn of relations.includes('connected') ? [false, true] : [false]) {
+          out.push({ kind: 'agent', relations, projectPath, isDispatcher, wakeOn });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** The narrower connected groups named when a typical connected agent is refused but some are not. */
+const CONNECTED_PARTS: readonly GrantTarget[] = [{ kind: 'connected', onlyDispatcher: true }, { kind: 'connected', wakeOn: true }];
+
+/** A passive description, never input to an authorization check. */
+export function connectionReadSummary(grants: readonly Grant[], saved?: AgentGrantChanges, projectPath = '/own'): Array<Grant & { varies?: true }> {
+  const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
+  const rows = [...grants, ...(saved?.template ?? []), ...(saved?.changes ?? [])];
+  const targets = new Map<string, GrantTarget>();
+  for (const g of rows) {
+    if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
+  }
+  if (targets.size) targets.set('self', { kind: 'self' });
+  const dispatcher = grants.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+  const out: Array<Grant & { varies?: true }> = grants.filter(g => g.action !== 'connection.read');
+  const evidence = { caller, grants, saved, verified: true, dispatcher };
+  const outcomeOf = (call: GrantCallTarget) => connectionReadDecision(evidence, call, {}).decision.outcome;
+  // Without a saved view choice, each line is its typical agent alone, as before (#5868).
+  const witnesses = explicitConnectionReads(evidence).length ? connectionReadWitnesses(caller, rows) : [];
+  const outcomes = new Map(witnesses.map(w => [w, outcomeOf(w)] as const));
+  const within = (target: GrantTarget) => witnesses.filter(w => targetCovers(target, caller, w, 'connection.read'));
+  // A line says what its typical agent gets, only if some agent it names is not refused,
+  // and is marked when any agent it names gets something else.
+  const line = (target: GrantTarget): (Grant & { varies?: true }) | undefined => {
+    const typical = outcomeOf(connectionReadTarget(target, caller));
+    const named = within(target);
+    if (typical === 'refuse' || (named.length && named.every(w => outcomes.get(w) === 'refuse'))) return undefined;
+    const varies = named.some(w => outcomes.get(w) !== typical);
+    return { action: 'connection.read', target, mode: typical, ...(varies && { varies: true as const }) };
+  };
+  for (const target of targets.values()) {
+    const shown = line(target);
+    if (shown) {
+      out.push(shown);
+      continue;
+    }
+    // A refused typical connected agent: name only the narrower groups that still have access,
+    // never the whole group again (#5868).
+    if (target.kind !== 'connected') continue;
+    for (const part of CONNECTED_PARTS) {
+      if (!widerOrSame(target, part) || targets.has(targetKey(part))) continue;
+      const partLine = line(part);
+      if (partLine) out.push(partLine);
+    }
+  }
+  return out;
+}
+
+/** An explicit own-connection Ask first also asks for following reads, unlike the built-in default. */
+export function isExplicitDefaultGrantChoice(change: Pick<GrantChange, 'action' | 'target' | 'mode'>): boolean {
+  return change.action === 'connection.manage' && change.target.kind === 'self' && change.mode === 'ask';
+}
+
 /**
  * Set one change, replacing any for the same action and target. Setting a key
- * back to what the defaults and the template give removes the change. The
- * template's layer is kept.
+ * back to what the defaults and the template give removes the change, except
+ * explicit view choices and an explicit own-connection Ask first. The template's layer is kept.
  */
 export function withGrantChange(saved: AgentGrantChanges | undefined, change: GrantChange, defaults: readonly Grant[]): AgentGrantChanges | undefined {
   const key = grantKey(change);
   const rest = (saved?.changes ?? []).filter((c) => grantKey(c) !== key);
-  const isDefault = baseModeOf(defaults, saved, key) === change.mode;
+  const isDefault = change.action !== 'connection.read' && baseModeOf(defaults, saved, key) === change.mode && !isExplicitDefaultGrantChoice(change);
   return shaped(isDefault ? rest : [...rest, change], saved?.template);
 }
 
@@ -235,8 +455,10 @@ export interface GrantRow {
   mode: GrantChangeMode;
   /** The default's mode, for "Reset" and to show a change. */
   defaultMode: GrantChangeMode;
-  source: 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'none';
+  source: 'every_agent' | 'structural' | 'template' | 'user' | 'dispatcher' | 'self' | 'none';
   fixed: boolean;
+  /** No explicit viewing row covers this target. */
+  followsConnections?: boolean;
   /**
    * Another row allows this action on a wider target, so this row's own
    * setting changes nothing: the key of that row. Shown as "Allowed by …",
@@ -253,7 +475,7 @@ export interface GrantRow {
 }
 
 /** Every row to show: each default, plus each saved change that isn't one. */
-export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): GrantRow[] {
+export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean; dispatcher?: boolean }, verified = true, projectPath = '/own'): GrantRow[] {
   const changes = new Map((saved?.changes ?? []).map((c) => [grantKey(c), c]));
   const template = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
   const rows: GrantRow[] = [];
@@ -292,14 +514,38 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     const defaultMode: GrantChangeMode = t?.mode ?? base?.mode ?? 'off';
     rows.push({
       action: e.action, target: e.target, mode: change?.mode ?? defaultMode, defaultMode,
-      source: change ? (change.by === 'dispatcher' ? 'dispatcher' : 'user')
+      source: change ? ownChangeSource(change.by)
         : t ? 'template'
           : base ? (base.source === 'every_agent' ? 'every_agent' : 'structural') : 'none',
       fixed,
     });
   }
+  if (!facts?.scribe) {
+    const caller: GrantCaller = { kind: 'agent', agentId: 'self', projectPath };
+    const dispatcher = facts?.dispatcher ?? defaults.some(g => g.action === 'connection.manage' && g.source === 'structural' && g.target.kind === 'any');
+    const grants = applyGrantChanges(defaults, saved, facts);
+    const baseSaved = { changes: (saved?.changes ?? []).filter(g => g.action !== 'connection.read'), template: saved?.template };
+    const baseGrants = applyGrantChanges(defaults, baseSaved, facts);
+    const targets = new Map<string, GrantTarget>([['self', { kind: 'self' }]]);
+    for (const g of [...defaults, ...(saved?.template ?? []), ...(saved?.changes ?? [])]) {
+      if ((g.action === 'connection.manage' || g.action === 'connection.read') && g.target.kind !== 'group_project' && g.target.kind !== 'app') targets.set(targetKey(g.target), g.target);
+    }
+    const modeOf = (result: ReturnType<typeof connectionReadDecision>): GrantChangeMode => result.decision.outcome === 'refuse' ? 'off' : result.decision.outcome;
+    for (const target of targets.values()) {
+      const key = grantKey({ action: 'connection.read', target });
+      const call = connectionReadTarget(target, caller);
+      const result = connectionReadDecision({ caller, grants, saved, verified, dispatcher }, call, {});
+      const before = connectionReadDecision({ caller, grants: baseGrants, saved: baseSaved, verified, dispatcher }, call, {});
+      const own = changes.get(key), inherited = template.get(key);
+      const existing = rows.find(r => grantKey(r) === key);
+      const row: GrantRow = { action: 'connection.read', target, mode: own?.mode ?? inherited?.mode ?? modeOf(result), defaultMode: modeOf(before),
+        source: own ? ownChangeSource(own.by) : inherited ? 'template' : 'none', fixed: false, followsConnections: result.follows };
+      if (existing) Object.assign(existing, row); else rows.push(row);
+    }
+  }
   for (const row of rows) {
     const widerWith = (mode: GrantMode) => rows.find((other) => other !== row && other.action === row.action && other.mode === mode
+      && (other.action !== 'connection.read' || other.source === 'user' || other.source === 'dispatcher' || other.source === 'self' || other.source === 'template')
       && grantKey(other) !== grantKey(row) && widerOrSame(other.target, row.target) && !widerOrSame(row.target, other.target));
     const allows = widerWith('allow');
     if (allows) {
@@ -317,6 +563,8 @@ export interface AgentGrantsView {
   rows: GrantRow[];
   /** What it carries over its defaults (template's and its own), for Copy another agent. */
   carried?: GrantChange[];
+  /** Bounded recent permission changes for audit display and lossless undo. */
+  history?: GrantChangeHistoryEntry[];
   helper: boolean;
   dispatcher: boolean;
   orchestrates: boolean;
@@ -339,6 +587,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'agent.create': 'Create agents',
   'agent.dispose': 'Delete agents and remove helpers',
   'agent.grant': 'Change setup, Access and permissions',
+  'connection.read': 'View connections',
   'connection.manage': 'Make and remove connections',
   'connection.bootstrap': 'Connect a newly created agent to the Dispatcher',
   'group_project.read': 'Read the board',
@@ -366,6 +615,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'browser.read': 'Read canvas browsers',
   'browser.act': 'Use canvas browsers',
   'grant.request': 'Ask for permissions',
+  'grant.self.write': 'Change own permissions',
   'handoff.offer': 'Offer handoffs',
   'handoff.accept': 'Accept handoffs and apply work',
   'annex.read': 'Read local Annex status',

@@ -71,7 +71,6 @@ describe('agentStore', () => {
       cancelledAgentIds: {},
       projectActiveAgent: {},
       agentIcons: {},
-      sessionNamePromptFor: null,
     });
   });
 
@@ -820,7 +819,6 @@ describe('agentStore', () => {
         activeAgentId: 'a_cleanup',
         agentSettingsOpenFor: 'a_cleanup',
         deleteDialogAgent: 'a_cleanup',
-        sessionNamePromptFor: 'a_cleanup',
         agentActivity: { a_cleanup: 10, keep: 20 },
         agentSpawnedAt: { a_cleanup: 11, keep: 21 },
         agentTerminalAt: { a_cleanup: 12, keep: 22 },
@@ -844,7 +842,6 @@ describe('agentStore', () => {
       expect(getState().activeAgentId).toBeNull();
       expect(getState().agentSettingsOpenFor).toBeNull();
       expect(getState().deleteDialogAgent).toBeNull();
-      expect(getState().sessionNamePromptFor).toBeNull();
       expect(getState().projectActiveAgent.proj_1).toBeUndefined();
       expect(getState().projectActiveAgent.proj_2).toBe('keep');
       expect(getState().agentActivity.keep).toBe(20);

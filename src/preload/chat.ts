@@ -7,8 +7,36 @@ import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaT
 import type { ChatFileInfo, ChatFilePreview, ChatLocalImageResult, ChatSessionSummary } from '../shared/chat';
 import type { ResolvedProtocolAction } from '../shared/types';
 
+let nextViewId = 0;
+// A one-shot reconciliation hint can arrive after its view has already
+// unmounted. Carry just the need for a read to this document's next mount.
+const missedRefresh = new Set<string>();
+
 export const chat = {
   chat: {
+    mountView: (agentId: string, refresh: () => void, settle: (state: 'ended' | 'sleeping' | 'error') => void) => {
+      const id = ++nextViewId;
+      let active = true;
+      let retired = false;
+      const terminal = (_event: Electron.IpcRendererEvent, target: string, state: unknown) => {
+        if (active && target === agentId && (state === 'ended' || state === 'sleeping' || state === 'error')) {
+          retired = true;
+          settle(state);
+        }
+      };
+      ipcRenderer.on(IPC.CHAT.VIEW_TERMINAL, terminal);
+      void ipcRenderer.invoke(IPC.CHAT.VIEW_MOUNT, agentId, id, true).then(needsRefresh => {
+        if (retired) return;
+        if (needsRefresh === true) missedRefresh.add(agentId);
+        if (active && missedRefresh.delete(agentId)) refresh();
+      }, () => { /* telemetry-exempt: a refused binding receives no live installation output. */ });
+      return () => {
+        active = false;
+        ipcRenderer.removeListener(IPC.CHAT.VIEW_TERMINAL, terminal);
+        void ipcRenderer.invoke(IPC.CHAT.VIEW_MOUNT, agentId, id, false)
+          .catch(() => { /* telemetry-exempt: leaving the document also retires its bindings. */ });
+      };
+    },
     readTranscript: (agentId: string, tail?: number, sessionId?: string): Promise<ChatEvent[]> =>
       ipcRenderer.invoke(IPC.CHAT.READ_TRANSCRIPT, agentId, tail, sessionId),
     listSessions: (agentId: string): Promise<ChatSessionSummary[]> =>
@@ -86,10 +114,14 @@ export const chat = {
     /** Drop queued messages (all when `messageIds` is omitted); resolves with the ids main removed. */
     removeQueued: (agentId: string, messageIds?: string[]): Promise<string[]> =>
       ipcRenderer.invoke(IPC.CHAT.REMOVE_QUEUED, agentId, messageIds),
-    respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void> =>
-      ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras),
-    answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers): Promise<void> =>
-      ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers),
+    respondPermission: (agentId: string, requestId: string, optionId: string, extras?: PermissionResponseExtras, expectedSessionId?: string, expectedRunId?: string): Promise<void | { status: 'rejected'; reason: 'session_changed' | 'run_changed'; message: string }> =>
+      expectedRunId !== undefined ? ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras, expectedSessionId, expectedRunId)
+        : expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras)
+        : ipcRenderer.invoke(IPC.CHAT.RESPOND_PERMISSION, agentId, requestId, optionId, extras, expectedSessionId),
+    answerQuestion: (agentId: string, requestId: string, answers: ChatQuestionAnswers, expectedSessionId?: string, expectedRunId?: string): Promise<void | { status: 'rejected'; reason: 'session_changed' | 'run_changed'; message: string }> =>
+      expectedRunId !== undefined ? ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers, expectedSessionId, expectedRunId)
+        : expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers)
+        : ipcRenderer.invoke(IPC.CHAT.ANSWER_QUESTION, agentId, requestId, answers, expectedSessionId),
     setLevel: (agentId: string, level: PermissionLevel, expectedSessionId?: string): Promise<void> =>
       expectedSessionId === undefined ? ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level)
         : ipcRenderer.invoke(IPC.CHAT.SET_LEVEL, agentId, level, expectedSessionId),
@@ -106,6 +138,8 @@ export const chat = {
     saveRuntimeSettings: (settings: ChatRuntimeSettings): Promise<void> =>
       ipcRenderer.invoke(IPC.CHAT.SAVE_RUNTIME_SETTINGS, settings),
     /** `query` (project path, starting) lets a waking agent answer with the runtime it is starting into. */
+    getPendingAsks: (agentId: string): Promise<import('../shared/chat').ChatPendingAsksSnapshot | undefined> =>
+      ipcRenderer.invoke(IPC.CHAT.GET_PENDING_ASKS, agentId),
     getAgentRuntime: (agentId: string, provider?: string, query?: { projectPath?: string; starting?: boolean }): Promise<ChatAgentRuntimeInfo> =>
       ipcRenderer.invoke(IPC.CHAT.GET_AGENT_RUNTIME, agentId, provider, query),
     listCheckpoints: (agentId: string): Promise<CheckpointTurn[]> =>

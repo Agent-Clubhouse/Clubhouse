@@ -124,7 +124,7 @@ describe('clubhouse-errors/no-message-literal-match rule', () => {
   });
 
   it('enforces exact per-file counts: growth, new files and stale allowances fail', () => {
-    const baseline = { 'src/main/existing.ts': 2 };
+    const baseline = { 'src/main/existing.ts': 2, 'src/main/services/a/b.ts': 1 };
     const lint = (count: number, file = 'src/main/existing.ts') => lintWithRule(planted(count), baseline, file);
     const failure = (messageId: string, line?: number) => (
       expect.objectContaining({ ruleId, severity: 2, messageId, ...(line ? { line } : {}) })
@@ -136,6 +136,10 @@ describe('clubhouse-errors/no-message-literal-match rule', () => {
     expect(lint(1, 'src/main/new-file.ts')).toEqual([failure('disallowed', 1)]);
     expect(lint(1)).toEqual([failure('stale')]);
     expect(lint(0)).toEqual([failure('stale')]);
+    expect(lint(1, 'src/main/services/a/b.ts')).toEqual([]);
+    if (path.sep !== '\\') {
+      expect(lint(1, 'src/main/services/a\\b.ts')).toEqual([failure('disallowed', 1)]);
+    }
   });
 
   it.each([
@@ -167,8 +171,8 @@ describe('checked-in message match baseline', () => {
       expect(existsSync(path.join(repoRoot, file)), `Remove the retired file from the baseline: ${file}`).toBe(true);
     }
     // Lower these ceilings whenever the baseline shrinks; they must never rise.
-    expect(keys.length).toBeLessThanOrEqual(24);
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(49);
+    expect(keys.length).toBeLessThanOrEqual(6);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(10);
   });
 });
 

@@ -21,6 +21,7 @@ import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 import { ptyResize } from '../../services/project-proxy';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { Spinner } from '../../components/Spinner';
+import { Tooltip } from '../../components/Tooltip';
 import { DurablePermissionPrompt } from './DurablePermissionPrompt';
 
 /** How long PTY output must be silent before we consider a resume "done". */
@@ -684,39 +685,40 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       <DurablePermissionPrompt agentId={agentId} />
       {/* Scroll-to-bottom floating button */}
       {isScrolledUp && !resuming && (
-        <button
-          data-testid="scroll-to-bottom"
-          onClick={handleScrollToBottom}
-          className="absolute top-2 right-2 z-10 flex items-center gap-1 px-2 py-1 rounded-md
-            bg-surface-0/90 hover:bg-surface-1 text-ctp-subtext0 hover:text-ctp-text
-            text-xs font-medium shadow-lg backdrop-blur-sm transition-all duration-150
-            border border-surface-1/50"
-          title="Scroll to bottom"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-          Bottom
-        </button>
+        <Tooltip content="Scroll to bottom">
+          <button
+            data-testid="scroll-to-bottom"
+            onClick={handleScrollToBottom}
+            className="absolute top-2 right-2 z-raised flex items-center gap-1 px-2 py-1 rounded-md
+              bg-surface-0/90 hover:bg-surface-1 text-ctp-subtext0 hover:text-ctp-text
+              text-xs font-medium shadow-lg backdrop-blur-sm transition-all duration-150
+              border border-surface-1/50"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+            Bottom
+          </button>
+        </Tooltip>
       )}
       {resuming && (
         <div
           data-testid="resume-overlay"
-          className="absolute inset-0 flex flex-col items-center justify-center bg-ctp-base/90 z-10"
+          className="absolute inset-0 flex flex-col items-center justify-center bg-ctp-base/90 z-raised"
         >
           <Spinner size="lg" className="mb-3" />
           <span className="text-sm text-ctp-subtext0">Resuming session...</span>
         </div>
       )}
       {isDragOver && (
-        <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none z-10">
-          <span className="text-white/90 text-sm font-medium">
+        <div className="absolute inset-0 bg-ctp-crust/75 flex items-center justify-center pointer-events-none z-raised">
+          <span className="text-ctp-text text-sm font-medium">
             {isRemote ? 'Drop to upload on supported hosts' : 'Drop to insert path'}
           </span>
         </div>
       )}
       {isRemote && remoteDrop.feedback && (
-        <div role="status" className="absolute bottom-2 left-2 z-10 bg-surface-0/90 text-xs p-2">
+        <div role="status" className="absolute bottom-2 left-2 z-raised bg-surface-0/90 text-xs p-2">
           {remoteDrop.feedback}
           {remoteDrop.canCheck && <button type="button" disabled={remoteDrop.busy} onClick={() => void remoteDrop.checkStatus()} className="ml-2 underline">Check status</button>}
         </div>
@@ -724,7 +726,7 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
       {remoteBanner && (
         <div
           data-testid="remote-banner"
-          className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-10 pointer-events-none"
+          className="absolute bottom-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-surface-0/90 text-ctp-subtext0 text-xs font-medium shadow-lg z-raised pointer-events-none"
         >
           {remoteBanner}
         </div>

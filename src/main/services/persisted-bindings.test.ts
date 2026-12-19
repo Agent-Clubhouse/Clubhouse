@@ -18,6 +18,7 @@ import {
   registerPersistedBindingSource,
   releaseSourceBinding,
   listSoleOwnedPairs,
+  persistedBindingsRestored,
   _resetPersistedBindingSourcesForTesting,
   type PersistedBinding,
 } from './persisted-bindings';
@@ -35,6 +36,26 @@ function listSource(id: string, prune = true) {
 beforeEach(() => {
   bindingManager._resetForTesting();
   _resetPersistedBindingSourcesForTesting();
+});
+
+describe('persistedBindingsRestored (#5627)', () => {
+  it('is false until a rebuild in which every source collected has claimed that source\'s bindings', async () => {
+    let fail = true;
+    registerPersistedBindingSource({ id: 'members', prune: true, collect: async () => [wire('a', 'gp')] });
+    registerPersistedBindingSource({ id: 'flaky', collect: async () => { if (fail) throw new Error('unreadable'); return []; } });
+    expect(persistedBindingsRestored('members')).toBe(false);
+    await rebuildPersistedBindings();
+    // Claimed, but another source failed: the run isn't complete.
+    expect(pairs()).toEqual(['a->gp']);
+    expect(persistedBindingsRestored('members')).toBe(false);
+    fail = false;
+    await rebuildPersistedBindings();
+    expect(persistedBindingsRestored('members')).toBe(true);
+    expect(persistedBindingsRestored('flaky')).toBe(true);
+    // A source registered since has not been through a rebuild yet.
+    listSource('later');
+    expect(persistedBindingsRestored('later')).toBe(false);
+  });
 });
 
 describe('claimSourceBinding', () => {

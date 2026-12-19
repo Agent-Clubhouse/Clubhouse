@@ -6,7 +6,7 @@ import type { RuntimeMode } from '../../shared/agent-runtime-switch';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { LogRedactor } from '../../shared/log-redaction';
 import { contextWindowOptionsFor } from '../services/context-window';
-import { readAgentGrants, resetAgentGrants, setAgentGrant } from '../services/agent-grants-service';
+import { readAgentGrants, resetAgentGrants, setAgentGrant, undoAgentGrantChange } from '../services/agent-grants-service';
 import { grantToolMap } from '../services/clubhouse-mcp/tool-registry';
 import { listGrantRequests } from '../services/grant-requests';
 import { answerGrantRequest } from '../services/grant-request-answers';
@@ -388,6 +388,8 @@ export function registerAgentHandlers(): void {
     async (_event, projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change), IPC.AGENT.SET_GRANT));
   ipcMain.handle(IPC.AGENT.RESET_GRANTS, withHostValidatedArgs([stringArg(), stringArg()],
     async (_event, projectPath, agentId) => resetAgentGrants(projectPath, agentId), IPC.AGENT.RESET_GRANTS));
+  ipcMain.handle(IPC.AGENT.UNDO_GRANT_CHANGE, withHostValidatedArgs([stringArg(), stringArg(), stringArg({ maxLength: 128 })],
+    async (_event, projectPath, agentId, historyEntryId) => undoAgentGrantChange(projectPath, agentId, historyEntryId), IPC.AGENT.UNDO_GRANT_CHANGE));
   // Permission requests in Needs you (#2970).
   ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests(), IPC.AGENT.LIST_GRANT_REQUESTS));
   ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withHostValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],

@@ -187,7 +187,7 @@ describe('remote parity inventory ratchet', () => {
     }
     // The Record's ApprovalClass type also forces new GrantRequest *Review fields,
     // grant kinds and helper kinds to acquire an answer classification at typecheck.
-    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(13);
+    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(14);
   });
 });
 
@@ -224,6 +224,7 @@ it('backs the #4666 write channels with registered host routes and telemetry tem
     [IPC.AGENT.UPDATE_SESSION_NAME, '/api/v1/agents/agent/sessions/session/name', 'POST /api/v1/agents/:id/sessions/:id/name'],
     [IPC.AGENT.SET_GRANT, '/api/v1/projects/project/agents/agent/grants', 'POST /api/v1/projects/:id/agents/:id/grants'],
     [IPC.AGENT.RESET_GRANTS, '/api/v1/projects/project/agents/agent/grants/reset', 'POST /api/v1/projects/:id/agents/:id/grants/reset'],
+    [IPC.AGENT.UNDO_GRANT_CHANGE, '/api/v1/projects/project/agents/agent/grants/undo', 'POST /api/v1/projects/:id/agents/:id/grants/undo'],
     [IPC.AGENT.RESTORE_FROM_BACKUP, '/api/v1/projects/project/agent-backup/restore', 'POST /api/v1/projects/:id/agent-backup/restore'],
   ];
   for (const [channel, routePath, template] of expected) {
