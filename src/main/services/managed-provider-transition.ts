@@ -249,7 +249,8 @@ export async function previewManagedProviderTransition(projectPath: string, agen
     ? 'read_only_managed'
     : 'managed_at_wake';
   if (delivery === 'read_only_managed') assertNoAmbientSkills(root.real);
-  const instructions = await renderManagedInstructions(projectPath, agent, resolved);
+  const sourceInstructions = await renderManagedInstructions(projectPath, agent, resolved, current.id);
+  const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const composition = digest(resolved);
   const catalogFiles = [path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
@@ -260,12 +261,12 @@ export async function previewManagedProviderTransition(projectPath: string, agen
       || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target));
   const blocked = markerStale && !options.reestablishMarker ? 'managed_transition_stale'
     : resolved.missing.length ? 'managed_parts_missing'
-    : delivery === 'read_only_managed' && source?.text !== instructions ? 'managed_source_conflict'
+    : delivery === 'read_only_managed' && source?.text !== sourceInstructions ? 'managed_source_conflict'
       : delivery === 'read_only_managed' && target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
   const launchFingerprint = delivery === 'read_only_managed'
     ? digest([launchEvidence, nativeSettingsEvidence(root.real)])
     : digest([launchEvidence]);
-  const fingerprint = digest({ delivery, root, sourceRel, targetRel, source, target, composition, instructions, blocked, launchFingerprint, catalogEvidence, grantedSkillIds });
+  const fingerprint = digest({ delivery, root, sourceRel, targetRel, source, target, composition, instructions, ...(sourceInstructions !== instructions && { sourceInstructions }), blocked, launchFingerprint, catalogEvidence, grantedSkillIds });
   return { delivery, fingerprint, blocked, markerStale, root, sourceRel, targetRel, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence, grantedSkillIds };
 }
 
@@ -342,7 +343,7 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
   if (launchSettingsEvidence(projectPath) !== settings) return refuse('managed_transition_stale');
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
   assertReadOnlyLane(projectPath, agent, provider, resolved, root);
-  const text = await renderManagedInstructions(projectPath, agent, resolved);
+  const text = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const targetPath = path.join(root.real, instructionsFileRel(provider));
   const target = await readFile(targetPath);
   if (target?.text !== text || digest(resolved) !== marker.composition || nativeFingerprint(root, target) !== marker.nativeFingerprint) return refuse('managed_transition_stale');
