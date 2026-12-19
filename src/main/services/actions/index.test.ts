@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   projects: [] as unknown[],
   branches: new Map<string, string | null>(),
   groups: new Set<string>(),
+  bindingsRestored: true,
 }));
 vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: (id: string) => (h.queued.has(id) ? [{ agentId: id }] : []) }));
 
@@ -59,7 +60,8 @@ vi.mock('../app-event-bus', () => ({
 }));
 vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get(id), knownAgents: () => h.known }));
 vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [], getAllBindings: () => h.bindings } }));
-vi.mock('../git-service', () => ({ getCurrentBranch: async (repoPath: string) => h.branches.get(repoPath) ?? null }));
+vi.mock('../persisted-bindings', () => ({ persistedBindingsRestored: (id: string) => h.bindingsRestored && id === 'group-project-membership' }));
+vi.mock('../git-service', () => ({ getCheckedOutBranch: async (repoPath: string) => h.branches.get(repoPath) ?? null }));
 vi.mock('../clubhouse-mcp/orchestration-gate', () => ({ isCrossProjectEnabled: () => false, isOrchestrationEnabled: () => false, orchestrationControl: () => undefined }));
 vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
 vi.mock('../clubhouse-mcp/tools/agent-lifecycle', () => ({ agentInputReadiness: vi.fn(() => 'running'), sleepAgent: vi.fn(), wakeWiredAgent: vi.fn() }));
@@ -201,6 +203,7 @@ beforeEach(async () => {
   h.projects = [];
   h.branches.clear();
   h.groups.clear();
+  h.bindingsRestored = true;
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
@@ -667,6 +670,25 @@ describe('membership, project and branch re-checks read the app when the delay e
     if (!stillBound) h.bindings = [{ ...ada, targetId: 'gp2' }];
     await vi.advanceTimersByTimeAsync(30_000);
     await flush();
+    expect(outcomes(action.id)).toEqual(expected);
+  });
+
+  it.each([[false, ['done']], [true, []]] as const)('runs an overdue joined wait at launch while bindings are still being rebuilt (restored: %s)', async (restored, expected) => {
+    h.groups.add('gp1');
+    h.bindings = [{ agentId: 'ada', targetId: 'gp1', targetKind: 'group-project' }];
+    const action = createAction({
+      trigger: { kind: 'event', event: 'group_project.member_joined', source: { kind: 'group_project', groupProjectId: 'gp1' }, delaySeconds: 30 },
+      steps: [{ kind: 'notify', text: 'Joined' }],
+    }, { kind: 'user' });
+    publishAppEvent({ type: 'group_project.member_joined', groupProjectId: 'gp1', memberAddress: 'ada' });
+    stopActions();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Relaunch: bindings are in memory only, so none are there until the first rebuild finishes.
+    h.bindings = [];
+    h.bindingsRestored = restored;
+    await startActions();
+    await flush();
+    // Unknown membership runs; a restored list without the member drops the overdue wait.
     expect(outcomes(action.id)).toEqual(expected);
   });
 

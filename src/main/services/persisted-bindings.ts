@@ -146,6 +146,8 @@ export interface RebuildResult {
 
 const sources = new Map<string, PersistedBindingSource>();
 let inflight: Promise<RebuildResult> | null = null;
+/** Sources whose bindings a rebuild in which every source collected has claimed, since app start (#5627). */
+const restoredSources = new Set<string>();
 /** A rebuild requested while one was running: runs once that one finishes. */
 let queued: Promise<RebuildResult> | null = null;
 
@@ -953,6 +955,7 @@ async function runRebuild(): Promise<RebuildResult> {
   }
   pruneRuns(runs);
   const complete = runs.every((run) => run.listed !== null);
+  if (complete) for (const run of runs) restoredSources.add(run.source.id);
   for (const run of runs) {
     try {
       run.source.afterRebuild?.(complete);
@@ -976,6 +979,15 @@ async function runRebuild(): Promise<RebuildResult> {
     meta: { sources: results },
   });
   return { sources: results };
+}
+
+/**
+ * Whether this source's bindings are in place: a rebuild in which every registered source
+ * collected has included it (#5627). Bindings are in memory only, so until then an empty
+ * list says nothing about who is bound.
+ */
+export function persistedBindingsRestored(sourceId: string): boolean {
+  return restoredSources.has(sourceId);
 }
 
 /**
@@ -1019,4 +1031,5 @@ export function _resetPersistedBindingSourcesForTesting(): void {
   startingBySource.clear();
   listlessBySource.clear();
   startingThisRun.clear();
+  restoredSources.clear();
 }
