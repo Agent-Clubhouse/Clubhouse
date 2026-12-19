@@ -104,7 +104,7 @@ describe('opted-in legacy ACP models', () => {
     expect(error).toBeInstanceOf(AcpModelUnavailableError);
     expect(error).toMatchObject({ name: 'AcpModelUnavailableError', code: 'model_unavailable', model: 'legacy-z' });
     expect((error as Error).message).toBe('legacy-z is not available for this account. Choose another model and start again.');
-    expect((error as Error).cause).toBeUndefined();
+    expect(error).not.toHaveProperty('cause');
     expect(agent.sentRequests(ACP_LEGACY_SET_MODEL)).toEqual([]);
     expect(agent.promptsWritten).toBe(0);
   });
