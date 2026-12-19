@@ -3787,6 +3787,7 @@ describe('agent-system', () => {
     });
 
     it('writes no hooks or MCP config until each snapshot has resolved (#4475)', async () => {
+      mockMcpWaitReady.mockResolvedValueOnce(23456);
       const releases: Array<() => void> = [];
       const pending = () => new Promise<void>((resolve) => { releases.push(resolve); });
       mockSnapshotFile.mockImplementationOnce(pending).mockImplementationOnce(pending);
