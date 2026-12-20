@@ -320,3 +320,57 @@ it('preserves remote plan limits and sanitizes private bucket labels', () => {
   expect(screen.getByText('Other model pools').closest('details')).not.toHaveAttribute('open');
   expect(screen.queryByText(/private account|private bucket|private limit/)).toBeNull();
 });
+
+it('renders 15-day burn history chart and provider-scoped role breakdown on provider tabs', async () => {
+  const now = Date.parse('2026-12-10T12:00:00.000Z');
+  const day = 86_400_000;
+  const rich: UsageSummary = {
+    ...base,
+    providers: [
+      {
+        ...base.providers[0],
+        quotaHistory: [{
+          windowKey: 'weekly',
+          label: 'Weekly',
+          samples: [
+            { at: now - 2 * day, usedPercent: 12, resetsAt: now + 5 * day },
+            { at: now, usedPercent: 40, resetsAt: now + 5 * day },
+          ],
+        }],
+        roles: [
+          { role: 'helper', turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 10, missing: {}, sources: {}, input: 80, cachedInput: 70, cacheWrite: null, output: 4, reasoning: null },
+        ],
+      },
+      {
+        ...base.providers[1],
+        roles: [],
+      },
+    ],
+    roles: [
+      { role: 'helper', turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 10, missing: {}, sources: {}, input: 80, cachedInput: 70, cacheWrite: null, output: 4, reasoning: null },
+      { role: 'dispatcher', turns: 5, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 20, missing: {}, sources: {}, input: 500, cachedInput: 0, cacheWrite: null, output: 20, reasoning: null },
+    ],
+  };
+
+  useOrchestratorStore.setState({ enabled: ['codex-cli', 'copilot-cli'] });
+  (window as unknown as { clubhouse: unknown }).clubhouse = {
+    app: {
+      getUsageSummary: vi.fn(async () => rich),
+      getHelperRouting: vi.fn(async () => ({ autoBudget: { policy: { version: 1, enabled: true, reserves: { 'codex-cli': 25 } } } })),
+    },
+  };
+  render(<UsageSettingsView />);
+  await screen.findByText('40% used');
+
+  fireEvent.click(screen.getByRole('tab', { name: /Codex/i }));
+  expect(screen.getByTestId('usage-burn-chart')).toBeVisible();
+  expect(screen.getByTestId('usage-burn-reserve-line')).toBeInTheDocument();
+  expect(screen.getByTestId('usage-role-helper')).toHaveTextContent('2 turns, 80 input (70 cached), 4 output');
+  expect(screen.queryByTestId('usage-role-dispatcher')).toBeNull();
+  expect(screen.queryByText(/Provider-specific role breakdown is unavailable/)).toBeNull();
+
+  fireEvent.click(screen.getByRole('tab', { name: /GitHub Copilot/i }));
+  expect(screen.getByTestId('usage-burn-chart-unavailable')).toBeVisible();
+  expect(screen.getByTestId('usage-provider-roles-empty')).toHaveTextContent('No role-attributed turns logged for GitHub Copilot');
+  expect(screen.getByText(/Terminal runs and plan limits are not reported/)).toBeVisible();
+});

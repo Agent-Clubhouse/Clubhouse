@@ -5,7 +5,7 @@
  * is `unknown`, never a percentage; a figure no turn reported is `null`, never 0.
  */
 import type { QuotaView } from './helper-routing';
-import type { QuotaProjection } from './quota-pace';
+import type { QuotaHistorySampleV2, QuotaProjection } from './quota-pace';
 import type { UsageRollupTotals } from './usage-rollup.mjs';
 
 /** Days of usage the page can ask for: today (UTC) or the last seven. */
@@ -15,6 +15,19 @@ export type UsageSummaryDays = (typeof USAGE_SUMMARY_DAYS)[number];
 export interface UsageSummaryOptions {
   /** Ask each CLI for its limits now, whatever is cached. */
   refreshQuota: true;
+}
+
+export type UsageRoleRow = { role: string } & UsageRollupTotals;
+
+export interface ProviderQuotaHistorySeries {
+  /** Stable window key from quota-pace.ts (`weekly`, `fiveHour`, `bucket:...`, `model:...`). */
+  windowKey: string;
+  /** Human-readable window label (e.g. `Weekly`, `5-hour`). */
+  label: string;
+  /** Optional model group (e.g. `Gemini Models`). */
+  group?: string;
+  /** Ordered, bounded, detached numeric-only samples from the 15-day v2 store. */
+  samples: QuotaHistorySampleV2[];
 }
 
 export interface UsageSummaryProvider {
@@ -28,8 +41,12 @@ export interface UsageSummaryProvider {
   windowReadAt?: Record<string, string>;
   /** Where recent burn rates lead, by window key (quota-pace.ts). Absent with too few readings. */
   projections?: Record<string, QuotaProjection[]>;
+  /** 15-day burn history per window from quota-history.ts v2 store. Absent when empty or unsupported. */
+  quotaHistory?: ProviderQuotaHistorySeries[];
   /** Tokens its agents used in the period. Absent when none of its turns were logged. */
   usage?: UsageRollupTotals;
+  /** Turns by agent role scoped to this provider. Empty when none were logged; absent on older hosts. */
+  roles?: UsageRoleRow[];
 }
 
 export interface UsageSummary {
@@ -38,7 +55,7 @@ export interface UsageSummary {
   since: string;
   providers: UsageSummaryProvider[];
   /** Turns by agent role (dispatcher, orchestrator, helper, quick, agent, unknown). */
-  roles: Array<{ role: string } & UsageRollupTotals>;
+  roles: UsageRoleRow[];
   /** Usage from providers with no descriptor (an id Clubhouse doesn't know). */
   otherProviders: Array<{ provider: string } & UsageRollupTotals>;
   /** No usage line was found for the period: logging off, nothing ran, or older builds. Not zero use. */
