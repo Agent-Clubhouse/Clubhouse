@@ -173,7 +173,7 @@ export function registerMcpBindingHandlers(): void {
   registerClubhouseMcpTools();
   startConnectionGuidance();
   // Running chat sessions report plan limits between reads (#2671).
-  watchSessionQuota();
+  watchSessionQuota({ backgroundSampling: true });
   // Held helper starts (#2234) go to the main window only, for Needs you.
   watchHelperStartRequests((channel, payload) => {
     findMainWindow()?.webContents.send(channel, payload);

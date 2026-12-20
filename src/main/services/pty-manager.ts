@@ -52,11 +52,30 @@ let sessionGeneration = 0;
  */
 type AgentExitCallback = (agentId: string, exitCode: number, buffer?: string, killed?: boolean, replaced?: boolean) => void;
 
+export interface TerminalScreenActivity {
+  state: 'working' | 'idle' | 'waiting_input';
+  timestamp: number;
+}
+
+const screenActivityListeners = new Set<(agentId: string) => void>();
+
+/** Local read-only status notification; independent of Annex and carries no terminal text. */
+export function onTerminalScreenActivity(listener: (agentId: string) => void): () => void {
+  screenActivityListeners.add(listener);
+  return () => { screenActivityListeners.delete(listener); };
+}
+
+export function getTerminalScreenActivity(agentId: string): Readonly<TerminalScreenActivity> | undefined {
+  const status = sessions.get(agentId)?.screenActivity;
+  return status ? { ...status } : undefined;
+}
+
 interface ManagedSession {
   process: pty.IPty;
   agentId: string;
   generation: number;
   lastActivity: number;
+  screenActivity?: TerminalScreenActivity;
   receivedInput?: boolean;
   logRedactor: LogRedactor;
   logInput: string;
@@ -436,6 +455,11 @@ function mirrorOutput(session: ManagedSession, data: string, seq = session.outpu
     const event: AgentHookEvent = status.terminalPrompt
       ? { kind: 'notification', message: status.message, terminalPrompt: status.terminalPrompt, timestamp: status.timestamp }
       : { kind: 'notification', terminalState: status.state === 'working' ? 'working' : 'idle', timestamp: status.timestamp };
+    session.screenActivity = { state: status.terminalPrompt ? 'waiting_input' : status.state === 'working' ? 'working' : 'idle', timestamp: status.timestamp };
+    for (const listener of screenActivityListeners) {
+      try { listener(session.agentId); }
+      catch { /* telemetry-exempt: a read-only status subscriber must not interrupt terminal output or other subscribers. */ }
+    }
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
     annexEventBus.emitHookEvent(session.agentId, event);
   };
