@@ -5,7 +5,7 @@ import { reportChromeActionFailed } from './telemetry';
 export const PANEL_STORAGE_KEY = 'clubhouse_agent_panels_v1';
 /** Fixed slots, including on restricted rails such as the Dispatcher. */
 export const PANEL_SURFACES = ['files', 'changes', 'terminal', 'browser', 'artifacts'] as const;
-export type PanelSurface = typeof PANEL_SURFACES[number];
+export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string }
 export interface ChangedLines { startLine: number; endLine: number }
 export interface PanelTab { id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
@@ -26,7 +26,7 @@ export const DEFAULT_PANEL: AgentPanelState = {
   open: false, width: 420, surface: 'files', follow: true, expanded: false, sheet: false, innerTabs: {}, changed: {},
 };
 export const panelScopeKey = (scope: AgentPanelScope): string => JSON.stringify([scope.hostId, scope.projectId, scope.agentId]);
-const isSurface = (value: unknown): value is PanelSurface => PANEL_SURFACES.some(s => s === value);
+const isSurface = (value: unknown): value is PanelSurface => PANEL_SURFACES.some(s => s === value) || (typeof value === 'string' && value.startsWith('plugin:') && value.length > 7);
 
 /** Versioned separately from Classic Explorer and old Chrome tab layouts; neither is rewritten. */
 export function loadAgentPanels(): Record<string, AgentPanelState> {

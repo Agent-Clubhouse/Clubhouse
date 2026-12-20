@@ -1,3 +1,4 @@
+import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -159,6 +160,20 @@ interface AppRowEntry {
  * label and the rest are icons. A button's aria-label is always its label; a
  * tooltip shows while its label is hidden, or when a shown label is cut off.
  */
+function PluginTabRows() {
+  const projectId = useProjectStore(s => s.activeProjectId);
+  const explorerTab = useUIStore(s => s.explorerTab);
+  const tabs = useLegacyPluginTabs(projectId).filter(tab => tab.layout === 'full');
+  return <nav aria-label="Plugin views" className="px-2 text-xs">{tabs.map(tab => {
+    const route = tab.mode === 'app' ? `plugin:app:${tab.id}` : `plugin:${tab.id}`;
+    return <button key={tab.id} type="button" data-testid={`chrome-plugin-row-${tab.id}`} aria-pressed={explorerTab === route}
+      className="w-full flex items-center gap-2 p-2 rounded hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue"
+      onClick={() => useUIStore.getState().setExplorerTab(route)}>
+      {tab.icon && <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: sanitizeSvg(tab.icon) }} />}{tab.label}
+    </button>;
+  })}</nav>;
+}
+
 function AppRow({ inline, overflow, explorerTab, onOpen }: {
   inline: PluginRegistryEntry[];
   overflow: PluginRegistryEntry[];
@@ -516,7 +531,7 @@ export function ChromeSidebar() {
         if (!entry) return false;
         if (entry.manifest.scope !== 'app' && entry.manifest.scope !== 'dual') return false;
         if (entry.status === 'incompatible') return false;
-        return !!entry.manifest.contributes?.railItem;
+        return !!entry.manifest.contributes?.railItem && !entry.manifest.contributes?.tab;
       });
     const top = items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top');
     return {
@@ -945,6 +960,7 @@ export function ChromeSidebar() {
         </MenuButton>
       </div>
 
+      <PluginTabRows />
       <AppRow inline={inlineItems} overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
 
       <div data-testid="dispatcher-group">

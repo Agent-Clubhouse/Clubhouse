@@ -323,3 +323,15 @@ describe('project tab routes alongside the panel foundation (#5995)', () => {
     expect(screen.getByTestId('agent-panel-rail')).toBeInTheDocument();
   });
 });
+
+it('opens a legacy full tab through its existing MainPanel host', async () => {
+  const { usePluginStore } = await import('../plugins/plugin-store');
+  usePluginStore.getState().registerPlugin({ id: 'legacy-full', name: 'Legacy Full', version: '1', engine: { api: 0.6 }, scope: 'project', contributes: { tab: { label: 'Legacy Full', layout: 'full' } } }, 'community', '/legacy', 'activated');
+  usePluginStore.getState().enableForProject('p1', 'legacy-full');
+  usePluginStore.getState().setPluginModule('legacy-full', { MainPanel: () => null });
+  useUIStore.setState({ explorerTab: 'plugin:legacy-full' });
+  await renderSettled(<ChromeBody />);
+  // No active SDK context in this fixture: the existing host reports activation state.
+  expect(screen.getByText('Plugin is not activated')).toBeInTheDocument();
+  expect(screen.queryByTestId('main-content')).not.toBeInTheDocument();
+});

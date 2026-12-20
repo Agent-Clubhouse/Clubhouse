@@ -1,3 +1,4 @@
+import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { CanvasHubView } from './CanvasHubView';
 import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
@@ -76,6 +77,8 @@ function useShowsStartPage(projectId: string | null): boolean {
 
 export function ChromeBody() {
   const panelScope = useAgentPanelScope();
+  const tabProjectId = useProjectStore(s => s.activeProjectId);
+  const legacyTabs = useLegacyPluginTabs(tabProjectId);
   // Follow-up (#5994): migrate saved title-bar routes only when their replacement surfaces land.
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
@@ -206,6 +209,8 @@ export function ChromeBody() {
     if (isSettings) return <MainContentView />;
     if (isHelp) return <HelpView />;
     if (appPluginId) return <AppPluginContent pluginId={appPluginId} />;
+    const fullTab = legacyTabs.find(tab => tab.layout === 'full' && explorerTab === `plugin:${tab.id}`);
+    if (fullTab) return <PluginContentView pluginId={fullTab.id} mode={fullTab.mode} />;
     // Before the project fallback: the Dispatcher is in no project, and works with none (#2538).
     if (showDispatcher) return <DispatcherView />;
     if (explorerTab === 'plugin:canvas' && !activeProjectId) return <PluginContentView pluginId="canvas" mode="app" />;
@@ -218,7 +223,7 @@ export function ChromeBody() {
     if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
     // A tab's own list lives in the sidebar (spec §4.6), so the pane is just the tab's content.
     return <MainContentView />;
-  }, [explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
+  }, [legacyTabs, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 
 
   return (

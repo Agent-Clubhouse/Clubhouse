@@ -1,3 +1,5 @@
+import { sanitizeSvg } from '../utils/sanitize-svg';
+import type { LegacyPluginTab } from './pluginTabSurfaces';
 import type { ReactNode } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { PANEL_SURFACES, type AgentPanelState, type PanelSurface } from './agentPanelStore';
@@ -10,8 +12,8 @@ const paths: Record<PanelSurface, ReactNode> = {
   browser: <><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></>,
   artifacts: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="m8 9 2 2-2 2m8-4-2 2 2 2M8 17h8" /></>,
 };
-export function AgentPanelRail({ state, onToggle, pluginSlot }: {
-  state: AgentPanelState; onToggle: (surface: PanelSurface) => void; pluginSlot?: ReactNode;
+export function AgentPanelRail({ state, onToggle, pluginSlot, pluginTabs = [] }: {
+  state: AgentPanelState; onToggle: (surface: PanelSurface) => void; pluginSlot?: ReactNode; pluginTabs?: LegacyPluginTab[];
 }) {
   return <div role="toolbar" aria-label="Agent panel surfaces" aria-orientation="vertical" data-testid="agent-panel-rail"
     className="w-[40px] flex-shrink-0 border-l border-surface-0 bg-ctp-mantle flex flex-col items-stretch"
@@ -33,7 +35,8 @@ export function AgentPanelRail({ state, onToggle, pluginSlot }: {
         {state.changed[surface] && <span className="absolute right-1 top-1 text-[12px] leading-none" aria-label="New activity">●</span>}
       </button>
     </Tooltip>)}
-    <div role="separator" className="mx-2 my-1 border-t border-surface-1" />
+    {(pluginTabs.length > 0 || pluginSlot) && <div role="separator" data-testid="agent-panel-plugin-divider" className="mx-2 my-1 border-t border-surface-1" />}
+    {pluginTabs.map(tab => <Tooltip key={tab.id} content={tab.label} side="left"><button type="button" aria-label={tab.label} aria-controls="agent-panel" aria-pressed={state.open && state.surface === `plugin:${tab.id}`} data-testid={`agent-panel-rail-plugin-${tab.id}`} onClick={() => onToggle(`plugin:${tab.id}`)} className="relative w-[40px] h-10 flex items-center justify-center text-ctp-subtext0 hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue">{tab.icon ? <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: sanitizeSvg(tab.icon) }} /> : tab.label.slice(0, 1)}{state.changed[`plugin:${tab.id}`] && <span className="absolute right-1 top-1 text-xs" aria-label="New activity">●</span>}</button></Tooltip>)}
     <div data-testid="agent-panel-plugin-slot">{pluginSlot}</div>
   </div>;
 }

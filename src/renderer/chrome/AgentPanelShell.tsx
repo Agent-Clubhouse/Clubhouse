@@ -1,3 +1,6 @@
+import { useProjectStore } from '../stores/projectStore';
+import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { LegacyPluginSurface } from './LegacyPluginSurface';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
@@ -24,6 +27,8 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   renderSurface?: (surface: PanelSurface, scope: AgentPanelScope) => ReactNode;
 }) {
   useAgentPanelEditBridge(scope);
+  const projectId = useProjectStore(s => s.activeProjectId);
+  const pluginTabs = useLegacyPluginTabs(projectId).filter(tab => tab.layout === 'sidebar-content');
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
@@ -31,6 +36,10 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   const [mountedSurfaces, setMountedSurfaces] = useState<{ key: string; scope: AgentPanelScope; surface: PanelSurface }[]>([]);
   const key = scope ? panelScopeKey(scope) : null;
   const state = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
+  const pluginTab = pluginTabs.find(tab => state.surface === `plugin:${tab.id}`);
+  useEffect(() => {
+    if (scope && state.surface.startsWith('plugin:') && !pluginTab) useAgentPanelStore.getState().update(scope, { surface: 'files' });
+  }, [scope, state.surface, pluginTab]);
   const { canSplit, width, max } = panelGeometry(available, state.width);
   const visible = !!scope && state.open;
   const overlay = !canSplit || state.sheet;
@@ -115,7 +124,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
 
   const tabs = state.innerTabs[state.surface];
   const fileTab = state.innerTabs.files?.tabs.find(tab => tab.id === state.innerTabs.files?.activeTab);
-  const label = SURFACE_LABELS[state.surface];
+  const label = pluginTab?.label ?? SURFACE_LABELS[state.surface] ?? 'Files';
   const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
     <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
@@ -183,7 +192,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
           }}>+</button>}
       </div>
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
-        {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
+        {pluginTab ? <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} /> : renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
           hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
           {renderSurface(entry.surface, entry.scope)}
         </div>) : scope && (state.surface === 'files' || state.surface === 'changes') ? <>
@@ -192,6 +201,6 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
         </> : <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
       </div>
     </section>
-    {scope && <AgentPanelRail state={state} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+    {scope && <AgentPanelRail state={state} pluginTabs={pluginTabs} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
   </div>;
 }
