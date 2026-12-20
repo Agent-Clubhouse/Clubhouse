@@ -1,11 +1,12 @@
 /** Shared local and paired-computer plan-limit presentation. No reads or persisted state. */
 import { useEffect, useState } from 'react';
+import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
 import { remoteQuotaGroupName } from '../annex/remote-quota-labels';
 import { SettingsField, SettingsSection } from './SettingsLayout';
 import type { ShownBar, ShownQuota, ShownQuotas } from './usage-quota-cache';
-import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText } from './usage-format';
+import { asOfText, groupPlanBars, projectionText, usedFill, usedText, resetText } from './usage-format';
 
 /** Providers whose limits can be read, then the ones whose limits can't (GitHub Copilot), last. */
 export const PLAN_PROVIDERS = Object.values(PROVIDER_DESCRIPTORS)
@@ -23,13 +24,13 @@ function useNow(): number {
   return now;
 }
 
-function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now: number }) {
-  const remaining = remainingFill(bar, now);
-  const label = remainingText(bar, now);
+function PlanBar({ provider, bar, now, ceiling }: { provider: string; bar: ShownBar; now: number; ceiling?: number }) {
+  const used = usedFill(bar, now);
+  const label = usedText(bar, now);
   const projections = (bar.projections ?? []).filter((p) => isProjectionCurrent(p, now));
   const elapsed = pacePercent(bar, now);
-  const paceRemaining = elapsed === undefined ? undefined : 100 - elapsed;
-  const paceNote = paceRemaining === undefined ? undefined : `Even pace would be ${Math.round(paceRemaining)}% remaining by now`;
+  const paceUsed = elapsed === undefined ? undefined : elapsed;
+  const paceNote = paceUsed === undefined ? undefined : `Even pace: ${Math.round(paceUsed)}% used by now`;
   const resets = resetText(bar, now);
   const name = [provider, bar.group, bar.limitName].filter(Boolean).join(' ');
   return (
@@ -40,20 +41,22 @@ function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now:
       </div>
       <div className="relative h-1.5 my-1">
         <div
-          {...(remaining === null
+          {...(used === null
             ? { 'aria-hidden': true }
-            : { role: 'meter', 'aria-label': name, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': remaining, 'aria-valuetext': label })}
+            : { role: 'meter', 'aria-label': name, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': used, 'aria-valuetext': label })}
           className="h-full rounded-full overflow-hidden bg-surface-1"
         >
-          {remaining !== null && <div className="h-full bg-ctp-accent" style={{ width: `${remaining}%` }} data-testid="usage-bar-fill" />}
+          {used !== null && <div className={`h-full ${used >= 100 ? 'bg-ctp-red' : used >= Math.min(80, ceiling ?? 100) ? 'bg-ctp-yellow' : 'bg-ctp-green'}`} style={{ width: `${used}%` }} data-testid="usage-bar-fill" />}
         </div>
-        {paceRemaining !== undefined && (
-          <div aria-hidden="true" title={paceNote} className="absolute -top-0.5 -bottom-0.5 w-px bg-ctp-text" style={{ left: `${paceRemaining}%` }} data-testid="usage-bar-pace" />
+        {ceiling !== undefined && used !== null && <div title={`Auto reserve ceiling (${ceiling}% used — ${100 - ceiling}% kept for manual CLI)`} className="absolute -top-0.5 -bottom-0.5 w-px bg-ctp-yellow" style={{ left: `${ceiling}%` }} data-testid="usage-bar-reserve" />}
+        {paceUsed !== undefined && (
+          <div aria-hidden="true" title={paceNote} className="absolute -top-0.5 -bottom-0.5 w-px bg-ctp-text" style={{ left: `${paceUsed}%` }} data-testid="usage-bar-pace" />
         )}
       </div>
+      {ceiling !== undefined && used !== null && <span className="sr-only">Auto reserve ceiling ({ceiling}% used — {100 - ceiling}% kept for manual CLI).</span>}
       {paceNote && <span className="sr-only">{paceNote}.</span>}
       {resets && <div>{resets}</div>}
-      {remaining !== null && projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
+      {used !== null && projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
     </div>
   );
 }
@@ -76,16 +79,18 @@ function remotePlanBars(bars: ShownBar[], group?: string): ShownBar[] {
   });
 }
 
-function PlanBars({ provider, shown, now, remote }: { provider: string; shown: ShownQuota; now: number; remote: boolean }) {
-  const { ungrouped, groups } = groupPlanBars(shown.bars, now);
+function PlanBars({ provider, providerId, shown, now, remote, ceiling }: { ceiling?: number; provider: string; providerId: string; shown: ShownQuota; now: number; remote: boolean }) {
+  const { ungrouped, groups } = groupPlanBars(shown.bars, now, providerId);
   const renderBars = (bars: ShownBar[], group?: string) => (remote ? remotePlanBars(bars, group) : bars).map((bar) => (
-    <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
+    <PlanBar key={bar.key} provider={provider} bar={bar} now={now} ceiling={ceiling} />
   ));
   return (
     <>
       {renderBars(ungrouped)}
-      {groups.map(({ group, bars }, index) => {
+      {groups.map(({ group, bars, tier }, index) => {
         const name = remote ? remoteQuotaGroupName(group, index) : group;
+        const content = <><div className="mt-2 text-ctp-subtext0">{name}</div>{renderBars(bars, name)}</>;
+        if (tier === 'secondary') return <details key={group} className="mt-2 text-ctp-subtext0"><summary>Other model pools</summary>{content}</details>;
         return (
           <div key={group}>
             <div className="mt-2 text-ctp-subtext0">{name}</div>
@@ -97,16 +102,18 @@ function PlanBars({ provider, shown, now, remote }: { provider: string; shown: S
   );
 }
 
-export function UsagePlanLimits({ quotas, refreshing, missed, remote = false }: {
+export function UsagePlanLimits({ quotas, refreshing, missed, remote = false, reservePolicy, providerIds }: {
   quotas: ShownQuotas;
   refreshing: boolean;
   missed: ReadonlySet<string>;
   remote?: boolean;
+  reservePolicy?: AutoBudgetPolicy | null;
+  providerIds?: readonly string[];
 }) {
   const now = useNow();
   return (
     <SettingsSection title="Plan limits" meta={refreshing ? <span role="status">Refreshing…</span> : undefined}>
-      {PLAN_PROVIDERS.map((p) => {
+      {PLAN_PROVIDERS.filter((p) => !providerIds || providerIds.includes(p.id)).map((p) => {
         const shown = p.quotaKind === 'reader' && quotas[p.id]?.bars.length ? quotas[p.id] : undefined;
         const age = shown && asOfText(shown.asOf, now);
         return (
@@ -119,7 +126,7 @@ export function UsagePlanLimits({ quotas, refreshing, missed, remote = false }: 
               </>
             )}
             help={shown
-              ? <PlanBars provider={p.name} shown={shown} now={now} remote={remote} />
+              ? <PlanBars ceiling={reservePolicy?.enabled && isAutoReserveProvider(p.id) ? 100 - autoReserve(reservePolicy.reserves, p.id) : undefined} providerId={p.id} provider={p.name} shown={shown} now={now} remote={remote} />
               : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown'}
             testId={`usage-quota-${p.id}`}
           />

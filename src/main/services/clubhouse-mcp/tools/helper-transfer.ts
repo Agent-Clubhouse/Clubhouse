@@ -78,6 +78,7 @@ import { diffProjectAgents } from '../../app-event-sources';
 import { getDispatcherHelpersPath, isDispatcherHelpersPath, isDispatcherPath } from '../../dispatcher/dispatcher-paths';
 import { isDispatcherAgentId } from '../../dispatcher/dispatcher-service';
 import { agentAccess } from '../../free-agent-settings';
+import { captureHelperEval } from '../../helper-evals-store';
 import { isHelperSpawning } from '../../helper-activity';
 import { hasPendingDisposeRequest } from '../../helper-dispose-requests';
 import { findParent, listHelpersEverywhere } from '../../helper-index';
@@ -906,6 +907,7 @@ export async function transferHelper(params: TransferHelperParams): Promise<Tran
 
       // 5. Immediately update live MCP call gate, automatic wires, event cache, and open questions.
       setMcpParent(helper.id, target.id);
+      captureHelperEval((store) => store.transfer(helper.id, target.id, !sameProject));
 
       const [helperProjectName, oldParentProjectName, targetProjectName] = await Promise.all([
         nameOfProject(projects, helperPath),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { UsageLimit } from './events';
-import { relevantUsageLimits, resolveActiveChatModel, scopeUsageLimits } from './usage-limits';
+import { orderProviderQuotaGroups, relevantUsageLimits, resolveActiveChatModel, scopeUsageLimits } from './usage-limits';
 
 const AGY_LIMITS: UsageLimit[] = [
   { window: 'week:Gemini Models', utilization: 0.56, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
@@ -162,5 +162,27 @@ describe('scopeUsageLimits (#5906)', () => {
     // Never drops a single unmatched model-specific limit to blank.
     const singleModelOnly: UsageLimit[] = [{ window: 'week_opus', status: 'ok' }];
     expect(relevantUsageLimits(singleModelOnly, { model: 'claude-sonnet-4-6', provider: 'claude-code' })).toEqual(singleModelOnly);
+  });
+});
+
+describe('orderProviderQuotaGroups', () => {
+  it('keeps every Gemini pool primary ahead of secondary pools, even when exhausted', () => {
+    const groups = [
+      { group: 'Claude and GPT models', bars: [{ resetsAt: null }] },
+      { group: 'Gemini Models', bars: [{ limitReached: true, resetsAt: null }] },
+      { group: 'Gemini Flash', bars: [{ resetsAt: null }] },
+    ];
+    const ordered = orderProviderQuotaGroups('antigravity-cli', groups, 100);
+    expect(ordered.map((g) => [g.group, g.tier])).toEqual([
+      ['Gemini Models', 'primary'], ['Gemini Flash', 'primary'], ['Claude and GPT models', 'secondary'],
+    ]);
+    expect(groups[0].group).toBe('Claude and GPT models');
+  });
+  it('moves only current exhausted groups last for other providers', () => {
+    const groups = [
+      { group: 'limited', bars: [{ limitReached: true, resetsAt: null }] },
+      { group: 'reset', bars: [{ limitReached: true, resetsAt: new Date(1).toISOString() }] },
+    ];
+    expect(orderProviderQuotaGroups('codex-cli', groups, 100).map((g) => g.group)).toEqual(['reset', 'limited']);
   });
 });

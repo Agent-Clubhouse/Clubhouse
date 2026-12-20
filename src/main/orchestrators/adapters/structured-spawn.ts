@@ -83,18 +83,37 @@ export interface WindowsTreeCleanupDetails {
   nodeIndex?: number;
   /** Last complete allowlisted marker for this discovery attempt, never raw stderr. */
   discoveryPhase?: WindowsTreeDiscoveryPhase;
+  startupMs?: number;
+  queryMs?: number;
 }
 
 const WINDOWS_TREE_DISCOVERY_PHASES = ['script_entered', 'query_started', 'query_returned', 'rows_encoded'] as const;
 type WindowsTreeDiscoveryPhase = typeof WINDOWS_TREE_DISCOVERY_PHASES[number];
 
-function discoveryPhaseFromStderr(stderr: unknown): WindowsTreeDiscoveryPhase | undefined {
-  // Unknown/partial/noisy output is not evidence of startup or query progress.
-  if (typeof stderr !== 'string' || Buffer.byteLength(stderr, 'utf8') > 256) return undefined;
+export function discoveryTimingFromStderr(stderr: unknown, spawnedAt: number): WindowsTreeCleanupDetails {
+  // Accept only complete, ordered markers. Never retain stderr itself.
+  if (typeof stderr !== 'string' || Buffer.byteLength(stderr, 'utf8') > 256) return {};
   const lines = stderr.replace(/\r\n/g, '\n').split('\n');
-  if (lines.pop() !== '' || lines.length === 0 || lines.length > WINDOWS_TREE_DISCOVERY_PHASES.length) return undefined;
-  if (!lines.every((line, index) => line === `clubhouse-tree-discovery:${WINDOWS_TREE_DISCOVERY_PHASES[index]}`)) return undefined;
-  return WINDOWS_TREE_DISCOVERY_PHASES[lines.length - 1];
+  if (lines.pop() !== '' || lines.length === 0 || lines.length > WINDOWS_TREE_DISCOVERY_PHASES.length) return {};
+  const values: Array<string | undefined> = [];
+  for (const [index, line] of lines.entries()) {
+    const match = /^clubhouse-tree-discovery:([a-z_]+)(?::([^:]*))?$/.exec(line);
+    if (!match || match[1] !== WINDOWS_TREE_DISCOVERY_PHASES[index]) return {};
+    values.push(match[2]);
+  }
+  const bounded = (value: number): number | undefined =>
+    Number.isFinite(value) && value >= 0 && value <= WINDOWS_TREE_CLEANUP_TIMEOUT_MS ? Math.round(value) : undefined;
+  const numeric = (value: string | undefined): number | undefined =>
+    value !== undefined && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : undefined;
+  const entered = numeric(values[0]);
+  const query = numeric(values[2]);
+  const startupMs = entered === undefined ? undefined : bounded(entered - spawnedAt);
+  const queryMs = query === undefined ? undefined : bounded(query);
+  return {
+    discoveryPhase: WINDOWS_TREE_DISCOVERY_PHASES[lines.length - 1],
+    ...(startupMs !== undefined && { startupMs }),
+    ...(queryMs !== undefined && { queryMs }),
+  };
 }
 
 function finiteNonNegativeInt(value: number | undefined): number | undefined {
@@ -108,6 +127,8 @@ export class WindowsTreeCleanupError extends Error {
   readonly cleanupAttempt?: number;
   readonly cleanupNodeIndex?: number;
   readonly cleanupDiscoveryPhase?: WindowsTreeDiscoveryPhase;
+  readonly cleanupStartupMs?: number;
+  readonly cleanupQueryMs?: number;
 
   constructor(
     readonly cleanupStep: CleanupStep,
@@ -119,6 +140,8 @@ export class WindowsTreeCleanupError extends Error {
     this.cleanupElapsedMs = finiteNonNegativeInt(details?.elapsedMs);
     this.cleanupAttempt = finiteNonNegativeInt(details?.attempt);
     this.cleanupNodeIndex = finiteNonNegativeInt(details?.nodeIndex);
+    this.cleanupStartupMs = cleanupStep === 'discovery' ? finiteNonNegativeInt(details?.startupMs) : undefined;
+    this.cleanupQueryMs = cleanupStep === 'discovery' ? finiteNonNegativeInt(details?.queryMs) : undefined;
     this.cleanupDiscoveryPhase = cleanupStep === 'discovery'
       ? WINDOWS_TREE_DISCOVERY_PHASES.find(phase => phase === details?.discoveryPhase) : undefined;
   }
@@ -162,6 +185,8 @@ export function treeCleanupDiagnostics(error: unknown): Record<string, string | 
         ...(error.cleanupAttempt !== undefined && { cleanupAttempt: error.cleanupAttempt }),
         ...(error.cleanupNodeIndex !== undefined && { cleanupNodeIndex: error.cleanupNodeIndex }),
         ...(phase !== undefined && { cleanupDiscoveryPhase: phase }),
+        ...(error.cleanupStartupMs !== undefined && { cleanupStartupMs: error.cleanupStartupMs }),
+        ...(error.cleanupQueryMs !== undefined && { cleanupQueryMs: error.cleanupQueryMs }),
       };
     }
     if (error.message === BACKGROUND_TREE_CLEANUP_ERROR) return { cleanupStep: 'pipes', cleanupOutcome: 'open' };
@@ -248,31 +273,32 @@ async function windowsTreeMetadata(
   context: { attempt: number; nodeIndex: number },
 ): Promise<Array<{ pid: number; parent: number; created: number }>> {
   const startedAt = performance.now();
-  let discoveryPhase: WindowsTreeDiscoveryPhase | undefined;
+  let discoveryTiming: WindowsTreeCleanupDetails = {};
   const details = (): WindowsTreeCleanupDetails => ({
     elapsedMs: performance.now() - startedAt,
     attempt: context.attempt,
     nodeIndex: context.nodeIndex,
-    ...(discoveryPhase !== undefined && { discoveryPhase }),
+    ...discoveryTiming,
   });
   if (!Number.isInteger(pid) || pid <= 0) {
     throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details());
   }
   const script = [
-    "[Console]::Error.WriteLine('clubhouse-tree-discovery:script_entered')",
+    "[Console]::Error.WriteLine('clubhouse-tree-discovery:script_entered:'+[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())",
     "$ErrorActionPreference='Stop'",
     '$q=[char]34',
     `$s=[wmisearcher]'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process WHERE ProcessId = ${pid} OR ParentProcessId = ${pid}'`,
     '$s.Options.Rewindable=$false',
     "[Console]::Error.WriteLine('clubhouse-tree-discovery:query_started')",
-    "try{$m=$s.Get();[Console]::Error.WriteLine('clubhouse-tree-discovery:query_returned');try{$r=@(foreach($p in $m){try{$id=$p.GetPropertyValue('ProcessId');$pp=$p.GetPropertyValue('ParentProcessId');$cd=$p.GetPropertyValue('CreationDate');if($null -eq $id -or $null -eq $pp -or [string]::IsNullOrEmpty([string]$cd)){'null'}else{$c=[System.Management.ManagementDateTimeConverter]::ToDateTime([string]$cd).ToUniversalTime().ToString('o',[cultureinfo]::InvariantCulture);'{'+$q+'ProcessId'+$q+':'+[uint32]$id+','+$q+'ParentProcessId'+$q+':'+[uint32]$pp+','+$q+'CreationDate'+$q+':'+$q+$c+$q+'}'}}finally{$p.Dispose()}});$json='['+($r -join ',')+']';[Console]::Error.WriteLine('clubhouse-tree-discovery:rows_encoded');$json}finally{$m.Dispose()}}finally{$s.Dispose()}",
+    "try{$watch=[System.Diagnostics.Stopwatch]::StartNew();$m=$s.Get();$watch.Stop();[Console]::Error.WriteLine('clubhouse-tree-discovery:query_returned:'+$watch.ElapsedMilliseconds);try{$r=@(foreach($p in $m){try{$id=$p.GetPropertyValue('ProcessId');$pp=$p.GetPropertyValue('ParentProcessId');$cd=$p.GetPropertyValue('CreationDate');if($null -eq $id -or $null -eq $pp -or [string]::IsNullOrEmpty([string]$cd)){'null'}else{$c=[System.Management.ManagementDateTimeConverter]::ToDateTime([string]$cd).ToUniversalTime().ToString('o',[cultureinfo]::InvariantCulture);'{'+$q+'ProcessId'+$q+':'+[uint32]$id+','+$q+'ParentProcessId'+$q+':'+[uint32]$pp+','+$q+'CreationDate'+$q+':'+$q+$c+$q+'}'}}finally{$p.Dispose()}});$json='['+($r -join ',')+']';[Console]::Error.WriteLine('clubhouse-tree-discovery:rows_encoded');$json}finally{$m.Dispose()}}finally{$s.Dispose()}",
   ].join('; ');
   const stdout = await new Promise<string>((resolve, reject) => {
     try {
+      const spawnedAt = Date.now();
       childProcess.execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
         { windowsHide: true, timeout, maxBuffer: 1024 * 1024 },
         (error, output, stderr) => {
-          discoveryPhase = discoveryPhaseFromStderr(stderr);
+          discoveryTiming = discoveryTimingFromStderr(stderr, spawnedAt);
           if (error) reject(windowsCleanupError('discovery', error, details()));
           else resolve(String(output));
         });

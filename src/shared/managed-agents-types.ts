@@ -11,11 +11,43 @@
 import type { OrchestratorId } from './types';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
 
+/** A single admission identity, computed by main from the complete canonical plan. */
+export interface ExecutionPlanDigest { version: 1; algorithm: 'sha256'; sha256: string }
+export function executionPlanDigest(sha256: string): ExecutionPlanDigest {
+  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('Invalid execution plan digest.');
+  return { version: 1, algorithm: 'sha256', sha256 };
+}
+export interface ManagedPluginSelection { id: string; enabled: boolean; excludedConstituents: string[] }
+
+/** Explicit future setup schemas cannot be normalized into an older setup. */
+export function supportedManagedSetupVersion(version: unknown): version is undefined | 1 | 2 {
+  return version === undefined || version === 1 || version === 2;
+}
+
+/** Strict persisted selection reader; old setups have an empty ordered selection. */
+export function managedPluginSelections(value: unknown): ManagedPluginSelection[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 200) throw new Error('Invalid managed plugin selections.');
+  const ids = new Set<string>();
+  const identifier = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][\w.:-]{0,127}$/.test(v)
+    && !['__proto__', 'constructor', 'prototype'].includes(v);
+  return value.map(v => {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !['id', 'enabled', 'excludedConstituents'].includes(k))
+      || !identifier(v.id) || ids.has(v.id) || typeof v.enabled !== 'boolean' || !Array.isArray(v.excludedConstituents)
+      || v.excludedConstituents.length > 1000 || !v.excludedConstituents.every(identifier)
+      || new Set(v.excludedConstituents).size !== v.excludedConstituents.length) throw new Error('Invalid managed plugin selections.');
+    ids.add(v.id);
+    return { id: v.id, enabled: v.enabled, excludedConstituents: [...v.excludedConstituents] };
+  });
+}
+
 export type ManagedPartKind = 'block' | 'skill' | 'mcp';
 
 /** What a managed agent is built from, by catalog asset id. Settings live on the agent config itself. */
 export interface ManagedAgentSetup {
-  version: 1;
+  version: 1 | 2;
+  /** Ordered plugin selections; omitted legacy selections migrate to empty. */
+  plugins?: ManagedPluginSelection[];
   /** Instruction blocks in the order the agent reads them. */
   blocks: string[];
   skills: string[];
@@ -119,6 +151,14 @@ export interface ManagedPartSummary {
    * its name while it's registered. The repository's copy never updates it by itself.
    */
   project?: { projectId: string; projectName?: string };
+}
+
+/** Safe summaries for catalog kinds whose execution/content inspection is not admitted yet. */
+export interface InertManagedPartSummary extends Omit<ManagedPartSummary, 'kind'> {
+  kind: import('./asset-catalog-types').AssetKind;
+  projection: import('./asset-catalog-types').AssetProjection;
+  inert: true;
+  activation: 'unavailable';
 }
 
 /** Why two skills can't share a setup: they install to one folder. Builder, setup checks and templates all say this. */

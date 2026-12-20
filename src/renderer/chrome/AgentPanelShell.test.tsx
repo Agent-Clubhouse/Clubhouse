@@ -173,7 +173,7 @@ describe('agent panel shell', () => {
     expect(unmount).not.toHaveBeenCalled();
   });
   it('shows configured shortcut tooltips and a non-color-only activity dot', () => {
-    useKeyboardShortcutsStore.setState(s => ({ shortcuts: { ...s.shortcuts, 'panel-surface-4': { id: 'panel-surface-4', label: 'Browser', category: 'Panel', defaultBinding: 'Meta+4', currentBinding: 'Meta+Shift+P' } } }));
+    useKeyboardShortcutsStore.setState(s => ({ shortcuts: { ...s.shortcuts, 'panel-surface-4': { id: 'panel-surface-4', label: 'Browser', category: 'Panel', defaultBinding: '', currentBinding: 'Meta+Shift+P' } } }));
     useAgentPanelStore.setState({ panels: { [panelScopeKey(scope)]: { ...DEFAULT_PANEL, changed: { browser: true } } } });
     render(shell());
     expect(screen.getByLabelText('New activity')).toHaveTextContent('●');

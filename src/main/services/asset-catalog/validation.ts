@@ -14,6 +14,9 @@ import type {
   AssetProjection,
   BlockAssetPayload,
   McpAssetPayload,
+  RuleAssetPayload,
+  HookAssetPayload,
+  ManagedPluginPayload,
   SkillAssetPayload,
   SkillFile,
   UpstreamPackage,
@@ -257,7 +260,7 @@ function isCanonicalBase64(content: string): boolean {
   return /^[A-Za-z0-9+/]*={0,2}$/.test(content) && content.length % 4 === 0;
 }
 
-function validateSkill(raw: Record<string, unknown>, issues: Issues, reservedAllowed: boolean): SkillAssetPayload | null {
+function validateSkill(raw: Record<string, unknown>, issues: Issues, reservedAllowed: boolean, entrypointRequired = true): SkillAssetPayload | null {
   issues.closed(raw, ['skillName', 'files'], '');
   const { skillName, files } = raw;
   if (typeof skillName !== 'string' || !isSafePathSegment(skillName) || skillName.length > 64 || OBJECT_KEY_TRAPS.has(skillName) || containsSecretToken(skillName)) {
@@ -269,7 +272,7 @@ function validateSkill(raw: Record<string, unknown>, issues: Issues, reservedAll
     issues.add('invalid_shape', 'files');
     return null;
   }
-  if (files.length > MAX_SKILL_FILES) issues.add('too_large', 'files');
+  if (files.length > (entrypointRequired ? MAX_SKILL_FILES : 1000)) issues.add('too_large', 'files');
 
   const seen = new Set<string>();
   const clean: SkillFile[] = [];
@@ -318,7 +321,7 @@ function validateSkill(raw: Record<string, unknown>, issues: Issues, reservedAll
       if (seen.has(parts.slice(0, i).join('/'))) issues.add('duplicate_skill_path', 'files');
     }
   }
-  if (!clean.some((file) => file.path === SKILL_ENTRYPOINT)) issues.add('missing_skill_entrypoint', 'files');
+  if (entrypointRequired && !clean.some((file) => file.path === SKILL_ENTRYPOINT)) issues.add('missing_skill_entrypoint', 'files');
   clean.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { skillName: skillName as string, files: clean };
 }
@@ -337,6 +340,130 @@ function validateBlock(raw: Record<string, unknown>, issues: Issues): BlockAsset
   // Front matter like the old persona files' carries model and orchestrator. An import splits them out, so a block can't smuggle them in.
   if (frontMatterLaunchSettings(content).length > 0) issues.add('launch_settings_in_instruction', 'content');
   return { content };
+}
+
+/** Inert metadata is still persisted: refuse credentials, host paths and prototype keys. */
+export function safePluginMetadata(value: unknown, depth = 0): boolean {
+  if (depth > 16) return false;
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') return value.length <= MAX_BLOCK_BYTES && !hasSecretValue(value)
+    && !/(?:^|[\s"'=])(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/)|~[\\/])/.test(value);
+  if (Array.isArray(value)) return value.length <= 2000 && value.every(v => safePluginMetadata(v, depth + 1));
+  return isRecord(value) && Object.keys(value).length <= 2000 && Object.entries(value).every(([k, v]) =>
+    !OBJECT_KEY_TRAPS.has(k) && !['env', 'environment', 'headers'].includes(k) && !isSecretKey(k) && safePluginMetadata(k, depth + 1) && safePluginMetadata(v, depth + 1));
+}
+
+export function confinedPluginPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_SKILL_PATH_CHARS && value.split('/').every(isSafePathSegment);
+}
+const SHA256 = /^[0-9a-f]{64}$/;
+export const HOOK_EVENTS = ['session.start', 'tool.before', 'tool.after', 'tool.failure', 'turn.stop', 'session.end', 'user.prompt',
+  'model.before', 'model.after', 'permission.request', 'context.after_compact', 'unknown'] as const;
+
+function validateRule(raw: Record<string, unknown>, issues: Issues): RuleAssetPayload | null {
+  issues.closed(raw, ['content', 'sourceLocation', 'originalTrigger', 'activation', 'globs', 'directories', 'description'], '');
+  const block = validateBlock({ content: raw.content }, issues);
+  if (!confinedPluginPath(raw.sourceLocation)) issues.add('invalid_skill_path', 'sourceLocation');
+  if (!['always', 'directory', 'glob', 'manual', 'model-decision'].includes(String(raw.activation))) issues.add('invalid_shape', 'activation');
+  if (!hasOwn(raw, 'originalTrigger') || !safePluginMetadata(raw.originalTrigger)) issues.add('invalid_shape', 'originalTrigger');
+  for (const field of ['globs', 'directories']) {
+    const values = stringList(raw[field], field, issues);
+    if (values.length > 200 || values.some(v => !v || v.length > MAX_SKILL_PATH_CHARS || /^[\\/]|^[A-Za-z]:/.test(v)
+      || v.split(/[\\/]/).includes('..') || !safePluginMetadata(v))) issues.add('invalid_skill_path', field);
+    if (field === 'directories' && values.some(v => !confinedPluginPath(v))) issues.add('invalid_skill_path', field);
+  }
+  if (raw.activation === 'glob' && (!Array.isArray(raw.globs) || raw.globs.length === 0)) issues.add('invalid_shape', 'globs');
+  if (raw.activation === 'directory' && (!Array.isArray(raw.directories) || raw.directories.length === 0)) issues.add('invalid_shape', 'directories');
+  if (raw.description !== undefined && (typeof raw.description !== 'string' || !safePluginMetadata(raw.description))) issues.add('invalid_shape', 'description');
+  return block ? raw as unknown as RuleAssetPayload : null;
+}
+
+function validateHook(raw: Record<string, unknown>, issues: Issues): HookAssetPayload | null {
+  issues.closed(raw, ['event', 'sourceEvent', 'sourceContract', 'matcher', 'command', 'args', 'files', 'timeoutSeconds', 'async', 'cwdPolicy', 'envVars', 'outputContract', 'unsupportedFields'], '');
+  if (!(HOOK_EVENTS as readonly unknown[]).includes(raw.event)) issues.add('invalid_shape', 'event');
+  if (!['claude-code', 'antigravity', 'copilot', 'codex', 'clubhouse'].includes(String(raw.sourceContract))) issues.add('invalid_shape', 'sourceContract');
+  if (typeof raw.sourceEvent !== 'string' || !raw.sourceEvent || raw.sourceEvent.length > 120 || !safePluginMetadata(raw.sourceEvent)) issues.add('invalid_shape', 'sourceEvent');
+  if (raw.matcher !== undefined) {
+    if (!isRecord(raw.matcher)) issues.add('invalid_shape', 'matcher');
+    else {
+      issues.closed(raw.matcher, ['language', 'dialect', 'pattern'], 'matcher.');
+      if (!['all', 'exact', 'regex'].includes(String(raw.matcher.language)) || !safePluginMetadata(raw.matcher)
+        || raw.matcher.pattern !== undefined && (typeof raw.matcher.pattern !== 'string' || raw.matcher.pattern.length > 1024)
+        || raw.matcher.dialect !== undefined && typeof raw.matcher.dialect !== 'string'
+        || raw.matcher.language !== 'all' && typeof raw.matcher.pattern !== 'string') issues.add('invalid_shape', 'matcher');
+    }
+  }
+  const command = optionalString(raw, 'command', issues);
+  if (command && !safePluginMetadata(command)) issues.add('secret_value', 'command');
+  const args = stringList(raw.args, 'args', issues); checkArgs(args, issues);
+  if (args.length > 200 || !safePluginMetadata(args)) issues.add('invalid_shape', 'args');
+  const envVars = stringList(raw.envVars, 'envVars', issues);
+  if (new Set(envVars).size !== envVars.length || envVars.some(v => !ENV_NAME_RE.test(v) || RESERVED_ENV_RE.test(v))) issues.add('invalid_identifier', 'envVars');
+  if (raw.timeoutSeconds !== undefined && (typeof raw.timeoutSeconds !== 'number' || !Number.isFinite(raw.timeoutSeconds) || raw.timeoutSeconds <= 0 || raw.timeoutSeconds > 3600)) issues.add('invalid_shape', 'timeoutSeconds');
+  if (raw.async !== undefined && typeof raw.async !== 'boolean') issues.add('invalid_shape', 'async');
+  if (raw.cwdPolicy !== undefined && raw.cwdPolicy !== 'bundle-root' && raw.cwdPolicy !== 'worktree') issues.add('invalid_shape', 'cwdPolicy');
+  if (raw.outputContract !== undefined && !['observational', 'restrictive', 'source-specific'].includes(String(raw.outputContract))) issues.add('invalid_shape', 'outputContract');
+  if (raw.unsupportedFields !== undefined && (!isRecord(raw.unsupportedFields) || !safePluginMetadata(raw.unsupportedFields))) issues.add('invalid_shape', 'unsupportedFields');
+  const bundle = validateSkill({ skillName: 'hook-bundle', files: raw.files }, issues, false, false);
+  return bundle ? { ...raw, files: bundle.files } as unknown as HookAssetPayload : null;
+}
+
+function validatePlugin(raw: Record<string, unknown>, issues: Issues): ManagedPluginPayload | null {
+  issues.closed(raw, ['schemaVersion', 'scope', 'description', 'upstreamVersion', 'sourceIntent', 'constituents', 'inventoryFiles', 'bundleSha256', 'provenance'], '');
+  if (raw.schemaVersion !== 1) issues.add('invalid_shape', 'schemaVersion');
+  if (!isRecord(raw.scope) || (raw.scope.kind === 'app' ? Object.keys(raw.scope).length !== 1
+    : raw.scope.kind !== 'project' || Object.keys(raw.scope).length !== 2 || !isCatalogId(raw.scope.projectId))) issues.add('invalid_shape', 'scope');
+  if (typeof raw.description !== 'string' || raw.description.length > 4096 || !safePluginMetadata(raw.description)) issues.add('invalid_shape', 'description');
+  if (raw.upstreamVersion !== undefined && (typeof raw.upstreamVersion !== 'string' || raw.upstreamVersion.length > 120 || !safePluginMetadata(raw.upstreamVersion))) issues.add('invalid_shape', 'upstreamVersion');
+  if (typeof raw.bundleSha256 !== 'string' || !SHA256.test(raw.bundleSha256)) issues.add('invalid_shape', 'bundleSha256');
+  if (raw.sourceIntent !== undefined && (!isRecord(raw.sourceIntent) || Object.keys(raw.sourceIntent).some(k => !['disabled', 'metadata'].includes(k))
+    || raw.sourceIntent.disabled !== undefined && typeof raw.sourceIntent.disabled !== 'boolean'
+    || raw.sourceIntent.metadata !== undefined && !isRecord(raw.sourceIntent.metadata) || !safePluginMetadata(raw.sourceIntent))) issues.add('invalid_shape', 'sourceIntent');
+  const keys = new Set<string>();
+  if (!Array.isArray(raw.constituents) || raw.constituents.length > 1000) issues.add('invalid_shape', 'constituents');
+  else for (const child of raw.constituents) {
+    if (!isRecord(child)) { issues.add('invalid_shape', 'constituents'); continue; }
+    issues.closed(child, ['key', 'kind', 'assetId', 'revision', 'sha256'], 'constituents.');
+    if (!isCatalogId(child.key) || !['skill', 'rule', 'mcp', 'hook'].includes(String(child.kind)) || !isAssetId(child.assetId)
+      || !Number.isSafeInteger(child.revision) || (child.revision as number) < 1 || typeof child.sha256 !== 'string' || !SHA256.test(child.sha256)) issues.add('invalid_shape', 'constituents');
+    const key = collisionKey(String(child.key));
+    if (keys.has(key)) issues.add('invalid_shape', 'constituents'); keys.add(key);
+  }
+  if (!isRecord(raw.provenance)) issues.add('invalid_shape', 'provenance');
+  else {
+    const p = raw.provenance;
+    issues.closed(p, ['format', 'importerVersion', 'projectId', 'sourceKey', 'manifestSha256', 'sourceSnapshotSha256', 'repositoryUrl', 'commit'], 'provenance.');
+    if (!['claude-code', 'antigravity', 'clubhouse'].includes(String(p.format)) || !Number.isSafeInteger(p.importerVersion) || (p.importerVersion as number) < 1
+      || !isCatalogId(p.sourceKey) || p.projectId !== undefined && !isCatalogId(p.projectId)
+      || typeof p.manifestSha256 !== 'string' || !SHA256.test(p.manifestSha256)
+      || typeof p.sourceSnapshotSha256 !== 'string' || !SHA256.test(p.sourceSnapshotSha256)
+      || p.commit !== undefined && (typeof p.commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(p.commit)) || !safePluginMetadata(p)) issues.add('invalid_shape', 'provenance');
+    if (p.repositoryUrl !== undefined) {
+      if (typeof p.repositoryUrl !== 'string') issues.add('invalid_url', 'provenance.repositoryUrl');
+      else {
+        checkUrl(p.repositoryUrl, issues);
+        try {
+          const url = new URL(p.repositoryUrl);
+          if (url.protocol !== 'https:' || url.search || url.hash || /^(?:localhost|127\.|0\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|\[|.*\.(?:local|internal)$)/i.test(url.hostname)) issues.add('invalid_url', 'provenance.repositoryUrl');
+        } catch { // telemetry-exempt: invalid URL is a safe validation issue
+          issues.add('invalid_url', 'provenance.repositoryUrl');
+        }
+      }
+    }
+  }
+  const inventory = validateSkill({ skillName: 'plugin-inventory', files: raw.inventoryFiles }, issues, false, false);
+  if (inventory) {
+    const entries = new Set<string>();
+    for (const file of inventory.files) {
+      const segments = file.path.split('/');
+      if (segments.length - 1 > 16) issues.add('too_large', 'inventoryFiles');
+      for (let i = 1; i <= segments.length; i++) entries.add(collisionKey(segments.slice(0, i).join('/')));
+      if ((file.path === 'plugin.json' || file.path === '.claude-plugin/plugin.json') && decodedSize(file) > 1024 * 1024) issues.add('too_large', 'inventoryFiles');
+    }
+    if (entries.size > 2000) issues.add('too_large', 'inventoryFiles');
+  }
+  return inventory ? { ...raw, inventoryFiles: inventory.files } as unknown as ManagedPluginPayload : null;
 }
 
 // ── Entry points ─────────────────────────────────────────────────────────
@@ -364,6 +491,18 @@ export function projectionOf(kind: AssetKind, payload: AssetPayload): AssetProje
       const skill = payload as SkillAssetPayload;
       return { kind, skillName: skill.skillName, filePaths: skill.files.map((file) => file.path) };
     }
+    case 'rule': {
+      const rule = payload as RuleAssetPayload;
+      return { kind, bytes: Buffer.byteLength(rule.content, 'utf8'), activation: rule.activation };
+    }
+    case 'hook': {
+      const hook = payload as HookAssetPayload;
+      return { kind, event: hook.event, sourceContract: hook.sourceContract, filePaths: hook.files.map(f => f.path), envVars: [...(hook.envVars ?? [])] };
+    }
+    case 'plugin': {
+      const plugin = payload as ManagedPluginPayload;
+      return { kind, scope: plugin.scope, constituents: plugin.constituents, bundleSha256: plugin.bundleSha256 };
+    }
     case 'block':
       return { kind, bytes: Buffer.byteLength((payload as BlockAssetPayload).content, 'utf8') };
   }
@@ -378,6 +517,9 @@ export function validatePayload<K extends AssetKind>(kind: K, raw: unknown, rese
     case 'mcp': payload = validateMcp(raw, issues, reservedAllowed); break;
     case 'skill': payload = validateSkill(raw, issues, reservedAllowed); break;
     case 'block': payload = validateBlock(raw, issues); break;
+    case 'rule': payload = validateRule(raw, issues); break;
+    case 'hook': payload = validateHook(raw, issues); break;
+    case 'plugin': payload = validatePlugin(raw, issues); break;
     default: issues.add('invalid_shape', 'kind');
   }
   if (issues.list.length > 0 || !payload) return { ok: false, issues: issues.list };
@@ -412,6 +554,9 @@ export function sourceIssues(raw: unknown, allowBuiltin = false): ValidationIssu
   const invalid: ValidationIssue[] = [{ code: 'invalid_shape', path: 'source' }];
   if (!isRecord(raw)) return invalid;
   switch (raw.kind) {
+    case 'managed-plugin-import': return Object.keys(raw).every(k => ['kind', 'format', 'sourceKey', 'projectId'].includes(k))
+      && ['claude-code', 'antigravity', 'clubhouse'].includes(String(raw.format)) && isCatalogId(raw.sourceKey)
+      && (raw.projectId === undefined || isCatalogId(raw.projectId)) ? [] : invalid;
     case 'user':
       return Object.keys(raw).length === 1 ? [] : invalid;
     case 'builtin':

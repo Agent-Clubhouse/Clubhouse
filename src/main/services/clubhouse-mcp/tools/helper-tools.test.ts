@@ -2,6 +2,17 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
+
+import { _setHelperEvalsStoreForTesting, type HelperEvalsStore } from '../../helper-evals-store';
+const evalStore = {
+  start: vi.fn(async (..._args: unknown[]) => {}),
+  spawn: vi.fn(async (..._args: unknown[]) => {}),
+  wake: vi.fn(async (..._args: unknown[]) => {}),
+  reroute: vi.fn(async (..._args: unknown[]) => {}),
+  transfer: vi.fn(async (..._args: unknown[]) => {}),
+  handoff: vi.fn(async (..._args: unknown[]) => {}),
+  dispose: vi.fn(async (..._args: unknown[]) => {}),
+};
 import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
 import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
@@ -411,6 +422,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  for (const method of Object.values(evalStore)) method.mockReset().mockResolvedValue(undefined);
+  _setHelperEvalsStoreForTesting(evalStore as unknown as HelperEvalsStore);
   vi.clearAllMocks();
   modelLists.clear();
   agents.clear();
@@ -1747,6 +1760,9 @@ describe('start_helper cli "auto" (#2671)', () => {
     mockRecordDecision.mockClear();
 
     const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Now handle follow-up task' }));
+    expect(evalStore.wake).toHaveBeenCalledWith('helper_h');
+    expect(evalStore.reroute).toHaveBeenCalledWith('helper_h', expect.objectContaining({ reason: 'rerouted_on_wake', taskProfile: 'implementation' }));
+    expect(evalStore.spawn).toHaveBeenLastCalledWith('helper_h', 'started');
     expect(woke).toMatchObject({
       helperId: 'helper_h',
       status: 'running',
@@ -4354,5 +4370,63 @@ describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => 
     const answers = await Promise.all([approveHelperStart(PROJECT, request.requestId), approveHelperStart(PROJECT, request.requestId)]);
     expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
     expect([...agents.keys()].filter((id) => id.startsWith('helper_')).length - helpersBefore).toBe(1);
+  });
+});
+
+describe('device-local lifecycle eval hooks (#5937)', () => {
+  it('records mission/routing metadata on acceptance and spawn outcome after creation', async () => {
+    const creation = controllableCreation();
+    const result = await callTool('orch', 'start_helper', { name: 'eval', task: 'Implement a fix', taskProfile: 'implementation' });
+    expect(result.isError).toBeFalsy();
+    expect(evalStore.start).toHaveBeenCalledWith(expect.objectContaining({
+      helperId: 'helper_eval', parentAgentId: 'orch', projectId: 'proj_home', crossProject: false,
+      task: 'Implement a fix', taskProfile: 'implementation',
+      decision: expect.objectContaining({ decisionId: expect.any(String), policyVersion: expect.any(Number) }),
+    }));
+    creation.ready('helper_eval');
+    await _settleHelperStartsForTesting();
+    expect(evalStore.spawn).toHaveBeenCalledWith('helper_eval', 'started');
+  });
+
+  it('still starts when eval persistence rejects without waiting for the store', async () => {
+    evalStore.start.mockRejectedValue(new Error('disk full'));
+    evalStore.spawn.mockRejectedValue(new Error('disk full'));
+    const creation = controllableCreation();
+    expect(parse(await callTool('orch', 'start_helper', { name: 'eval', task: 'fix' }))).toMatchObject({ state: 'starting' });
+    creation.ready('helper_eval');
+    await _settleHelperStartsForTesting();
+    expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'helper_eval' }));
+  });
+
+  it('does not wait for a pending eval write before returning the start receipt', async () => {
+    let finishWrite!: () => void;
+    const pendingWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
+    evalStore.start.mockReturnValueOnce(pendingWrite);
+    const creation = controllableCreation();
+    const result = await callTool('orch', 'start_helper', { name: 'eval', task: 'fix' });
+    expect(parse(result)).toMatchObject({ state: 'starting' });
+    finishWrite();
+    creation.ready('helper_eval');
+    await _settleHelperStartsForTesting();
+  });
+
+  it('keeps wake successful when eval persistence rejects', async () => {
+    const creation = controllableCreation();
+    await callTool('orch', 'start_helper', { name: 'eval', task: 'fix' });
+    creation.ready('helper_eval');
+    await _settleHelperStartsForTesting();
+    running.delete('helper_eval');
+    evalStore.wake.mockRejectedValue(new Error('disk full'));
+    evalStore.spawn.mockRejectedValue(new Error('disk full'));
+    const result = await callTool('orch', 'wake_helper', { helper: 'helper_eval', message: 'Continue' });
+    expect(result.isError).toBeFalsy();
+    expect(parse(result)).toMatchObject({ status: 'running' });
+    expect(evalStore.wake).toHaveBeenCalledWith('helper_eval');
+  });
+
+  it('does not capture a refused start', async () => {
+    const result = await callTool('plain', 'start_helper', { name: 'eval', task: 'fix' });
+    expect(result.isError).toBe(true);
+    expect(evalStore.start).not.toHaveBeenCalled();
   });
 });

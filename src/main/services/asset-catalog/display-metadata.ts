@@ -14,7 +14,7 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 const unavailable = (): never => { throw new Error('Managed display catalog metadata is unavailable.'); };
 function assets(raw: PeekedSettings): Assets {
   if (raw === 'missing') return {};
-  if (raw === 'unreadable' || raw.version !== ASSET_CATALOG_VERSION || !record(raw.assets)) return unavailable();
+  if (raw === 'unreadable' || (raw.version !== 2 && raw.version !== ASSET_CATALOG_VERSION) || !record(raw.assets)) return unavailable();
   return raw.assets;
 }
 function selected(index: Assets, id: string): { head: DisplayPartHead | null; stamp: string } {
@@ -23,7 +23,7 @@ function selected(index: Assets, id: string): { head: DisplayPartHead | null; st
   const entry = index[id];
   if (!record(entry) || entry.id !== id || !['block', 'skill', 'mcp'].includes(String(entry.kind))
     || typeof entry.name !== 'string' || !entry.name || entry.name.length > 2048 || !record(entry.source)
-    || !['user', 'builtin', 'import', 'plugin', 'project', 'copy'].includes(String(entry.source.kind))
+    || !['user', 'builtin', 'import', 'plugin', 'project', 'copy', 'managed-plugin-import'].includes(String(entry.source.kind))
     || !Number.isSafeInteger(entry.headRevision) || (entry.headRevision as number) < 1 || !Array.isArray(entry.revisions)) return unavailable();
   if (entry.deletedAt !== undefined) {
     if (typeof entry.deletedAt !== 'string' || !entry.deletedAt) return unavailable();

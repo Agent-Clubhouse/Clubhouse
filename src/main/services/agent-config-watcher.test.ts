@@ -12,6 +12,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as fsUtils from './fs-utils';
+import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup } from '../../shared/managed-agents-types';
 import { withDeleteReview } from './delete-review-guard';
 import { appLog } from './log-service';
 
@@ -677,4 +678,64 @@ it('bounds retained dropped baselines to 128 projects and falls back to a cold d
     await settle();
     removeTestTempDirSync(extraRoot);
   }
+});
+
+
+describe('native managed plugin setup persistence (#6004)', () => {
+  it('persists ordered disabled selections through the real writer, detached cache and durable reload', async () => {
+    const setup: ManagedAgentSetup = { version: 2, blocks: ['block'], skills: ['skill'], mcps: [CLUBHOUSE_MCP_PART_ID],
+      plugins: [{ id: 'project-plugin', enabled: false, excludedConstituents: ['hook:1', 'mcp:0'] }, { id: 'app-plugin', enabled: false, excludedConstituents: [] }],
+      templateId: 'template', helperChanges: { added: ['block'], removed: [] }, updatedAt: '2026-12-20', updatedBy: 'Dispatcher' };
+    const expected = structuredClone(setup);
+    const persistence = { prepare: vi.fn(async () => undefined), check: vi.fn() };
+    const guard = { prepare: vi.fn(async () => undefined), check: vi.fn(), accepted: vi.fn(), persistence };
+    await setManagedSetup(projectPath, agent('first').id, setup, guard);
+    expect(guard.prepare).toHaveBeenCalledOnce();
+    expect(guard.check).toHaveBeenCalledOnce();
+    expect(guard.accepted).toHaveBeenCalledOnce();
+    expect(peekCachedDurableConfig(projectPath, agent('first').id)?.managed).toEqual(expected);
+    setup.plugins![0].excludedConstituents.push('caller-mutation');
+    await flushAgentConfig(projectPath);
+    expect(persistence.prepare).toHaveBeenCalled();
+    expect(persistence.check).toHaveBeenCalled();
+    const bytes = fs.readFileSync(agentsFile, 'utf8');
+    expect(JSON.parse(bytes)[0].managed).toEqual(expected);
+    const detached = peekCachedDurableConfig(projectPath, agent('first').id)!;
+    detached.managed!.plugins![0].excludedConstituents.push('snapshot-mutation');
+    expect(peekCachedDurableConfig(projectPath, agent('first').id)?.managed).toEqual(expected);
+    clearAgentConfigCache(projectPath);
+    await initializeDurableProject(projectPath);
+    expect((await listDurable(projectPath))[0].managed).toEqual(expected);
+    expect(fs.readFileSync(agentsFile, 'utf8')).toBe(bytes);
+    await expect(setManagedSetup(projectPath, agent('first').id, { version: 1, blocks: [], skills: [], mcps: [] })).rejects.toThrow('Explicitly preserve or clear');
+    await flushAgentConfig(projectPath);
+    expect(fs.readFileSync(agentsFile, 'utf8')).toBe(bytes);
+    await settle();
+  });
+
+  it.each([1, 2] as const)('keeps empty plugin selections byte-compatible with a legacy v1 record for input version %s', async version => {
+    const legacy: ManagedAgentSetup = { version: 1, blocks: ['block'], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], templateId: 'legacy' };
+    const bytes = JSON.stringify([{ ...agent('first'), managed: legacy }], null, 2);
+    fs.writeFileSync(agentsFile, bytes);
+    await setManagedSetup(projectPath, agent('first').id, { ...legacy, version, plugins: [] });
+    await flushAgentConfig(projectPath);
+    expect(fs.readFileSync(agentsFile, 'utf8')).toBe(bytes);
+    clearAgentConfigCache(projectPath);
+    await initializeDurableProject(projectPath);
+    expect((await listDurable(projectPath))[0].managed).toEqual(legacy);
+    expect((await listDurable(projectPath))[0].managed).not.toHaveProperty('plugins');
+    await settle();
+  });
+
+  it.each([
+    { version: 99, blocks: [], skills: [], mcps: [] },
+    { version: 2, blocks: [], skills: [], mcps: [], plugins: [{ id: 'plugin', enabled: 'yes', excludedConstituents: [] }] },
+    { version: 2, blocks: [], skills: [], mcps: [], plugins: [{ id: 'plugin', enabled: false, excludedConstituents: [] }, { id: 'plugin', enabled: false, excludedConstituents: [] }] },
+  ])('refuses invalid version/selections before cache or durable mutation: %j', async setup => {
+    const bytes = fs.readFileSync(agentsFile, 'utf8');
+    await expect(setManagedSetup(projectPath, agent('first').id, setup as unknown as ManagedAgentSetup)).rejects.toThrow();
+    expect(peekCachedDurableConfig(projectPath, agent('first').id)?.managed).toBeUndefined();
+    await flushAgentConfig(projectPath);
+    expect(fs.readFileSync(agentsFile, 'utf8')).toBe(bytes);
+  });
 });

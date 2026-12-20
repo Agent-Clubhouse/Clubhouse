@@ -1864,16 +1864,20 @@ describe('remote plan limits (#4674)', () => {
     } });
     window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => data);
     render(<RemoteUsageSettingsView {...props} />);
-    expect(await screen.findByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '60');
-    expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '90');
+    expect(await screen.findByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '40');
+    expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '10');
     expect(row()).toHaveTextContent('as of 3h ago');
     expect(row()).toHaveTextContent(/Resets/);
     expect(row()).toHaveTextContent(/Even pace/);
-    expect(row()).toHaveTextContent(/15% left at reset/);
+    expect(row()).toHaveTextContent(/projected ~85% used at reset/);
     const agy = screen.getByTestId('usage-quota-antigravity-cli');
-    expect(within(agy).getByRole('meter', { name: /Gemini Models/ })).toHaveAttribute('aria-valuenow', '25');
-    expect(within(agy).getByRole('meter', { name: /Claude\/GPT/ })).toHaveAttribute('aria-valuetext', 'Limit reached');
-    expect(agy).toHaveTextContent(/Gemini Models.*25% remaining.*Claude\/GPT/);
+    expect(within(agy).getByRole('meter', { name: /Gemini Models/ })).toHaveAttribute('aria-valuenow', '75');
+    const secondary = within(agy).getByText('Other model pools');
+    expect(secondary.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(secondary);
+    expect(secondary.closest('details')).toHaveAttribute('open');
+    expect(within(agy).getByRole('meter', { name: /Claude\/GPT/ })).toHaveAttribute('aria-valuetext', '100% used (Limit reached)');
+    expect(agy).toHaveTextContent(/Gemini Models.*75% used.*Claude\/GPT/);
     expect(within(agy).queryByRole('button')).toBeNull();
   });
 
@@ -1899,17 +1903,22 @@ describe('remote plan limits (#4674)', () => {
     render(<RemoteUsageSettingsView {...props} />);
     await screen.findByRole('meter', { name: /Gemini Models/ });
     const agy = screen.getByTestId('usage-quota-antigravity-cli');
+    for (const secondary of within(agy).getAllByText('Other model pools')) {
+      expect(secondary.closest('details')).not.toHaveAttribute('open');
+      fireEvent.click(secondary);
+      expect(secondary.closest('details')).toHaveAttribute('open');
+    }
     expect(within(agy).getByText('Model group 2')).toBeVisible();
     expect(within(agy).getByText('Model group 3')).toBeVisible();
     const meters = within(agy).getAllByRole('meter', { name: /Model group 2 weekly limit/ });
-    expect(meters.map(m => m.getAttribute('aria-valuenow'))).toEqual(['75', '60']);
-    expect(within(agy).getByRole('meter', { name: /Model group 3 weekly limit/ })).toHaveAttribute('aria-valuenow', '30');
+    expect(meters.map(m => m.getAttribute('aria-valuenow'))).toEqual(['25', '40']);
+    expect(within(agy).getByRole('meter', { name: /Model group 3 weekly limit/ })).toHaveAttribute('aria-valuenow', '70');
     const ungrouped = within(agy).getAllByRole('meter', { name: 'Antigravity CLI weekly limit' });
-    expect(ungrouped.map(m => m.getAttribute('aria-valuenow'))).toEqual(['90', '80']);
-    expect(within(agy).getByRole('meter', { name: 'Antigravity CLI other limit' })).toHaveAttribute('aria-valuenow', '65');
+    expect(ungrouped.map(m => m.getAttribute('aria-valuenow'))).toEqual(['10', '20']);
+    expect(within(agy).getByRole('meter', { name: 'Antigravity CLI other limit' })).toHaveAttribute('aria-valuenow', '35');
     expect(agy.innerHTML).not.toContain('PRIVATE');
-    expect(within(row()).getByRole('meter', { name: 'Codex Model 1 weekly limit' })).toHaveAttribute('aria-valuenow', '85');
-    expect(within(row()).getByRole('meter', { name: 'Codex Model 2 weekly limit' })).toHaveAttribute('aria-valuenow', '55');
+    expect(within(row()).getByRole('meter', { name: 'Codex Model 1 weekly limit' })).toHaveAttribute('aria-valuenow', '15');
+    expect(within(row()).getByRole('meter', { name: 'Codex Model 2 weekly limit' })).toHaveAttribute('aria-valuenow', '45');
     expect(row().innerHTML).not.toContain('PRIVATE');
   });
 
@@ -1921,14 +1930,14 @@ describe('remote plan limits (#4674)', () => {
     await screen.findByRole('meter', { name: 'Codex weekly limit' });
     refresh();
     await waitFor(() => expect(row()).toHaveTextContent('couldn’t refresh'));
-    expect(row()).toHaveTextContent('60% remaining');
+    expect(row()).toHaveTextContent('40% used');
     expect(row()).toHaveTextContent('as of 3h ago');
     expect(read).toHaveBeenLastCalledWith('fp-one', 1, { refreshQuota: true });
     refresh();
     await screen.findByRole('alert');
-    expect(row()).toHaveTextContent('60% remaining');
+    expect(row()).toHaveTextContent('40% used');
     refresh();
-    await waitFor(() => expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '80'));
+    await waitFor(() => expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '20'));
     expect(row()).not.toHaveTextContent('couldn’t refresh');
   });
 
@@ -1943,7 +1952,7 @@ describe('remote plan limits (#4674)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
     await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenLastCalledWith('fp-one', 7, undefined));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
-    expect(row()).toHaveTextContent('60% remaining');
+    expect(row()).toHaveTextContent('40% used');
     expect(row()).toHaveTextContent('couldn’t refresh');
   });
 
@@ -1963,7 +1972,7 @@ describe('remote plan limits (#4674)', () => {
     await act(async () => { oldReply(summary(5)); });
     expect(screen.queryByRole('meter')).toBeNull();
     await act(async () => { newReply(summary(80)); });
-    expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '20');
+    expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '80');
   });
 
   it('leaves an older host with missing quota windows explicitly unknown', async () => {

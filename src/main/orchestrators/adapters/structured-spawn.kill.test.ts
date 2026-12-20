@@ -423,13 +423,12 @@ describe('killStructuredChild', () => {
         .toEqual([['powershell.exe', 10_000], ['powershell.exe', 10_000]]);
       for (const [, args] of mockExecFile.mock.calls) {
         const command = String((args as readonly string[]).at(-1));
-        expect(command.match(/\[Console\]::Error\.WriteLine\('[^']*'\)/g))
-          .toEqual(discoveryMarkers.map(marker => `[Console]::Error.WriteLine('${marker}')`));
+        for (const marker of discoveryMarkers) expect(command).toContain(`[Console]::Error.WriteLine('${marker}`);
         const getCall = '$m=$s.Get()';
         expect(command.match(/\$m=\$s\.Get\(\)/g)).toEqual([getCall]);
         expect(command.indexOf("[Console]::Error.WriteLine('clubhouse-tree-discovery:query_started')"))
           .toBeLessThan(command.indexOf(getCall));
-        expect(command.indexOf("[Console]::Error.WriteLine('clubhouse-tree-discovery:query_returned')"))
+        expect(command.indexOf("[Console]::Error.WriteLine('clubhouse-tree-discovery:query_returned:"))
           .toBeGreaterThan(command.indexOf(getCall) + getCall.length);
       }
       expect(JSON.stringify(error)).not.toMatch(/PRIVATE|clubhouse-tree-discovery:/);
