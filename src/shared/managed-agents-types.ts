@@ -10,6 +10,7 @@
  */
 import type { OrchestratorId } from './types';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
+import type { BuiltinProviderId } from './providers/descriptors';
 
 /** A single admission identity, computed by main from the complete canonical plan. */
 export interface ExecutionPlanDigest { version: 1; algorithm: 'sha256'; sha256: string }
@@ -169,7 +170,7 @@ export interface InertManagedPartSummary extends Omit<ManagedPartSummary, 'kind'
   remoteCapability?: ManagedPluginRemoteCapability;
 }
 
-export type ManagedPluginTargetProvider = 'claude-code' | 'codex-cli' | 'copilot-cli' | 'antigravity-cli';
+export type ManagedPluginTargetProvider = BuiltinProviderId;
 export type ManagedPluginCompatibility = 'supported' | 'partial' | 'unsupported';
 export type ManagedPluginConstituentApproval = 'not_required' | 'needs_review' | 'approved' | 'stale' | 'denied';
 export type ManagedPluginConstituentDelivery = 'not_materialized' | 'materialized' | 'failed';

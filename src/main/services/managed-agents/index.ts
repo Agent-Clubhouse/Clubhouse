@@ -85,8 +85,8 @@ export function managedAgents(): ManagedAgentsService {
         : agentConfig.setManagedSetup(projectPath, agentId, setup),
       isRunning,
       resolveProvider: async (projectPath, orchestrator) => {
-        const agentSystem = require('../agent-system') as typeof import('../agent-system');
-        return agentSystem.resolveOrchestrator(projectPath, orchestrator).then((p) => p.id, (): undefined => orchestrator);
+        const agentSystem = await import('../agent-system');
+        return agentSystem.resolveOrchestrator(projectPath, orchestrator).then((p) => p.id, (): string | undefined => orchestrator);
       },
       onChanged: () => broadcastToAllWindows(IPC.MANAGED.CHANGED),
       setHelperTemplate: async (projectPath, agentId, templateId) => { await agentConfig.updateDurableConfig(projectPath, agentId, { helperTemplateId: templateId }); },

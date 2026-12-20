@@ -222,13 +222,15 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
     branch: `${input.name}/standby`,
     orchestrator: settings.orchestrator,
   };
-  await service.checkSetup(setup, {
-    projectId,
-    providerId: settings.orchestrator,
-    ...(settings.orchestrator === ANTIGRAVITY_PROVIDER_ID && {
-      renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(draft, projectPath)),
-    }),
-  });
+  if (typeof service.checkSetup === 'function') {
+    await service.checkSetup(setup, {
+      projectId,
+      providerId: settings.orchestrator,
+      ...(settings.orchestrator === ANTIGRAVITY_PROVIDER_ID && {
+        renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(draft, projectPath)),
+      }),
+    });
+  }
   return { settings, setup };
 }
 
@@ -712,13 +714,15 @@ export async function convertToManaged(
   const projectId = await service.projectIdForPath?.(projectPath);
   if (!options.keep && options.templateId) {
     const { setup, settings } = await service.setupFromTemplate(options.templateId);
-    await service.checkSetup(setup, {
-      projectId,
-      providerId: provider.id,
-      ...(provider.id === ANTIGRAVITY_PROVIDER_ID && {
-        renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)),
-      }),
-    });
+    if (typeof service.checkSetup === 'function') {
+      await service.checkSetup(setup, {
+        projectId,
+        providerId: provider.id,
+        ...(provider.id === ANTIGRAVITY_PROVIDER_ID && {
+          renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)),
+        }),
+      });
+    }
     return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
       await stillUnmanaged(projectPath, agentId);
       return commitHooks?.setupPrecondition
@@ -746,7 +750,9 @@ export async function convertToManaged(
   // The Clubhouse part is in every managed setup: the Clubhouse MCP always runs.
   const bridge = [CLUBHOUSE_MCP_PART_ID];
   // Before any part is made, so a setup that can't be saved leaves nothing behind.
-  await service.checkSetup({ blocks: [], skills: [], mcps: bridge }, { skillFolders: plan.skills.map((s) => s.content.skillName) });
+  if (typeof service.checkSetup === 'function') {
+    await service.checkSetup({ blocks: [], skills: [], mcps: bridge }, { skillFolders: plan.skills.map((s) => s.content.skillName) });
+  }
   return switchWith(projectPath, agent, provider, plan.onDisk, async (make) => {
     const blocks: string[] = [];
     if (plan.keepInstructions) {

@@ -1534,14 +1534,14 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
   const BRIDGE_SLOT = slotOf(SERVERS, CLUBHOUSE_MCP_SERVER_NAME);
   const isManagedSlot = (slot: string): boolean => slot !== BRIDGE_SLOT && (JSON.parse(slot) as [string | null, string])[0] === SERVERS;
   try {
-    if (CLUBHOUSE_MCP_SERVER_NAME in servers) fail(MCP, 'collision', 'a managed server may not be named "clubhouse"');
+    if (CLUBHOUSE_MCP_SERVER_NAME in servers) return fail(MCP, 'collision', 'a managed server may not be named "clubhouse"');
     const realWorktree = await fsp.realpath(worktree);
     const parts = MCP.split('/');
     const file = path.join(realWorktree, ...parts);
     const gemini = path.join(os.homedir(), ANTIGRAVITY_GLOBAL_PATHS.globalMcp.split('/')[0]);
     const realGemini = await fsp.realpath(gemini).catch(() => path.resolve(gemini));
     if (isWithin(realGemini, path.dirname(file))) {
-      fail(MCP, 'unsafe_path', 'the target is inside the Antigravity profile folder');
+      return fail(MCP, 'unsafe_path', 'the target is inside the Antigravity profile folder');
     }
     let cur = realWorktree;
     for (const part of parts.slice(0, -1)) {
@@ -1549,7 +1549,7 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
       try {
         const st = await fsp.lstat(cur);
         if (st.isSymbolicLink() || !st.isDirectory()) {
-          fail(MCP, 'unsafe_path', `${path.relative(realWorktree, cur)} is a link or not a folder`);
+          return fail(MCP, 'unsafe_path', `${path.relative(realWorktree, cur)} is a link or not a folder`);
         }
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -1562,13 +1562,13 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return;
-      if (code === 'ELOOP') fail(MCP, 'unsafe_path', 'the file is a link');
+      if (code === 'ELOOP') return fail(MCP, 'unsafe_path', 'the file is a link');
       throw err;
     }
     let current: string;
     try {
       const st = await handle.stat();
-      if (!st.isFile()) fail(MCP, 'unsafe_path', 'the file is not a regular file');
+      if (!st.isFile()) return fail(MCP, 'unsafe_path', 'the file is not a regular file');
       current = await handle.readFile('utf-8');
     } finally {
       await handle.close();
@@ -1581,14 +1581,14 @@ async function planAntigravityMcpMerge(worktree: string, servers: Record<string,
     const owned = receipt ? { ...emptyOwnership(), ...receipt.committed } : emptyOwnership();
     const lines = Object.keys(servers).sort().map((name) => [name, managedMemberText(name, servers[name])] as const);
     const stripped = stripOwned(current, owned, isManagedSlot);
-    if (stripped.ok === false) fail(MCP, stripped.code, stripped.reason);
+    if (stripped.ok === false) return fail(MCP, stripped.code, stripped.reason);
     const names = keysOf(stripped.text, SERVERS);
     const taken = lines.map(([n]) => n).filter((n) => names.includes(n));
     if (taken.length) {
-      fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
+      return fail(MCP, 'ambiguous_ownership', `MCP server ${taken.map((n) => JSON.stringify(n)).join(', ')} is already configured and Clubhouse has no record of writing it`);
     }
     const next = insertLines(stripped.text, SERVERS, lines.map(([, l]) => l));
-    if (next.ok === false) fail(MCP, next.code, next.reason);
+    if (next.ok === false) return fail(MCP, next.code, next.reason);
   } catch (err) {
     if (!(err instanceof AntigravityMcpConfigError)) throw err;
     throw new ManagedStartRefused(`antigravity_mcp_${err.code}`, `${err.message} The agent did not start.`, { cause: err });

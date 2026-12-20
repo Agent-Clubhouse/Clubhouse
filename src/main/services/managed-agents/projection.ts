@@ -43,6 +43,7 @@ import {
   type ManagedSkillContent,
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { composeInstructions } from '../asset-catalog/composer';
 import {
@@ -52,18 +53,13 @@ import {
 
 export const PROJECTION_ADAPTER_VERSION = 1;
 
-export const MANAGED_PLUGIN_PROVIDERS: readonly ManagedPluginTargetProvider[] = [
-  'claude-code',
-  'codex-cli',
-  'copilot-cli',
-  'antigravity-cli',
-];
+export const MANAGED_PLUGIN_PROVIDERS: readonly ManagedPluginTargetProvider[] = BUILTIN_PROVIDER_IDS;
 
 const PROVIDER_DESTINATIONS: Record<ManagedPluginTargetProvider, { instructionsFile: string; skillsRoot: string }> = {
   'claude-code': { instructionsFile: 'CLAUDE.md', skillsRoot: '.claude/skills' },
   'codex-cli': { instructionsFile: 'AGENTS.md', skillsRoot: '.agents/skills' },
   'copilot-cli': { instructionsFile: '.github/copilot-instructions.md', skillsRoot: '.github/skills' },
-  'antigravity-cli': { instructionsFile: ANTIGRAVITY_PATHS.instructions, skillsRoot: ANTIGRAVITY_PATHS.skillsRoot },
+  [ANTIGRAVITY_PROVIDER_ID]: { instructionsFile: ANTIGRAVITY_PATHS.instructions, skillsRoot: ANTIGRAVITY_PATHS.skillsRoot },
 };
 
 const RESERVED_SKILL_FOLDERS = new Set(['clubhouse', '.clubhouse']);
@@ -682,16 +678,16 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
   };
 }
 
-/** Plan across all 4 supported providers for a template with no fixed CLI. */
+/** Plan across all supported built-in providers for a template with no fixed CLI. */
 export function planManagedPluginProjectionMatrix(
   input: Omit<CanonicalProjectionInput, 'target'>,
 ): Record<ManagedPluginTargetProvider, CanonicalProjectionPlan> {
-  return {
-    'claude-code': planManagedPluginProjection({ ...input, target: { provider: 'claude-code' } }),
-    'codex-cli': planManagedPluginProjection({ ...input, target: { provider: 'codex-cli' } }),
-    'copilot-cli': planManagedPluginProjection({ ...input, target: { provider: 'copilot-cli' } }),
-    'antigravity-cli': planManagedPluginProjection({ ...input, target: { provider: 'antigravity-cli' } }),
-  };
+  return Object.fromEntries(
+    MANAGED_PLUGIN_PROVIDERS.map((provider) => [
+      provider,
+      planManagedPluginProjection({ ...input, target: { provider } }),
+    ]),
+  ) as Record<ManagedPluginTargetProvider, CanonicalProjectionPlan>;
 }
 
 /** Update a projection summary after delivery materialized skills and always-on rules. */

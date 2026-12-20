@@ -136,15 +136,19 @@ async function createPlugin(opts: {
     constituents.push({ key: sk.key, kind: 'skill', assetId: entry.id, revision: 1, sha256: entry.revisions[0].contentHash });
   }
   for (const rule of opts.rules ?? []) {
+    const activation = rule.activation ?? 'always';
+    const safeFile = rule.key.replace(/[^A-Za-z0-9._-]/g, '-');
     const entry = await user(() => catalog.createAsset({
       kind: 'rule',
       name: `${opts.name}-${rule.key}`,
       source: { kind: 'managed-plugin-import', format: 'clubhouse', sourceKey: 'src-1' },
       payload: {
         content: rule.content,
-        sourceLocation: `rules/${rule.key}.md`,
-        originalTrigger: rule.activation ?? 'always',
-        activation: rule.activation ?? 'always',
+        sourceLocation: `rules/${safeFile}.md`,
+        originalTrigger: activation,
+        activation,
+        ...(activation === 'glob' && { globs: ['**/*.ts'] }),
+        ...(activation === 'directory' && { directories: ['src'] }),
       },
     }));
     constituents.push({ key: rule.key, kind: 'rule', assetId: entry.id, revision: 1, sha256: entry.revisions[0].contentHash });

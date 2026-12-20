@@ -640,6 +640,24 @@ function hasAmbientCodexToml(raw: string): string | null {
 
 // ── Path safety & JSONC helpers ──
 
+function lstatCompat(p: string): Promise<fs.Stats> {
+  if (typeof fsp.lstat === 'function') return fsp.lstat(p);
+  try {
+    return Promise.resolve(fs.lstatSync(p));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+function realpathCompat(p: string): Promise<string> {
+  if (typeof fsp.realpath === 'function') return fsp.realpath(p);
+  try {
+    return Promise.resolve(fs.realpathSync(p));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
 function isWithin(base: string, target: string): boolean {
   const rel = path.relative(base, target);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -647,18 +665,20 @@ function isWithin(base: string, target: string): boolean {
 
 async function pathIsSafeWithoutLinks(worktree: string, target: string): Promise<boolean> {
   if (!isWithin(worktree, target)) return false;
+  // Check only relative path segments strictly INSIDE `worktree` so symlinks
+  // above `worktree` (such as `/tmp` -> `/private/tmp` on macOS) never cause false refusals.
   let cur = worktree;
   for (const seg of path.relative(worktree, target).split(path.sep).filter(Boolean)) {
     cur = path.join(cur, seg);
     try {
-      if ((await fsp.lstat(cur)).isSymbolicLink()) return false;
+      if ((await lstatCompat(cur)).isSymbolicLink()) return false;
     } catch {
       // telemetry-exempt: cannot verify segment safety, fail closed
       return false;
     }
   }
   try {
-    const [realBase, realTarget] = await Promise.all([fsp.realpath(worktree), fsp.realpath(target)]);
+    const [realBase, realTarget] = await Promise.all([realpathCompat(worktree), realpathCompat(target)]);
     return isWithin(realBase, realTarget);
   } catch {
     // telemetry-exempt: cannot resolve realpath, fail closed
@@ -666,7 +686,7 @@ async function pathIsSafeWithoutLinks(worktree: string, target: string): Promise
   }
 }
 
-/** Check whether any ancestor or the target itself is a symlink; returns 'missing' | 'symlink' | 'dir' | 'file' | 'other'. */
+/** Check whether any ancestor inside `worktree` or the target itself is a symlink; returns 'missing' | 'symlink' | 'dir' | 'file' | 'other'. */
 async function probeRelative(worktree: string, relativePath: string): Promise<'missing' | 'symlink' | 'dir' | 'file' | 'other'> {
   const parts = relativePath.split('/').filter(Boolean);
   let cur = worktree;
@@ -674,9 +694,10 @@ async function probeRelative(worktree: string, relativePath: string): Promise<'m
     cur = path.join(cur, parts[i]);
     let st;
     try {
-      st = await fsp.lstat(cur);
+      st = await lstatCompat(cur);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
       // telemetry-exempt: unreadable path is treated conservatively as non-ordinary
       return 'other';
     }
@@ -700,7 +721,8 @@ function probeRelativeSync(worktree: string, relativePath: string): 'missing' | 
     try {
       st = fs.lstatSync(cur);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
       // telemetry-exempt: unreadable path is treated conservatively as non-ordinary
       return 'other';
     }
@@ -716,6 +738,7 @@ function probeRelativeSync(worktree: string, relativePath: string): 'missing' | 
 }
 
 async function readBoundedUtf8(file: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  if (typeof fsp.open !== 'function') return readBoundedUtf8Sync(file);
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
     handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
@@ -984,7 +1007,7 @@ interface DetectedInput {
 
 async function readDirSafe(dir: string): Promise<string[] | null> {
   try {
-    return await fsp.readdir(dir);
+    return typeof fsp.readdir === 'function' ? await fsp.readdir(dir) : fs.readdirSync(dir);
   } catch {
     // telemetry-exempt: unreadable directory fails closed in preflight
     return null;
@@ -992,6 +1015,14 @@ async function readDirSafe(dir: string): Promise<string[] | null> {
 }
 
 async function detectMatrixInputs(worktree: string, providerId: string, options: NativePreflightOptions = {}): Promise<DetectedInput[]> {
+  try {
+    await lstatCompat(worktree);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // An absent worktree (not created yet or virtual test path) contains no ambient executable inputs.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw err;
+  }
   const rows = NATIVE_INPUT_EVIDENCE_MATRIX.filter((r) => r.provider === providerId);
   const detected: DetectedInput[] = [];
 
@@ -1173,6 +1204,13 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
  * if any ambient native executable input is present for `providerId`.
  */
 export function assertNoAmbientNativeInputsSync(worktree: string, providerId: string, options: NativePreflightOptions = {}): void {
+  try {
+    fs.lstatSync(worktree);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return;
+    // telemetry-exempt: unreadable worktree falls through to fail-closed check below
+  }
   const rows = NATIVE_INPUT_EVIDENCE_MATRIX.filter((r) => r.provider === providerId);
   const problems: string[] = [];
 

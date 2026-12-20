@@ -327,9 +327,9 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/main/services/agent-config.ts","sha256":"c3e144ef426672db6e28bbe83bc80e8ff1d6ec8543c2a5cb8c4ece90c8f06809"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
-    {"file":"src/main/services/managed-agents/delivery.ts","sha256":"854827bb8456a2eab7d04e64aa66d74a3946c13404c55020698315105f788b49"},
-    {"file":"src/main/services/managed-agents/projection.ts","sha256":"18481c6dd1a32a4b86db67c9dfaaff4a7673a0bc3d059206a188028c97862958"},
-    {"file":"src/main/services/managed-agents/native-preflight.ts","sha256":"c8aace0c15b063d95ee05c20e2abdec0a7886e2cc2cd72ecf613d475dd34b6b9"},
+    {"file":"src/main/services/managed-agents/delivery.ts","sha256":"4b125c82a9f0ac1ed4bc9abf35ecbe10a5ac74af8c5090dfe1cab508809218df"},
+    {"file":"src/main/services/managed-agents/projection.ts","sha256":"2ba23eabe1aca8fe632f7c7735a05b5b9af91ebdde50d0db23dd0b3850504b72"},
+    {"file":"src/main/services/managed-agents/native-preflight.ts","sha256":"c644d107efa290281c670d0801bfdf34da21e8893176852cd8046f71b8597353"},
 
     {"file":"src/main/services/asset-catalog/canonical-hash.ts","sha256":"36212902ecc2dbb2d9732f04e6c93629aafa5a0876103efaf1ba9932612eaf0a"},
     {"file":"src/main/services/asset-catalog/validation.ts","sha256":"6bb787559976ec7680a66dbbbb413feade2f7ba730023b6521d942efc6172050"},
@@ -382,7 +382,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/plugin-types.ts","sha256":"54d156fe5cd826475ed40a95f1be39b396c3f0274e9c6b063a67ada56d030c37"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
     {"file":"src/shared/types.ts","sha256":"28766914efa04a15de62078fdf53429284d0231b31ff4dbc25797f9da617a1e0"},
-    {"file":"src/shared/managed-agents-types.ts","sha256":"52468b49c86a0fc3af03b64c671ddbb1af6b117b70f9cf429530f491bd46620d"},
+    {"file":"src/shared/managed-agents-types.ts","sha256":"4d9416cfc5e51ecdd4f057ff5a6e7a10e24d2ecd8a4c21db932732d12374533d"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6be3997f9ca39d8c8681d7b647cade60ee887ea36a8f076d17e01bf71d800f03"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"9b660f089a2c9963365bb28b0d8bc65a965f8e2bfded9fe6ef795041a54275d8"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8cb86bf19ccbaac233759ca9d9fabdc836cf10dc66c5cb22d8d76d00f04f3758"},
@@ -426,7 +426,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"173ffd4cc1e98ec6478de2fd5b19eafee8eb5163c9f9d181103b1e081f7e4c70"},
-    {"file":"src/main/services/managed-agents/agents.ts","sha256":"381f8399011a29f2d319a31eecf893683329005be8515a171c322d82bca340b8"},
+    {"file":"src/main/services/managed-agents/agents.ts","sha256":"bb7f201ab48608ca91043ba030a856ed40e1bf3b32c9d11e9bea97da7a2ed2c5"},
     {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"5dc4e6550d65d9b45382e912632b4c67ccaecc74b3b92068caac26355f5751cc"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"a5c53f7f970d68ae05804f48f29f5f7ac7fafb8e5642a8319970b2341930d7d9"}
   ],

@@ -1212,7 +1212,9 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     await mineSkill();
     const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
     expect(isManagedStartRefused(err)).toBe(true);
-    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+    // Native-input launch preflight catches a symlinked `.claude` root before writeSkills runs,
+    // refusing with `native_input_unisolated` and leaving outside directories untouched.
+    expect(err).toMatchObject({ code: 'native_input_unisolated' });
     expect(fs.readFileSync(path.join(outside, 'skills', 'theirs', 'SKILL.md'), 'utf-8')).toBe('# theirs');
     expect(fs.existsSync(path.join(outside, 'skills', 'mine'))).toBe(false);
     expect(fs.existsSync(path.join(outside, 'skills', SKILLS_MANIFEST))).toBe(false);
