@@ -223,9 +223,9 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
     const submittedSeq = pluginDraftSeq.current;
     setSavingPlugins(true);
     const ok = await save({ ...setup, plugins: pluginDraft });
-    if (pluginTargetRef.current !== submittedTarget) return;
+    if (pluginTargetRef.current !== submittedTarget || pluginDraftSeq.current !== submittedSeq) return;
     setSavingPlugins(false);
-    if (ok && pluginDraftSeq.current === submittedSeq) setPluginDraft(null);
+    if (ok) setPluginDraft(null);
   };
   const skillParts = skills.value;
   const toggle = (kind: ManagedPartKind, id: string, on: boolean) => {

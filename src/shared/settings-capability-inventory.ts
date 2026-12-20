@@ -203,7 +203,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/InstructionEditor.tsx","sha256":"60f751244b0fa63652c3f0428dac67a042420529feea0c85b55bd34117662360"},
     {"file":"src/renderer/features/managed/LibraryPanel.tsx","sha256":"ab384fafb47933530ada403b804029cb210749f3ea9ba6893a18447b00b675b8"},
     {"file":"src/renderer/features/managed/ManagedAgentSettingsFields.tsx","sha256":"b8644b869085839b6044ddb3eefd305a7bddf74db2d06180590b4f6c67ccbb52"},
-    {"file":"src/renderer/features/managed/ManagedBuilder.tsx","sha256":"f09f1916fb5a2b51780b03ca266c01cf5982faa8e9c0276a85d50324c7bdcd8e"},
+    {"file":"src/renderer/features/managed/ManagedBuilder.tsx","sha256":"2b00d267c5f9297d81bd8cb795d2e512c7526c0dc2b52c206d5adfc649a81d0f"},
     {"file":"src/renderer/features/managed/ManagedGeneralSection.tsx","sha256":"5fcf02c645b5377adea275c1504e2236d387fb2a08a0004ea41b92bcaed24eca"},
     {"file":"src/renderer/features/managed/ManagedGitExcludesSection.tsx","sha256":"5ae3fd01fe9891d7507844b6c1eece43f00c36243db90edb7cc3ed1946de4eef"},
     {"file":"src/renderer/features/managed/PartDialog.tsx","sha256":"038c047ee0c9594afc9aadb8b996fc3b665a6cf4d008e347666614be491f55da"},

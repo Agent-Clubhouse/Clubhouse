@@ -572,4 +572,69 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     await Promise.resolve();
     expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
   });
+
+  it('guards A -> B -> A overlapping saves so stale A1 resolution does not clear savingPlugins while A2 is pending', async () => {
+    vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
+    vi.spyOn(m(), 'listPlugins').mockResolvedValue({ ok: true, value: [samplePluginSummary()] });
+    vi.spyOn(m(), 'getSetup').mockResolvedValue({
+      ok: true,
+      value: { version: 1, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+    });
+    vi.spyOn(m(), 'previewSetup').mockResolvedValue({
+      ok: true,
+      value: {
+        pluginProjection: {
+          target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+          executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '6'.repeat(64) },
+          blocked: false,
+          reasons: [],
+          plugins: [{ id: 'plugin-alpha', name: 'Alpha Bundle', revision: 1, bundleSha256: 'f'.repeat(64), enabled: true, excludedConstituents: [], blocked: false }],
+          constituents: [],
+          inertConstituents: [],
+        },
+        antigravityBudget: makeBudgetPreview(120, false).antigravityBudget,
+        blocked: false,
+      },
+    });
+
+    type SaveOk = { ok: true; value: { version: 2; blocks: string[]; skills: string[]; mcps: string[] } };
+    let resolveA1: ((v: SaveOk) => void) | null = null;
+    let resolveA2: ((v: SaveOk) => void) | null = null;
+    vi.spyOn(m(), 'saveSetup')
+      .mockImplementationOnce(() => new Promise<SaveOk>((r) => { resolveA1 = r; }))
+      .mockImplementationOnce(() => new Promise<SaveOk>((r) => { resolveA2 = r; }));
+
+    const agentA = { projectPath: '/repo/demo', agentId: 'agent-a', agentName: 'Ada' };
+    const agentB = { projectPath: '/repo/demo', agentId: 'agent-b', agentName: 'Grace' };
+    const { rerender } = render(<ManagedBuilder target={{ kind: 'agent', agent: agentA }} tab="plugins" />);
+
+    // Start save A1 on A
+    fireEvent.click(await screen.findByTestId('managed-plugin-toggle-plugin-alpha'));
+    fireEvent.click(await screen.findByTestId('managed-plugins-save'));
+    expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch A -> B -> A while A1 is still pending, then start save A2 on A
+    rerender(<ManagedBuilder target={{ kind: 'agent', agent: agentB }} tab="plugins" />);
+    await screen.findByTestId('managed-plugin-toggle-plugin-alpha');
+    rerender(<ManagedBuilder target={{ kind: 'agent', agent: agentA }} tab="plugins" />);
+
+    const toggleA2 = await screen.findByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement;
+    expect(toggleA2.disabled).toBe(false);
+    fireEvent.click(toggleA2);
+    fireEvent.click(await screen.findByTestId('managed-plugins-save'));
+    expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolving stale A1 must NOT clear savingPlugins or pluginDraft while A2 is still in flight
+    resolveA1!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+    await Promise.resolve();
+    expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
+
+    // Resolving A2 clears savingPlugins and pluginDraft cleanly
+    resolveA2!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+    await waitFor(() => {
+      expect(screen.queryByTestId('managed-plugins-draft-actions')).toBeNull();
+      expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
 });
