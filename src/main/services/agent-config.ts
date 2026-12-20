@@ -452,6 +452,11 @@ async function readAgentsEntry(projectPath: string): Promise<{ agents: DurableAg
 }
 
 const configCache = new Map<string, CacheEntry>();
+// A caller can still hold mutable rows after a watcher drops their clean entry.
+// Keep the disk baseline separately until the next read/write, bounded even if
+// projects are never read again. Evicted entries use the guarded cold read.
+const MAX_DROPPED_BASELINES = 128;
+const droppedBaselines = new Map<string, Pick<CacheEntry, 'baselineAgents' | 'diskSnapshot'>>();
 
 /**
  * A project's agents.json watcher. It stays open across its own events and
@@ -1548,6 +1553,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       ...(disk.uncertain && { partial: true }),
     };
     configCache.set(projectPath, entry);
+    droppedBaselines.delete(projectPath);
     if (disk.uncertain) chatTipUncertainProjects.add(projectPath);
     syncAgentIdClaims(identity, agents);
     ensureConfigWatcher(projectPath);
@@ -1577,11 +1583,24 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   writePrecondition?.check();
   const remote = remoteManagementPrecondition();
   let entry = configCache.get(projectPath);
+  let baseline = droppedBaselines.get(projectPath);
+  if (!entry && !baseline) {
+    // A write may arrive before any read (or after explicit cache cleanup).
+    // Reuse the normal reader's missing-file and corrupt/unreadable-file rules;
+    // never infer saved state from the already-mutated caller-owned list.
+    const disk = await readAgentsFromDisk(projectPath);
+    baseline = { baselineAgents: cloneAgents(disk.agents), diskSnapshot: JSON.stringify(disk.agents) };
+    // A reader/writer may have installed an entry while disk I/O was pending.
+    entry = configCache.get(projectPath);
+    assertAgentMutationAuthority();
+    remote?.check();
+    writePrecondition?.check();
+  }
   if (!entry) {
     entry = {
       agents,
-      baselineAgents: cloneAgents(agents),
-      diskSnapshot: JSON.stringify(agents),
+      baselineAgents: baseline!.baselineAgents,
+      diskSnapshot: baseline!.diskSnapshot,
       agentsById: buildAgentsById(agents),
       dirty: true,
       revision: 0,
@@ -1608,6 +1627,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
     entry.agents = agents;
     entry.agentsById = buildAgentsById(agents);
   }
+  droppedBaselines.delete(projectPath);
   if (entry.identity) syncAgentIdClaims(entry.identity, agents);
   entry.revision++;
   entry.dirty = true;
@@ -1751,6 +1771,16 @@ export async function flushAllAgentConfigs(): Promise<void> {
 
 /** Drop one project's cache entry and its pending flush timer. Its watcher stays open. */
 function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
+  if (!entry.dirty && !entry.pendingFlush) {
+    droppedBaselines.delete(projectPath);
+    droppedBaselines.set(projectPath, {
+      baselineAgents: cloneAgents(entry.baselineAgents),
+      diskSnapshot: entry.diskSnapshot,
+    });
+    if (droppedBaselines.size > MAX_DROPPED_BASELINES) {
+      droppedBaselines.delete(droppedBaselines.keys().next().value!);
+    }
+  }
   configGeneration++;
   if (entry.flushTimer) {
     clearTimeout(entry.flushTimer);
@@ -1774,10 +1804,12 @@ export function clearAgentConfigCache(projectPath?: string): void {
     }
   }
   if (projectPath) {
+    droppedBaselines.delete(projectPath);
     configCache.delete(projectPath);
     const watched = configWatchers.get(projectPath);
     if (watched) closeConfigWatch(projectPath, watched);
   } else {
+    droppedBaselines.clear();
     configCache.clear();
     agentIdOwners.clear();
     creationRecoveries.clear();

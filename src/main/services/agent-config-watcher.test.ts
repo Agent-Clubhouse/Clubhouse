@@ -4,17 +4,31 @@
  * Real files in a temp folder; the watcher itself is a fake, because macOS
  * delivers real fs.watch events late or not at all.
  */
+import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import * as fsUtils from './fs-utils';
+import { withDeleteReview } from './delete-review-guard';
+import { appLog } from './log-service';
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return { ...actual, default: actual, watch: vi.fn() };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+// Unregister exercises native membership persistence, with unrelated cleanup isolated.
+vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
+vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));
+vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: vi.fn() }));
+vi.mock('./agent-runtime/chat-media-retention', () => ({ removeAgentChatMedia: vi.fn(async () => {}) }));
+vi.mock('./agent-runtime/chat-transcript', async (original) => ({
+  ...await original<typeof import('./agent-runtime/chat-transcript')>(),
+  removeAgentTranscripts: vi.fn(async () => {}),
+}));
 vi.mock('./settings-audit', async (original) => ({
   ...await original<typeof import('./settings-audit')>(),
   auditChanges: vi.fn(),
@@ -32,15 +46,22 @@ vi.mock('fs/promises', async (importOriginal) => {
 
 import {
   AGENTS_FILE_CHECK_INTERVAL_MS,
+  beginDurableCreation,
   clearAgentConfigCache,
+  deleteUnregister,
   flushAgentConfig,
+  initializeDurableProject,
   listDurable,
   onAgentConfigChanged,
   peekCachedDurableConfig,
+  peekCachedDurableConfigs,
   renameDurable,
+  reorderDurable,
+  restoreFromBackup,
   settleAgentsFileChecksForTests,
   setOrchestrationConfig,
   setManagedSetup,
+  updateDurableConfig,
   withDurableCreationGit,
 } from './agent-config';
 
@@ -72,10 +93,13 @@ beforeEach(() => {
   }) as unknown as typeof fs.watch);
 });
 
-afterEach(() => {
+afterEach(async () => {
   clearAgentConfigCache();
+  await settle();
+  vi.restoreAllMocks();
+  vi.mocked(appLog).mockReset();
   vi.useRealTimers();
-  fs.rmSync(projectPath, { recursive: true, force: true });
+  removeTestTempDirSync(projectPath);
 });
 
 // Once with stat as fast as the disk, and once slow, so no test leans on how long a look takes.
@@ -109,6 +133,194 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     clearAgentConfigCache(projectPath);
     expect((await listDurable(projectPath))[0]).toMatchObject(expected);
     await settle();
+  });
+
+  describe('writes after a clean cache drop (#4403)', () => {
+    const second = () => ({ ...agent('second'), id: 'durable_watch_2' });
+    const diskRows = () => JSON.parse(fs.readFileSync(agentsFile, 'utf8'));
+    const persisted = async (expected: unknown) => {
+      await flushAgentConfig(projectPath);
+      expect(diskRows()).toEqual(expected);
+      clearAgentConfigCache(projectPath);
+      await initializeDurableProject(projectPath);
+      expect(await listDurable(projectPath)).toEqual(expected);
+      await settle();
+    };
+    const drop = (mode: 'event' | 'repeated events' | 'watcher error') => {
+      if (mode === 'watcher error') watchers[0].emitter.emit('error', new Error('watch failed'));
+      else {
+        watchers[0].fire('change', 'agents.json');
+        if (mode === 'repeated events') {
+          watchers[0].fire('rename', 'agents.json');
+          watchers[0].fire('change', 'agents.json');
+        }
+      }
+      expect(peekCachedDurableConfig(projectPath, agent('first').id)).toBeNull();
+    };
+
+    it.each(['event', 'repeated events', 'watcher error'] as const)(
+      'persists a field update after %s during async beforeCommit', async (mode) => {
+        await listDurable(projectPath);
+        await updateDurableConfig(projectPath, agent('first').id, { model: 'local-model' }, async () => {
+          await Promise.resolve();
+          drop(mode);
+        });
+        await persisted([{ ...agent('first'), model: 'local-model' }]);
+      });
+
+    it('merges a real external field edit and addition with the local field update', async () => {
+      await listDurable(projectPath);
+      await updateDurableConfig(projectPath, agent('first').id, { model: 'local-model' }, async () => {
+        await Promise.resolve();
+        fs.writeFileSync(agentsFile, JSON.stringify([{ ...agent('external-name'), color: 'blue' }, second()]));
+        drop('repeated events');
+      });
+      await persisted([{ ...agent('external-name'), color: 'blue', model: 'local-model' }, second()]);
+    });
+
+    it.each([false, true])('persists an added agent after async creation preparation (external edit: %s)', async (external) => {
+      await listDurable(projectPath);
+      let preparations = 0;
+      const created = await withDurableCreationGit({
+        assertCurrent: async () => {
+          // beginDurableCreation prepares once before storage setup, then
+          // again after reading its mutable list and before pushing the row.
+          if (++preparations !== 2) return;
+          await Promise.resolve();
+          if (external) saveByHand('external-name');
+          drop('repeated events');
+        },
+        assertConsent: () => {},
+        assertFilesystem: () => {},
+        operation: { importId: 'import', requestId: 'request', key: 'creation', state: 'completed' },
+        run: vi.fn(),
+        preserveOnFailure: true,
+      }, async () => {
+        const handle = await beginDurableCreation(projectPath, { name: 'added', color: 'indigo', useWorktree: false });
+        return handle.done;
+      });
+      expect(preparations).toBeGreaterThanOrEqual(2);
+      await persisted([agent(external ? 'external-name' : 'first'), created]);
+    });
+
+    it.each([false, true])('persists unregister after async review (external edit: %s)', async (external) => {
+      fs.writeFileSync(agentsFile, JSON.stringify([agent('first'), second()]));
+      await listDurable(projectPath);
+      const result = await withDeleteReview(async () => {
+        await Promise.resolve();
+        if (external) {
+          fs.writeFileSync(agentsFile, JSON.stringify([agent('edited-but-deleted'), { ...second(), color: 'blue' }]));
+        }
+        drop('event');
+      }, () => deleteUnregister(projectPath, agent('first').id));
+      expect(result.ok).toBe(true);
+      await persisted([{ ...second(), ...(external && { color: 'blue' }) }]);
+    });
+
+    it.each([false, true])('persists backup additions across the restore reassignment await (external edit: %s)', async (external) => {
+      // The other project owns the backup row's ID, so restoration awaits
+      // icon reassignment before accepting its merged list, even with no icon.
+      await initializeDurableProject(projectPath);
+      const otherProject = path.join(projectPath, 'other');
+      fs.mkdirSync(path.join(otherProject, '.clubhouse'), { recursive: true });
+      fs.writeFileSync(path.join(otherProject, '.clubhouse', 'agents.json'), JSON.stringify([second()]));
+      await initializeDurableProject(otherProject);
+      fs.writeFileSync(`${agentsFile}.bak`, JSON.stringify([agent('first'), second()]));
+      let invalidated = false;
+      vi.mocked(appLog).mockImplementation((_namespace, _level, message) => {
+        if (!message.startsWith('Reassigned ')) return;
+        // The reassignment is synchronous; its awaited icon-copy completion
+        // yields to this queued watcher before restore calls writeAgents.
+        queueMicrotask(() => {
+          if (external) saveByHand('external-name');
+          drop('event');
+          invalidated = true;
+        });
+      });
+      const restored = await restoreFromBackup(projectPath);
+      expect(invalidated).toBe(true);
+      expect(restored.restoredCount).toBe(1);
+      const added = restored.agents[1];
+      expect(added.id).not.toBe(second().id);
+      expect(added).toMatchObject({ name: 'second', color: 'indigo' });
+      await persisted([agent(external ? 'external-name' : 'first'), added]);
+    });
+
+    it('persists a direct dropped-cache write through reorderDurable', async () => {
+      fs.writeFileSync(agentsFile, JSON.stringify([agent('first'), second()]));
+      await listDurable(projectPath);
+      // This callback leads directly to writeAgents with a detached list.
+      await reorderDurable(projectPath, [second().id, agent('first').id], () => drop('event'));
+      await persisted([second(), agent('first')]);
+    });
+
+    it.each(['project', 'all'] as const)('reads the disk baseline after explicit %s cache cleanup', async (scope) => {
+      await listDurable(projectPath);
+      await updateDurableConfig(projectPath, agent('first').id, { model: 'cold-write' }, async () => {
+        drop('event');
+        clearAgentConfigCache(scope === 'project' ? projectPath : undefined);
+        saveByHand('external-after-clear');
+      });
+      // Explicit cleanup forgets the dropped baseline: disk is now the cold
+      // baseline, so the caller's existing name is a deliberate local change.
+      await persisted([{ ...agent('first'), model: 'cold-write' }]);
+    });
+
+    it('uses an empty disk baseline when a cold write finds no primary or backup', async () => {
+      await listDurable(projectPath);
+      await updateDurableConfig(projectPath, agent('first').id, { model: 'cold-write' }, async () => {
+        clearAgentConfigCache(projectPath);
+        fs.unlinkSync(agentsFile);
+      });
+      await persisted([{ ...agent('first'), model: 'cold-write' }]);
+    });
+
+    it.each(['corrupt', 'unreadable'] as const)('preserves a %s primary during a cold write', async (kind) => {
+      await listDurable(projectPath);
+      await expect(updateDurableConfig(projectPath, agent('first').id, { model: 'refused' }, async () => {
+        clearAgentConfigCache(projectPath);
+        if (kind === 'corrupt') fs.writeFileSync(agentsFile, '{broken');
+        else {
+          vi.spyOn(fsp, 'readFile').mockRejectedValueOnce(Object.assign(new Error('disk unavailable'), { code: 'EACCES' }));
+        }
+      })).rejects.toThrow();
+      expect(fs.readFileSync(agentsFile, 'utf8')).toBe(kind === 'corrupt' ? '{broken' : JSON.stringify([agent('first')], null, 2));
+      expect(peekCachedDurableConfig(projectPath, agent('first').id)).toBeNull();
+    });
+
+    it('reuses a cache entry installed by a reader during the cold disk await', async () => {
+      await initializeDurableProject(projectPath);
+      let reached!: () => void;
+      let resume!: () => void;
+      const reading = new Promise<void>(resolve => { reached = resolve; });
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      const exists = fsUtils.pathExists;
+      let paused = false;
+      vi.spyOn(fsUtils, 'pathExists').mockImplementation(async (file) => {
+        if (file === agentsFile && !paused) {
+          paused = true;
+          reached();
+          await held;
+        }
+        return exists(file);
+      });
+      const writing = updateDurableConfig(projectPath, agent('first').id, { model: 'cold-write' }, async () => {
+        clearAgentConfigCache(projectPath);
+      });
+      try {
+        await reading;
+        await initializeDurableProject(projectPath);
+        const loaded = peekCachedDurableConfigs(projectPath);
+        expect(loaded.state).toBe('loaded');
+        resume();
+        await writing;
+        if (loaded.state === 'loaded') expect(loaded.sameEntry()).toBe(true);
+        await persisted([{ ...agent('first'), model: 'cold-write' }]);
+      } finally {
+        resume();
+        await writing;
+      }
+    });
   });
 
   it('stays open across its own events, so a second hand edit is still seen', async () => {
