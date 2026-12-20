@@ -108,6 +108,15 @@ describe('closed bounded data operations', () => {
 
 
 describe('agent artifact native termination fence', () => {
+  it.each(['initial', 'final'])('normalizes a raw native exception from the %s destruction check', async (stage) => {
+    const isDestroyed = vi.fn().mockImplementation(() => { throw new Error('Raw native destruction failure'); });
+    if (stage === 'final') isDestroyed.mockReturnValueOnce(false);
+    const child = Object.assign(new EventEmitter(), { isDestroyed });
+    const refused = expect(waitForAgentArtifactTermination(child as unknown as WebContents)).rejects.toThrow('agent-artifact:termination');
+    if (stage === 'final') child.emit('destroyed');
+    await refused;
+  });
+
   it('awaits asynchronous destroyed completion before allowing the caller to continue', async () => {
     let destroyed = false;
     const child = Object.assign(new EventEmitter(), { isDestroyed: () => destroyed });

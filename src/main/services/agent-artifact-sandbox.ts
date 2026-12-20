@@ -151,13 +151,13 @@ function installBridge(): void {
 
 /** Native destruction can finish asynchronously; an unobserved termination never permits scrub/reuse. */
 export async function waitForAgentArtifactTermination(child: WebContents | undefined): Promise<void> {
-  if (!child || child.isDestroyed()) return;
   try {
+    if (!child || child.isDestroyed()) return;
     await once(child, 'destroyed', { signal: AbortSignal.timeout(5000) });
+    if (!child.isDestroyed()) throw new Error('agent-artifact:termination');
   } catch { // telemetry-exempt: termination deadlines/native failures use a closed code and permanently retire the slot.
     throw new Error('agent-artifact:termination');
   }
-  if (!child.isDestroyed()) throw new Error('agent-artifact:termination');
 }
 
 export interface AgentArtifactSandbox {
@@ -223,7 +223,11 @@ export async function openAgentArtifactSandbox(options: {
     let finish!: () => void, fail!: (reason: unknown) => void;
     closing = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     void (async () => {
-      if (window && !window.isDestroyed()) window.destroy();
+      try {
+        if (window && !window.isDestroyed()) window.destroy();
+      } catch { // telemetry-exempt: native window errors use a closed termination code; this slot remains retired.
+        throw new Error('agent-artifact:termination');
+      }
       await waitForAgentArtifactTermination(child);
       await ses.closeAllConnections();
       await ses.clearData();
