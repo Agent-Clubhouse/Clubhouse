@@ -71,12 +71,14 @@ export function RemoteConnections({ agent, grants, onChanged, openAddress }: {
         <ul className="flex flex-col">
           {rows.map((r) => (
             <li key={r.address}>
-              <div className="w-[calc(100%-28px)] ml-[22px] h-[30px] flex items-center gap-2 pl-3 pr-2.5 rounded-md hover:bg-surface-0" data-testid="remote-connection-row">
-                <span className="text-[12.5px] text-ctp-text truncate">{nameOf(r)}</span>
-                <span className="text-xs text-ctp-overlay1 whitespace-nowrap">on {machineName(r.machine)}, {META[r.direction]}</span>
-                {rowDirections(r).flatMap((d) => activeAgentLinks(d)).filter((maker, index, all) => all.findIndex((other) => other.agentId === maker.agentId && other.machineId === maker.machineId) === index).map((maker) => <span key={`${maker.agentId}@${maker.machineId}`} className="text-xs text-ctp-overlay1">Made by {maker.name || maker.agentId} on {machineName(maker.machineId)}</span>)}
-                {r.inactive && <span className="text-xs text-ctp-overlay1 whitespace-nowrap" data-testid="remote-connection-off">Off since {machineName(r.machine)} was removed or paired again</span>}
-                <span className="ml-auto flex items-center gap-2.5">
+              <div className="w-[calc(100%-28px)] ml-[22px] min-h-[30px] flex flex-wrap items-start gap-2 py-1.5 pl-3 pr-2.5 rounded-md hover:bg-surface-0" data-testid="remote-connection-row">
+                <div className="min-w-0 flex-1 basis-[12rem] flex flex-col gap-0.5">
+                  <span className="min-w-0 break-words text-[12.5px] text-ctp-text">{nameOf(r)}</span>
+                  <span className="min-w-0 break-words text-xs text-ctp-overlay1">on {machineName(r.machine)}, {META[r.direction]}</span>
+                  {rowDirections(r).flatMap((d) => activeAgentLinks(d)).filter((maker, index, all) => all.findIndex((other) => other.agentId === maker.agentId && other.machineId === maker.machineId) === index).map((maker) => <span key={`${maker.agentId}@${maker.machineId}`} className="min-w-0 break-words text-xs text-ctp-overlay1">Made by {maker.name || maker.agentId} on {machineName(maker.machineId)}</span>)}
+                  {r.inactive && <span className="min-w-0 break-words text-xs text-ctp-overlay1" data-testid="remote-connection-off">Off since {machineName(r.machine)} was removed or paired again</span>}
+                </div>
+                <span className="ml-auto max-w-full flex-shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   {r.inactive && (
                     <button type="button" disabled={reenabling === r.address} onClick={() => turnBackOn(r)} className="text-xs text-ctp-overlay1 hover:text-ctp-text cursor-pointer disabled:cursor-default" data-testid="remote-connection-reenable">
                       Turn back on

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { RemoteConnections, remoteConnections } from './RemoteConnections';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useAnnexStore } from '../../../stores/annexStore';
@@ -61,6 +61,68 @@ describe('connections with agents on other computers (#3064)', () => {
     expect(screen.getByTestId('remote-connection-row')).toHaveTextContent('Made by Morgan');
     fireEvent.click(screen.getByTestId('remote-connection-manage'));
     expect(screen.getByRole('region', { name: 'alpha to zed' })).toBeInTheDocument();
+  });
+
+  // The wrapping classes are the layout contract; JSDOM does not measure rendered row heights.
+  it.each([640, 320])('stacks long remote labels and inactive notices with focusable actions at %spx (#3726)', (width) => {
+    const targetName = 'RemoteAgentWithAnUnbrokenNameThatMustWrapAcrossMultipleLines';
+    const machine = 'Remote workstation with a very long descriptive machine name';
+    const makerName = 'CreatorWithAnUnbrokenNameThatMustAlsoWrapAcrossMultipleLines';
+    const makerMachine = 'CreatorWorkstationWithAnUnbrokenMachineNameThatMustWrapAcrossMultipleLines';
+    useAnnexClientStore.setState({ satellites: [
+      { id: NET, fingerprint: NET.toUpperCase(), alias: machine, state: 'connected' },
+      { id: OLD, fingerprint: OLD, alias: makerMachine, state: 'connected' },
+    ] } as never);
+    useRemoteProjectStore.setState({ remoteAgents: {
+      [`remote||${NET}||z`]: { id: `remote||${NET}||z`, name: targetName, kind: 'durable' },
+    } } as never);
+    render(<div style={{ width }}><RemoteConnections agent={agent} onChanged={vi.fn()} grants={[
+      {
+        ...dir({ agentId: 'a' }, { agentId: 'z', machineId: NET }), inactive: true,
+        agentLinks: [{ agentId: 'maker', machineId: OLD, name: makerName, createdAt: at }],
+      },
+      dir({ agentId: 'a' }, { agentId: 'q', machineId: NET }),
+    ]} /></div>);
+
+    expect(screen.getByTestId('remote-connections')).toBeInTheDocument();
+    const rows = screen.getAllByTestId('remote-connection-row');
+    expect(rows).toHaveLength(2);
+    const row = rows[0];
+    expect(row).toHaveClass('min-h-[30px]', 'flex-wrap', 'items-start', 'py-1.5');
+    expect(row).not.toHaveClass('h-[30px]');
+    expect(row).not.toHaveClass('overflow-hidden');
+    const labels = [
+      targetName,
+      `on ${machine}, sends to it`,
+      `Made by ${makerName} on ${makerMachine}`,
+      `Off since ${machine} was removed or paired again`,
+    ].map((text) => within(row).getByText(text));
+    const content = labels[0].parentElement;
+    expect(content).toHaveClass('min-w-0', 'flex-1', 'basis-[12rem]', 'flex-col');
+    for (const label of labels) {
+      expect(label).toBeVisible();
+      expect(label.parentElement).toBe(content);
+      expect(label).toHaveClass('min-w-0', 'break-words');
+      expect(label).not.toHaveClass('truncate');
+      expect(label).not.toHaveClass('whitespace-nowrap');
+    }
+    expect(within(row).getByTestId('remote-connection-off')).toBe(labels[3]);
+    expect(content?.nextElementSibling).toHaveClass('ml-auto', 'flex-shrink-0', 'max-w-full', 'flex-wrap');
+    const buttons = within(row).getAllByRole('button');
+    expect(buttons).toEqual([
+      within(row).getByRole('button', { name: 'Turn back on' }),
+      within(row).getByRole('button', { name: 'Edit' }),
+    ]);
+    expect(buttons[0]).toHaveAttribute('data-testid', 'remote-connection-reenable');
+    expect(buttons[1]).toHaveAttribute('data-testid', 'remote-connection-manage');
+    for (const button of buttons) {
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button.tabIndex).toBe(0);
+      button.focus();
+      expect(button).toHaveFocus();
+    }
+    expect(within(rows[1]).getByRole('button', { name: 'Edit' })).toBeEnabled();
   });
 
   it('removes both directions after confirming', async () => {

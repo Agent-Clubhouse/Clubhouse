@@ -483,7 +483,7 @@ describe('Connections card (#2232)', () => {
     });
   });
 
-  it('gives every name the same fixed column, so the meta lines up whether or not a name is cut (#3184)', async () => {
+  it('aligns names and relationship lines in a flexible content column (#3726)', async () => {
     await act(async () => { useMcpBindingStore.setState({ bindings: [
       wire('lead', 'x', ['epic-lead', 'ab']), wire('x', 'lead', ['ab', 'epic-lead']),
       wire('lead', 'y', ['epic-lead', 'a-very-long-agent-name-that-truncates']), wire('y', 'lead', ['a-very-long-agent-name-that-truncates', 'epic-lead']),
@@ -492,13 +492,75 @@ describe('Connections card (#2232)', () => {
     const names = screen.getAllByTestId('connection-name');
     expect(names).toHaveLength(2);
     for (const name of names) {
-      expect(name).toHaveClass('w-[96px]', 'flex-shrink-0', 'truncate');
+      expect(name).toHaveClass('min-w-0', 'break-words');
+      expect(name).not.toHaveClass('w-[96px]');
+      expect(name).not.toHaveClass('truncate');
+      expect(name.parentElement).toHaveClass('min-w-0', 'flex-1', 'flex-col');
       expect(name).toHaveAttribute('title', name.textContent);
     }
     for (const row of screen.getAllByTestId('connection-row')) {
       expect(within(row).getByTestId('connection-meta')).toHaveTextContent('two-way');
-      expect(within(row).getByTestId('connection-meta')).toHaveClass('truncate');
-      expect(within(row).getByTestId('connection-meta').nextElementSibling).toHaveClass('ml-auto', 'flex-shrink-0');
+      expect(within(row).getByTestId('connection-meta')).toHaveClass('break-words');
+      expect(within(row).getByTestId('connection-meta')).not.toHaveClass('whitespace-nowrap');
+      expect(within(row).getByTestId('connection-meta')).not.toHaveClass('truncate');
+      expect(within(row).getByTestId('connection-name').parentElement?.nextElementSibling).toHaveClass('ml-auto', 'flex-shrink-0');
+    }
+  });
+
+  // JSDOM checks the wrapping contract and focusability; rendered geometry is a hosted acceptance check.
+  it.each([640, 320])('keeps long targets, full relationships and actions in wrapping rows at a %spx panel width (#3726)', async (width) => {
+    const helperName = 'ImplementationHelperWithAnUnbrokenNameThatMustWrapAcrossMultipleLines';
+    const agentName = 'Reviewer with a very long descriptive agent name';
+    const projectName = 'Shared group project with a long descriptive workspace name';
+    await act(async () => { useMcpBindingStore.setState({ bindings: [
+      wire('lead', 'h1', [lead.name, helperName]),
+      wire('h1', 'lead', [helperName, lead.name]),
+      wire('reviewer', 'lead', [agentName, lead.name]),
+      wire('lead', 'gp1', [lead.name, projectName], 'group-project', { projectName }),
+    ] }); });
+    window.clubhouse.mcpBinding.getToolConnections = vi.fn(async () => [{ agentId: 'lead', targetId: 'gp1' }]);
+    window.clubhouse.mcpBinding.getConnectionSources = vi.fn(async () => ({ pairs: [], unreadable: [] }));
+    window.clubhouse.mcpBinding.getConnectionGrants = vi.fn(async () => []);
+    window.clubhouse.mcpBinding.getDispatcherLinks = vi.fn(async () => []);
+    await renderSettled(<div style={{ width }}><ConnectionsCard agent={lead} helperIds={new Set(['h1'])} open onToggle={vi.fn()} onDisconnect={vi.fn()} /></div>);
+
+    const rows = screen.getAllByTestId('connection-row');
+    expect(rows).toHaveLength(3);
+    for (const [name, meta, actions] of [
+      [helperName, 'helper, two-way', ['Edit', 'Open']],
+      [agentName, 'sends to this agent', ['Edit', 'Open']],
+      [projectName, 'group project', ['Edit', 'Disconnect', 'Open group project']],
+    ] as const) {
+      const row = rows.find((candidate) => within(candidate).getByTestId('connection-name').textContent === name)!;
+      const target = within(row).getByTestId('connection-name');
+      expect(row).toHaveClass('min-h-[30px]', 'flex-wrap', 'items-start', 'py-1.5');
+      expect(row).not.toHaveClass('h-[30px]');
+      expect(row).not.toHaveClass('overflow-hidden');
+      expect(target.textContent).toBe(name);
+      expect(target).toBeVisible();
+      expect(target).toHaveClass('min-w-0', 'break-words');
+      expect(target).not.toHaveClass('w-[96px]');
+      expect(target).not.toHaveClass('flex-shrink-0');
+      expect(target).not.toHaveClass('truncate');
+      expect(target).not.toHaveClass('whitespace-nowrap');
+      const content = target.parentElement;
+      expect(content).toHaveClass('min-w-0', 'flex-1', 'basis-[12rem]', 'flex-col');
+      const relationship = within(row).getByTestId('connection-meta');
+      expect(relationship.textContent).toBe(meta);
+      expect(relationship.parentElement).toBe(content);
+      expect(relationship).toHaveClass('break-words');
+      expect(relationship).not.toHaveClass('truncate');
+      expect(relationship).not.toHaveClass('whitespace-nowrap');
+      const buttons = within(row).getAllByRole('button');
+      expect(buttons.map((button) => button.textContent?.trim())).toEqual(actions);
+      expect(content?.nextElementSibling).toHaveClass('ml-auto', 'flex-shrink-0', 'max-w-full', 'flex-wrap');
+      for (const button of buttons) {
+        expect(button).toBeEnabled();
+        expect(button).toHaveAttribute('type', 'button');
+        expect(button.tabIndex).toBe(0);
+        button.focus();
+        expect(button).toHaveFocus();
+      }
     }
   });
 
