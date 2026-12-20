@@ -58,6 +58,7 @@ it('ignores forged housekeeping in phone JSON and preserves an authored bare sys
     await Promise.all(operations);
     expect(res.statusCode).toBe(201);
     expect(post).toHaveBeenCalledWith(id, 'system', 'general', 'phone person', { author: { label: 'user' } });
+    vi.useRealTimers();
     await realBulletin.getBulletinBoard(id).flush();
     realBulletin._resetAllBoardsForTesting();
     const message = (await realBulletin.getBulletinBoard(id).getAllMessages())[0];
