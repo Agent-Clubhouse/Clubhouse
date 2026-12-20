@@ -2338,3 +2338,40 @@ it('controller creation preserves a declared catalog Context and refuses unconfi
   const unavailable = await call('create_managed_agent', { project: 'Clubhouse', name: 'unavailable-context', settings: { orchestrator: 'copilot-cli', model: 'exact', contextWindow: 'long_context', access: 'ask' } });
   expect(unavailable.isError).toBe(true); expect(state.agents.has('new-unavailable-context')).toBe(false);
 });
+
+describe('inert plugin tool contract (#6004)', () => {
+  it('requires opt-in plugin discovery and keeps scripts out of list/get/import previews', async () => {
+    const folder = path.join(state.base, 'plugin-source'), bundle = path.join(folder, '.agents/plugins/review');
+    fs.mkdirSync(path.join(bundle, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(bundle, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'review', description: 'Review' }));
+    fs.writeFileSync(path.join(bundle, 'hooks.json'), JSON.stringify({ hooks: { BeforeTool: [{ command: 'sh hooks/run.sh', env: { API_TOKEN: 'must-not-appear' } }] } }));
+    fs.writeFileSync(path.join(bundle, 'hooks/run.sh'), '#!/bin/sh\necho private-script-body\n');
+    state.agents.set('plugin-source', { id: 'plugin-source', name: 'plugin-source', color: 'indigo', createdAt: '', worktreePath: folder });
+    const source = { project: 'Clubhouse', agent: 'plugin-source' };
+    expect((await call('discover_agent_assets', source)).json.candidates).toEqual([]);
+    const discovered = await call('discover_agent_assets', { ...source, includePlugins: true });
+    expect(discovered.isError, discovered.content[0].text).toBeFalsy();
+    const candidate = discovered.json.candidates.find((c: { kind: string }) => c.kind === 'plugin');
+    expect(candidate).toMatchObject({ state: 'available' });
+    const args = { ...source, includePlugins: true, candidateId: candidate.id, mode: 'copy', name: 'Inert plugin 6004' };
+    const preview = await call('import_agent_asset', args);
+    expect(preview.json).toMatchObject({ status: 'needs_confirmation', enabled: false });
+    expect(preview.content[0].text).not.toContain('private-script-body');
+    expect(preview.content[0].text).not.toContain('must-not-appear');
+    expect(preview.content[0].text).not.toContain(folder);
+    const imported = await call('import_agent_asset', { ...args, confirm: preview.json.confirm });
+    expect(imported.isError, imported.content[0].text).toBeFalsy();
+    expect(imported.json).toMatchObject({ status: 'imported', assigned: false, part: { inert: true } });
+    const listed = await call('list_agent_parts', { kind: 'hook' });
+    expect(listed.json).toHaveLength(1);
+    const hook = await call('get_agent_part', { id: listed.json[0].id });
+    expect(hook.json).toMatchObject({ kind: 'hook', inert: true, projection: { event: 'tool.before' } });
+    expect(hook.content[0].text).not.toContain('private-script-body');
+    expect((await call('import_agent_asset', { ...args, confirm: preview.json.confirm })).isError).toBe(true);
+  });
+  it('rejects an unrestricted source path and non-boolean discovery selectors', async () => {
+    const args = { project: 'Clubhouse', agent: 'missing-source' };
+    expect((await call('discover_agent_assets', { ...args, includePlugins: 'yes' })).isError).toBe(true);
+    expect((await call('discover_agent_assets', { ...args, includePlugins: true, source: '/tmp/arbitrary' })).isError).toBe(true);
+  });
+});

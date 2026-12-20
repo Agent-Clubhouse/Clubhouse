@@ -1238,7 +1238,7 @@ describe('checkSetup', () => {
   it('runs saveSetup\'s checks without saving anything', async () => {
     agent('a', {});
     const checked = await user(() => service.checkSetup({ blocks: [BUILTIN_BLOCK_IDS.identity, BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] }));
-    expect(checked).toEqual({ version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] });
+    expect(checked).toEqual({ version: 1, plugins: [], blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] });
     expect(agents.get('a')!.managed!.blocks).toEqual([]);
     await expectCode(user(() => service.checkSetup({ blocks: ['no-such-part'], skills: [], mcps: [] })), 'not_found');
   });
@@ -1553,5 +1553,54 @@ describe('template Context retention and scoped pushes (#4273)', () => {
   });
   it('refuses malformed Context rather than silently accepting it', () => {
     expect(() => checkTemplateSettings({ contextWindow: 1000000 })).toThrow('Context choice');
+  });
+});
+
+describe('managed plugin scope and inert admission (#6004)', () => {
+  async function plugin(scope: import('../../../shared/asset-catalog-types').ManagedPluginScope) {
+    const hash = 'a'.repeat(64), catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    return user(() => catalog.createAsset({ kind: 'plugin', name: 'Review plugin', payload: { schemaVersion: 1, scope, description: 'Review', constituents: [], bundleSha256: hash,
+      provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } } }));
+  }
+  const selection = (id: string) => [{ id, enabled: false, excludedConstituents: [] }];
+  it('allows project selections only in that registered project and its templates', async () => {
+    const entry = await plugin({ kind: 'project', projectId: 'p1' });
+    const setup = { blocks: [], skills: [], mcps: [], plugins: selection(entry.id) };
+    expect((await service.checkSetup(setup, { projectId: 'p1' })).plugins).toEqual(setup.plugins);
+    await expect(service.checkSetup(setup, { projectId: 'p2' })).rejects.toMatchObject({ code: 'not_permitted' });
+    await expect(service.checkSetup(setup)).rejects.toMatchObject({ code: 'not_permitted' });
+    await expect(user(() => service.saveTemplate({ name: 'App template', description: '', setup, settings: {} }))).rejects.toMatchObject({ code: 'not_permitted' });
+    const t = await user(() => service.saveTemplate({ name: 'Project template', description: '', setup, settings: {} }, { source: { kind: 'project', projectId: 'p1', key: 'review' }, projectHash: 'source-hash' }));
+    expect(t.setup.plugins).toEqual(setup.plugins);
+  });
+  it('allows app plugins across projects, but blocks activation until the projection gate', async () => {
+    const entry = await plugin({ kind: 'app' });
+    const setup = { blocks: [], skills: [], mcps: [], plugins: selection(entry.id) };
+    expect((await service.checkSetup(setup, { projectId: 'p2' })).plugins).toEqual(setup.plugins);
+    await expect(service.checkSetup({ ...setup, plugins: [{ ...setup.plugins[0], enabled: true }] })).rejects.toMatchObject({ code: 'not_permitted' });
+    const t = await user(() => service.saveTemplate({ name: 'App plugin template', description: '', setup, settings: {} }));
+    await expect(user(() => service.saveTemplate({ ...t, setup: { blocks: [], skills: [], mcps: [] } }))).rejects.toThrow('preserve');
+  });
+  it('migrates legacy selections to empty and refuses unknown future schemas', async () => {
+    agent('legacy', { blocks: [BUILTIN_BLOCK_IDS.identity] });
+    expect(await service.getSetup('/p', 'legacy')).toMatchObject({ version: 1, plugins: [], blocks: [BUILTIN_BLOCK_IDS.identity] });
+    agents.get('legacy')!.managed!.version = 99 as never;
+    await expect(service.getSetup('/p', 'legacy')).rejects.toMatchObject({ code: 'invalid' });
+    const dir = path.join(root, 'future-state'); fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ version: 99, parts: {}, templates: {} }));
+    await expect(createManagedStateStore(dir).read()).rejects.toThrow('version');
+  });
+});
+
+describe('plugin-safe legacy setup/template edits (#6004)', () => {
+  it('migrates template selections without altering aliases, settings or helper bookkeeping', async () => {
+    const dir = path.join(root, 'legacy-state'); fs.mkdirSync(dir);
+    const template = { id: 'legacy', name: 'Legacy', description: '', builtin: false,
+      setup: { blocks: ['identity'], skills: [], mcps: [], helperChanges: { added: ['identity'], removed: [] } }, settings: { idleSleep: 10 } };
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ version: 1, parts: { identity: { description: 'Original' } }, templates: { legacy: template }, defaultHelperTemplateId: 'legacy' }));
+    const stored = await createManagedStateStore(dir).read();
+    expect(stored.templates.legacy).toEqual({ ...template, setup: { ...template.setup, plugins: [] } });
+    expect(stored.parts).toEqual({ identity: { description: 'Original' } });
+    expect(stored.defaultHelperTemplateId).toBe('legacy');
   });
 });

@@ -184,3 +184,15 @@ describe('scoped managed asset discovery (#2855)', () => {
     expect(result.candidates.filter((c) => c.kind === 'mcp')).toEqual([]);
   });
 });
+
+describe('opt-in managed plugin discovery (#6004)', () => {
+  it('leaves old callers unchanged and scans all formats independently of the selected provider', async () => {
+    write('.agents/plugins/review/plugin.json', JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'review', description: '' }));
+    const registered = { ...source(), plugins: { root: worktree, sourceKey: 'selected-project', projectId: 'p1' } };
+    expect((await discoverManagedAssets(registered)).candidates.some(c => c.kind === 'plugin')).toBe(false);
+    const found = await discoverManagedAssets(registered, { includePlugins: true });
+    expect(found.candidates.find(c => c.kind === 'plugin')).toMatchObject({ format: 'antigravity', state: 'available' });
+    expect(JSON.stringify(found)).not.toContain(worktree);
+    await expect(discoverManagedAssets(source(), { includePlugins: true })).rejects.toThrow('registered source');
+  });
+});

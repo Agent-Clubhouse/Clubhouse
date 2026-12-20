@@ -11,6 +11,8 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
  * Everything the UI and the builder MCP tools do goes through here, so the
  * two can't drift (#2900).
  */
+import { managedPluginSelections } from '../../../shared/managed-agents-types';
+import type { PluginSnapshot } from './plugin-import';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
@@ -18,7 +20,7 @@ import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { AssetCatalogError, installBuiltinAsset, removeBuiltinAsset, type AssetCatalogStore, type AssetCatalogWritePrecondition } from '../asset-catalog/store';
 import { auditChanged, auditChanges, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { appLog } from '../log-service';
-import type { AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
+import type { ManagedPluginPayload, AssetPayload, AssetSource, BlockAssetPayload, CatalogEntry, McpAssetPayload, SkillAssetPayload } from '../../../shared/asset-catalog-types';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { formatContextChoice } from '../../../shared/context-window';
 import { isEffortValue } from '../../../shared/agent-helpers';
@@ -143,7 +145,7 @@ function isKind(kind: string): kind is ManagedPartKind {
 }
 
 export function emptySetup(): ManagedAgentSetup {
-  return { version: 1, blocks: [], skills: [], mcps: [] };
+  return { version: 1, blocks: [], skills: [], mcps: [], plugins: [] };
 }
 
 /**
@@ -160,7 +162,9 @@ export function withClubhousePart(mcps: readonly string[]): string[] {
  * by" counts and get_agent_setup all agree with what the next save writes.
  */
 export function withClubhouseSetup(setup: ManagedAgentSetup): ManagedAgentSetup {
-  return setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? setup : { ...setup, mcps: withClubhousePart(setup.mcps) };
+  if (setup.version !== 1 && setup.version !== 2) throw new ManagedError('invalid', 'This managed setup version is unsupported.');
+  const plugins = managedPluginSelections(setup.plugins);
+  return { ...setup, version: plugins.length ? 2 : setup.version, plugins, mcps: withClubhousePart(setup.mcps) };
 }
 
 function withClubhousePartIn<T extends { setup: { blocks: string[]; skills: string[]; mcps: string[] } }>(t: T): T {
@@ -177,8 +181,8 @@ export function actorOf(explicit?: string): string | undefined {
   return currentSettingsOrigin().surface === 'dispatcher' ? 'Dispatcher' : undefined;
 }
 
-function sameParts(a: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps'>, b: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps'>): boolean {
-  const key = (x: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps'>) => JSON.stringify([x.blocks, x.skills, withClubhousePart(x.mcps)]);
+function sameParts(a: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>, b: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>): boolean {
+  const key = (x: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>) => JSON.stringify([x.blocks, x.skills, withClubhousePart(x.mcps), x.plugins ?? []]);
   return key(a) === key(b);
 }
 
@@ -302,9 +306,42 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     const index = await catalog.read();
     const out: Record<string, CatalogEntry> = {};
     for (const [id, entry] of Object.entries(index.assets)) {
-      if (!entry.deletedAt && isKind(entry.kind)) out[id] = entry;
+      if (!entry.deletedAt && isKind(entry.kind) && entry.source.kind !== 'managed-plugin-import') out[id] = entry;
     }
     return out;
+  }
+
+  async function inertEntry(id: string): Promise<CatalogEntry | null> {
+    const entry = (await catalog.read()).assets[id];
+    return entry && !entry.deletedAt && (entry.source.kind === 'managed-plugin-import' || ['rule', 'hook', 'plugin'].includes(entry.kind)) ? entry : null;
+  }
+
+  async function inertSummary(entry: CatalogEntry) {
+    const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id))
+      .map(({ projectPath, projectName, agent }) => ({ projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) }));
+    const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
+    const head = entry.revisions.find(r => r.revision === entry.headRevision)!;
+    return { id: entry.id, kind: entry.kind, name: entry.name, revision: entry.headRevision, builtin: false,
+      description: '', preview: 'Inert imported constituent', updatedAt: head.savedAt, projection: head.projection,
+      usedBy, templates, inert: true as const, activation: 'unavailable' as const };
+  }
+
+  async function checkedPluginSelections(value: unknown, projectId?: string) {
+    let plugins: ReturnType<typeof managedPluginSelections>;
+    try { plugins = managedPluginSelections(value); }
+    catch { // telemetry-exempt: safe structural refusal, no source values returned
+      throw new ManagedError('invalid', 'Invalid managed plugin selection.');
+    }
+    for (const selection of plugins) {
+      const entry = await inertEntry(selection.id);
+      if (!entry || entry.kind !== 'plugin') throw new ManagedError('not_found', 'A selected plugin is unavailable.');
+      const payload = await catalog.readRevision(entry.id, entry.headRevision) as ManagedPluginPayload;
+      if (payload.scope.kind === 'project' && payload.scope.projectId !== projectId) throw new ManagedError('not_permitted', 'This plugin belongs to another project. App templates require an app-scoped copy.');
+      if (selection.excludedConstituents.some(key => !payload.constituents.some(c => c.key === key))) throw new ManagedError('invalid', 'An excluded plugin constituent is unavailable.');
+      // Phase 1A stores inert selections only. Projection/admission is a separate gate in Phase 1B.
+      if (selection.enabled) throw new ManagedError('not_permitted', 'Plugin activation is unavailable until its projection and admission gates are implemented. Save an explicitly disabled selection.');
+    }
+    return plugins;
   }
 
   async function entryOf(id: string): Promise<CatalogEntry> {
@@ -536,11 +573,16 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     opts: { before?: DurableAgentConfig | null; helperChanges?: ManagedHelperChanges; actor?: string; precondition?: import('../agent-config').ManagedSetupCommitPrecondition } = {},
   ): Promise<ManagedAgentSetup> {
     const before = opts.before !== undefined ? opts.before : await deps.getAgent(projectPath, agentId);
+    if (before?.managed && before.managed.version !== 1 && before.managed.version !== 2) throw new ManagedError('invalid', 'This saved managed setup version is unsupported; it cannot be overwritten.');
+    if (before?.managed?.plugins?.length && setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve the saved plugin selections.');
+    const project = setup.plugins?.length ? (await deps.listProjects()).find(p => p.path === projectPath) : undefined;
+    const plugins = await checkedPluginSelections(setup.plugins, project?.id);
     const kept = before?.managed?.helperChanges && sameParts(before.managed, setup) ? before.managed.helperChanges : undefined;
     const helperChanges = opts.helperChanges ?? kept;
     const actor = actorOf(opts.actor);
     const written: ManagedAgentSetup = {
-      version: 1,
+      version: plugins.length ? 2 : 1,
+      plugins,
       blocks: setup.blocks,
       skills: setup.skills,
       mcps: setup.mcps,
@@ -703,7 +745,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         await state.update((st) => {
           for (const t of Object.values(st.templates)) {
             const swap = (ids: string[]) => ids.map((x) => (x === part.id ? copyId! : x)).filter((x, i, all) => all.indexOf(x) === i);
-            t.setup = { blocks: swap(t.setup.blocks), skills: swap(t.setup.skills), mcps: swap(t.setup.mcps) };
+            t.setup = { ...t.setup, blocks: swap(t.setup.blocks), skills: swap(t.setup.skills), mcps: swap(t.setup.mcps) };
           }
         });
         appLog('core:managed', 'info', 'A retired built-in part became a custom copy', { meta: { builtinId: part.id, copyId, agents: users.length } });
@@ -774,6 +816,61 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       });
       if (failed.length > 0) changed();
       if (failed.length > 0) throw new Error(`Built-in agent parts could not be installed: ${failed.join(', ')}`);
+    },
+
+    async listInertParts(kind: 'rule' | 'hook' | 'plugin') {
+      const entries = Object.values((await catalog.read()).assets).filter(e => !e.deletedAt && e.kind === kind);
+      return Promise.all(entries.map(inertSummary));
+    },
+
+    /** New kinds expose safe metadata only until an authorized content inspection surface is admitted. */
+    async getInertPart(id: string) {
+      const entry = await inertEntry(id);
+      return entry ? inertSummary(entry) : null;
+    },
+
+    async checkPluginImportReferences(snapshot: PluginSnapshot): Promise<void> {
+      const index = await catalog.read();
+      for (const pin of snapshot.existingConstituents) {
+        const entry = index.assets[pin.assetId];
+        const revision = entry?.revisions.find(r => r.revision === pin.revision);
+        if (!entry || entry.deletedAt || entry.kind !== pin.kind || !revision || revision.contentHash !== pin.sha256
+          || entry.owner.kind === 'project' && (snapshot.plugin.scope.kind !== 'project' || entry.owner.projectId !== snapshot.plugin.scope.projectId)) throw new ManagedError('invalid', 'An explicitly selected constituent revision is unavailable or outside this plugin scope.');
+        await catalog.readRevision(pin.assetId, pin.revision);
+      }
+    },
+
+    async pluginImportMatches(snapshot: PluginSnapshot) {
+      const matches = [];
+      for (const entry of Object.values((await catalog.read()).assets)) {
+        if (entry.deletedAt || entry.kind !== 'plugin') continue;
+        const payload = await catalog.readRevision(entry.id, entry.headRevision) as ManagedPluginPayload;
+        const expectedPins = snapshot.constituentOrder.map(key => {
+          const child = snapshot.children.find(c => c.key === key);
+          const pin = snapshot.existingConstituents.find(c => c.key === key);
+          return child ? { key, kind: child.kind, sha256: canonicalHash(child.payload) } : { key, kind: pin!.kind, sha256: pin!.sha256 };
+        });
+        const actualPins = payload.constituents.map(({ key, kind, sha256 }) => ({ key, kind, sha256 }));
+        if (payload.bundleSha256 === snapshot.plugin.bundleSha256 && canonicalHash(payload.scope) === canonicalHash(snapshot.plugin.scope)
+          && canonicalHash(actualPins) === canonicalHash(expectedPins) && payload.description === snapshot.plugin.description
+          && payload.upstreamVersion === snapshot.plugin.upstreamVersion && canonicalHash(payload.sourceIntent ?? null) === canonicalHash(snapshot.plugin.sourceIntent ?? null)) matches.push(await inertSummary(entry));
+      }
+      return matches;
+    },
+
+    async pluginLibraryFingerprint(): Promise<string> { return canonicalHash(await catalog.read()); },
+
+    async createImportedPlugin(snapshot: PluginSnapshot, name: string, _actor: string, beforeCommit: () => Promise<void>) {
+      if (Object.values((await catalog.read()).assets).some(e => !e.deletedAt && e.kind === 'plugin' && e.name.toLowerCase() === name.toLowerCase())) throw new ManagedError('name_taken', 'A plugin already has this name. Choose an independent copy name.');
+      const entry = await catalog.createPluginBundle({ name, children: snapshot.children, existingConstituents: snapshot.existingConstituents, constituentOrder: snapshot.constituentOrder, plugin: snapshot.plugin,
+        source: { kind: 'managed-plugin-import', format: snapshot.plugin.provenance.format, sourceKey: snapshot.plugin.provenance.sourceKey,
+          ...(snapshot.plugin.provenance.projectId && { projectId: snapshot.plugin.provenance.projectId }) } }, beforeCommit);
+      await auditManaged('managed.plugin.imported', entry.id);
+      changed();
+      try { return await inertSummary(entry); }
+      catch { // telemetry-exempt: exact committed identity is returned in a partial receipt; never retry creation blindly
+        throw new ManagedPartCreationError({ partId: entry.id, revision: entry.headRevision, catalog: 'committed', metadata: 'saved', unfinishedStage: 'readback', recovery: 'Read the existing inert plugin by id after repairing library metadata. No rollback was attempted.' });
+      }
     },
 
     async listParts(kind: ManagedPartKind): Promise<ManagedPartSummary[]> {
@@ -1048,7 +1145,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         }
         await state.update((s) => {
           for (const t of Object.values(s.templates)) {
-            t.setup = { blocks: t.setup.blocks.filter((x) => x !== entry.id), skills: t.setup.skills.filter((x) => x !== entry.id), mcps: t.setup.mcps.filter((x) => x !== entry.id) };
+            t.setup = { ...t.setup, blocks: t.setup.blocks.filter((x) => x !== entry.id), skills: t.setup.skills.filter((x) => x !== entry.id), mcps: t.setup.mcps.filter((x) => x !== entry.id) };
           }
           delete s.parts[entry.id];
         });
@@ -1085,7 +1182,9 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * `planned.skillFolders` are skills about to be made for it (a switch to
      * managed), checked for a folder clash before any is made.
      */
-    async checkSetup(setup: Omit<ManagedAgentSetup, 'version'>, planned: { skillFolders?: string[] } = {}): Promise<ManagedAgentSetup> {
+    async checkSetup(setup: Omit<ManagedAgentSetup, 'version'>, planned: { skillFolders?: string[]; projectId?: string } = {}): Promise<ManagedAgentSetup> {
+      const version = (setup as { version?: unknown }).version;
+      if (version !== undefined && version !== 1 && version !== 2) throw new ManagedError('invalid', 'Unsupported managed setup version.');
       const live = await liveEntries();
       const clean = (ids: string[], kind: ManagedPartKind) => {
         const out: string[] = [];
@@ -1101,8 +1200,10 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         }
         return out;
       };
+      const plugins = await checkedPluginSelections(setup.plugins, planned.projectId);
       const next: ManagedAgentSetup = {
-        version: 1,
+        version: plugins.length ? 2 : 1,
+        plugins,
         blocks: clean(setup.blocks, 'block'),
         skills: clean(setup.skills, 'skill'),
         mcps: clean(withClubhousePart(setup.mcps), 'mcp'),
@@ -1139,7 +1240,9 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const agent = await deps.getAgent(projectPath, agentId);
       if (!agent) throw new ManagedError('not_found');
       if (!agent.worktreePath) throw new ManagedError('invalid', `${agent.name} works in the project folder. Managed agents need their own folder.`);
-      const next = await api.checkSetup(setup);
+      if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new ManagedError('invalid', 'This setup contains plugins. Read and explicitly preserve its selections before saving.');
+      const project = (await deps.listProjects()).find(p => p.path === projectPath);
+      const next = await api.checkSetup(setup, { projectId: project?.id });
       const written = await writeAgentSetup(projectPath, agentId, next, { before: agent, ...opts });
       changed();
       return written;
@@ -1223,6 +1326,9 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // Parts that exist, each once (as checkSetup keeps them), so a repeated skill is no clash with itself.
       const keep = (ids: string[]) => [...new Set(ids)].filter((id) => live[id]);
       refuseSkillFolderClash(await skillFolders(keep(input.setup.skills), live));
+      const previous = input.id ? (await allTemplates()).find(t => t.id === input.id) : undefined;
+      if (previous?.setup.plugins?.length && input.setup.plugins === undefined) throw new ManagedError('invalid', 'This template contains plugins. Explicitly preserve its selections.');
+      const plugins = await checkedPluginSelections(input.setup.plugins, project?.source.projectId ?? previous?.source?.projectId);
       const actor = actorOf(input.actor);
       const template = await state.update((s) => {
         const id = input.id ?? `template-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
@@ -1236,7 +1342,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (clash) throw new ManagedError('name_taken', `A template called ${name} already exists.`);
         const t: ManagedTemplate = {
           id, name, description: input.description?.trim() ?? '', builtin: false,
-          setup: { blocks: keep(input.setup.blocks), skills: keep(input.setup.skills), mcps: withClubhousePart(keep(input.setup.mcps)) },
+          setup: { plugins, blocks: keep(input.setup.blocks), skills: keep(input.setup.skills), mcps: withClubhousePart(keep(input.setup.mcps)) },
           settings: templateSettingsToKeep(input.settings ?? {}),
           updatedAt: new Date().toISOString(),
           ...(actor && { updatedBy: actor }),
@@ -1300,7 +1406,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       if (!agent?.managed) throw new ManagedError('not_managed');
       const input = {
         name, description,
-        setup: { blocks: agent.managed.blocks, skills: agent.managed.skills, mcps: agent.managed.mcps },
+        setup: { plugins: agent.managed.plugins ?? [], blocks: agent.managed.blocks, skills: agent.managed.skills, mcps: agent.managed.mcps },
         settings: settingsOf(agent, projectPath),
       };
       if (precondition) return api.saveTemplate(input, undefined, precondition);
@@ -1313,6 +1419,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // Refused whole when a setting isn't one the setting takes, before anything is compared or written.
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
+      if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) throw new ManagedError('not_permitted', 'Plugin selection pushes require the composite lifecycle review in Phase 2. Edit the inert template selections through saveTemplate.');
+      await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
       const live = await liveEntries();
       const label = await templateLabeler();
       const plan = await pushPlan(id, current, next, live, label);
@@ -1367,6 +1475,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // Checked before any agent is written, so a bad setting never leaves agents half-updated.
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
+      if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) throw new ManagedError('not_permitted', 'Plugin selection pushes require the composite lifecycle review in Phase 2. Edit the inert template selections through saveTemplate.');
+      await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
       const live = await liveEntries();
       // Every part the edit names must still exist, as its kind.
       for (const kind of KINDS) {
@@ -1505,8 +1615,9 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const t = await api.getTemplate(id);
       const live = await liveEntries();
       const keep = (ids: string[]) => ids.filter((x) => live[x]);
+      const plugins = await checkedPluginSelections(t.setup.plugins, t.source?.projectId);
       return {
-        setup: { version: 1, blocks: keep(t.setup.blocks), skills: keep(t.setup.skills), mcps: withClubhousePart(keep(t.setup.mcps)), templateId: t.id },
+        setup: { version: plugins.length ? 2 : 1, plugins, blocks: keep(t.setup.blocks), skills: keep(t.setup.skills), mcps: withClubhousePart(keep(t.setup.mcps)), templateId: t.id },
         settings: { ...t.settings },
       };
     },

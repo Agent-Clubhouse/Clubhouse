@@ -3,6 +3,7 @@
  * not effective-provider inventory or evidence that a session loaded anything.
  * Callers resolve the registered worktree; no caller-supplied path is admitted.
  */
+import type { RegisteredPluginSource, PluginCandidate } from './plugin-import';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -28,15 +29,18 @@ export interface DiscoveredManagedAsset {
 }
 
 export interface ManagedAssetDiscovery {
-  candidates: DiscoveredManagedAsset[];
+  candidates: Array<DiscoveredManagedAsset | PluginCandidate>;
   notes: string[];
-  scope: 'agent_provider_folder';
+  scope: 'agent_provider_folder' | 'registered_project';
   providerLoaded: 'not_confirmed';
 }
 
 export interface NativeAssetSource {
   root: string;
   conventions: OrchestratorConventions;
+  /** Main-only registration, enabled explicitly by discovery callers. */
+  plugins?: RegisteredPluginSource;
+  registeredProject?: boolean;
 }
 
 export interface NativeAssetRead {
@@ -93,7 +97,8 @@ export async function readFile(root: string, relative: string, limit: number): P
       length += read.bytesRead;
     }
     const after = await file.stat();
-    await sourcePath(root, relative);
+    const live = await fs.lstat(await sourcePath(root, relative));
+    if (live.dev !== before.dev || live.ino !== before.ino || !live.isFile() || live.nlink !== 1) throw new SourceError('The source identity changed while it was read. Preview it again.');
     if (length !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
       throw new SourceError('The source changed while it was read. Preview it again.');
     }
@@ -136,6 +141,7 @@ export function refuseDuplicateKeys(json: string): void {
       if (token === ',' && current?.object) current.keyNext = true;
       else if (token.startsWith('"') && current?.object && current.keyNext) {
         const key: string = JSON.parse(token);
+        if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new SourceError('The configuration contains a forbidden prototype field.');
         if (current.keys.has(key)) throw new SourceError('The MCP configuration has duplicate fields. Resolve ambiguous definitions before importing.');
         current.keys.add(key);
         current.keyNext = false;
@@ -161,11 +167,17 @@ export async function readMcpServers(root: string, relative: string): Promise<{ 
   return { servers: parsed.mcpServers, fingerprint: canonicalHash(bytes.toString('base64')) };
 }
 
-export async function discoverManagedAssets(source: NativeAssetSource): Promise<ManagedAssetDiscovery> {
+export async function discoverManagedAssets(source: NativeAssetSource, options: { includePlugins?: boolean } = {}): Promise<ManagedAssetDiscovery> {
   const out: ManagedAssetDiscovery = {
     candidates: [], notes: ['Only this agent\'s provider folder was inspected. Inherited, global and other-provider assets were not inspected; this is not effective configuration or proof of loading.'],
-    scope: 'agent_provider_folder', providerLoaded: 'not_confirmed',
+    scope: source.registeredProject ? 'registered_project' : 'agent_provider_folder', providerLoaded: 'not_confirmed',
   };
+  if (options.includePlugins) {
+    if (!source.plugins) throw new ManagedError('invalid', 'Plugin discovery requires a registered source identity.');
+    out.notes = ['Plugin discovery inspected all three supported formats within the selected registered anchor. Import is inert and does not establish provider loading.'];
+    const { discoverPluginCandidates } = await import('./plugin-import');
+    out.candidates.push(...await discoverPluginCandidates(source.plugins));
+  }
   const skills = skillsFolderOf(source.conventions);
   try {
     const found = await entries(source.root, skills, MAX_LISTED_SKILLS);
@@ -188,6 +200,7 @@ export async function discoverManagedAssets(source: NativeAssetSource): Promise<
   }
   if (source.conventions.settingsFormat && source.conventions.settingsFormat !== 'json') {
     out.notes.push('Local MCP discovery does not support this provider\'s non-JSON format. The file was preserved.');
+    if (options.includePlugins && out.candidates.length > 200) throw new ManagedError('invalid', 'The selected scan exceeds the plugin candidate limit. Narrow the registered source.');
     return out;
   }
   try {
@@ -201,12 +214,13 @@ export async function discoverManagedAssets(source: NativeAssetSource): Promise<
     // telemetry-exempt: safe diagnostics, never the parser's raw input or a filesystem path, reach the caller.
     if (!missing(error)) out.notes.push(`MCP servers were not inspected: ${sourceProblem(error)}`);
   }
+  if (options.includePlugins && out.candidates.length > 200) throw new ManagedError('invalid', 'The selected scan exceeds the plugin candidate limit. Narrow the registered source.');
   return out;
 }
 
 /** Read the complete selected bundle, or refuse it whole. No script or server is run. */
 export async function readDiscoveredManagedAsset(source: NativeAssetSource, id: string): Promise<NativeAssetRead> {
-  const selected = (await discoverManagedAssets(source)).candidates.find((c) => c.id === id);
+  const selected = (await discoverManagedAssets(source)).candidates.find((c): c is DiscoveredManagedAsset => c.kind !== 'plugin' && c.id === id);
   if (!selected) throw new ManagedError('not_found', 'The candidate is no longer discoverable in this agent\'s provider folder. Discover again.');
   try {
     const anchor = await fs.stat(await fs.realpath(source.root));

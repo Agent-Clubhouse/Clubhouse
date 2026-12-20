@@ -90,7 +90,7 @@ function filesUnder(root: string, prefix = ''): string[] {
 
 describe('reading', { timeout: REAL_IO_TIMEOUT_MS }, () => {
   it('reads as empty and creates nothing', async () => {
-    expect(await store.read()).toEqual({ version: 2, assets: {}, compositions: {}, runs: {} });
+    expect(await store.read()).toEqual({ version: 3, assets: {}, compositions: {}, runs: {} });
     expect(fs.existsSync(dir)).toBe(false);
   });
 
@@ -524,7 +524,7 @@ describe('interrupted writes', { timeout: REAL_IO_TIMEOUT_MS }, () => {
 
   it('a catalog from another build is not read or overwritten', async () => {
     fs.mkdirSync(dir, { recursive: true });
-    for (const version of [1, 3]) {
+    for (const version of [1, 4]) {
       const content = JSON.stringify({ version, assets: {}, compositions: {}, runs: {} });
       fs.writeFileSync(path.join(dir, 'catalog.json'), content);
       expect(await code(store.read())).toBe('catalog_version_unsupported');
@@ -601,5 +601,49 @@ describe('the audit', { timeout: REAL_IO_TIMEOUT_MS }, () => {
     await store.read();
     await store.readRevision(asset.id, 1);
     expect((await readSettingsAudit(50)).length).toBe(before);
+  });
+});
+
+describe('managed composite storage (#6004)', () => {
+  const hash = 'a'.repeat(64);
+  const plugin = { schemaVersion: 1 as const, scope: { kind: 'app' as const }, description: 'Review', bundleSha256: hash,
+    provenance: { format: 'clubhouse' as const, importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } };
+  it('migrates v2 in memory without rewriting any legacy payload or delivery projection', async () => {
+    const entry = await store.createAsset({ kind: 'block', name: 'Legacy block', payload: doc() });
+    const file = path.join(dir, 'catalog.json');
+    const old = JSON.parse(fs.readFileSync(file, 'utf8')); old.version = 2;
+    fs.writeFileSync(file, JSON.stringify(old)); const before = fs.readFileSync(file, 'utf8');
+    const migrated = await store.read();
+    expect(migrated.version).toBe(3);
+    expect(migrated.assets[entry.id]).toEqual(entry);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(await store.readRevision(entry.id, 1)).toEqual(doc());
+  });
+  it('publishes immutable child pins, retains pinned revisions through edits/deletion, and verifies digests', async () => {
+    const bundle = await store.createPluginBundle({ name: 'Review', plugin,
+      source: { kind: 'managed-plugin-import', format: 'clubhouse', sourceKey: 'selected-source' },
+      children: [{ key: 'review', kind: 'skill', name: 'Review skill', payload: skillOf('review') }] });
+    const payload = await store.readRevision(bundle.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload;
+    const pin = payload.constituents[0];
+    expect(pin).toMatchObject({ key: 'review', kind: 'skill', revision: 1 });
+    await store.saveRevision({ assetId: pin.assetId, expectedRevision: 1, payload: skillOf('new-review') });
+    await store.deleteAsset({ assetId: pin.assetId, expectedRevision: 2 });
+    expect(await store.readRevision(pin.assetId, 1)).toEqual(skillOf('review'));
+    expect((await store.readRevision(bundle.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload).constituents).toEqual(payload.constituents);
+    await expect(store.createAsset({ kind: 'plugin', name: 'Bad pin', payload: { ...plugin, constituents: [{ ...pin, sha256: 'b'.repeat(64) }] } })).rejects.toMatchObject({ code: 'invalid_payload' });
+  });
+  it('refuses forged projections that try to place script bodies in metadata', async () => {
+    const entry = await store.createAsset({ kind: 'hook', name: 'Hook', payload: { event: 'turn.stop', sourceEvent: 'Stop', sourceContract: 'claude-code', files: [], command: 'echo done' } });
+    const file = path.join(dir, 'catalog.json'), raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    raw.assets[entry.id].revisions[0].projection.command = 'hidden-script';
+    fs.writeFileSync(file, JSON.stringify(raw));
+    await expect(store.read()).rejects.toMatchObject({ code: 'catalog_corrupt' });
+  });
+  it('never publishes partial child entries when final source authorization fails', async () => {
+    await expect(store.createPluginBundle({ name: 'Review', plugin,
+      source: { kind: 'managed-plugin-import', format: 'clubhouse', sourceKey: 'selected-source' },
+      children: [{ key: 'review', kind: 'skill', name: 'Review skill', payload: skillOf('review') }],
+    }, async () => { throw new Error('source changed'); })).rejects.toThrow('source changed');
+    expect((await store.read()).assets).toEqual({});
   });
 });

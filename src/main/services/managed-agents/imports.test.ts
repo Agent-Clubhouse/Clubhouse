@@ -194,3 +194,64 @@ describe('controlled managed library imports (#2855)', () => {
     expect(await service.listParts('skill')).toEqual([]);
   });
 });
+
+describe('atomic inert managed plugin imports (#6004)', () => {
+  function pluginSource() {
+    const base = path.join(root, '.agents/plugins/review');
+    fs.mkdirSync(path.join(base, 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'skills/check/assets'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'review', description: 'Review' }));
+    fs.writeFileSync(path.join(base, 'skills/check/SKILL.md'), 'Check it.\n');
+    fs.writeFileSync(path.join(base, 'skills/check/assets/data.bin'), Buffer.from([0, 255, 17]));
+    fs.writeFileSync(path.join(base, 'hooks/run.sh'), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(path.join(base, 'hooks/run.sh'), 0o755);
+    fs.writeFileSync(path.join(base, 'hooks.json'), JSON.stringify({ hooks: { BeforeTool: [{ command: 'sh hooks/run.sh', env: { API_TOKEN: 'never-retained' } }] } }));
+    fs.writeFileSync(path.join(base, 'mcp_config.json'), JSON.stringify({ mcpServers: { tickets: { command: 'tickets', env: { API_TOKEN: 'never-retained' } } } }));
+    return { root, conventions, plugins: { root, sourceKey: 'registered-source', projectId: 'project-1' } };
+  }
+  async function pluginPlan(name = 'Plugin copy') {
+    const source = pluginSource();
+    const candidate = (await discoverManagedAssets(source, { includePlugins: true })).candidates.find(c => c.kind === 'plugin')!;
+    return { source, candidate, plan: await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name }, 'project-1') };
+  }
+  it('publishes pinned children before the composite and keeps complete bytes/modes without secrets in previews', async () => {
+    const { plan } = await pluginPlan();
+    expect(JSON.stringify(plan.preview)).not.toContain('exit 0');
+    expect(JSON.stringify(plan.preview)).not.toContain(root);
+    expect(JSON.stringify(plan.preview)).not.toContain('never-retained');
+    const imported = await user(() => plan.commit('Dispatcher'));
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const payload = await catalog.readRevision(imported.id, imported.revision) as import('../../../shared/asset-catalog-types').ManagedPluginPayload;
+    expect(payload.constituents.map(c => c.kind)).toEqual(['skill', 'mcp', 'hook']);
+    for (const pin of payload.constituents) {
+      const child = await catalog.readRevision(pin.assetId, pin.revision);
+      const entry = (await catalog.read()).assets[pin.assetId];
+      expect(entry.revisions[0].contentHash).toBe(pin.sha256);
+      if (pin.kind === 'hook') expect(child).toMatchObject({ files: expect.arrayContaining([{ path: 'hooks/run.sh', content: '#!/bin/sh\nexit 0\n', ...(process.platform !== 'win32' && { executable: true }) }]) });
+      if (pin.kind === 'skill') expect(child).toMatchObject({ files: expect.arrayContaining([{ path: 'assets/data.bin', content: 'AP8R', encoding: 'base64' }]) });
+      expect(JSON.stringify(child)).not.toContain('never-retained');
+    }
+    expect(await service.listParts('mcp')).toEqual([]);
+    expect(await service.listParts('skill')).toEqual([]);
+    await expect(service.checkSetup({ blocks: [], skills: [], mcps: [payload.constituents.find(c => c.kind === 'mcp')!.assetId] })).rejects.toThrow();
+  });
+  it('refuses source changes between preview and final index publication without partial catalog entries', async () => {
+    const { source, plan } = await pluginPlan();
+    fs.writeFileSync(path.join(source.root, '.agents/plugins/review/hooks/run.sh'), 'changed');
+    await expect(user(() => plan.commit('Dispatcher'))).rejects.toThrow('changed');
+    expect((await createAssetCatalogStore({ dir: path.join(root, 'catalog') }).read()).assets).toEqual({});
+  });
+  it('supports exact-content reuse without creating live edits or replacing children', async () => {
+    const { source, candidate, plan } = await pluginPlan();
+    const imported = await user(() => plan.commit('Dispatcher'));
+    const reuse = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'reuse', partId: imported.id }, 'project-1');
+    expect((await user(() => reuse.commit('Dispatcher'))).id).toBe(imported.id);
+    expect(await service.listInertParts('plugin')).toHaveLength(1);
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const plugin = await catalog.readRevision(imported.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload;
+    const skill = plugin.constituents.find(c => c.kind === 'skill')!;
+    await user(() => catalog.saveRevision({ assetId: skill.assetId, expectedRevision: 1, payload: { skillName: 'changed', files: [{ path: 'SKILL.md', content: 'Changed child' }] } }));
+    expect(await catalog.readRevision(skill.assetId, skill.revision)).toMatchObject({ skillName: 'review-skill-check' });
+    expect((await catalog.readRevision(imported.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload).constituents).toEqual(plugin.constituents);
+  });
+});

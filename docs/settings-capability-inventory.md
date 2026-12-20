@@ -480,3 +480,28 @@ review classifies them all.
   confirm token when other agents or templates are reached.
 
 `managed-agents-handlers.ts` is pinned. These reviews add no new capability.
+
+### Managed plugin import, Phase 1A (#6004)
+
+`managedPluginImportV1` classifies the existing discovery/import tools' opt-in
+plugin capability. The v3 catalog holds closed rule, hook and composite payloads
+with immutable child revision/hash pins. Existing v2 entries migrate without
+rewriting payloads. Ordered setup/template selections default to empty and keep
+helper bookkeeping; project scope is checked in main. Future schemas refuse.
+
+The existing Dispatcher grants and caller-bound, single-use ten-minute confirm
+flow remain in force. A registered-project source adds project-target read
+checks while retaining its source agent authorization context. Paths come only
+from registered anchors or a main-issued desktop handle. Import is atomic and
+inert: no command, hook, MCP, install, network fetch, assignment or restart.
+Literal env maps are dropped in favor of names before persistence. Safe
+projections omit script bodies. Imported MCP children cannot use ordinary
+standalone delivery. Re-import into a referenced shared plugin requires an
+independent disabled copy in this phase.
+
+Renderer selection, delivery, execution admission and composite lifecycle pushes
+remain later-phase capabilities. Remote plugin mutation/content inspection is
+unavailable; legacy writers cannot discard existing selections. Static source
+pins and deterministic test definitions are review evidence only. The
+orchestrator owns gated test/typecheck/lint execution; independent security and
+runtime/device acceptance remain separate.

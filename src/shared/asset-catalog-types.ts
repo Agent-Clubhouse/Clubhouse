@@ -9,7 +9,7 @@
  * never payload values, so they can't echo what a validator rejected.
  */
 
-export type AssetKind = 'mcp' | 'skill' | 'block';
+export type AssetKind = 'mcp' | 'skill' | 'block' | 'rule' | 'hook' | 'plugin';
 
 // ── Payloads: what a revision holds ──────────────────────────────────────
 
@@ -54,10 +54,76 @@ export interface BlockAssetPayload {
   content: string;
 }
 
+export type ManagedPluginFormat = 'claude-code' | 'antigravity' | 'clubhouse';
+export type ManagedPluginScope = { kind: 'app' } | { kind: 'project'; projectId: string };
+
+export interface RuleAssetPayload {
+  content: string;
+  /** Confined relative member location, never a host path. */
+  sourceLocation: string;
+  originalTrigger: unknown;
+  activation: 'always' | 'directory' | 'glob' | 'manual' | 'model-decision';
+  globs?: string[];
+  directories?: string[];
+  description?: string;
+}
+
+export type HookEvent = 'session.start' | 'tool.before' | 'tool.after' | 'tool.failure' | 'turn.stop' | 'session.end'
+  | 'user.prompt' | 'model.before' | 'model.after' | 'permission.request' | 'context.after_compact' | 'unknown';
+export interface HookAssetPayload {
+  event: HookEvent;
+  sourceEvent: string;
+  sourceContract: ManagedPluginFormat | 'copilot' | 'codex';
+  matcher?: { language: 'all' | 'exact' | 'regex'; dialect?: string; pattern?: string };
+  command?: string;
+  args?: string[];
+  files: SkillFile[];
+  timeoutSeconds?: number;
+  async?: boolean;
+  cwdPolicy?: 'bundle-root' | 'worktree';
+  envVars?: string[];
+  outputContract?: 'observational' | 'restrictive' | 'source-specific';
+  /** Sanitized diagnostics only; never passed through to provider settings. */
+  unsupportedFields?: Record<string, unknown>;
+}
+
+export interface ManagedPluginConstituent {
+  key: string;
+  kind: 'skill' | 'rule' | 'mcp' | 'hook';
+  assetId: string;
+  revision: number;
+  sha256: string;
+}
+export interface ManagedPluginProvenance {
+  format: ManagedPluginFormat;
+  importerVersion: number;
+  projectId?: string;
+  sourceKey: string;
+  manifestSha256: string;
+  sourceSnapshotSha256: string;
+  repositoryUrl?: string;
+  commit?: string;
+}
+export interface ManagedPluginPayload {
+  schemaVersion: 1;
+  scope: ManagedPluginScope;
+  description: string;
+  upstreamVersion?: string;
+  /** Import intent only; grants no activation authority. */
+  sourceIntent?: { disabled?: boolean; metadata?: Record<string, unknown> };
+  constituents: ManagedPluginConstituent[];
+  bundleSha256: string;
+  provenance: ManagedPluginProvenance;
+}
+export type ManagedPluginRevision = ManagedPluginPayload;
+
 export interface AssetPayloadByKind {
   mcp: McpAssetPayload;
   skill: SkillAssetPayload;
   block: BlockAssetPayload;
+  rule: RuleAssetPayload;
+  hook: HookAssetPayload;
+  plugin: ManagedPluginPayload;
 }
 
 export type AssetPayload = AssetPayloadByKind[AssetKind];
@@ -69,6 +135,7 @@ export type AssetOwner = { kind: 'library' } | { kind: 'agent'; agentId: string 
 
 export type AssetSource =
   | { kind: 'user' }
+  | { kind: 'managed-plugin-import'; format: ManagedPluginFormat; sourceKey: string; projectId?: string }
   | { kind: 'builtin'; builtinId: string }
   /** Ids and names, never a path. */
   | { kind: 'import'; from: 'native-mcp' | 'project-skill' | 'persona' | 'native-subagent' | 'project-defaults'; projectId?: string; nativeName?: string }
@@ -99,7 +166,10 @@ export type AssetProjection =
     upstream?: UpstreamPackage & { floating: boolean };
   }
   | { kind: 'skill'; skillName: string; filePaths: string[] }
-  | { kind: 'block'; bytes: number };
+  | { kind: 'block'; bytes: number }
+  | { kind: 'rule'; bytes: number; activation: RuleAssetPayload['activation'] }
+  | { kind: 'hook'; event: HookEvent; sourceContract: HookAssetPayload['sourceContract']; filePaths: string[]; envVars: string[] }
+  | { kind: 'plugin'; scope: ManagedPluginScope; constituents: ManagedPluginConstituent[]; bundleSha256: string };
 
 export interface AssetRevisionRecord {
   revision: number;
@@ -122,7 +192,7 @@ export interface CatalogEntry {
   deletedAt?: string;
 }
 
-export const ASSET_CATALOG_VERSION = 2;
+export const ASSET_CATALOG_VERSION = 3;
 
 export interface CatalogIndex {
   version: typeof ASSET_CATALOG_VERSION;

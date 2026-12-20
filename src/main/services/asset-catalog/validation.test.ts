@@ -308,3 +308,49 @@ describe('names and provenance', () => {
     expect(sourceIssues({ kind: 'project', projectId: 'p1', key: 'skill:review', path: '/repo' })).not.toEqual([]);
   });
 });
+
+describe('canonical managed plugin schemas (#6004)', () => {
+  const hash = 'a'.repeat(64);
+  const plugin = { schemaVersion: 1, scope: { kind: 'app' }, description: 'Review', constituents: [], bundleSha256: hash,
+    provenance: { format: 'claude-code', importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } };
+  it('keeps application plugin sources distinct from managed imports', () => {
+    expect(sourceIssues({ kind: 'managed-plugin-import', format: 'claude-code', sourceKey: 'source-1' })).toEqual([]);
+    expect(sourceIssues({ kind: 'plugin', pluginId: 'app-plugin', projectId: 'p1', key: 'instructions' })).toEqual([]);
+    expect(sourceIssues({ kind: 'plugin', format: 'claude-code', sourceKey: 'source-1' })).not.toEqual([]);
+  });
+  it('requires immutable revision/hash pins and rejects nested plugins', () => {
+    expect(validatePayload('plugin', plugin).ok).toBe(true);
+    for (const pin of [{ key: 'nested', kind: 'plugin', assetId: 'child', revision: 1, sha256: hash }, { key: 'skill', kind: 'skill', assetId: 'child' }]) {
+      expect(validatePayload('plugin', { ...plugin, constituents: [pin] }).ok).toBe(false);
+    }
+    expect(validatePayload('plugin', { ...plugin, schemaVersion: 2 }).ok).toBe(false);
+  });
+  it.each(['/Users/somebody/private', 'C:\\private', '\\\\server\\share', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'])('refuses unsafe provenance without echoing values', value => {
+    const result = validatePayload('plugin', { ...plugin, provenance: { ...plugin.provenance, sourceKey: value } });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(value);
+  });
+  it.each(['http://example.com/repo', 'https://user:password@example.com/repo', 'https://example.com/repo?token=value', 'file:///private/repo'])('refuses secret/non-public provenance URLs: %s', repositoryUrl => {
+    expect(validatePayload('plugin', { ...plugin, provenance: { ...plugin.provenance, repositoryUrl } }).ok).toBe(false);
+  });
+  it('projects hooks without command/script bodies or metadata, and refuses env values', () => {
+    const hook = { event: 'tool.before', sourceEvent: 'PreToolUse', sourceContract: 'claude-code', command: 'sh run.sh', files: [{ path: 'run.sh', content: 'script-body', executable: true }], envVars: ['TOKEN'] };
+    const result = validatePayload('hook', hook);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.projection).toEqual({ kind: 'hook', event: 'tool.before', sourceContract: 'claude-code', filePaths: ['run.sh'], envVars: ['TOKEN'] });
+      expect(JSON.stringify(result.projection)).not.toContain('script-body');
+    }
+    expect(validatePayload('hook', { ...hook, env: { TOKEN: 'literal' } }).ok).toBe(false);
+    expect(validatePayload('hook', { ...hook, event: 'PreToolUse' }).ok).toBe(false);
+    expect(validatePayload('hook', { ...hook, files: [{ path: '../run.sh', content: 'script' }] }).ok).toBe(false);
+  });
+  it('preserves normalized rule scopes and never exposes rule text in projections', () => {
+    const rule = { content: 'Rule body', sourceLocation: 'rules/style.md', originalTrigger: { globs: ['src/**'] }, activation: 'glob', globs: ['src/**'] };
+    const result = validatePayload('rule', rule);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.projection).toEqual({ kind: 'rule', bytes: 9, activation: 'glob' });
+    expect(validatePayload('rule', { ...rule, globs: ['../outside'] }).ok).toBe(false);
+    expect(validatePayload('rule', { ...rule, activation: 'glob', globs: [] }).ok).toBe(false);
+  });
+});

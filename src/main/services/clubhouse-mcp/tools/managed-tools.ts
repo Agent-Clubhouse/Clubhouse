@@ -45,6 +45,7 @@ import { accessCeilingRefusal } from '../access-ceiling';
 import { isDispatcherAgent } from '../dispatcher-gate';
 import { isCrossProjectEnabled } from '../orchestration-gate';
 import { optionalBoolean, optionalString, requireString } from './validation';
+import { canonicalHash } from '../../asset-catalog/canonical-hash';
 import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, type ManagedPartContent, type ManagedPartKind, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
@@ -388,6 +389,7 @@ const CREATE_GRANTS: readonly ToolGrantDeclaration[] = [
 ];
 const IMPORT_GRANTS: readonly ToolGrantDeclaration[] = [
   { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
+  { actions: ['agent.read'], target: 'project_arg', ifArgs: ['source'], from: { args: ['project'] } },
   { actions: ['library.read', 'library.write'], target: 'library' },
 ];
 /** A switch to managed makes parts for the agent and gives it a setup. */
@@ -473,37 +475,46 @@ export function registerManagedTools(): void {
 
   tool('list_agent_parts', { actions: ['library.read'], target: 'library' },
     'List the agent part library: instruction blocks, skills or MCP servers. Each part says whether it is built in, a short preview, and which agents and templates use it. Parts are used by reference: an edit reaches every agent using it at its next start. Retired built-ins are left out; agents that use one still get it, and get_agent_part reads it. source "builtin" or "custom" lists only those, as the library\'s source filter does.',
-    { kind: { ...S, description: 'block, skill or mcp' }, source: { ...S, description: 'Optional: builtin or custom. Leave out for both.' } }, ['kind'],
+    { kind: { ...S, description: 'block, skill, mcp, rule, hook or plugin' }, source: { ...S, description: 'Optional: builtin or custom. Leave out for both.' } }, ['kind'],
     async (callerId, args) => {
-      const kind = kindArg(args);
+      const selectedKind = requireString(args, 'kind');
+      const kind = selectedKind === 'rule' || selectedKind === 'hook' || selectedKind === 'plugin' ? selectedKind : kindArg(args);
       const source = optionalString(args, 'source');
       if (source !== undefined && source !== 'builtin' && source !== 'custom') throw new ArgError('source must be builtin or custom');
       const inScope = await orchestratorScope(callerId);
-      const parts = (await svc().listParts(kind)).filter(isListed)
+      const parts = (await (kind === 'rule' || kind === 'hook' || kind === 'plugin' ? svc().listInertParts(kind) : svc().listParts(kind))).filter(isListed)
         .map((p) => (inScope ? { ...p, usedBy: p.usedBy.filter((u) => inScope(u.projectPath)) } : p));
       return json(source === undefined ? parts : parts.filter((p) => p.builtin === (source === 'builtin')));
     });
 
-  tool('get_agent_part', { actions: ['library.read'], target: 'library' }, 'Read one agent part with its full content and revision.',
+  tool('get_agent_part', { actions: ['library.read'], target: 'library' }, 'Read one agent part and revision. Inert plugin constituents return safe projections only; script bodies and environment values are never included.',
     { id: S }, ['id'],
-    async (_c, args) => json(await svc().getPart(requireString(args, 'id'))));
-
-  tool('discover_agent_assets', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
-    'Discover skill folders and local MCP definitions in a registered agent\'s effective-provider folder, without executing anything or changing files. Plain agents remain plain. Only this agent folder is inspected, not global/inherited configuration. Discovered does not mean configured, desired, running or provider-confirmed loaded. Use import_agent_asset to preview a complete bundle.',
-    { project: PROJECT, agent: AGENT }, ['project', 'agent'],
     async (_c, args) => {
+      const id = requireString(args, 'id');
+      return json(await svc().getInertPart?.(id) ?? await svc().getPart(id));
+    });
+
+  tool('discover_agent_assets', [IMPORT_GRANTS[0], IMPORT_GRANTS[1]],
+    'With includePlugins: true, also discover inert Claude Code, Antigravity native v1 and Clubhouse bundles across formats. source registered-project selects its registered project anchor and requires project read authority; agent is still the authorization context. No path arguments. Discover skill folders and local MCP definitions in a registered agent\'s effective-provider folder, without executing anything or changing files. Plain agents remain plain. Only this agent folder is inspected, not global/inherited configuration. Discovered does not mean configured, desired, running or provider-confirmed loaded. Use import_agent_asset to preview a complete bundle.',
+    { project: PROJECT, agent: AGENT, includePlugins: { type: 'boolean', default: false }, source: { type: 'string', enum: ['registered-project'] } }, ['project', 'agent'],
+    async (_c, args) => {
+      if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
+      if (args.source !== undefined && (args.source !== 'registered-project' || args.includePlugins !== true)) throw new ArgError('Registered-project discovery requires includePlugins: true.');
       const t = await resolveAgent(args);
       const agent = await agentConfig.getDurableConfig(t.project.path, t.agentId);
       if (!agent?.worktreePath) throw new ArgError('This agent has no own source folder. Import accepts only a registered agent folder, never an arbitrary path.');
       const provider = await resolveOrchestrator(t.project.path, agent.orchestrator);
-      return json({ agentId: t.agentId, provider: provider.id, ...await discoverManagedAssets({ root: agent.worktreePath, conventions: provider.conventions }) });
+      return json({ agentId: t.agentId, provider: provider.id, ...await discoverManagedAssets({ root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, conventions: provider.conventions, registeredProject: args.source === 'registered-project',
+        ...(args.includePlugins === true && { plugins: { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, sourceKey: t.project.id, projectId: t.project.id } }) }, { includePlugins: args.includePlugins === true }) });
     });
 
   tool('import_agent_asset', IMPORT_GRANTS,
     'Preview, then explicitly confirm importing one discovered asset into the shared part library. project/agent name the source, not a target to change. candidateId comes from discover_agent_assets. mode copy requires name and makes an independent bundle; reuse requires an exactly matching partId and follows that shared part. No assignment, conversion, restart or probe. Supporting/binary files and executable flags are kept; links, unsafe paths, credentials and unsupported fields refuse the whole import. Preview returns no content or source paths. Confirm with identical arguments and the single-use token; source/library changes require a new preview.',
-    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse'] }, partId: S, name: S, confirm: S },
+    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse'] }, partId: S, name: S, confirm: S, includePlugins: { type: 'boolean', default: false }, source: { type: 'string', enum: ['registered-project'] } },
     ['project', 'agent', 'candidateId', 'mode'],
     async (callerId, args) => {
+      if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
+      if (args.source !== undefined && (args.source !== 'registered-project' || args.includePlugins !== true)) throw new ArgError('Registered-project imports require includePlugins: true.');
       const t = await resolveAgent(args);
       let projectChanged = false;
       const releaseProject = projectStore.onProjectsChanged(() => { projectChanged = true; });
@@ -515,10 +526,11 @@ export function registerManagedTools(): void {
         if (mode !== 'copy' && mode !== 'reuse') throw new ArgError('mode must be copy or reuse.');
         const request: ManagedAssetImportRequest = { candidateId: requireString(args, 'candidateId'), mode,
           partId: optionalString(args, 'partId'), name: optionalString(args, 'name') };
-        const source = { root: agent.worktreePath, conventions: provider.conventions };
+        const source = { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, conventions: provider.conventions, registeredProject: args.source === 'registered-project',
+          ...(args.includePlugins === true && { plugins: { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, sourceKey: t.project.id, projectId: t.project.id } }) };
         const sourceOrchestrator = agent.orchestrator;
         const plan = await prepareManagedAssetImport(svc(), source, request, t.project.id);
-        const digest = digestOf('import_agent_asset', t.project.id, t.agentId, provider.id, plan.fingerprint);
+        const digest = digestOf('import_agent_asset', t.project.id, t.agentId, provider.id, plan.fingerprint, canonicalHash({ ...args, confirm: undefined }));
         const confirm = optionalString(args, 'confirm');
         if (!confirm) return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), ...plan.preview });
         redeemConfirm(callerId, confirm, digest);
@@ -530,7 +542,7 @@ export function registerManagedTools(): void {
           const currentAgent = await agentConfig.getDurableConfig(current.project.path, current.agentId);
           const currentProvider = await resolveOrchestrator(current.project.path, currentAgent?.orchestrator);
           return () => {
-            if (projectChanged || current.project.id !== t.project.id || currentAgent?.worktreePath !== source.root || currentAgent?.orchestrator !== sourceOrchestrator
+            if (projectChanged || current.project.id !== t.project.id || (args.source === 'registered-project' ? current.project.path !== source.root : currentAgent?.worktreePath !== source.root) || currentAgent?.orchestrator !== sourceOrchestrator
               || currentProvider.id !== provider.id || digestOf(currentProvider.conventions) !== digestOf(source.conventions)) {
               throw new ManagedError('stale', 'The registered project, source folder or provider changed before import committed. Preview again; nothing was imported.');
             }

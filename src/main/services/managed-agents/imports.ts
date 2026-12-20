@@ -1,5 +1,6 @@
+import { readPluginCandidate } from './plugin-import';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
-import { nameIssues } from '../asset-catalog/validation';
+import { nameIssues, safePluginMetadata } from '../asset-catalog/validation';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
 import type { ManagedPartContent, ManagedPartSummary } from '../../../shared/managed-agents-types';
 import type { ManagedAgentsService } from './service';
@@ -20,6 +21,45 @@ function contentHash(content: ManagedPartContent): string {
   return canonicalHash(content.kind === 'skill' ? { ...content, files: [...content.files].sort((a, b) => a.path.localeCompare(b.path)) } : content);
 }
 
+async function preparePluginImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string) {
+  if (!source.plugins || source.plugins.projectId !== undefined && source.plugins.projectId !== projectId) throw new ManagedError('invalid', 'Plugin imports require the selected registered project source.');
+  if (request.name !== undefined && !safePluginMetadata(request.name)) throw new ManagedError('invalid', 'Plugin names must not contain secrets or host paths.');
+  const snapshot = await readPluginCandidate(source.plugins, request.candidateId);
+  await service.checkPluginImportReferences(snapshot);
+  const library = await service.pluginLibraryFingerprint();
+  const matches = await service.pluginImportMatches(snapshot);
+  const shared = request.mode === 'reuse' ? matches.find(p => p.id === request.partId) : undefined;
+  if (request.mode === 'reuse' && !shared) throw new ManagedError('stale', 'The selected plugin does not exactly match. Import an independent disabled copy.');
+  if (shared && (shared.usedBy.length || shared.templates.length)) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
+  const preview = { candidate: snapshot.candidate, mode: request.mode, name: request.name?.trim(),
+    matches: matches.map(p => ({ id: p.id, name: p.name, revision: p.revision, consumers: p.usedBy.length, templates: p.templates.length })),
+    constituents: snapshot.constituentOrder.map(key => {
+      const child = snapshot.children.find(c => c.key === key);
+      return child ? { key, kind: child.kind, sha256: canonicalHash(child.payload) } : snapshot.existingConstituents.find(c => c.key === key)!;
+    }),
+    shared: shared ? { id: shared.id, revision: shared.revision, consumers: shared.usedBy.length, templates: shared.templates.length } : undefined,
+    scope: snapshot.plugin.scope, bundleSha256: snapshot.plugin.bundleSha256, provenance: snapshot.plugin.provenance,
+    diagnostics: snapshot.diagnostics, droppedEnvValues: snapshot.droppedEnvValues, enabled: false,
+    providerCompatibility: 'not_confirmed', providerLoaded: 'not_confirmed',
+    note: 'Import is inert. No hook, command or MCP is run. No agent or template changes. Plugin activation is unavailable in Phase 1A. Command conversions are explicitly listed for review.',
+  };
+  const fingerprint = canonicalHash({ source: snapshot.fingerprint, request, projectId, library, preview });
+  return { preview, fingerprint,
+    async commit(actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<NonNullable<Awaited<ReturnType<ManagedAgentsService['getInertPart']>>>> {
+      const assertSnapshot = async () => {
+        const current = await preparePluginImport(service, source, request, projectId);
+        if (current.fingerprint !== fingerprint) throw new ManagedError('stale', 'The source or library changed. Preview again; nothing was imported.');
+      };
+      const beforeCommit = async () => {
+        const authorize = await prepareAuthorization?.(assertSnapshot);
+        await assertSnapshot(); authorize?.();
+      };
+      if (shared) { await beforeCommit(); return shared; }
+      return service.createImportedPlugin(snapshot, request.name!.trim(), actor, beforeCommit);
+    },
+  };
+}
+
 /** Main-only plan. Expose preview, never content or source paths, to tool callers. */
 export async function prepareManagedAssetImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string) {
   if (request.mode !== 'copy' && request.mode !== 'reuse') throw new ManagedError('invalid', 'mode must be copy or reuse.');
@@ -27,6 +67,10 @@ export async function prepareManagedAssetImport(service: ManagedAgentsService, s
   if (request.mode === 'copy' && (request.partId !== undefined || !request.name?.trim())) throw new ManagedError('invalid', 'An independent copy requires name and no partId.');
   if (request.name !== undefined && (nameIssues(request.name.trim()).length > 0 || redactSecretValues(request.name) !== request.name)) {
     throw new ManagedError('invalid', 'The copy needs a valid, non-secret library name.');
+  }
+  if (source.plugins) {
+    const { discoverPluginCandidates } = await import('./plugin-import');
+    if ((await discoverPluginCandidates(source.plugins)).some(c => c.id === request.candidateId)) return preparePluginImport(service, source, request, projectId);
   }
   const native = await readDiscoveredManagedAsset(source, request.candidateId);
   const hash = contentHash(native.content);

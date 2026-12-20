@@ -24,6 +24,7 @@
  * surfaces: agents can't create, edit or delete assets.
  */
 
+import { isCatalogEntry } from './structure';
 import { openCatalogMetadataForDisplay } from './display-metadata';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
@@ -34,6 +35,8 @@ import {
   type AssetKind,
   type AssetOwner,
   type AssetPayload,
+  type ManagedPluginPayload,
+  type AssetPayloadByKind,
   type AssetProjection,
   type AssetRevisionRecord,
   type AssetSource,
@@ -47,7 +50,7 @@ import { appLog } from '../log-service';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendSettingsAudit, auditChanged, currentSettingsOrigin, withSettingsSurface } from '../settings-audit';
 import { canonicalHash } from './canonical-hash';
-import { hasOwn, isAssetId, nameIssues, ownerIssues, sourceIssues, validatePayload } from './validation';
+import { hasOwn, isAssetId, nameIssues, ownerIssues, sourceIssues, validatePayload, safePluginMetadata } from './validation';
 
 /** Main-only, optional authority at the native writer. Default/local callers retain their existing behavior. */
 export interface AssetCatalogWritePrecondition {
@@ -117,11 +120,6 @@ function emptyIndex(): CatalogIndex {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** Enough to trust the index's structure. An asset id becomes a directory name, so a tampered one can't escape the catalog. */
-function isEntryShape(key: string, entry: unknown): boolean {
-  return isAssetId(key) && isRecord(entry) && entry.id === key && typeof entry.headRevision === 'number' && Array.isArray(entry.revisions);
 }
 
 /** Agent-facing ways in. A user's include `ui`, `mobile` and `annex_desktop`; `persona` and `system` are Clubhouse acting for one. */
@@ -251,12 +249,12 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     }
     if (!isRecord(parsed) || typeof parsed.version !== 'number') throw corrupt();
     // A catalog from a newer build isn't ours to read, or to overwrite.
-    if (parsed.version !== ASSET_CATALOG_VERSION) {
+    if (parsed.version !== 2 && parsed.version !== ASSET_CATALOG_VERSION) {
       throw new AssetCatalogError('catalog_version_unsupported', { current: parsed.version });
     }
     if (!isRecord(parsed.assets) || !isRecord(parsed.compositions) || !isRecord(parsed.runs)) throw corrupt();
-    if (!Object.entries(parsed.assets).every(([key, entry]) => isEntryShape(key, entry))) throw corrupt();
-    return parsed as unknown as CatalogIndex;
+    if (!Object.entries(parsed.assets).every(([key, entry]) => isCatalogEntry(key, entry))) throw corrupt();
+    return { ...parsed, version: ASSET_CATALOG_VERSION } as unknown as CatalogIndex;
   }
 
   async function commitIndex(index: CatalogIndex, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<void> {
@@ -286,6 +284,8 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     if (file.assetId !== entry.id || file.revision !== revision || canonicalHash(file.payload) !== record.contentHash) {
       throw new AssetCatalogError('payload_corrupt', { assetId: entry.id });
     }
+    const checked = validatePayload(entry.kind, file.payload, entry.source.kind === 'builtin');
+    if (!checked.ok || canonicalHash(checked.projection) !== canonicalHash(record.projection)) throw new AssetCatalogError('payload_corrupt', { assetId: entry.id });
     return file.payload as AssetPayload;
   }
 
@@ -304,6 +304,18 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     const result = validatePayload(kind, raw, source.kind === 'builtin');
     if (result.ok === false) throw new AssetCatalogError('invalid_payload', { issues: result.issues });
     return { payload: result.payload, projection: result.projection };
+  }
+
+  async function checkPinnedChildren(index: CatalogIndex, kind: AssetKind, payload: AssetPayload): Promise<void> {
+    if (kind !== 'plugin') return;
+    const plugin = payload as ManagedPluginPayload;
+    for (const pin of plugin.constituents) {
+      const child = getEntry(index, pin.assetId);
+      const revision = child.revisions.find(r => r.revision === pin.revision);
+      if (child.kind !== pin.kind || !revision || revision.contentHash !== pin.sha256) throw new AssetCatalogError('invalid_payload');
+      if (child.owner.kind === 'project' && (plugin.scope.kind !== 'project' || child.owner.projectId !== plugin.scope.projectId)) throw new AssetCatalogError('invalid_payload');
+      await readRevisionFile(child, pin.revision);
+    }
   }
 
   function requireValidName(name: unknown): asserts name is string {
@@ -354,6 +366,11 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     }
     const retained = new Set<number>();
     for (const entry of Object.values(index.assets)) {
+      for (const revision of entry.revisions) {
+        if (revision.projection.kind === 'plugin') for (const pin of revision.projection.constituents) {
+          if (pin.assetId === assetId) retained.add(pin.revision);
+        }
+      }
       if (entry.deletedAt) continue;
       if (entry.source.kind === 'copy' && entry.source.originAssetId === assetId) retained.add(entry.source.originRevision);
     }
@@ -475,7 +492,11 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
 
     /** A revision's exact payload. Checked against its recorded hash. */
     async readRevision(assetId: string, revision: number): Promise<AssetPayload> {
-      return readRevisionFile(getEntry(await loadIndex(), assetId), revision);
+      const index = await loadIndex();
+      const entry = getEntry(index, assetId);
+      const payload = await readRevisionFile(entry, revision);
+      await checkPinnedChildren(index, entry.kind, payload);
+      return payload;
     },
 
     /** Save a new asset, unassigned. A main-only guard runs after queued/payload work, before every index rename attempt. */
@@ -485,8 +506,10 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
         const owner = input.owner ?? { kind: 'library' as const };
         const issues = [...nameIssues(input.name), ...sourceIssues(source), ...ownerIssues(owner)];
         if (issues.length > 0) throw new AssetCatalogError('invalid_payload', { issues });
+        if (['rule', 'hook', 'plugin'].includes(input.kind) && !safePluginMetadata(input.name)) throw new AssetCatalogError('invalid_payload');
         const { payload, projection } = validated(input.kind, input.payload, source);
         const index = await loadIndex();
+        await checkPinnedChildren(index, input.kind, payload);
 
         const savedAt = now();
         const record: AssetRevisionRecord = { revision: 1, savedAt, contentHash: canonicalHash(payload), projection };
@@ -508,6 +531,48 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
       }));
     },
 
+    /** Publish children first and the composite last, in one index commit. Failed staging leaves no visible partial bundle. */
+    createPluginBundle(input: {
+      name: string; plugin: Omit<ManagedPluginPayload, 'constituents'>;
+      source: Extract<AssetSource, { kind: 'managed-plugin-import' }>;
+      existingConstituents?: ManagedPluginPayload['constituents'];
+      constituentOrder?: string[];
+      children: Array<{ key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; name: string; payload: AssetPayloadByKind['skill' | 'rule' | 'mcp' | 'hook'] }>;
+    }, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
+      return guarded({ scope: 'app', key: 'assetCatalog.plugin' }, () => serial(async () => {
+        requireValidName(input.name);
+        if (!safePluginMetadata(input.name)) throw new AssetCatalogError('invalid_payload');
+        if (sourceIssues(input.source).length) throw new AssetCatalogError('invalid_payload');
+        const index = await loadIndex();
+        const savedAt = now();
+        const owner: AssetOwner = input.plugin.scope.kind === 'project' ? { kind: 'project', projectId: input.plugin.scope.projectId } : { kind: 'library' };
+        const staged: Array<{ entry: CatalogEntry; payload: AssetPayload }> = [];
+        const pins: ManagedPluginPayload['constituents'] = [...(input.existingConstituents ?? [])];
+        const stage = (kind: AssetKind, name: string, raw: unknown): CatalogEntry => {
+          requireValidName(name);
+          const { payload, projection } = validated(kind, raw, input.source);
+          const record: AssetRevisionRecord = { revision: 1, savedAt, contentHash: canonicalHash(payload), projection };
+          const id = newId();
+          if (!isAssetId(id) || hasOwn(index.assets, id) || staged.some(s => s.entry.id === id)) throw new AssetCatalogError('asset_exists');
+          const entry: CatalogEntry = { id, kind, name, owner, source: input.source, createdAt: savedAt, headRevision: 1, revisions: [record] };
+          staged.push({ entry, payload }); return entry;
+        };
+        for (const child of input.children) {
+          const entry = stage(child.kind, child.name, child.payload);
+          pins.push({ key: child.key, kind: child.kind, assetId: entry.id, revision: 1, sha256: entry.revisions[0].contentHash });
+        }
+        const ordered = input.constituentOrder ? input.constituentOrder.map(key => pins.find(p => p.key === key)) : pins;
+        if (ordered.length !== pins.length || ordered.some(p => !p)) throw new AssetCatalogError('invalid_payload');
+        const plugin = stage('plugin', input.name, { ...input.plugin, constituents: ordered });
+        const assets = { ...index.assets, ...Object.fromEntries(staged.map(s => [s.entry.id, s.entry])) };
+        for (const { entry, payload } of staged) await writeRevisionFile(entry, entry.revisions[0], payload);
+        await checkPinnedChildren({ ...index, assets }, 'plugin', staged[staged.length - 1].payload);
+        await commitIndex({ ...index, assets }, beforeCommit);
+        await auditCommitted('app', 'assetCatalog.plugin.created', plugin.id);
+        return plugin;
+      }));
+    },
+
     /** Save a new immutable revision, which becomes the latest. There's no separate publish step. */
     saveRevision(input: { assetId: string; expectedRevision: number; payload: unknown }, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.revision', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
@@ -518,6 +583,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
           throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
         }
         const { payload, projection } = validated(entry.kind, input.payload, entry.source);
+        await checkPinnedChildren(index, entry.kind, payload);
         const record: AssetRevisionRecord = { revision: entry.headRevision + 1, savedAt: now(), contentHash: canonicalHash(payload), projection };
 
         const updated: CatalogEntry = { ...entry, headRevision: record.revision, revisions: [...entry.revisions, record] };
