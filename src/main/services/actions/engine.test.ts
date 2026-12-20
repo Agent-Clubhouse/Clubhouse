@@ -241,6 +241,44 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
+  it('keeps a selected pre-stop handoff cancelled even if start() runs immediately after stop()', async () => {
+    const historyFlush = vi.fn(async () => {});
+    const h = setup({ historyFlush });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    h.hooks.observe.mockImplementation((observation) => {
+      if (observation.type === 'run' && observation.outcome === 'done') {
+        queueMicrotask(() => {
+          h.engine.stop();
+          h.engine.start();
+        });
+      }
+    });
+    h.engine.runNow(action.id);
+    const queuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(action.id)).toMatchObject([
+      { outcome: 'done' },
+      { id: queuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+    ]);
+    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('allows manual runNow and queued followers before start() has ever been called', async () => {
+    const h = setup();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    const firstId = h.engine.runNow(action.id);
+    const secondId = h.engine.runNow(action.id);
+    await flush();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: secondId, outcome: 'done' },
+    ]);
+  });
+
   it.each(['turned_off', 'deleted'] as const)('does not recancel a queue already dropped as %s', async (reason) => {
     let release!: () => void;
     const h = setup({ stepImpl: (step) => new Promise((resolve) => {

@@ -360,6 +360,7 @@ export class ActionsEngine {
   private state: EngineState = { nextAt: {}, waits: [] };
   private timer: unknown = null;
   private started = false;
+  private stopEpoch = 0;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
   /** When each agent last started a turn, for the idle re-check. */
@@ -457,6 +458,7 @@ export class ActionsEngine {
     if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
     this.timer = null;
     this.started = false;
+    this.stopEpoch++;
     this.turnBatches.clear();
     this.branchChecks.clear();
     for (const id of this.running.keys()) {
@@ -1753,28 +1755,28 @@ export class ActionsEngine {
       return this.recordOnly(action, trigger, chain, 'skipped', 'hourly_limit', `Ran ${MAX_RUNS_PER_HOUR} times in the last hour`);
     }
     this.running.set(action.id, []);
-    this.execute(action, trigger, chain, runId).catch(() => {
+    this.execute(action, trigger, chain, runId, this.stopEpoch).catch(() => {
       // telemetry-exempt: execute settles its own run; this only keeps a rejection from going unhandled
     });
     return runId;
   }
 
   /** Run, then the next queued run. Whatever happens, the action never stays marked as running. */
-  private async execute(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string): Promise<void> {
+  private async execute(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued = false): Promise<void> {
     let next: { action: Action; run: QueuedRun } | null = null;
     try {
-      next = await this.runOnce(action, trigger, chain, runId);
+      next = await this.runOnce(action, trigger, chain, runId, runEpoch, queued);
     } finally {
       if (!next) this.running.delete(action.id);
     }
-    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId);
+    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId, runEpoch, true);
   }
 
   /** One run. Returns the queued run to start next, if any. */
-  private async runOnce(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string): Promise<{ action: Action; run: QueuedRun } | null> {
+  private async runOnce(action: Action, trigger: ActionRunTrigger, chain: string[], runId: string, runEpoch: number, queued: boolean): Promise<{ action: Action; run: QueuedRun } | null> {
     const actionId = action.id;
     // A queued handoff can cross an await just before stop() drains the queue.
-    if (!this.started) {
+    if (queued && this.stopEpoch !== runEpoch) {
       this.recordOnly(action, trigger, chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', runId);
       this.flushHistory();
       return null;
@@ -1784,7 +1786,7 @@ export class ActionsEngine {
     if (!readable) {
       const reason = 'The source permission or read access is no longer available';
       this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', reason);
-      return this.nextQueued(actionId);
+      return this.nextQueued(actionId, runEpoch);
     }
     trigger = readable;
     if (action.trigger.kind !== 'once' && this.actions.has(actionId)) {
@@ -1793,7 +1795,7 @@ export class ActionsEngine {
       const throttled = this.throttleReason(action);
       if (throttled) {
         this.recordOnly(action, trigger, chain, 'throttled', 'throttled', throttled);
-        return this.nextQueued(actionId);
+        return this.nextQueued(actionId, runEpoch);
       }
       const ended = this.enforceLifetime(action);
       if (ended) {
@@ -1955,11 +1957,11 @@ export class ActionsEngine {
       this.deps.hooks?.changed?.();
     }
 
-    return this.nextQueued(actionId);
+    return this.nextQueued(actionId, runEpoch);
   }
 
-  private nextQueued(actionId: string): { action: Action; run: QueuedRun } | null {
-    if (!this.started) {
+  private nextQueued(actionId: string, runEpoch: number): { action: Action; run: QueuedRun } | null {
+    if (this.stopEpoch !== runEpoch) {
       this.cancelQueued(actionId, 'shutdown', 'Clubhouse closed before it started');
       return null;
     }
@@ -1970,7 +1972,7 @@ export class ActionsEngine {
     const throttled = this.throttleReason(latest);
     if (throttled) {
       this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'throttled', 'throttled', throttled);
-      return this.nextQueued(actionId);
+      return this.nextQueued(actionId, runEpoch);
     }
     const ended = this.enforceLifetime(latest);
     if (ended) {
