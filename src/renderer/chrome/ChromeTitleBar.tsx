@@ -5,6 +5,7 @@ import { useAgentSettingsTarget } from '../features/agents/agentSettingsPages';
 import { usePluginStore } from '../plugins/plugin-store';
 import { Badge } from '../components/Badge';
 import { useChromeStore } from './chromeStore';
+import { panelScopeKey, toggleActiveAgentPanel, useAgentPanelStore } from './agentPanelStore';
 import { useProjectTabs, useTabBadge, type TabEntry } from './useProjectTabs';
 import { holdChromeSurface, reportChromeFeature } from './telemetry';
 import { computeOverflow } from './titlebar/overflow';
@@ -271,6 +272,8 @@ export function ChromeTitleBar() {
   const { containerRef, measureRef, moreRef, shown, overflow } = useTabOverflow(orderedTabs, explorerTab, mru);
   const tabsById = useMemo(() => new Map(orderedTabs.map((t) => [t.id, t])), [orderedTabs]);
   const shortBreadcrumb = useWindowWidth() < BREADCRUMB_SHORT_BELOW;
+  const panelScope = useAgentPanelStore(s => s.activeScope);
+  const panelOpen = useAgentPanelStore(s => panelScope ? s.panels[panelScopeKey(panelScope)]?.open ?? false : false);
 
   // The New agent page names its own project, so the title bar shows no tabs (#2031).
   // Nor does the Dispatcher's view, which is in no project (#2538).
@@ -281,6 +284,7 @@ export function ChromeTitleBar() {
   const activeTabLabel = orderedTabs.find((t) => t.id === explorerTab)?.label;
   const crumb = useBreadcrumb(projectLabel, activeTabLabel);
 
+  // Follow-up (#5994): remove project tabs and cut over their shortcuts after panel surfaces and navigation land.
   // ⌘1–9 select these tabs in order (spec §5.3), wherever the tab sits.
   const setTitleTabs = useChromeStore((s) => s.setTitleTabs);
   useEffect(() => {
@@ -351,6 +355,12 @@ export function ChromeTitleBar() {
 
       {/* At least 80px between the tabs and the breadcrumb stays empty and draggable. */}
       <div className="flex-shrink-0 w-[80px] self-stretch" />
+
+      {panelScope && <Tooltip content={panelOpen ? 'Hide panel' : 'Show panel'} shortcutAction="toggle-agent-panel">
+        <button type="button" aria-label={panelOpen ? 'Hide panel' : 'Show panel'} aria-pressed={panelOpen}
+          data-testid="chrome-panel-toggle" onClick={() => toggleActiveAgentPanel()}
+          className="no-drag flex-shrink-0 h-7 px-2 rounded-md text-xs text-ctp-subtext0 hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue">Panel</button>
+      </Tooltip>}
 
       <div className="flex-shrink-0 flex items-center gap-1.5 text-xs min-w-0 max-w-[40%]" data-testid="title-bar">
         {crumb.parent && !shortBreadcrumb && (

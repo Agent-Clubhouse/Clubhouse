@@ -14,7 +14,11 @@ export const LAYER_PORTAL_ATTR = 'data-layer-portal';
 /** Open modals, innermost last. */
 const modalStack: symbol[] = [];
 
-export function pushModal(token: symbol): void { modalStack.push(token); }
+/** Responsive shells belong below dialogs that may already be open when the shell becomes modal. */
+export function pushModal(token: symbol, placement: 'top' | 'base' = 'top'): void {
+  if (placement === 'base') modalStack.unshift(token);
+  else modalStack.push(token);
+}
 
 export function removeModal(token: symbol): void {
   const i = modalStack.indexOf(token);

@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { StringDecoder } from 'string_decoder';
 import type { ChildProcess } from 'child_process';
 import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
@@ -257,6 +258,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     try {
       msg = JSON.parse(line);
     } catch {
+      tel.exception(Object.assign(new Error('claude_malformed_json'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Malformed stream-json line from claude', { line: line });
       return;
     }

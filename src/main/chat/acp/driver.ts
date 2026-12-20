@@ -18,6 +18,7 @@
  *   `$/cancel_request`; that is reported as cancelled by the agent.
  */
 
+import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
@@ -185,6 +186,7 @@ class AcpChatDriver implements ChatDriver {
         capabilities: acpChatCapabilities(n, { configOptions: [], commands: false, usage: false }, this.spec.claims),
       };
     } catch (err) {
+      // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return {
         handshakeOk: false,
         capabilities: acpChatCapabilities(negotiate({ protocolVersion: 0 }, false), { configOptions: [], commands: false, usage: false }),
@@ -1152,6 +1154,7 @@ class AcpDriverSession implements ChatDriverSession {
       }
     } catch (err) {
       if (this.isClosed()) return;
+      tel.exception(Object.assign(new Error('acp_plan_limits_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       if (++this.planLimitsFailures >= PLAN_LIMITS_MAX_FAILURES) this.planLimitsAvailable = false;
       this.log('debug', 'Could not read plan limits', { error: err instanceof Error ? err.name : 'unknown' });
     } finally {

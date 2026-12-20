@@ -5,13 +5,14 @@
  * nothing is sent anywhere.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
+import { autoReserve, isAutoReserveProvider, type AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { Button } from '../../components/Button';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
 import { roleName, usageText } from './usage-format';
+import { UsageBurnChart } from './UsageBurnChart';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 
 function usePlanLimits() {
@@ -116,6 +117,12 @@ export function UsageSettingsView() {
     </select>
   );
 
+  const activeTabInfo = active === 'summary' ? undefined : providers.find((p) => p.id === active);
+  const activeProvider = active === 'summary' ? undefined : summary?.providers.find((p) => p.id === active);
+  const activeCeiling = active !== 'summary' && reservePolicy?.enabled && isAutoReserveProvider(active)
+    ? 100 - autoReserve(reservePolicy.reserves, active)
+    : undefined;
+
   return (
     <SettingsPage
       title="Usage"
@@ -143,7 +150,17 @@ export function UsageSettingsView() {
       </div>
       <div role="tabpanel" id={`usage-panel-${active}`} aria-labelledby={`usage-tab-${active}`} tabIndex={0}>
       <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} providerIds={visibleIds} reservePolicy={reservePolicy} />
-      {active !== 'summary' && <p className={settingsHelp}>Burn charts will be available when quota history is supported.</p>}
+      {active !== 'summary' && activeTabInfo && (
+        <SettingsSection title="Burn history" meta="Last 15 days">
+          <UsageBurnChart
+            key={active}
+            providerName={activeTabInfo.name}
+            quotaKind={activeProvider?.quotaKind ?? activeTabInfo.quotaKind}
+            series={activeProvider?.quotaHistory}
+            ceiling={activeCeiling}
+          />
+        </SettingsSection>
+      )}
       {active === 'antigravity-cli' && <p className={settingsHelp}>ACP reports context fill rather than per-turn token counts; terminal runs are not metered.</p>}
       {active === 'copilot-cli' && <p className={settingsHelp}>Terminal runs and plan limits are not reported by the CLI.</p>}
 
@@ -171,7 +188,23 @@ export function UsageSettingsView() {
         </SettingsSection>
       )}
 
-      {active !== 'summary' && <SettingsSection title="By role"><p className={settingsHelp}>Provider-specific role breakdown is unavailable from this summary. Global role totals are available in Summary.</p></SettingsSection>}
+      {active !== 'summary' && !summary?.noLines && (
+        <SettingsSection title="By role">
+          {activeProvider?.roles !== undefined ? (
+            activeProvider.roles.length > 0 ? (
+              activeProvider.roles.map((r) => (
+                <SettingsField key={r.role} label={roleName(r.role)} help={usageText(r)} testId={`usage-role-${r.role}`} />
+              ))
+            ) : (
+              <p className={settingsHelp} data-testid="usage-provider-roles-empty">
+                No role-attributed turns logged for {activeTabInfo?.name ?? active} in this period.
+              </p>
+            )
+          ) : (
+            <p className={settingsHelp}>Provider-specific role breakdown is unavailable from this summary. Global role totals are available in Summary.</p>
+          )}
+        </SettingsSection>
+      )}
       </div>
       <p className={`${settingsHelp} mt-4`}>
         Copilot and Antigravity terminal runs aren’t counted. Input includes cached input.

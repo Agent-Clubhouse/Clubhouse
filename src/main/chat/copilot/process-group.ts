@@ -52,7 +52,10 @@ export function ownProcessGroup(child: ChildProcess, opts: { escalateMs?: number
   const signal = (sig: NodeJS.Signals) => {
     if (!witnessed()) { finish(); return; }
     try { process.kill(-pid!, sig); }
-    catch { finish(); } // ESRCH: gone. EPERM: not ours. Either way, stop signalling.
+    catch {
+      // telemetry-exempt: ESRCH means gone; EPERM means not ours. Stop signalling either way.
+      finish();
+    }
   };
   const finalKill = () => {
     if (done) return;

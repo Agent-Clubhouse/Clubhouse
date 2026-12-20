@@ -183,6 +183,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     try {
       query.close();
     } catch (err) {
+      // telemetry-exempt: best-effort query cleanup after startup has already failed.
       this.log('warn', 'Claude SDK query close failed', { error: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -211,6 +212,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
         this.pushWire(msg as unknown as ClaudeWireMessage);
       }
     } catch (err) {
+      // telemetry-exempt: installation-backed runs suppress stream-failure diagnostics; other runs log and emit a fatal error event below.
       if (installationOf(this.opts)) return;
       reason = err instanceof Error ? err.message : String(err);
       this.log('error', 'Claude SDK stream failed', { error: reason });

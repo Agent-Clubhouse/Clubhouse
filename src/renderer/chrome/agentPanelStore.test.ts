@@ -1,0 +1,67 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_PANEL, PANEL_STORAGE_KEY, loadAgentPanels, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+const scope = { hostId: 'host', projectId: 'project', agentId: 'agent' };
+beforeEach(() => { localStorage.clear(); useAgentPanelStore.setState({ panels: {}, activeScope: null }); });
+describe('agent panel preferences', () => {
+  it('opens a fixed surface, changes surfaces, and closes on the active rail toggle', () => {
+    const store = useAgentPanelStore.getState();
+    store.toggle(scope, 'browser');
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'browser', follow: true });
+    store.toggle(scope, 'artifacts');
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'artifacts' });
+    store.toggle(scope, 'artifacts');
+    expect(loadAgentPanels()[panelScopeKey(scope)].open).toBe(false);
+  });
+  it('isolates identical agent ids by host AND project and persists inner tabs, width, and Follow', () => {
+    const store = useAgentPanelStore.getState();
+    store.update(scope, { open: true, width: 510, follow: false, innerTabs: { browser: { tabs: [{ id: 'b', title: 'Page' }], activeTab: 'b' } } });
+    store.toggle({ ...scope, hostId: 'other' }, 'terminal');
+    store.toggle({ ...scope, projectId: 'other' }, 'changes');
+    const saved = loadAgentPanels();
+    expect(Object.keys(saved)).toHaveLength(3);
+    expect(saved[panelScopeKey(scope)]).toMatchObject({ width: 510, follow: false, innerTabs: { browser: { activeTab: 'b' } } });
+    expect(saved[panelScopeKey({ ...scope, hostId: 'other' })].surface).toBe('terminal');
+  });
+  it('persists never-networked local agents separately from pinned remote hosts', () => {
+    const store = useAgentPanelStore.getState();
+    store.toggle({ ...scope, hostId: 'local' }, 'browser');
+    store.toggle({ ...scope, hostId: 'remote:pinned' }, 'terminal');
+    expect(loadAgentPanels()[panelScopeKey({ ...scope, hostId: 'local' })].surface).toBe('browser');
+    expect(loadAgentPanels()[panelScopeKey({ ...scope, hostId: 'remote:pinned' })].surface).toBe('terminal');
+  });
+  it('ignores old titlebar/Classic state without deleting it or re-closing a saved panel', () => {
+    localStorage.setItem('clubhouse_explorer_tab_order_project', '["agents","plugin:files"]');
+    localStorage.setItem('clubhouse_chrome_v2', '{"tabMru":{"project":["plugin:files"]}}');
+    const before = localStorage.getItem('clubhouse_chrome_v2');
+    expect(loadAgentPanels()).toEqual({});
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    expect(loadAgentPanels()[panelScopeKey(scope)].open).toBe(true);
+    expect(loadAgentPanels()[panelScopeKey(scope)].open).toBe(true);
+    expect(localStorage.getItem('clubhouse_chrome_v2')).toBe(before);
+    expect(localStorage.getItem('clubhouse_explorer_tab_order_project')).toBe('["agents","plugin:files"]');
+  });
+  it('shows dots only for surfaces not showing, clearing one when it opens', () => {
+    const store = useAgentPanelStore.getState();
+    store.markChanged(scope, 'changes');
+    expect(loadAgentPanels()[panelScopeKey(scope)].changed.changes).toBe(true);
+    store.toggle(scope, 'changes'); store.markChanged(scope, 'changes');
+    expect(loadAgentPanels()[panelScopeKey(scope)].changed.changes).toBe(false);
+  });
+  it('handles corrupt storage and invalid active tabs without deleting source data', () => {
+    localStorage.setItem(PANEL_STORAGE_KEY, 'broken');
+    expect(loadAgentPanels()).toEqual({});
+    expect(localStorage.getItem(PANEL_STORAGE_KEY)).toBe('broken');
+    localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify({ version: 1, panels: { [panelScopeKey(scope)]: { ...DEFAULT_PANEL, innerTabs: { files: { tabs: [{ id: 'a', title: 'File' }], activeTab: 'gone' } } } } }));
+    expect(loadAgentPanels()[panelScopeKey(scope)].innerTabs.files?.activeTab).toBe('a');
+  });
+  it('reports failed persistence while retaining in-memory work', async () => {
+    const report = await import('./telemetry');
+    const spy = vi.spyOn(report, 'reportChromeActionFailed');
+    const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      useAgentPanelStore.getState().toggle(scope, 'files');
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].open).toBe(true);
+      expect(spy).toHaveBeenCalledWith('chrome_state_save', expect.any(Error));
+    } finally { save.mockRestore(); spy.mockRestore(); }
+  });
+});

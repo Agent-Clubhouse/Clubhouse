@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ChromeTitleBar } from './ChromeTitleBar';
+import { useAgentPanelStore } from './agentPanelStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -31,6 +32,7 @@ function registerTabPlugin(id: string, label: string) {
 const originalInnerWidth = window.innerWidth;
 
 beforeEach(() => {
+  useAgentPanelStore.setState({ panels: {}, activeScope: null });
   localStorage.clear();
   window.innerWidth = 1400;
   useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false });
@@ -45,6 +47,18 @@ afterEach(() => {
 });
 
 describe('ChromeTitleBar', () => {
+  it('keeps project tabs beside the eligible agent panel toggle', () => {
+    const scope = { hostId: 'local', projectId: 'p1', agentId: 'a1' };
+    useAgentPanelStore.getState().setActiveScope(scope);
+    render(<ChromeTitleBar />);
+    expect(screen.getByTestId('explorer-tab-agents')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show panel' }));
+    expect(screen.getByRole('button', { name: 'Hide panel' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('chrome-panel-toggle')).toHaveClass('no-drag');
+    act(() => useAgentPanelStore.getState().setActiveScope(null));
+    expect(screen.queryByTestId('chrome-panel-toggle')).toBeNull();
+    expect(screen.getByTestId('explorer-tab-agents')).toBeInTheDocument();
+  });
   it('reads tab layout only for changed inputs or sizes, not unrelated renders', () => {
     const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
     const originalResizeObserver = globalThis.ResizeObserver;

@@ -317,6 +317,51 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
         return { pid: report.pid, agentId: report.env.CLUBHOUSE_AGENT_ID, argv: report.argv };
       }),
       sourceRequest: await capture(async () => (await remoteRequests(a.controller)).find((r) => r.id === sent.id)),
+      outboxDiagnostics: await capture(async () => {
+        const safeString = (value: unknown): string | undefined =>
+          typeof value === 'string' && value.length <= 128 && ![...value].some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || (c >= 0x7f && c <= 0x9f); }) ? value : undefined;
+        const safeBoolean = (value: unknown): boolean | undefined => typeof value === 'boolean' ? value : undefined;
+        const safeRecord = (value: unknown): value is Record<string, unknown> =>
+          value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+        const deliveryId = safeString(sent.deliveryId) ?? null;
+        let contents: string;
+        try {
+          contents = await fs.promises.readFile(path.join(here.profile.userDataDir, 'annex-agent-outbox.json'), 'utf8');
+        } catch (failure) {
+          const code = safeRecord(failure) || failure instanceof Error ? (failure as NodeJS.ErrnoException).code : undefined;
+          if (code === 'ENOENT') return { deliveryId, storeMissing: true };
+          return { deliveryId, readError: typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown' };
+        }
+        let parsed: unknown;
+        try { parsed = JSON.parse(contents); } catch { return { deliveryId, parseError: 'invalid_json' }; }
+        if (!safeRecord(parsed)) return { deliveryId, parseError: 'invalid_json' };
+        const deliveries = Array.isArray(parsed.deliveries) ? parsed.deliveries.filter(safeRecord) : [];
+        const outbox = Array.isArray(parsed.outbox) ? parsed.outbox.filter(safeRecord) : [];
+        const delivery = deliveryId ? deliveries.find((item) => safeString(item.callId) === deliveryId) : undefined;
+        const sanitizeOutbox = (item: Record<string, unknown>) => ({
+          id: safeString(item.id), machine: safeString(item.machine), queuedAt: safeString(item.queuedAt),
+          heldCancellation: safeBoolean(item.heldCancellation),
+          heldCancellationReason: ['sender_cancelled', 'authorization_revoked', 'held_message_expired'].includes(safeString(item.heldCancellationReason) ?? '')
+            ? safeString(item.heldCancellationReason) : undefined,
+        });
+        const machineOutbox = outbox.filter((item) => safeString(item.machine) === b.ids.machine);
+        const matchingOutbox = deliveryId ? outbox.find((item) => safeString(item.id) === deliveryId) : undefined;
+        const state = safeString(delivery?.state);
+        return {
+          deliveryId,
+          sourceDelivery: delivery ? {
+            callId: safeString(delivery.callId),
+            state: state && ['queued', 'sending', 'retry_later', 'delivered', 'refused', 'expired', 'indeterminate'].includes(state) ? state : undefined,
+            reason: safeString(delivery.reason),
+            attempts: typeof delivery.attempts === 'number' && Number.isInteger(delivery.attempts) && delivery.attempts >= 0 ? delivery.attempts : undefined,
+            nextAttemptAt: safeString(delivery.nextAttemptAt), createdAt: safeString(delivery.createdAt), updatedAt: safeString(delivery.updatedAt),
+            readinessRetry: safeBoolean(delivery.readinessRetry), heldAdmitted: safeBoolean(delivery.heldAdmitted), failureNotified: safeBoolean(delivery.failureNotified),
+          } : null,
+          sourceOutbox: matchingOutbox ? sanitizeOutbox(matchingOutbox) : null,
+          machineOutboxCount: machineOutbox.length,
+          machineOutbox: machineOutbox.map(sanitizeOutbox),
+        };
+      }),
       sourcePresence: await capture(() => presence(here.window)),
       receiver: await capture(() => there.window.evaluate(async () => {
         const annex = await window.clubhouse.annex.getStatus();

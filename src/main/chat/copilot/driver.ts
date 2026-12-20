@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { randomUUID } from 'node:crypto';
 import * as fsp from 'fs/promises';
@@ -551,6 +552,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     try {
       ({ commands: listed } = await withTimeout(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, 'Listing commands'));
     } catch (err) {
+      tel.exception(Object.assign(new Error('copilot_commands_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Could not list Copilot commands', { error: err instanceof Error ? err.message : String(err) });
       return;
     }
@@ -660,6 +662,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     try {
       this.models = await withTimeout(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, 'Listing models');
     } catch (err) {
+      tel.exception(Object.assign(new Error('copilot_models_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('info', 'Could not list Copilot models', { error: err instanceof Error ? err.message : String(err) });
       return;
     }
@@ -813,6 +816,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     } catch (err) {
       // The CLI's own words: "Nothing to compact." isn't a failed turn.
       const message = err instanceof Error ? err.message.replace(/^Request \S+ failed with message: /, '') : String(err);
+      tel.exception(Object.assign(new Error('copilot_command_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Copilot command failed', { command: info.name, error: message });
       this.push({ type: 'notice', data: { level: 'warn', code: 'command_failed', message: `/${info.name}: ${message}` } }, true);
     }
@@ -1472,6 +1476,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         ...(needsLogin && { needsLogin, loginHint: LOGIN_HINT }),
       };
     } catch (err) {
+      // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return { handshakeOk: false, capabilities: COPILOT_SDK_CAPABILITIES, error: err instanceof Error ? err.message : String(err), errorCode: probeErrorCode(err) };
     } finally {
       await client?.forceStop().catch(ignore);
