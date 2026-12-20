@@ -339,7 +339,11 @@ function desktopMemberSet(): Set<string> {
  * the Auto start critical path trigger this asynchronously without awaiting so a
  * slow or hanging peer never stalls local starts.
  */
-export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void> {
+export async function refreshSharedPeerForecasts(
+  nowOrClock: number | (() => number) = Date.now,
+): Promise<void> {
+  const clock = typeof nowOrClock === 'function' ? nowOrClock : () => nowOrClock;
+  const now = clock();
   const sharedPools = getSharedQuotaPools();
   const configuredMachines = Object.keys(sharedPools);
   if (configuredMachines.length === 0) return;
@@ -378,13 +382,14 @@ export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void
           {},
           { maxResponseBytes: PEER_FORECAST_MAX_RESPONSE_BYTES },
         );
+        const completedAtMs = clock();
         if (response.status !== 200) {
-          recordPeerFailure(machine, now);
+          recordPeerFailure(machine, completedAtMs);
           return;
         }
         const parsed = parseAnnexQuotaForecastSnapshot(response.body);
         if (parsed.machine !== machine) {
-          recordPeerFailure(machine, now);
+          recordPeerFailure(machine, completedAtMs);
           return;
         }
         if (peerCache.size >= MAX_CACHED_PEERS && !peerCache.has(machine)) {
@@ -392,10 +397,10 @@ export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void
           if (oldest !== undefined) peerCache.delete(oldest);
         }
         peerFailureBackoff.delete(machine);
-        peerCache.set(machine, { fetchedAtMs: now, snapshot: parsed });
+        peerCache.set(machine, { fetchedAtMs: completedAtMs, snapshot: parsed });
       } catch (err) {
         // telemetry-exempt: logged; offline/unresponsive peer degrades cleanly to partial coverage with backoff.
-        recordPeerFailure(machine, now);
+        recordPeerFailure(machine, clock());
         appLog('core:usage', 'warn', 'Could not read peer quota forecast', {
           meta: { error: err instanceof Error ? err.name : 'unknown' },
         });

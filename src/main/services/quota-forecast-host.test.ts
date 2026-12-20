@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PEER_FORECAST_FAILURE_BACKOFF_MS, PEER_FORECAST_MAX_AGE_MS, PEER_FORECAST_MAX_RESPONSE_BYTES, PEER_FORECAST_RATE_LIMIT } from '../../shared/helper-quota-pacing';
+import { PEER_FORECAST_FAILURE_BACKOFF_MS, PEER_FORECAST_MAX_AGE_MS, PEER_FORECAST_MAX_RESPONSE_BYTES, PEER_FORECAST_RATE_LIMIT, PEER_FORECAST_REFRESH_MS } from '../../shared/helper-quota-pacing';
 import type { QuotaView } from '../../shared/helper-routing';
 import type { QuotaHistorySampleV2 } from '../../shared/quota-pace';
 
@@ -246,5 +246,42 @@ describe('quota-forecast-host (#5935 Phase 2)', () => {
     // 503 failure also activates bounded failure backoff.
     await refreshSharedPeerForecasts(NOW + 10_000);
     expect(state.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('records failure backoff and success cache timestamps at completion time rather than invocation start time', async () => {
+    state.sharedPools = { [PEER_MACHINE]: ['claude-code'] };
+    let clock = NOW;
+    let rejectProbe!: (err: unknown) => void;
+    state.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectProbe = reject; }));
+
+    // Probe starts at t=0 and fails after a 30s timeout (t=30_000).
+    const pending = refreshSharedPeerForecasts(() => clock);
+    clock = NOW + 30_000;
+    rejectProbe(new Error('timeout'));
+    await pending;
+    expect(state.post).toHaveBeenCalledTimes(1);
+
+    // At t=89_999 (59,999ms after failure completion), backoff must still suppress retry.
+    clock = NOW + 30_000 + PEER_FORECAST_FAILURE_BACKOFF_MS - 1;
+    await refreshSharedPeerForecasts(() => clock);
+    expect(state.post).toHaveBeenCalledTimes(1);
+
+    // At t=90_000 (full 60,000ms after failure completion), retry is allowed; delayed success records completion time.
+    let resolveProbe!: (value: unknown) => void;
+    state.post.mockImplementationOnce(() => new Promise((resolve) => { resolveProbe = resolve; }));
+    clock = NOW + 30_000 + PEER_FORECAST_FAILURE_BACKOFF_MS;
+    const retry = refreshSharedPeerForecasts(() => clock);
+    clock = NOW + 35_000 + PEER_FORECAST_FAILURE_BACKOFF_MS;
+    resolveProbe({
+      status: 200,
+      body: { version: 1, machine: PEER_MACHINE, generatedAtMs: clock, pools: [] },
+    });
+    await retry;
+    expect(state.post).toHaveBeenCalledTimes(2);
+
+    // Still within 5m refresh cadence measured from completion time (t=95_000).
+    clock = NOW + 35_000 + PEER_FORECAST_FAILURE_BACKOFF_MS + PEER_FORECAST_REFRESH_MS - 1;
+    await refreshSharedPeerForecasts(() => clock);
+    expect(state.post).toHaveBeenCalledTimes(2);
   });
 });

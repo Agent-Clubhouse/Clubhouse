@@ -587,7 +587,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   // consumes the synchronous in-memory cache (degrading immediately to partial).
   if (Object.keys(getSharedQuotaPools()).length > 0) {
     void import('./quota-forecast-host')
-      .then((host) => host.refreshSharedPeerForecasts(Date.now()))
+      .then((host) => host.refreshSharedPeerForecasts())
       .catch((err: unknown) => {
         // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
         appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', { meta: { error: errorType(err) } });
