@@ -34,7 +34,10 @@ export function captureInstructionParents(root: string, selectedFile: string): (
         const now = fs.lstatSync(file, { bigint: true });
         return now.isDirectory() && !now.isSymbolicLink() && now.dev === before.dev && now.ino === before.ino;
       });
-    } catch { return false; }
+    } catch {
+      // telemetry-exempt: An unavailable or changed parent fails the identity guard, returned as false.
+      return false;
+    }
   };
   const signature = JSON.stringify([anchor, ...[...chain].map(([file, stat]) => [file, String(stat.dev), String(stat.ino)])]);
   return Object.defineProperty(current, 'signature', { value: signature }) as typeof current & { readonly signature: string };

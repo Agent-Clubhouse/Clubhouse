@@ -1,3 +1,4 @@
+import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { readCopilotHooksConfig } from './copilot-hooks-config';
 import * as fsp from 'fs/promises';
@@ -400,6 +401,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     try {
       return await listCopilotSessions(this.sessionStateDir(), cwd, options);
     } catch (err) {
+      tel.exception(Object.assign(new Error('copilot_session_store_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       appLog('core:orchestrator', 'warn', 'Failed to read GHCP session store', {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
@@ -426,6 +428,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
     try {
       await fsp.access(stateDir);
     } catch (err) {
+      // telemetry-exempt: Missing stores return false; access failures return unknown to the caller.
       // A folder that's gone holds no sessions; anything else means we can't tell.
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined;
     }

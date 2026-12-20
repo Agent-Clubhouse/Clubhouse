@@ -319,6 +319,7 @@ export default tseslint.config(
       'src/renderer/features/agents/settings/**/*.{ts,tsx}',
       'src/renderer/features/agents/states/**/*.{ts,tsx}',
       'src/main/chat/**/*.ts',
+      'src/main/orchestrators/*.ts',
       'src/main/orchestrators/antigravity/**/*.ts',
       'src/main/services/actions/**/*.ts',
       'src/main/services/asset-catalog/**/*.ts',
