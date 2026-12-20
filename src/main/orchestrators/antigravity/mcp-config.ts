@@ -382,7 +382,10 @@ export function awaitAuthenticatedBridge(
       if (conn && conn.connectedAt >= input.launchedAt) finish({ ok: true, connectedAt: conn.connectedAt });
     };
     const guarded = (): void => {
-      try { check(); } catch (err) { fail(err); }
+      try { check(); } catch (err) {
+        // telemetry-exempt: fail rejects the waiting promise with the error.
+        fail(err);
+      }
     };
     if (!input.expectedNonce) return finish({ ok: false, reason: 'nonce_changed' });
     if (input.signal?.aborted) return finish({ ok: false, reason: 'aborted' });
@@ -396,6 +399,7 @@ export function awaitAuthenticatedBridge(
       const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), Math.max(0, input.deadlineMs));
       cleanups.push(() => clearTimeout(timer));
     } catch (err) {
+      // telemetry-exempt: fail rejects the waiting promise with the registration error.
       return fail(err);
     }
     guarded();

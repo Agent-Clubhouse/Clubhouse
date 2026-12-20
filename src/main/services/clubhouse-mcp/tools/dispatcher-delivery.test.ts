@@ -75,6 +75,7 @@ import { CHAT_CONTRACT_VERSION } from '../../../../shared/chat';
 import * as localCausalWork from '../../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import type { ContentBlock, MessageDelivery } from '../../../../shared/chat';
+import { ActionsEngine, type StepContext } from '../../actions/engine';
 
 const DISPATCHER_PATH = '/home/.clubhouse/dispatcher';
 
@@ -114,6 +115,150 @@ describe('messages to the Dispatcher (#3037)', () => {
       ? { id: 'disp', name: 'Dispatcher', model: 'sonnet', orchestrator: 'claude-code', freeAgentMode: true, lastSessionId: 's-1' }
       : null));
     mocks.decideGrant.mockReturnValue({ outcome: 'allow' });
+  });
+
+  describe('Actions pending-summary input fences (#5508)', () => {
+    async function pendingAction(source: 'agent' | 'project', includePending = true) {
+      let readable = true;
+      let waiting = true;
+      let now = 10_000;
+      let tick = () => {};
+      let capture!: (context: StepContext) => void;
+      const captured = new Promise<StepContext>((resolve) => { capture = resolve; });
+      const engine = new ActionsEngine({
+        clock: { now: () => now, setTimeout: (fn) => { tick = fn; return 0; }, clearTimeout: () => {} },
+        storage: { load: () => ({ actions: [], state: { nextAt: {}, waits: [] } }), saveActions: () => {}, saveState: () => {} },
+        history: { put: () => {}, list: () => [] },
+        facts: {
+          agentExists: () => true, isRunning: () => true, isWaiting: () => waiting,
+          agentName: (id) => id, agentProjectId: () => 'project', projectName: () => 'Project',
+          projectIdForPath: () => 'project', repoOwner: () => ({}),
+          pendingStallSummary: async () => includePending ? { pendingQuestion: { questions: [{ prompt: 'private pending question', multiSelect: false, allowFreeText: true }] } } : {},
+        },
+        rights: {
+          checkSource: (_owner, trigger) => trigger.kind === 'event' && trigger.source.kind === 'agent' && !readable ? 'agent.read revoked' : null,
+          checkStep: () => null, maxActions: () => null,
+        },
+        steps: { run: async (_step, context) => { await context.stallSummary?.(); capture(context); return { kind: 'message', outcome: 'done', detail: 'captured' }; } },
+      });
+      engine.start();
+      engine.create({ trigger: { kind: 'event', event: 'agent.waiting', delaySeconds: 1,
+        source: source === 'agent' ? { kind: 'agent', agentId: 'watched' } : { kind: 'project', projectId: 'project' } },
+        steps: [{ kind: 'message', agentId: 'disp', text: 'Triage' }] }, { kind: 'agent', agentId: 'owner' });
+      engine.handleEvent({ type: 'agent.waiting', agentId: 'watched', via: 'chat', reason: 'question', at: now });
+      now += 1000;
+      tick();
+      const context = await captured;
+      const { summary: text, admission } = await context.stallSummary!();
+      const stillAllowed = () => { if (!admission?.()) throw new Error('Pending interaction no longer readable or waiting'); };
+      return {
+        engine, admission, stillAllowed,
+        request: request({ fromAction: true, text, routed: [{ fromClubhouse: true, text }],
+          ...(admission && { admission, wakeBeforeSend: true as const, messageOptions: { stillAllowed, delivery: 'queued' as const, clientQueue: true as const, restartQueue: true as const } }),
+        }),
+        revoke: () => { readable = false; }, resolve: () => { waiting = false; },
+      };
+    }
+
+    it.each(['agent', 'project'] as const)('refuses a %s Action after agent.read is lost behind another real Dispatcher delivery', async (source) => {
+      running = true;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      vi.mocked(mocks.sendMessage).mockImplementationOnce(() => held);
+      const first = deliverToDispatcher(request({ text: 'first delivery' }));
+      await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+      const action = await pendingAction(source);
+      try {
+        expect(action.request.text).toContain('private pending question');
+        const second = deliverToDispatcher(action.request);
+        action.revoke();
+        release();
+        await first;
+        await expect(second).resolves.toMatchObject({ delivered: false });
+        expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+      } finally { release(); action.engine.stop(); }
+    });
+
+    it.each(['revoke', 'resolve'] as const)('refuses pending text after %s during real prepareInactive', async (change) => {
+      running = true;
+      let release!: () => void;
+      const held = new Promise<boolean>((resolve) => { release = () => resolve(false); });
+      vi.mocked(prepareWorkAfterInactivity).mockImplementationOnce(() => held);
+      const action = await pendingAction('project');
+      try {
+        const delivery = deliverToDispatcher(action.request);
+        await vi.waitFor(() => expect(prepareWorkAfterInactivity).toHaveBeenCalled());
+        action[change]();
+        release();
+        await expect(delivery).resolves.toMatchObject({ delivered: false });
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+      } finally { release(); action.engine.stop(); }
+    });
+
+    it('does not pass pending text into a sleeping Dispatcher mission and fences wake configuration I/O', async () => {
+      const action = await pendingAction('project');
+      mocks.getDurableConfig.mockImplementationOnce(async (dir: string, id: string) => {
+        action.resolve();
+        return dir === DISPATCHER_PATH && id === 'disp'
+          ? { id: 'disp', name: 'Dispatcher', model: 'sonnet', orchestrator: 'claude-code', freeAgentMode: true, lastSessionId: 's-1' }
+          : null;
+      });
+      try {
+        await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: false });
+        expect(system.spawnAgent).not.toHaveBeenCalled();
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+      } finally { action.engine.stop(); }
+    });
+
+    it('delivers a generic stall to a sleeping Dispatcher as its ordinary wake mission', async () => {
+      const action = await pendingAction('project', false);
+      try {
+        expect(action.request).not.toHaveProperty('admission');
+        expect(action.request).not.toHaveProperty('wakeBeforeSend');
+        expect(action.request).not.toHaveProperty('messageOptions');
+        await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: true, woke: true });
+        expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ mission: expect.stringContaining('watched (watched) has been quiet') }));
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+      } finally { action.engine.stop(); }
+    });
+
+    it('rechecks a pending Action when a real Dispatcher restart admission hold releases', async () => {
+      running = true;
+      const action = await pendingAction('project');
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const hold = holdDispatcherDeliveries('disp', () => held);
+      try {
+        const delivery = deliverToDispatcher(action.request);
+        action.revoke();
+        release();
+        await hold;
+        await expect(delivery).resolves.toMatchObject({ delivered: false });
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+      } finally { release(); await hold; action.engine.stop(); }
+    });
+
+    it('drops pending text when it resolves in the real runtime next-turn queue', async () => {
+      running = true;
+      const driver = new FakeChatDriver();
+      const runtime = new ChatAgentRuntime({ agentId: 'disp', provider: 'claude-code', driverId: driver.id, cwd: DISPATCHER_PATH, level: 'ask', idleTimeoutMs: 0,
+        startSession: () => driver.start({ agentId: 'disp', provider: 'claude-code', cwd: DISPATCHER_PATH, binaryPath: '/synthetic', level: 'ask' }) });
+      const action = await pendingAction('project');
+      try {
+        await runtime.start();
+        vi.mocked(mocks.getAgentRuntime).mockReturnValue(runtime);
+        await runtime.sendMessage('existing turn', { source: 'user' });
+        driver.last.emit({ type: 'turn_started', turnId: 'busy', data: { trigger: 'prompt' } });
+        await vi.waitFor(() => expect(runtime.getState()).toBe('running'));
+        await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: true, delivery: 'queued' });
+        expect(driver.last.sent).toHaveLength(1);
+        expect(runtime.getPendingSnapshot().queuedMessages).toHaveLength(1);
+        action.resolve();
+        driver.last.emit({ type: 'turn_ended', turnId: 'busy', data: { stopReason: 'end_turn' } });
+        await vi.waitFor(() => expect(runtime.getPendingSnapshot().queuedMessages).toHaveLength(0));
+        expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'existing turn' }], delivery: 'prompt' }]);
+      } finally { action.engine.stop(); await runtime.stop(); }
+    });
   });
 
   describe('holding deliveries while the controller restarts (#3818)', () => {

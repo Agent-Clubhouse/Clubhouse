@@ -186,6 +186,7 @@ test('a Browser webview takes agent tools and refuses programmatic file:// loads
   // of whichever activation (app or project) registered the widget type, so both
   // scopes' settings are seeded.
   await w.getByTestId('app-row-canvas').click();
+  await w.getByTestId('canvas-hub').getByRole('button', { name: /^browser-board$/ }).click();
   const webview = w.locator('webview[partition="persist:plugin-browser"]');
   await expect(webview).toHaveCount(1, { timeout: 20_000 });
   const guestUrl = () => electronApp.evaluate(({ webContents }) =>
@@ -301,6 +302,7 @@ test('with Allow file:// URLs on, a local file renders and a missing one gets a 
   await assertRunLayout(w);
 
   await w.getByTestId('app-row-canvas').click();
+  await w.getByTestId('canvas-hub').getByRole('button', { name: /^browser-board$/ }).click();
   const webview = w.locator('webview[partition="persist:plugin-browser"]');
   await expect(webview).toHaveCount(1, { timeout: 20_000 });
   const guestText = () => electronApp.evaluate(async ({ webContents }) => Promise.all(webContents.getAllWebContents()

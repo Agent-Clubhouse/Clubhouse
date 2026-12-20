@@ -1,3 +1,5 @@
+import { CanvasHubView } from './CanvasHubView';
+import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
 import { useEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
@@ -43,7 +45,7 @@ const SURFACE_FOR_MODE: Record<SidebarMode, ChromeSurface> = {
 
 function AppPluginContent({ pluginId }: { pluginId: string }) {
   // A core app view (Group Projects) is the app's own: no plugin gating, and it never reaches the plugin host.
-  const CoreView = coreAppViewFor(pluginId);
+  const CoreView = pluginId === CANVAS_HUB_VIEW_ID ? CanvasHubView : coreAppViewFor(pluginId);
   return CoreView ? <CoreView /> : <GatedAppPlugin pluginId={pluginId} />;
 }
 
@@ -169,10 +171,10 @@ export function ChromeBody() {
   // most recently active project, falling back to the first one.
   const fallbackProjectId = (lastProjectId && projects.some((p) => p.id === lastProjectId) ? lastProjectId : projects[0]?.id) ?? null;
   useEffect(() => {
-    if (!restoringDispatcher && !activeProjectId && !activeHostId && !isSettings && !isHelp && !appPluginId && !showDispatcher && fallbackProjectId) {
+    if (!restoringDispatcher && !activeProjectId && !activeHostId && !isSettings && !isHelp && !appPluginId && explorerTab !== 'plugin:canvas' && !showDispatcher && fallbackProjectId) {
       useProjectStore.getState().setActiveProject(fallbackProjectId);
     }
-  }, [restoringDispatcher, activeProjectId, activeHostId, isSettings, isHelp, appPluginId, showDispatcher, fallbackProjectId]);
+  }, [restoringDispatcher, activeProjectId, activeHostId, isSettings, isHelp, appPluginId, explorerTab, showDispatcher, fallbackProjectId]);
 
   const mode = useSidebarMode();
   const activeProject = projects.find((p) => p.id === activeProjectId);
@@ -206,6 +208,7 @@ export function ChromeBody() {
     if (appPluginId) return <AppPluginContent pluginId={appPluginId} />;
     // Before the project fallback: the Dispatcher is in no project, and works with none (#2538).
     if (showDispatcher) return <DispatcherView />;
+    if (explorerTab === 'plugin:canvas' && !activeProjectId) return <PluginContentView pluginId="canvas" mode="app" />;
     if (!activeProjectId) {
       if (activeHostId) return <SatelliteStartPage activeHostId={activeHostId} />;
       // With projects, the fallback above selects one on the next render.
@@ -215,7 +218,7 @@ export function ChromeBody() {
     if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
     // A tab's own list lives in the sidebar (spec §4.6), so the pane is just the tab's content.
     return <MainContentView />;
-  }, [tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
+  }, [explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 
 
   return (

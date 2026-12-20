@@ -11,6 +11,9 @@ import { RESERVED_APP_VIEW_IDS } from '../../shared/manifest-validator';
  * The ids are reserved: no plugin may claim one (RESERVED_APP_VIEW_IDS in the manifest validator).
  */
 
+export const CANVAS_VIEW_ID = 'canvas';
+export const CANVAS_HUB_VIEW_ID = 'canvas-hub';
+
 export const GROUP_PROJECTS_VIEW_ID = 'group-projects';
 
 export interface CoreAppItem {
@@ -36,7 +39,15 @@ export const CORE_APP_ITEMS: readonly CoreAppItem[] = [
   { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', title: 'Group Projects', icon: groupProjectsIcon() },
 ];
 
+/** Canvas is core navigation only in Chrome; Classic retains its plugin rail item. */
+export const CHROME_CORE_APP_ITEMS: readonly CoreAppItem[] = [
+  { id: CANVAS_VIEW_ID, label: 'Canvas', title: 'Canvas', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg> },
+  ...CORE_APP_ITEMS,
+];
+
 export const coreAppItemFor = (id: string): CoreAppItem | undefined => CORE_APP_ITEMS.find((item) => item.id === id);
+
+export const chromeCoreAppItemFor = (id: string): CoreAppItem | undefined => CHROME_CORE_APP_ITEMS.find((item) => item.id === (id === CANVAS_HUB_VIEW_ID ? CANVAS_VIEW_ID : id));
 
 /** Whether an app view id belongs to the app, so no plugin can take it. The manifest validator enforces the same list. */
 export function isReservedAppViewId(id: string): boolean {

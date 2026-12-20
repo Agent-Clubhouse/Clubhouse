@@ -205,6 +205,7 @@ import * as membership from './annex-network-membership';
 import * as agentCalls from './annex-agent-calls';
 import { notePairingRenewed } from './annex-pairing-renewal';
 import { receiveCapacityProbe } from './handoff-capacity-host';
+import { receiveQuotaForecastProbe } from './quota-forecast-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
@@ -9033,6 +9034,23 @@ async function handleNetworkCapacityRoute(ctx: AnnexRouteContext): Promise<void>
   }
 }
 
+async function handleNetworkQuotaForecastRoute(ctx: AnnexRouteContext): Promise<void> {
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const machine = agentCallPeer(ctx);
+  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  const body = await readAgentCallBody(ctx);
+  if (body === undefined || ctx.requireMtls()) return;
+  try {
+    const snapshot = await receiveQuotaForecastProbe(machine, body);
+    if (ctx.requireMtls()) return;
+    if (agentCallPeer(ctx) !== machine) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+    sendJson(ctx.res, 200, snapshot);
+  } catch {
+    // telemetry-exempt: bounded refusal without account/quota/peer details
+    sendJson(ctx.res, 503, { error: 'quota_forecast_unavailable' });
+  }
+}
+
 async function handleNetworkHandoffsRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const machine = agentCallPeer(ctx);
@@ -11239,6 +11257,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: handleNetworkCapacityRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/quota-forecast$/, handler: handleNetworkQuotaForecastRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs$/, handler: handleNetworkHandoffsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/transfer$/, handler: handleNetworkHandoffTransferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs\/artifacts\/offers$/, handler: Object.assign((ctx: AnnexRouteContext) => handleNetworkArtifactRoute(ctx, false), { privateRead: true as const }) },

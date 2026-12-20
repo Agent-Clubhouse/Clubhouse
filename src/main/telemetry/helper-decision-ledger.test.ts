@@ -110,6 +110,44 @@ describe('join ledger', () => {
       'decidedAtMs', 'decisionId', 'difficulty', 'effort', 'helperId', 'mode', 'model', 'policyVersion', 'provider', 'spawn', 'spawnInferred', 'touchedMs',
     ]);
   });
+
+  it('persists and rehydrates replayable burnPacing receipts while rejecting malformed fields (#5935)', async () => {
+    const burnPacing = {
+      confidence: 'qualified' as const,
+      usedForRanking: true,
+      pool: 'default',
+      effectiveUsedBp: 3500,
+      effectiveFiveHourUsedBp: 2000,
+      usableWeeklyBp: 5500,
+      localFixedRateBpPerHr: 50,
+      localHelperRateBpPerHr: 80,
+      localResidualRateBpPerHr: null,
+      localTotalRateBpPerHr: 130,
+      combinedFixedRateBpPerHr: 90,
+      combinedTotalRateBpPerHr: 170,
+      combinedActiveHelperLoad: 2,
+      projectedFixedToResetBp: 2160,
+      steerableHeadroomBp: 3340,
+      projectedUsedAtResetBp: 7580,
+      projectedSurplusBp: 1420,
+      projectedOvershootBp: 0,
+      coastScoreBp: -2637,
+      peerCoverage: 'complete' as const,
+      matchedPeerCount: 1,
+    };
+    ledger.putDecision({ ...entry('h-burn'), burnPacing });
+    await ledger.flushLedger();
+    ledger.configureLedger({ file, now: () => clock });
+    expect(ledger.getEntry('h-burn')?.burnPacing).toEqual(burnPacing);
+
+    // Malformed burnPacing (e.g., extra unknown field) is dropped without losing the decision row.
+    const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    raw.entries[0].burnPacing = { ...burnPacing, accountEmail: 'leaked@example.com' };
+    fs.writeFileSync(file, JSON.stringify(raw));
+    ledger.configureLedger({ file, now: () => clock });
+    expect(ledger.getEntry('h-burn')).toBeDefined();
+    expect(ledger.getEntry('h-burn')?.burnPacing).toBeUndefined();
+  });
 });
 
 describe('runs', () => {

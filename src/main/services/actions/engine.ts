@@ -52,6 +52,21 @@ import type { AnnexDeliveryStatus } from '../../../shared/annex-delivery';
 import type { AgentSleepInfo } from '../../../shared/types';
 import type { AppEvent } from '../app-event-bus';
 import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
+import { scrubInteractionText, scrubStructuredDetail, type PendingQuestionSummary, type PendingPermissionSummary } from '../agent-runtime/pending-interaction-summary';
+
+/** Live read-only data; never part of a saved Action, wait or run. */
+export interface StallPendingSummary {
+  pendingQuestion?: PendingQuestionSummary;
+  pendingPermission?: PendingPermissionSummary;
+}
+
+// Match Scribe's alert ceiling; actionMessage applies its tighter 1700-character envelope.
+const MAX_ALERT_SUMMARY_CHARS = 2000;
+function stallText(text: string, limit: number, structured = false): string {
+  const scrub = structured ? scrubStructuredDetail : scrubInteractionText;
+  const clean = scrub(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+  return clean.length <= limit ? clean : `${clean.slice(0, limit - 12)}…[truncated]`;
+}
 
 // ── Ports ───────────────────────────────────────────────────────────────────
 
@@ -131,6 +146,10 @@ export interface EngineFacts {
   isRunning(agentId: string): boolean;
   /** The agent has asked you something, or for permission, and is still waiting. */
   isWaiting?(agentId: string): boolean;
+  /** Undefined means transcript unavailable: a still-waiting bus payload may be used instead. */
+  pendingStallSummary?(agentId: string): Promise<StallPendingSummary | undefined>;
+  /** Capture live request identities for a synchronous final input fence. */
+  stallAdmission?(agentId: string): () => boolean;
   /**
    * Why a sleeping agent last went to sleep in this app session: `'idle'` is an
    * automatic idle sleep. Undefined if it is running or it isn't known.
@@ -164,6 +183,12 @@ export interface EngineFacts {
   isDispatcherOwnedAgent?(agentId: string): boolean;
 }
 
+/** An immutable materialized summary and, only for pending text, its final input fence. */
+export interface StallDeliverySummary {
+  readonly summary: string;
+  readonly admission?: () => boolean;
+}
+
 export interface StepContext {
   action: Action;
   runId: string;
@@ -173,6 +198,10 @@ export interface StepContext {
   chain: string[];
   /** What set the run off. An event's detail ("web is pushed (main)") goes into messages. */
   trigger?: ActionRunTrigger;
+  /** Re-read and authorize immediately before delivery. Never copied into run history. */
+  stallSummary?: () => Promise<StallDeliverySummary>;
+  /** Remote transports cannot retain a source fence: send only these non-interactive details. */
+  stallGenericSummary?: string;
   deliveryChanged?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void;
 }
 
@@ -381,6 +410,9 @@ export class ActionsEngine {
   private stateSince = new Map<string, { value: string; at: number }>();
   /** When each agent's last turn ended in this session: with lastTurnStart, whether it is idle now (#5504). */
   private lastTurnEnd = new Map<string, number>();
+  private lastAgentEvent = new Map<string, string>();
+  private waitingSummaries = new Map<string, StallPendingSummary>();
+  private stallDeliveries = new WeakMap<ActionRunTrigger, { agentId: string; summary: string }>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
   private turnBatches = new Map<string, EventBatch>();
   private idleVersions = new Map<string, number>();
@@ -474,6 +506,8 @@ export class ActionsEngine {
     this.stopEpoch++;
     this.turnBatches.clear();
     this.branchChecks.clear();
+    this.waitingSummaries.clear();
+    this.lastAgentEvent.clear();
     for (const id of this.running.keys()) {
       this.cancelQueued(id, 'shutdown', 'Clubhouse closed before it started');
     }
@@ -1175,6 +1209,17 @@ export class ActionsEngine {
     if (!this.started) return;
     this.reconcileClock();
     this.noteState(event);
+    if ('agentId' in event && typeof event.agentId === 'string') {
+      this.lastAgentEvent.set(event.agentId, event.type);
+      if (event.type === 'agent.waiting') {
+        this.waitingSummaries.set(event.agentId, {
+          ...(event.pendingQuestion && { pendingQuestion: event.pendingQuestion }),
+          ...(event.pendingPermission && { pendingPermission: event.pendingPermission }),
+        });
+      } else if (event.type === 'turn.started' || event.type === 'turn.ended' || event.type === 'agent.asleep' || event.type === 'agent.deleted') {
+        this.waitingSummaries.delete(event.agentId);
+      }
+    }
     if (event.type === 'turn.ended') this.lastTurnEnd.set(event.agentId, event.at);
     if (event.type === 'turn.started') {
       this.lastTurnStart.set(event.agentId, event.at);
@@ -1635,7 +1680,46 @@ export class ActionsEngine {
       return;
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
+    if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.waiting')) {
+      const delay = action.trigger.delaySeconds !== undefined ? action.trigger.delaySeconds * 1000 : (action.trigger.delayMinutes ?? 0) * 60_000;
+      // #5505 moves dueAt across sleep while startedAt stays fixed. Recover active elapsed
+      // from the remaining countdown, including ordinary timer lateness, without saved fields.
+      const quietMs = Math.max(0, delay + this.now() - wait.dueAt);
+      const id = stallText(wait.agentId, 200);
+      const name = this.deps.facts.agentName(wait.agentId);
+      const who = name ? `${stallText(name, 200)} (${id})` : id;
+      const context = action.trigger.event === 'agent.waiting' ? 'waiting on user input or permission' : 'idle';
+      const last = this.lastAgentEvent.get(wait.agentId);
+      const summary = `${who} has been quiet for ${Math.floor(quietMs / 60_000)}m (${context}; trigger: ${action.trigger.event}).${last ? ` Last observed: ${last}.` : ''}`;
+      this.stallDeliveries.set(trigger, { agentId: wait.agentId, summary });
+    }
     this.fire(action, trigger, wait.chain);
+  }
+
+  private async stallSummary(owner: ActionOwner, agentId: string, summary: string): Promise<StallDeliverySummary> {
+    const allowed = () => this.started && this.canReadAgent(owner, agentId) && this.deps.facts.isWaiting?.(agentId) === true;
+    if (!allowed()) return { summary };
+    const sourceCurrent = this.deps.facts.stallAdmission?.(agentId) ?? (() => true);
+    const cached = this.waitingSummaries.get(agentId);
+    let pending: StallPendingSummary | undefined;
+    try {
+      pending = await this.deps.facts.pendingStallSummary?.(agentId);
+    } catch {
+      // telemetry-exempt: a transcript failure keeps the generic alert and still-waiting cached fallback.
+    }
+    // The transcript read may cross a permission change or a resolved question.
+    if (!allowed() || !sourceCurrent()) return { summary };
+    pending ??= this.waitingSummaries.get(agentId);
+    const question = pending?.pendingQuestion?.questions[0];
+    const permission = pending?.pendingPermission;
+    const admission = question || permission ? () => allowed() && sourceCurrent() && this.waitingSummaries.get(agentId) === cached : undefined;
+    if (question) {
+      summary += ` Pending question: ${question.header ? `${stallText(question.header, 200)}: ` : ''}${stallText(question.prompt, 1000)}`;
+      if (question.options?.length) summary += ` Options: ${question.options.slice(0, 4).map((option) => stallText(option.label, 200)).join(' | ')}`;
+    } else if (permission) {
+      summary += ` Pending permission: ${stallText(permission.title, 300, true)}${permission.detail ? ` — ${stallText(permission.detail, 600, true)}` : ''}`;
+    }
+    return { summary: stallText(summary, MAX_ALERT_SUMMARY_CHARS), ...(admission && { admission }) };
   }
 
   /**
@@ -1978,7 +2062,13 @@ export class ActionsEngine {
         this.deps.hooks?.changed?.();
       };
       try {
-        result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged });
+        const stall = this.stallDeliveries.get(trigger);
+        result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
+          ...(stall && {
+            stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary),
+            stallGenericSummary: stall.summary,
+          }),
+        });
       } catch (err) {
         // telemetry-exempt: recorded on the run and reported as a mechanical failure below
         threw = true;

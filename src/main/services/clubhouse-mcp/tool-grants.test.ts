@@ -202,6 +202,7 @@ describe('tool grant declarations (#2967)', () => {
       wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
       list_projects: project.read on all_projects
       message_parent: agent.message on parent
+      write_helper_closeout: agent.read on agent_arg
       transfer_helper: connection.manage on agent_arg; agent.message on agent_arg
       list_models: models.read on app
       list_agents: agent.read on all_agents

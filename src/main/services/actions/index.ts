@@ -34,7 +34,10 @@ import {
 } from '../../../shared/actions';
 import { IPC } from '../../../shared/ipc-channels';
 import type { Project } from '../../../shared/types';
-import type { MessageDelivery } from '../../../shared/chat';
+import type { ChatEvent, MessageDelivery } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
+import { pendingInteractions } from '../mobile-control';
+import { summarizePendingQuestions, summarizePendingPermissions } from '../agent-runtime/pending-interaction-summary';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
 import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
@@ -65,7 +68,7 @@ import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservat
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
-import { actionMessage, createStepRunner, type DispatcherStepDelivery } from './steps';
+import { actionMessage, createStepRunner, guardedMessageOptions, type DispatcherStepDelivery } from './steps';
 import { ActionPresence } from './presence';
 import { devicePresenceOnline } from '../annex-device-presence';
 import { listDevices } from '../annex-devices';
@@ -148,6 +151,51 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     if (runtime?.kind !== 'chat') return isAgentRunning(id) && (isHookWaiting(id) || listPendingForAgent(id).length > 0);
     const state = runtime.getState();
     return state === 'waiting_permission' || state === 'waiting_input';
+  },
+  pendingStallSummary: async (id) => {
+    if (!facts.isWaiting?.(id)) return {};
+    const runtime = getAgentRuntime(id);
+    if (runtime?.kind === 'chat' && typeof runtime.readTranscript === 'function') {
+      try {
+        const slice = await runtime.readTranscript();
+        if (!facts.isWaiting?.(id) || getAgentRuntime(id) !== runtime) return {};
+        const pending = pendingInteractions(slice.events ?? []);
+        const current = runtime.getPendingSnapshot?.();
+        return {
+          pendingQuestion: summarizePendingQuestions(pending.pendingQuestions.filter((event) => current?.pendingQuestionIds.includes(event.data.requestId)))[0],
+          pendingPermission: summarizePendingPermissions(pending.pendingPermissions.filter((event) => current?.pendingPermissionIds.includes(event.data.requestId)))[0],
+        };
+      } catch {
+        // telemetry-exempt: still-waiting hook/queue or scrubbed bus data supplies the fallback.
+      }
+    }
+    if (!facts.isWaiting?.(id)) return {};
+    const queued = listPendingForAgent(id);
+    if (!queued.length) return undefined;
+    const permissions = queued.map((permission): Extract<ChatEvent, { type: 'permission_request' }> => ({
+      v: CHAT_CONTRACT_VERSION, type: 'permission_request', agentId: id, sessionId: '', seq: 0, ts: permission.createdAt,
+      data: {
+        requestId: permission.requestId, title: permission.message || permission.toolName,
+        toolName: permission.toolName, rawInput: permission.toolInput, reason: permission.reason, options: [],
+      },
+    }));
+    return { pendingPermission: summarizePendingPermissions(permissions)[0] };
+  },
+  stallAdmission: (id) => {
+    const runtime = getAgentRuntime(id);
+    const session = runtime?.getSessionId?.();
+    const requests = () => {
+      if (runtime?.kind === 'chat') {
+        const snapshot = runtime.getPendingSnapshot?.();
+        return snapshot && (snapshot.pendingQuestionIds.length || snapshot.pendingPermissionIds.length)
+          ? JSON.stringify([snapshot.pendingQuestionIds, snapshot.pendingPermissionIds]) : undefined;
+      }
+      return JSON.stringify(listPendingForAgent(id).map((permission) => permission.requestId));
+    };
+    const before = requests();
+    // Unknown chat request identities fail closed. Transcript availability is independent
+    // of this synchronous snapshot, so unavailable transcript reads still have a safe fallback.
+    return () => getAgentRuntime(id) === runtime && runtime?.getSessionId?.() === session && before !== undefined && requests() === before;
   },
   agentName: (id) => parseAgentAddress(id).machine ? remoteActionAgent(id)?.name : isDispatcherAgentId(id) ? dispatcherDisplayName() : knownAgent(id)?.name,
   isQuickAgent: (id) => knownAgent(id)?.quick === true,
@@ -234,6 +282,7 @@ export function setAppActionGate(name: string, gate: AppActionGate | null): void
  */
 async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{ delivered: true; woke: boolean; delivery?: MessageDelivery } | { delivered: false; text: string; skipped?: boolean }> {
   let { text, routed } = req;
+  let admission = req.stallAdmission;
   const gate = req.owner.kind === 'app' ? appGates.get(req.actionName) : undefined;
   if (gate) {
     let decision: Awaited<ReturnType<AppActionGate>>;
@@ -245,11 +294,16 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       throw err;
     }
     if ('skip' in decision) return { delivered: false, skipped: true, text: decision.skip };
-    ({ text, routed } = actionMessage(req.actionName, decision.send));
+    const stall = req.stallSummary ? await req.stallSummary() : undefined;
+    admission = stall?.admission;
+    ({ text, routed } = actionMessage(req.actionName, decision.send, stall?.summary, !!stall));
   }
   const background = req.owner.kind === 'app' || req.owner.kind === 'dispatcher';
   const inboxId = dispatcherInboxId(req.targetId);
   if (background) noteDispatcherBackgroundWork(inboxId);
+  // Dispatcher delivery owns beforeInput; retain the source fence as stillAllowed too.
+  const options = guardedMessageOptions(req.messageOptions, admission);
+  const { beforeInput: _beforeInput, ...messageOptions } = options ?? {};
   try {
     const delivery = await deliverToDispatcher({
       senderId: req.senderId,
@@ -262,7 +316,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       toolName: 'action',
       args: { actionId: req.actionId },
       fromAction: true,
-      ...(req.messageOptions && { messageOptions: req.messageOptions }),
+      ...(admission && { admission, wakeBeforeSend: true }),
+      ...(options && { messageOptions }),
     });
     if (background && !delivery.delivered) clearDispatcherBackgroundWork(inboxId);
     return delivery;
