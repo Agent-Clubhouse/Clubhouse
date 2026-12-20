@@ -5,7 +5,7 @@ import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestor
 import { useEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
-import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, parseNamespacedId } from '../stores/remoteProjectStore';
 import { ResizeDivider } from '../components/ResizeDivider';
 import { MainContentView } from '../panels/MainContentView';
 import { PluginContentView } from '../panels/PluginContentView';
@@ -52,10 +52,12 @@ function AppPluginContent({ pluginId }: { pluginId: string }) {
 
 function GatedAppPlugin({ pluginId }: { pluginId: string }) {
   const activeHostId = useUIStore((s) => s.activeHostId);
-  const matches = useRemoteProjectStore((s) => (activeHostId ? s.pluginMatchState[activeHostId] : undefined));
-  // Same Annex gating as the legacy shell: on a satellite, only annex-enabled app plugins render.
-  if (activeHostId && matches !== undefined) {
-    const match = matches.find((p) => p.id === pluginId);
+  const projectId = useProjectStore(s => s.activeProjectId);
+  const hostId = (projectId ? parseNamespacedId(projectId)?.satelliteId : null) ?? activeHostId;
+  const matches = useRemoteProjectStore(s => hostId ? s.pluginMatchState[hostId] : undefined);
+  // A selected app route must remain gated while a remote snapshot loads or is cleared.
+  if (hostId && hostId !== 'local') {
+    const match = matches?.find(p => p.id === pluginId);
     if (!(match?.status === 'matched' && match.annexEnabled)) {
       return <AnnexDisabledView pluginName={match?.name || pluginId} />;
     }

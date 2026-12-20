@@ -335,3 +335,62 @@ it('opens a legacy full tab through its existing MainPanel host', async () => {
   expect(screen.getByText('Plugin is not activated')).toBeInTheDocument();
   expect(screen.queryByTestId('main-content')).not.toBeInTheDocument();
 });
+
+it('gates an already selected dual-scope full app tab across host and snapshot changes', async () => {
+  const { usePluginStore } = await import('../plugins/plugin-store');
+  const { useRemoteProjectStore } = await import('../stores/remoteProjectStore');
+  const pluginHost = await import('../panels/PluginContentView');
+  const content = vi.spyOn(pluginHost, 'PluginContentView').mockImplementation(({ pluginId, mode }) => <div data-testid="dual-full-content">{pluginId}:{mode}</div>);
+  const id = 'dual-full-gated';
+  usePluginStore.getState().registerPlugin({ id, name: 'Dual Full', version: '1.0.0', engine: { api: 0.8 }, scope: 'dual', main: 'main.js', permissions: [], contributes: { tab: { label: 'Dual Full', layout: 'full' } } }, 'community', '/dual-full', 'activated');
+  usePluginStore.getState().enableApp(id);
+  usePluginStore.getState().enableForProject('p1', id);
+  usePluginStore.getState().setPluginModule(id, { MainPanel: () => null });
+  useRemoteProjectStore.setState({ pluginMatchState: {} });
+  useUIStore.setState({ explorerTab: `plugin:app:${id}`, dispatcherOpen: false });
+  try {
+    await renderSettled(<ChromeBody />);
+    expect(screen.getByTestId('dual-full-content')).toHaveTextContent(`${id}:app`);
+    content.mockClear();
+
+    // The remote project's identity gates the first render, before host sync effects.
+    act(() => useProjectStore.setState({ activeProjectId: 'remote||sat||project' }));
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(screen.queryByTestId('dual-full-content')).not.toBeInTheDocument();
+    expect(content).not.toHaveBeenCalled();
+    expect(useUIStore.getState().activeHostId).toBe('sat');
+
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id, name: 'Dual Full', status: 'matched', annexEnabled: true }] } }));
+    expect(screen.getByTestId('dual-full-content')).toHaveTextContent(`${id}:app`);
+    expect(screen.queryByTestId('annex-disabled-view')).not.toBeInTheDocument();
+    content.mockClear();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: {} }));
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(screen.queryByTestId('dual-full-content')).not.toBeInTheDocument();
+    expect(content).not.toHaveBeenCalled();
+
+    act(() => {
+      useProjectStore.setState({ activeProjectId: null });
+      useUIStore.setState({ activeHostId: null });
+    });
+    expect(screen.getByTestId('dual-full-content')).toBeVisible();
+    content.mockClear();
+    act(() => useUIStore.setState({ activeHostId: 'sat' }));
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(content).not.toHaveBeenCalled();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id, name: 'Dual Full', status: 'matched', annexEnabled: true }] } }));
+    expect(screen.getByTestId('dual-full-content')).toBeVisible();
+    content.mockClear();
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id, name: 'Dual Full', status: 'matched', annexEnabled: false }] } }));
+    expect(screen.getByTestId('annex-disabled-view')).toBeVisible();
+    expect(content).not.toHaveBeenCalled();
+    act(() => useUIStore.setState({ activeHostId: null }));
+    expect(screen.getByTestId('dual-full-content')).toBeVisible();
+    expect(useUIStore.getState().explorerTab).toBe(`plugin:app:${id}`);
+  } finally {
+    cleanup();
+    content.mockRestore();
+    usePluginStore.getState().removePlugin(id);
+    useRemoteProjectStore.setState({ pluginMatchState: {} });
+  }
+});
