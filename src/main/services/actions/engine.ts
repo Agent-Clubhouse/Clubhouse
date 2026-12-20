@@ -274,6 +274,11 @@ export interface EngineDeps {
 export const SCHEDULE_GRACE_MS = 2 * 60 * 1000;
 /** The longest single timer: also how soon a clock change is noticed. */
 export const MAX_TIMER_MS = 60 * 1000;
+/** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
+export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
+const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
+  'agent.idle', 'agent.waiting', 'group_project.board_idle', 'device.offline',
+]);
 /** Runs waiting behind a running one, at most. */
 export const MAX_QUEUED_RUNS = 10;
 const HOUR_MS = 60 * 60 * 1000;
@@ -361,6 +366,9 @@ export class ActionsEngine {
   private state: EngineState = { nextAt: {}, waits: [] };
   private timer: unknown = null;
   private started = false;
+  private lastClockAt = 0;
+  private timerExpectedWakeAt: number | null = null;
+  private suspendedAt: number | null = null;
   private stopEpoch = 0;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
@@ -412,6 +420,8 @@ export class ActionsEngine {
   start(): void {
     if (this.started) return;
     this.started = true;
+    this.lastClockAt = this.now();
+    this.suspendedAt = null;
     const loaded = this.deps.storage.load();
     for (const a of loaded.actions) this.actions.set(a.id, a);
     this.state = {
@@ -458,6 +468,8 @@ export class ActionsEngine {
   stop(): void {
     if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
     this.timer = null;
+    this.timerExpectedWakeAt = null;
+    this.suspendedAt = null;
     this.started = false;
     this.stopEpoch++;
     this.turnBatches.clear();
@@ -475,9 +487,54 @@ export class ActionsEngine {
     });
   }
 
-  /** The machine woke from sleep, or the clock jumped: catch up now. */
+  /** Record the exact start of OS sleep; timers must not consume countdowns meanwhile. */
+  suspend(): void {
+    if (!this.started || this.suspendedAt !== null) return;
+    this.reconcileClock();
+    this.suspendedAt = this.now();
+    // Keep the bounded timer: its first callback after wake also recovers a missing resume event.
+  }
+
+  /** Exclude sleep from inactivity waits, then catch up schedules and one-time actions as before. */
   resume(): void {
-    if (this.started) this.tick();
+    if (!this.started) return;
+    const beforeSleep = this.suspendedAt ?? this.lastClockAt;
+    this.suspendedAt = null;
+    this.reconcileClock(beforeSleep);
+    this.tick();
+  }
+
+  /**
+   * A bounded timer firing over a minute late is a silent sleep/clock jump (as in Scribe).
+   * Preserve the countdown at the last observation, conservatively excluding at most one
+   * extra timer step when no suspend event supplied the exact sleep start. Nothing is saved
+   * about the clock itself: relaunch keeps the existing restore/missed-run rules.
+   */
+  private reconcileClock(beforeSleep?: number): void {
+    if (!this.started || this.suspendedAt !== null) return;
+    const now = this.now();
+    const jumped = this.timerExpectedWakeAt !== null && now - this.timerExpectedWakeAt > CLOCK_JUMP_TOLERANCE_MS;
+    if (beforeSleep !== undefined || jumped) {
+      const since = Math.min(now, beforeSleep ?? this.lastClockAt);
+      // Consume the gap before notifying observers, which may re-enter the engine.
+      this.lastClockAt = now;
+      this.timerExpectedWakeAt = null;
+      for (const wait of [...this.state.waits]) {
+        const action = this.actions.get(wait.actionId);
+        if (!action || action.trigger.kind !== 'event' || !INACTIVITY_EVENTS.has(action.trigger.event)) continue;
+        // Re-check even waits whose deadline is still ahead: a cleared condition ends on wake.
+        // Unknown device presence is not evidence of a change (the usual finishWait rule).
+        if (!(wait.device && this.deps.facts.deviceOnline?.(wait.device.id) === undefined)
+          && !this.conditionHolds(action, wait)) {
+          this.settleWait(wait, false);
+          continue;
+        }
+        wait.dueAt += Math.max(0, now - Math.max(since, wait.startedAt));
+      }
+      this.saveState();
+    }
+    // A backwards jump cannot subtract from a deadline or introduce a negative duration.
+    this.lastClockAt = now;
   }
 
   // ── Reads ──
@@ -1016,8 +1073,11 @@ export class ActionsEngine {
   }
 
   private armTimer(): void {
+    if (!this.started || this.suspendedAt !== null) return;
+    this.reconcileClock();
     if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
     this.timer = null;
+    this.timerExpectedWakeAt = null;
     let earliest = Infinity;
     for (const a of this.actions.values()) {
       if (!a.enabled) continue;
@@ -1030,14 +1090,18 @@ export class ActionsEngine {
     for (const batch of this.turnBatches.values()) earliest = Math.min(earliest, batch.dueAt);
     if (earliest === Infinity) return;
     const delay = Math.max(0, Math.min(MAX_TIMER_MS, earliest - this.now()));
+    this.timerExpectedWakeAt = this.now() + delay;
     this.timer = this.deps.clock.setTimeout(() => {
       this.timer = null;
-      this.tick();
+      if (this.suspendedAt !== null) this.resume();
+      else this.tick();
     }, delay);
   }
 
   /** Run whatever is due: schedule times (with catch-up), one-time actions, and waits. */
   tick(): void {
+    if (this.suspendedAt !== null) return;
+    this.reconcileClock();
     const now = this.now();
     let dirty = false;
     for (const action of this.list()) {
@@ -1109,6 +1173,7 @@ export class ActionsEngine {
   /** Feed an app event in. Returns nothing; runs start asynchronously. */
   handleEvent(event: AppEvent): void {
     if (!this.started) return;
+    this.reconcileClock();
     this.noteState(event);
     if (event.type === 'turn.ended') this.lastTurnEnd.set(event.agentId, event.at);
     if (event.type === 'turn.started') {

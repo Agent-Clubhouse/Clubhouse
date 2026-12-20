@@ -405,11 +405,34 @@ it('cleans up presence listeners through repeated enable, disable and deletion',
     expect(powerMonitor.listenerCount('resume')).toBe(2);
     expect(app.listenerCount('browser-window-focus')).toBe(1);
     deleteAction(a.id);
-    for (const event of ['lock-screen', 'unlock-screen', 'suspend']) expect(powerMonitor.listenerCount(event)).toBe(0);
+    for (const event of ['lock-screen', 'unlock-screen']) expect(powerMonitor.listenerCount(event)).toBe(0);
+    expect(powerMonitor.listenerCount('suspend')).toBe(1);
     expect(powerMonitor.listenerCount('resume')).toBe(1);
     expect(app.listenerCount('browser-window-focus')).toBe(0);
     expect(app.listenerCount('browser-window-blur')).toBe(0);
   }
+});
+
+it('wires OS suspend and resume to preserve the remaining idle countdown (#5505)', async () => {
+  h.known.set('worker', { projectPath: '/p', name: 'worker' });
+  h.running.add('worker');
+  const action = createAction({
+    trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'worker' }, delayMinutes: 30 },
+    steps: [{ kind: 'notify', text: 'Idle' }],
+  }, { kind: 'user' });
+  publishAppEvent({ type: 'turn.ended', agentId: 'worker', via: 'chat', outcome: 'completed' });
+  await vi.advanceTimersByTimeAsync(10 * 60_000 + 15_000);
+  powerMonitor.emit('suspend');
+  vi.setSystemTime(Date.now() + 40 * 60_000);
+  powerMonitor.emit('resume');
+  expect(actionHistory(action.id)).toEqual([]);
+  await vi.advanceTimersByTimeAsync(20 * 60_000 - 15_001);
+  expect(actionHistory(action.id)).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done' }]);
+  stopActions();
+  expect(powerMonitor.listenerCount('suspend')).toBe(0);
+  expect(powerMonitor.listenerCount('resume')).toBe(0);
 });
 
 it('a scheduled Dispatcher-owned wake reaches deliverToDispatcher while it is asleep', async () => {

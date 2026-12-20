@@ -2538,6 +2538,192 @@ describe('waits and re-checks', () => {
   });
 });
 
+describe('computer sleep excludes inactivity countdowns (#5505)', () => {
+  const inactivity = { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 } as const;
+
+  it.each(['suspend', 'resume-only', 'silent', 'suspend-without-resume'] as const)('preserves remaining idle time after %s sleep', async (mode) => {
+    const h = setup({ running: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: inactivity, steps: [notify] }, user);
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    await h.clock.advance(10 * MIN);
+    if (mode === 'suspend' || mode === 'suspend-without-resume') h.engine.suspend();
+    h.clock.t += 40 * MIN;
+    if (mode === 'silent' || mode === 'suspend-without-resume') await h.clock.advance(0); // Runs the overdue one-minute timer at wake time.
+    else h.engine.resume();
+    await flush();
+    expect(h.history(a.id)).toEqual([]);
+    expect(h.saved.state.waits).toMatchObject([{ startedAt: START, dueAt: START + 70 * MIN }]);
+    // A duplicate/late OS resume after the timer reconciled must not count sleep twice.
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 70 * MIN);
+    await h.clock.advance(20 * MIN - 1);
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(1);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done', trigger: { at: START } }]);
+  });
+
+  it('uses the exact suspend time between heartbeat ticks, even for short sleeps', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting', delayMinutes: undefined, delaySeconds: 30 }, steps: [notify] }, user);
+    await h.clock.advance(10_000);
+    h.engine.suspend();
+    h.engine.suspend();
+    h.clock.t += 20_000;
+    h.engine.tick(); // No countdown processing while suspended.
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 50_000);
+    await h.clock.advance(19_999);
+    expect(h.history(a.id)).toEqual([]);
+    await h.clock.advance(1);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it.each(['suspend', 'silent'] as const)('drops a condition cleared during %s sleep before its deadline', async (mode) => {
+    const waiting = new Set(['lead']);
+    const h = setup({ waiting });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    await h.clock.advance(2 * MIN);
+    if (mode === 'suspend') h.engine.suspend();
+    h.clock.t += 5 * MIN;
+    waiting.clear();
+    if (mode === 'suspend') h.engine.resume();
+    else await h.clock.advance(0);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'cancelled', reason: expect.stringContaining('no longer held') }]);
+  });
+
+  it('reconciles before a wake event can rearm the timer and hide a silent jump', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    await h.clock.advance(10 * MIN);
+    h.clock.t += 40 * MIN;
+    h.event({ type: 'agent.waiting', agentId: 'lead', via: 'chat', reason: 'question' });
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, dueAt: START + 70 * MIN }]);
+    await h.clock.advance(20 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('excludes silent sleep from board quiet and device offline waits while retaining event delays', async () => {
+    const device = { id: 'phone', kind: 'phone', name: 'Phone' } as const;
+    const h = setup({ devices: new Map([['phone', false]]), boardLatestActivity: async () => START });
+    h.engine.start();
+    const board = h.engine.create({ trigger: { kind: 'event', event: 'group_project.board_idle', source: { kind: 'group_project', groupProjectId: 'gp1' }, delayMinutes: 30 }, steps: [notify] }, { kind: 'group_project', groupProjectId: 'gp1' });
+    const offline = h.engine.create({ trigger: { kind: 'event', event: 'device.offline', source: { kind: 'device' }, delayMinutes: 30 }, steps: [notify] }, user);
+    const slept = h.engine.create({ trigger: { ...inactivity, event: 'agent.slept' }, steps: [notify] }, user);
+    h.event({ type: 'device.offline', device });
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await flush();
+    await h.clock.advance(10 * MIN);
+    h.clock.t += 40 * MIN;
+    await h.clock.advance(0);
+    expect(h.history(slept.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.saved.state.waits).toHaveLength(2);
+    expect(h.saved.state.waits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ actionId: board.id, dueAt: START + 70 * MIN }),
+      expect.objectContaining({ actionId: offline.id, dueAt: START + 70 * MIN }),
+    ]));
+    await h.clock.advance(20 * MIN);
+    expect(h.history(board.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.history(offline.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it.each(['resume', 'timer'] as const)('keeps all schedule missed-run rules and once timestamps through %s', async (mode) => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const schedules = (['once', 'each', 'skip'] as const).map((missed) => h.engine.create({
+      trigger: { kind: 'schedule', preset: 'hourly', cron: '0 * * * *', missed }, steps: [notify],
+    }, user));
+    const once = h.engine.create({ trigger: { kind: 'once', at: START + 30 * MIN }, steps: [notify] }, user);
+    const wait = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    if (mode === 'resume') h.engine.suspend();
+    h.clock.t += 3 * 60 * MIN;
+    if (mode === 'resume') h.engine.resume();
+    else await h.clock.advance(0);
+    await flush(); await flush();
+    expect(h.history(schedules[0].id)).toMatchObject([{ outcome: 'done', trigger: { kind: 'catch_up', at: START + 3 * 60 * MIN } }]);
+    expect(h.history(schedules[1].id).map((run) => [run.outcome, run.trigger.at])).toEqual([
+      ['done', START + 60 * MIN], ['done', START + 120 * MIN], ['done', START + 180 * MIN],
+    ]);
+    expect(h.history(schedules[2].id)).toMatchObject([{ outcome: 'skipped', trigger: { kind: 'catch_up', at: START + 180 * MIN } }]);
+    for (const action of schedules) expect(h.saved.state.nextAt[action.id]).toBe(START + 240 * MIN);
+    expect(h.history(once.id)).toMatchObject([{ outcome: 'done', trigger: { kind: 'once', at: START + 30 * MIN } }]);
+    expect(h.engine.get(once.id)).toBeUndefined();
+    expect(h.history(wait.id)).toEqual([]);
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 210 * MIN);
+  });
+
+  it('does not mistake normal bounded timer steps or tolerated lateness for sleep', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    // First timer was due at +1 minute: firing at +2 has exactly the allowed tolerance.
+    h.clock.t += 2 * MIN;
+    await h.clock.advance(0);
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 30 * MIN);
+    await h.clock.advance(28 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('keeps deadlines finite when a timer observes a backwards clock jump without resume', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    await h.clock.advance(10 * MIN);
+    h.clock.t -= 5 * MIN;
+    h.engine.tick();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 30 * MIN);
+    await h.clock.advance(25 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('keeps unknown device presence pending and cancels a device that came online during sleep', async () => {
+    const devices = new Map<string, boolean | undefined>([['phone', false]]);
+    const h = setup({ devices });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'device.offline', source: { kind: 'device' }, delayMinutes: 30 }, steps: [notify] }, user);
+    h.event({ type: 'device.offline', device: { id: 'phone', kind: 'phone', name: 'Phone' } });
+    await h.clock.advance(10 * MIN);
+    h.engine.suspend();
+    h.clock.t += 40 * MIN;
+    devices.set('phone', undefined);
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 70 * MIN);
+    expect(h.history(a.id)).toEqual([]);
+    h.engine.suspend();
+    h.clock.t += 40 * MIN;
+    devices.set('phone', true);
+    h.engine.resume();
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'cancelled' }]);
+  });
+
+  it('clamps backwards clock jumps and persists adjusted waits without new saved fields', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { ...inactivity, event: 'agent.waiting' }, steps: [notify] }, user);
+    await h.clock.advance(10 * MIN);
+    h.engine.suspend();
+    h.clock.t -= 5 * MIN;
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 30 * MIN);
+    h.engine.suspend();
+    h.clock.t += 40 * MIN;
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 70 * MIN);
+    h.engine.stop();
+    const restored = setup({ start: h.clock.t, waiting: new Set(['lead']), actions: h.saved.actions, state: JSON.parse(JSON.stringify(h.saved.state)) });
+    restored.engine.start();
+    expect(restored.saved.state.waits[0].dueAt).toBe(START + 70 * MIN);
+    await restored.clock.advance(25 * MIN);
+    expect(restored.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+});
+
 describe('overlap, chains and limits', () => {
   function slowSteps() {
     const releases: Array<() => void> = [];
