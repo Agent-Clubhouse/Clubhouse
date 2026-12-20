@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { spawn, type ChildProcess } from 'child_process';
 import { stopStructuredChild } from './stop-structured-child';
@@ -213,7 +214,11 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
       try {
         const parsed = JSON.parse(line);
         this.dispatch(parsed);
-      } catch {
+      } catch (err) {
+        // telemetry-exempt: malformed JSON (SyntaxError) is expected CLI noise; other dispatch failures are reported.
+        if (!(err instanceof SyntaxError)) {
+          tel.exception(Object.assign(new Error('ndjson_rpc_line_dispatch_failed'), { stack: undefined }), { origin: 'main', handled: true });
+        }
         this.log('warn', `Malformed JSON line from ${this.malformedLabel} stdout`, {
           line: line,
         });
@@ -230,8 +235,11 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
       try {
         const parsed = JSON.parse(buffer);
         this.dispatch(parsed);
-      } catch {
-        // Skip
+      } catch (err) {
+        // telemetry-exempt: an incomplete JSON tail (SyntaxError) is expected at shutdown; other dispatch failures are reported.
+        if (!(err instanceof SyntaxError)) {
+          tel.exception(Object.assign(new Error('ndjson_rpc_tail_dispatch_failed'), { stack: undefined }), { origin: 'main', handled: true });
+        }
       }
     }
     this.chunks = [];
