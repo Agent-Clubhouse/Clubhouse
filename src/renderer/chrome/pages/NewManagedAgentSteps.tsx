@@ -463,7 +463,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
   const isAntigravity = resolvedOrchestrator === ANTIGRAVITY_PROVIDER_ID;
   const shouldCheckProjection = isAntigravity || (setup.plugins?.length ?? 0) > 0;
   const projectionPreview = useSetupProjectionPreview(
-    shouldCheckProjection ? { setup, provider: resolvedOrchestrator, projectPath } : null,
+    shouldCheckProjection ? { setup, provider: resolvedOrchestrator, projectPath, agentName: name } : null,
     shouldCheckProjection,
   );
   const projectionBlocked = !!(projectionPreview.value?.blocked || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits));

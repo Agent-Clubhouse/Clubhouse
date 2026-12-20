@@ -54,7 +54,7 @@ export interface SaveFailure { save: number; reason: string; showing: 'edit' | '
  */
 export function useBuilderSetup(target: BuilderTarget): {
   setup: SetupDraft | null;
-  save: (next: SetupDraft) => Promise<void>;
+  save: (next: SetupDraft) => Promise<boolean>;
   /** From reading the setup. A failed save has its own slot, so a re-read can't erase it. */
   error: string | null;
   saveFailure: SaveFailure | null;
@@ -95,8 +95,8 @@ export function useBuilderSetup(target: BuilderTarget): {
     const off = managed().onChanged(reload);
     return () => { seq.current++; off(); };
   }, [reload, projectPath, agentId]);
-  const save = useCallback(async (next: SetupDraft) => {
-    if (!projectPath || !agentId) return;
+  const save = useCallback(async (next: SetupDraft): Promise<boolean> => {
+    if (!projectPath || !agentId) return false;
     // Loads already under way read the setup from before this save.
     seq.current++;
     const mine = ++saves.current;
@@ -110,6 +110,7 @@ export function useBuilderSetup(target: BuilderTarget): {
       setSaveFailure((f) => (f && f.save > mine ? f : null));
       // The bump above dropped any re-read of that later failure. With nothing newer in flight, read again.
       if (failed.current > mine && failed.current === saves.current) reload();
+      return true;
     } catch (err) {
       if (!(err instanceof ManagedUiError) || err.code === 'failed') {
         reportChromeActionFailed('managed_setup_save', err);
@@ -119,10 +120,11 @@ export function useBuilderSetup(target: BuilderTarget): {
       failed.current = Math.max(failed.current, mine);
       setSaveFailure((f) => (f && f.save > mine ? f : { save: mine, reason: errorText(err), showing: 'edit' }));
       reload();
+      return false;
     }
   }, [projectPath, agentId, reload]);
   if (target.kind === 'draft') {
-    return { setup: target.value, save: async (next) => target.onChange(next), error: null, saveFailure: null, dismissSaveFailure: () => {}, reload: () => {} };
+    return { setup: target.value, save: async (next) => { target.onChange(next); return true; }, error: null, saveFailure: null, dismissSaveFailure: () => {}, reload: () => {} };
   }
   return { setup: loaded, error, saveFailure, dismissSaveFailure: () => setSaveFailure(null), reload, save };
 }
@@ -152,26 +154,42 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; seq: number } | undefined>(undefined);
   const [skillClash, setSkillClash] = useState<string | null>(null);
+  // Existing-agent mode holds an editable plugin draft so users can toggle a plugin ON,
+  // inspect its inert constituents, toggle exclusions, and commit atomically via "Save plugin changes".
+  const [pluginDraft, setPluginDraft] = useState<ManagedPluginSelection[] | null>(null);
+  const [savingPlugins, setSavingPlugins] = useState(false);
   const agent = target.kind === 'agent' ? target.agent : undefined;
   const agentName = agent?.agentName ?? (target.kind === 'draft' ? target.agentName : undefined);
+  useEffect(() => { setPluginDraft(null); }, [agent?.projectPath, agent?.agentId]);
   // The project whose repository parts are offered: the agent's, or a New agent's. A template has none.
   const projectPath = agent?.projectPath ?? (target.kind === 'draft' ? target.preview?.projectPath : undefined);
   const targetProvider = target.kind === 'draft'
     ? (target.preview?.settings.orchestrator ?? target.provider)
-    : undefined;
+    : target.agent.providerId;
   const isAntigravity = targetProvider === ANTIGRAVITY_PROVIDER_ID;
-  const hasPlugins = (setup?.plugins?.length ?? 0) > 0;
-  const shouldPreviewProjection = !!setup && (tab === 'plugins' || isAntigravity || hasPlugins);
+  const activePlugins = target.kind === 'agent' && pluginDraft !== null ? pluginDraft : (setup?.plugins ?? []);
+  const pluginDraftDirty = target.kind === 'agent' && pluginDraft !== null
+    && JSON.stringify(pluginDraft) !== JSON.stringify(setup?.plugins ?? []);
+  const previewSetupInput: SetupDraft | null = setup
+    ? (target.kind === 'agent' && pluginDraft !== null ? { ...setup, plugins: pluginDraft } : setup)
+    : null;
+  const hasPlugins = activePlugins.length > 0;
+  const shouldPreviewProjection = !!previewSetupInput && (tab === 'plugins' || isAntigravity || hasPlugins);
   const projectionPreview = useSetupProjectionPreview(
-    shouldPreviewProjection && setup
+    shouldPreviewProjection && previewSetupInput
       ? {
-          setup,
+          setup: previewSetupInput,
           ...(targetProvider && { provider: targetProvider }),
           ...(projectPath && { projectPath }),
           ...(agent && { agentId: agent.agentId }),
+          ...(!agent && agentName && { agentName }),
         }
       : null,
     shouldPreviewProjection,
+  );
+  const pluginSaveBlocked = !!(
+    projectionPreview.value?.blocked
+    || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)
   );
 
   if (!setup) {
@@ -180,7 +198,18 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
 
   const update = (kind: ManagedPartKind, ids: string[]) => { void save({ ...setup, [listKey(kind)]: ids }); };
   const updatePlugins = (plugins: ManagedPluginSelection[]) => {
+    if (target.kind === 'agent') {
+      setPluginDraft(plugins);
+      return;
+    }
     void save({ ...setup, plugins });
+  };
+  const commitPluginDraft = async () => {
+    if (target.kind !== 'agent' || pluginDraft === null || savingPlugins) return;
+    setSavingPlugins(true);
+    const ok = await save({ ...setup, plugins: pluginDraft });
+    setSavingPlugins(false);
+    if (ok) setPluginDraft(null);
   };
   const skillParts = skills.value;
   const toggle = (kind: ManagedPartKind, id: string, on: boolean) => {
@@ -331,11 +360,16 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       )}
       {tab === 'plugins' && (
         <PluginSelectionSection
-          selections={setup.plugins ?? []}
+          selections={activePlugins}
           onChange={updatePlugins}
           projection={projectionPreview.value?.pluginProjection}
           antigravityBudget={projectionPreview.value?.antigravityBudget}
           showAntigravityBudget={isAntigravity || !!(projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)}
+          draftDirty={pluginDraftDirty}
+          saving={savingPlugins}
+          canSave={!pluginSaveBlocked}
+          onSave={target.kind === 'agent' ? () => void commitPluginDraft() : undefined}
+          onDiscard={target.kind === 'agent' ? () => setPluginDraft(null) : undefined}
         />
       )}
       {tab === 'preview' && agent && <PreviewPane agent={agent} setup={target.kind === 'draft' ? setup : undefined} />}

@@ -23,7 +23,10 @@ import {
   type ManagedTemplateSettings,
   type ProjectPartChoice,
 } from '../../shared/managed-agents-types';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { BUILTIN_PROVIDER_IDS } from '../../shared/providers/descriptors';
+import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
+import { buildWildcardContext } from '../services/agent-wildcards';
 import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
 import { withSwitchLock } from '../services/managed-agents/auto-migrate';
@@ -566,27 +569,48 @@ export function registerManagedAgentsHandlers(): void {
   ));
 
   ipcMain.handle(IPC.MANAGED.PREVIEW_SETUP, withHostValidatedArgs(
-    [objectArg<{ setup: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; provider?: string; projectPath?: string; agentId?: string }>({ validate: (v) => {
+    [objectArg<{ setup: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; provider?: string; projectPath?: string; agentId?: string; agentName?: string }>({ validate: (v) => {
       setupShape(v.setup);
       if (v.provider !== undefined) stringArg({ maxLength: 64 })(v.provider, 'provider');
       if (v.projectPath !== undefined) stringArg({ maxLength: 4096 })(v.projectPath, 'projectPath');
       if (v.agentId !== undefined) idArg()(v.agentId, 'agentId');
+      if (v.agentName !== undefined) stringArg({ minLength: 0, maxLength: 200 })(v.agentName, 'agentName');
     } })],
     (_e, input) => result(async (): Promise<ManagedSetupProjectionPreview> => {
       let providerId = input.provider;
-      let worktreePath: string | undefined;
-      if (!providerId && input.projectPath && input.agentId) {
-        const agent = await agentConfig.getDurableConfig(input.projectPath, input.agentId);
-        worktreePath = agent?.worktreePath;
-        const resolved = await resolveOrchestrator(input.projectPath, agent?.orchestrator).catch((): undefined => undefined);
-        providerId = resolved?.id ?? agent?.orchestrator;
+      let agent: DurableAgentConfig | null = null;
+      if (input.projectPath && input.agentId) {
+        agent = await agentConfig.getDurableConfig(input.projectPath, input.agentId);
+        if (!providerId) {
+          const resolved = await resolveOrchestrator(input.projectPath, agent?.orchestrator).catch((): undefined => undefined);
+          providerId = resolved?.id ?? agent?.orchestrator;
+        }
       }
       const targetProvider = providerId || BUILTIN_PROVIDER_IDS[0];
-      const projectId = input.projectPath ? await s().projectIdForPath(input.projectPath, worktreePath) : undefined;
+      const projectId = input.projectPath ? await s().projectIdForPath(input.projectPath, agent?.worktreePath) : undefined;
+      let renderInstructions: ((raw: string) => string) | undefined;
+      let estimatedBudget = true;
+      if (input.projectPath && agent) {
+        const ctx = buildWildcardContext(agent, input.projectPath);
+        renderInstructions = (raw: string) => replaceManagedWildcards(raw, ctx);
+        estimatedBudget = false;
+      } else if (input.projectPath && !input.agentId) {
+        const draftAgent: DurableAgentConfig = {
+          id: 'new-agent',
+          name: input.agentName?.trim() || 'new-agent',
+          color: 'gray',
+          createdAt: '',
+          ...(targetProvider === ANTIGRAVITY_PROVIDER_ID && { orchestrator: ANTIGRAVITY_PROVIDER_ID }),
+        };
+        const ctx = buildWildcardContext(draftAgent, input.projectPath);
+        renderInstructions = (raw: string) => replaceManagedWildcards(raw, ctx);
+        estimatedBudget = false;
+      }
       const plan = await s().projectSetup(input.setup, {
         provider: targetProvider,
         projectId,
-        estimatedBudget: !(input.projectPath && input.agentId),
+        ...(renderInstructions && { renderInstructions }),
+        estimatedBudget,
       });
       return {
         pluginProjection: plan.summary,

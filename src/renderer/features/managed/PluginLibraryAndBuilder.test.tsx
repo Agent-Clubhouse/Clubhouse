@@ -277,84 +277,123 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     });
   });
 
-  it('toggles plugins and explicit inert constituent exclusions in ManagedBuilder while leaving legacy setups unchanged', async () => {
+  it('holds an editable plugin draft on existing agents so inert constituents can be excluded before atomic save', async () => {
     vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
     vi.spyOn(m(), 'listPlugins').mockResolvedValue({ ok: true, value: [samplePluginSummary()] });
     vi.spyOn(m(), 'getSetup').mockResolvedValue({
       ok: true,
       value: { version: 1, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
     });
-    const saveSpy = vi.spyOn(m(), 'saveSetup').mockResolvedValue({
-      ok: true,
-      value: {
-        version: 2,
-        blocks: ['b1'],
-        skills: [],
-        mcps: ['builtin-mcp-clubhouse'],
-        plugins: [{ id: 'plugin-alpha', enabled: true, excludedConstituents: [] }],
-      },
+    // Mirror canonical checkSetup: refuse if hook:pre-tool is not excluded.
+    const saveSpy = vi.spyOn(m(), 'saveSetup').mockImplementation(async (_p, _id, next) => {
+      const sel = next.plugins?.find((pl) => pl.id === 'plugin-alpha');
+      if (sel?.enabled && !sel.excludedConstituents.includes('hook:pre-tool')) {
+        return { ok: false, code: 'not_permitted', message: 'Hook is inert in Phase 1B.' };
+      }
+      return {
+        ok: true,
+        value: { version: 2, ...next },
+      };
     });
-    vi.spyOn(m(), 'previewSetup').mockResolvedValue({
-      ok: true,
-      value: {
-        pluginProjection: {
-          target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
-          executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '3'.repeat(64) },
-          blocked: true,
-          reasons: [{ code: 'hook_execution_disabled', message: 'Hook is inert in Phase 1B.', affectedItems: ['plugin-alpha:hook:pre-tool'] }],
-          plugins: [{ id: 'plugin-alpha', name: 'Alpha Bundle', revision: 1, bundleSha256: 'f'.repeat(64), enabled: true, excludedConstituents: [], blocked: true }],
-          constituents: [
-            {
-              pluginId: 'plugin-alpha', pluginName: 'Alpha Bundle', pluginRevision: 1,
-              constituentKey: 'skill:review', constituentKind: 'skill', constituentAssetId: 'asset-s1',
-              constituentRevision: 1, sha256: 'a'.repeat(64),
-              target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
-              compatibility: 'supported', reasons: [], projection: { destination: '.claude/skills/alpha-review' },
-              selected: true, excluded: false, approval: 'not_required', delivery: 'not_materialized', providerLoaded: 'not_confirmed',
-            },
-          ],
-          inertConstituents: [{
-            pluginId: 'plugin-alpha',
-            constituentKey: 'hook:pre-tool',
-            kind: 'hook',
-            excluded: false,
-            reason: 'hook_execution_disabled',
-            message: 'Bundled hook is strictly inert in Phase 1B.',
-          }],
+    vi.spyOn(m(), 'previewSetup').mockImplementation(async (input) => {
+      const sel = input.setup.plugins?.find((pl) => pl.id === 'plugin-alpha');
+      const excluded = !!sel?.excludedConstituents.includes('hook:pre-tool');
+      const blocked = !!sel?.enabled && !excluded;
+      return {
+        ok: true,
+        value: {
+          pluginProjection: {
+            target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+            executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '3'.repeat(64) },
+            blocked,
+            reasons: blocked
+              ? [{ code: 'hook_execution_disabled', message: 'Hook is inert in Phase 1B.', affectedItems: ['plugin-alpha:hook:pre-tool'] }]
+              : [],
+            plugins: sel ? [{ id: 'plugin-alpha', name: 'Alpha Bundle', revision: 1, bundleSha256: 'f'.repeat(64), enabled: sel.enabled, excludedConstituents: sel.excludedConstituents, blocked }] : [],
+            constituents: sel ? [
+              {
+                pluginId: 'plugin-alpha', pluginName: 'Alpha Bundle', pluginRevision: 1,
+                constituentKey: 'skill:review', constituentKind: 'skill', constituentAssetId: 'asset-s1',
+                constituentRevision: 1, sha256: 'a'.repeat(64),
+                target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+                compatibility: 'supported', reasons: [], projection: { destination: '.claude/skills/alpha-review' },
+                selected: true, excluded: false, approval: 'not_required', delivery: 'not_materialized', providerLoaded: 'not_confirmed',
+              },
+            ] : [],
+            inertConstituents: sel ? [{
+              pluginId: 'plugin-alpha',
+              constituentKey: 'hook:pre-tool',
+              kind: 'hook',
+              excluded,
+              reason: 'hook_execution_disabled',
+              message: 'Bundled hook is strictly inert in Phase 1B.',
+            }] : [],
+          },
+          antigravityBudget: makeBudgetPreview(120, false).antigravityBudget,
+          blocked,
+          ...(blocked && { refusalMessage: 'Hook is inert in Phase 1B.' }),
         },
-        antigravityBudget: makeBudgetPreview(120, false).antigravityBudget,
-        blocked: true,
-        refusalMessage: 'Hook is inert in Phase 1B.',
-      },
+      };
     });
 
-    const agent = { projectPath: '/repo/demo', agentId: 'a1', agentName: 'Ada', color: 'blue' };
+    const agent = { projectPath: '/repo/demo', agentId: 'a1', agentName: 'Ada' };
     render(<ManagedBuilder target={{ kind: 'agent', agent }} tab="plugins" />);
 
     const toggle = await screen.findByTestId('managed-plugin-toggle-plugin-alpha');
     fireEvent.click(toggle);
 
-    await waitFor(() => {
-      expect(saveSpy).toHaveBeenCalledWith('/repo/demo', 'a1', {
-        blocks: ['b1'],
-        skills: [],
-        mcps: ['builtin-mcp-clubhouse'],
-        plugins: [{ id: 'plugin-alpha', enabled: true, excludedConstituents: [] }],
-      });
-    });
-
+    // Toggling ON keeps the local draft without calling saveSetup yet (avoiding immediate checkSetup wipe).
     const inertBox = await screen.findByTestId('managed-plugin-inert-plugin-alpha');
     expect(inertBox.textContent).toContain('Inert in Phase 1');
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Save button is disabled while the inert hook is not yet excluded.
+    const saveBtn = screen.getByTestId('managed-plugins-save') as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Excluding the inert hook unblocks the live preview and enables atomic save.
     const excludeCheckbox = within(inertBox).getByRole('checkbox', { name: 'Exclude inert hook hook:pre-tool' });
     fireEvent.click(excludeCheckbox);
 
     await waitFor(() => {
-      expect(saveSpy).toHaveBeenLastCalledWith('/repo/demo', 'a1', {
+      expect((screen.getByTestId('managed-plugins-save') as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('managed-plugins-save'));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy).toHaveBeenCalledWith('/repo/demo', 'a1', {
         blocks: ['b1'],
         skills: [],
         mcps: ['builtin-mcp-clubhouse'],
         plugins: [{ id: 'plugin-alpha', enabled: true, excludedConstituents: ['hook:pre-tool'] }],
       });
+    });
+  });
+
+  it('runs live Antigravity UTF-8 budget preview on existing Antigravity agents with zero plugins', async () => {
+    vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
+    vi.spyOn(m(), 'getSetup').mockResolvedValue({
+      ok: true,
+      value: { version: 1, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+    });
+    const previewSpy = vi.spyOn(m(), 'previewSetup').mockResolvedValue({
+      ok: true,
+      value: makeBudgetPreview(24001, true),
+    });
+
+    const agent = { projectPath: '/repo/demo', agentId: 'ag-1', agentName: 'Nova', providerId: ANTIGRAVITY_PROVIDER_ID };
+    render(<ManagedBuilder target={{ kind: 'agent', agent }} tab="instructions" />);
+
+    const banner = await screen.findByTestId('antigravity-budget-banner');
+    expect(banner.textContent).toContain('24,001 / 24,000 bytes (UTF-8)');
+    expect(banner.textContent).toContain('Exceeds Antigravity limit by 1 byte');
+    expect(previewSpy).toHaveBeenCalledWith({
+      setup: { blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+      provider: ANTIGRAVITY_PROVIDER_ID,
+      projectPath: '/repo/demo',
+      agentId: 'ag-1',
     });
   });
 

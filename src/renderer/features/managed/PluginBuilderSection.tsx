@@ -6,6 +6,7 @@ import type {
   ManagedPluginProjectionSummary,
   ManagedPluginSelection,
 } from '../../../shared/managed-agents-types';
+import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
 import { useManagedPlugins } from './managedApi';
 
@@ -66,6 +67,32 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
           ))}
         </ul>
       )}
+
+      {onSave && draftDirty && (
+        <div className="flex items-center gap-2 pt-1" data-testid="managed-plugins-draft-actions">
+          <Button
+            kind="primary"
+            onClick={onSave}
+            disabled={disabled || saving || !canSave}
+            data-testid="managed-plugins-save"
+          >
+            {saving ? 'Saving…' : 'Save plugin changes'}
+          </Button>
+          {onDiscard && (
+            <Button
+              kind="quiet"
+              onClick={onDiscard}
+              disabled={disabled || saving}
+              data-testid="managed-plugins-discard"
+            >
+              Discard
+            </Button>
+          )}
+          <span className="text-xs text-ctp-overlay1">
+            {canSave ? 'Unsaved plugin selection changes.' : 'Resolve blocked items above before saving.'}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -123,13 +150,19 @@ export function PluginProjectionDiagnostics({ projection, nativePreflight }: {
  * Toggles imported plugins on/off, displays active skills/always-on rule counts, explicitly badges
  * inert Phase 1 constituents with per-constituent exclusion checkboxes, and surfaces projection diagnostics.
  */
-export function PluginSelectionSection({ selections, onChange, projection, antigravityBudget, showAntigravityBudget, disabled }: {
+export function PluginSelectionSection({ selections, onChange, projection, antigravityBudget, showAntigravityBudget, disabled, draftDirty, saving, canSave = true, onSave, onDiscard }: {
   selections: ManagedPluginSelection[];
   onChange: (next: ManagedPluginSelection[]) => void;
   projection?: ManagedPluginProjectionSummary;
   antigravityBudget?: AntigravityByteBudgetPreview;
   showAntigravityBudget?: boolean;
   disabled?: boolean;
+  /** Existing-agent mode: true when local plugin/exclusion edits have not been committed yet. */
+  draftDirty?: boolean;
+  saving?: boolean;
+  canSave?: boolean;
+  onSave?: () => void;
+  onDiscard?: () => void;
 }) {
   const { value: plugins, error } = useManagedPlugins(true);
 
@@ -267,6 +300,32 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
             );
           })}
         </ul>
+      )}
+
+      {onSave && draftDirty && (
+        <div className="flex items-center gap-2 pt-1" data-testid="managed-plugins-draft-actions">
+          <Button
+            kind="primary"
+            onClick={onSave}
+            disabled={disabled || saving || !canSave}
+            data-testid="managed-plugins-save"
+          >
+            {saving ? 'Saving…' : 'Save plugin changes'}
+          </Button>
+          {onDiscard && (
+            <Button
+              kind="quiet"
+              onClick={onDiscard}
+              disabled={disabled || saving}
+              data-testid="managed-plugins-discard"
+            >
+              Discard
+            </Button>
+          )}
+          <span className="text-xs text-ctp-overlay1">
+            {canSave ? 'Unsaved plugin selection changes.' : 'Resolve blocked items above before saving.'}
+          </span>
+        </div>
       )}
     </div>
   );

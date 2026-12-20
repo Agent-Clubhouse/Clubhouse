@@ -95,12 +95,17 @@ export function useManagedPlugins(enabled = true) {
 
 /** Live canonical plugin projection and Antigravity 24,000-byte UTF-8 budget preview (#6004). */
 export function useSetupProjectionPreview(
-  input: { setup: Omit<ManagedAgentSetup, 'version'>; provider?: string; projectPath?: string; agentId?: string } | null,
+  input: { setup: Omit<ManagedAgentSetup, 'version'>; provider?: string; projectPath?: string; agentId?: string; agentName?: string } | null,
   enabled = true,
 ) {
   const key = input ? JSON.stringify(input) : '';
   return useLive<ManagedSetupProjectionPreview | null>(
-    () => (input ? unwrap(managed().previewSetup(input)) : Promise.resolve(null)),
+    () => {
+      if (!input) return Promise.resolve(null);
+      const api = managed();
+      if (typeof api?.previewSetup !== 'function') return Promise.resolve(null);
+      return unwrap(api.previewSetup(input));
+    },
     [key],
     enabled && !!input,
   );

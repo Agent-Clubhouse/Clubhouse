@@ -134,7 +134,7 @@ const managed = {
   importPlugin: (projectPath: string, candidateId: string, name: string) =>
     call<InertManagedPartSummary>(IPC.MANAGED.IMPORT_PLUGIN, projectPath, candidateId, name),
   /** Live canonical plugin projection & Antigravity 24,000-byte UTF-8 budget preview. */
-  previewSetup: (input: { setup: SetupInput; provider?: string; projectPath?: string; agentId?: string }) =>
+  previewSetup: (input: { setup: SetupInput; provider?: string; projectPath?: string; agentId?: string; agentName?: string }) =>
     call<ManagedSetupProjectionPreview>(IPC.MANAGED.PREVIEW_SETUP, input),
 };
 

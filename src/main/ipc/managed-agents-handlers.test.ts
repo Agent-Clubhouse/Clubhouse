@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   readRestart: vi.fn(),
+  getDurableConfig: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
   service: {
     createPart: vi.fn(async (input: unknown) => input),
@@ -11,6 +12,8 @@ const h = vi.hoisted(() => ({
     saveTemplate: vi.fn(async (input: unknown) => input),
     pushTemplate: vi.fn(),
     settleTemplatePush: vi.fn(),
+    projectIdForPath: vi.fn(async () => 'proj-1'),
+    projectSetup: vi.fn(),
   },
 }));
 
@@ -25,12 +28,14 @@ vi.mock('../services/managed-agents', () => ({
 vi.mock('../services/managed-agents/agents', () => ({ applyManagedSettings: vi.fn(), convertToManaged: vi.fn(), createManagedAgent: vi.fn(), previewConvert: vi.fn() }));
 vi.mock('../services/managed-agents/auto-migrate', () => ({ withSwitchLock: vi.fn() }));
 vi.mock('../services/managed-agents/delivery', () => ({ previewManagedSetup: vi.fn() }));
-vi.mock('../services/agent-config', () => ({}));
+vi.mock('../services/agent-config', () => ({ getDurableConfig: h.getDurableConfig }));
 vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
 import { IPC } from '../../shared/ipc-channels';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { evaluateAntigravityInstructionsBudget } from '../services/managed-agents/antigravity-instructions';
 import { applyManagedSettings } from '../services/managed-agents/agents';
 import { registerManagedAgentsHandlers, withoutActor } from './managed-agents-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
@@ -81,5 +86,65 @@ describe('closed restart inspection IPC', () => {
   it('never returns a private native/provider exception', async () => {
     h.readRestart.mockRejectedValue(new Error('/private/REVIEW_SECRET'));
     expect(await call(IPC.MANAGED.RESTART_STATUS, '/fixture', 'a')).toEqual({ ok: false, code: 'failed', message: 'Restart status is unavailable. No lifecycle action was taken.' });
+  });
+});
+
+describe('PREVIEW_SETUP exact wildcard expansion (#6004 Phase 1B-2)', () => {
+  it('passes real buildWildcardContext renderInstructions and estimatedBudget: false for existing Antigravity agents', async () => {
+    h.getDurableConfig.mockResolvedValue({
+      id: 'ag-1',
+      name: 'antigravity-agent-long-name',
+      color: 'blue',
+      createdAt: '2026-12-20T00:00:00.000Z',
+      orchestrator: ANTIGRAVITY_PROVIDER_ID,
+      worktreePath: '/repo/demo/.clubhouse/agents/antigravity-agent-long-name',
+      branch: 'antigravity-agent-long-name/standby',
+    });
+
+    // Simulate a block whose raw text is <= 24,000 bytes before @@AgentName/@@Path expansion,
+    // but exceeds 24,000 UTF-8 bytes once real wildcards are expanded (matching saveSetup).
+    const rawBlock = 'x'.repeat(23960) + ' @@AgentName @@Path';
+    h.service.projectSetup.mockImplementation(async (_setup: unknown, opts: { renderInstructions?: (s: string) => string; estimatedBudget?: boolean }) => {
+      const rendered = opts.renderInstructions ? opts.renderInstructions(rawBlock) : rawBlock;
+      const antigravityBudget = evaluateAntigravityInstructionsBudget(rendered, [], { estimated: opts.estimatedBudget === true });
+      const blocked = !antigravityBudget.fits;
+      return {
+        summary: {
+          target: { provider: ANTIGRAVITY_PROVIDER_ID, runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+          executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '0'.repeat(64) },
+          blocked,
+          reasons: blocked ? [{ code: 'antigravity_instructions_too_large', message: 'Too large', affectedItems: ['b1'] }] : [],
+          plugins: [],
+          constituents: [],
+          inertConstituents: [],
+        },
+        antigravityBudget,
+        blocked,
+        reasons: blocked ? [{ code: 'antigravity_instructions_too_large', message: 'Too large', affectedItems: ['b1'] }] : [],
+      };
+    });
+
+    const res = await call(IPC.MANAGED.PREVIEW_SETUP, {
+      setup: { blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+      projectPath: '/repo/demo',
+      agentId: 'ag-1',
+    }) as { ok: boolean; value: { antigravityBudget: { bytes: number; fits: boolean; estimated: boolean }; blocked: boolean } };
+
+    expect(res.ok).toBe(true);
+    expect(res.value.antigravityBudget.estimated).toBe(false);
+    expect(res.value.antigravityBudget.bytes).toBeGreaterThan(24000);
+    expect(res.value.antigravityBudget.fits).toBe(false);
+    expect(res.value.blocked).toBe(true);
+
+    // Template preview (no projectPath/agentId) uses estimatedBudget: true and no renderInstructions.
+    const tplRes = await call(IPC.MANAGED.PREVIEW_SETUP, {
+      setup: { blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+      provider: ANTIGRAVITY_PROVIDER_ID,
+    }) as { ok: boolean; value: { antigravityBudget: { bytes: number; fits: boolean; estimated: boolean }; blocked: boolean } };
+
+    expect(tplRes.ok).toBe(true);
+    expect(tplRes.value.antigravityBudget.estimated).toBe(true);
+    expect(tplRes.value.antigravityBudget.bytes).toBeLessThanOrEqual(24000);
+    expect(tplRes.value.antigravityBudget.fits).toBe(true);
   });
 });
