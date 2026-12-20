@@ -13,6 +13,7 @@ const fx = vi.hoisted(() => ({
   deliveryIdentity: { boardIncarnation: 'a'.repeat(32) as string | null, hold: null as import('../../shared/group-project-types').GroupProjectDeliveryHold | null },
   machineId: { ok: true as const, machineId: 'b'.repeat(32) } as import('./local-machine-id').LocalMachineIdResult,
   messages: [] as BulletinMessage[],
+  boards: new Map<string, string>(),
   changeListeners: new Set<(c: GroupProjectChange) => void>(),
   connected: new Set<(agentId: string) => void>(),
   alive: new Set<string>(),
@@ -21,6 +22,15 @@ const fx = vi.hoisted(() => ({
   telCount: vi.fn(),
 }));
 
+// Exercise the real bootstrap producers with only their filesystem leaf mocked.
+vi.mock('./group-project-paths', () => ({ bulletinPath: (id: string) => `/boards/${id}`, groupProjectDir: (id: string) => `/boards/${id}` }));
+vi.mock('fs/promises', () => ({
+  access: vi.fn(async (file: string): Promise<void> => { if (!fx.boards.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }),
+  readFile: vi.fn(async (file: string): Promise<string> => fx.boards.get(file)!),
+  mkdir: vi.fn(async (): Promise<void> => undefined),
+}));
+vi.mock('./settings-store', () => ({ replaceFile: vi.fn(async (file: string, body: string): Promise<void> => { fx.boards.set(file, body); }) }));
+vi.mock('../telemetry/persist', () => ({ persist: { timed: async (_store: string, work: () => Promise<unknown>) => work() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 // Lead is a grant on the group project (#3360).
 const urgentCounts = vi.hoisted(() => new Map<string, number>());
@@ -133,6 +143,8 @@ vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => fx.connected.delete(fn); },
 }));
 
+import { _resetAllBoardsForTesting, ensureProjectChannels, ensureInboxChannel, getBulletinBoard } from './group-project-bulletin';
+import { readWriteRequest } from '../../shared/group-project-network';
 import { groupProjectHost } from './group-project-host';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { _clearDeliveryLedgerForTesting } from './group-project-delivery-ledger';
@@ -172,6 +184,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   _clearDeliveryLedgerForTesting();
   seq = 0;
+  _resetAllBoardsForTesting();
+  fx.boards.clear();
   receipts.clear();
   urgentCounts.clear();
   wake.mockReset();
@@ -192,6 +206,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetDeliveryForTesting();
+  _resetAllBoardsForTesting();
   bindingManager._resetForTesting();
   vi.useRealTimers();
 });
@@ -621,4 +636,80 @@ it('keeps unread on a membership refresh that only temporarily omits a member', 
   for (const fn of fx.changeListeners) fn({ groupProjectId: 'gp1', seq: 11, part: 'membership' });
   await vi.advanceTimersByTimeAsync(0);
   expect(receipts.get('gp1dev')).toBe(10);
+});
+
+describe('housekeeping provenance (#3771)', () => {
+  // This regression reaches the notice assertion on unchanged main: its sender-label filter drops the post.
+  it.each(['live', 'reconnect'] as const)('notifies for a bare system author on %s', async (path) => {
+    const dev = runtime('dev');
+    receipts.set('gp1dev', 0);
+    if (path === 'live') {
+      await post('system', 'general', 'authored');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    } else {
+      fx.messages = [{ id: 'authored-system', seq: 1, sender: 'system', topic: 'general', body: 'authored', timestamp: '' }];
+      for (const fn of fx.connected) fn('dev');
+      await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    }
+    expect(sentTexts(dev)).toEqual([expect.stringContaining('1 new message in "general" from "system"')]);
+  });
+
+  it.each([['live', false], ['reconnect', false], ['live', true], ['reconnect', true]] as const)('delivers authored system labels and excludes real bootstrap on %s (legacy: %s)', async (path, legacy) => {
+    const dev = runtime('dev');
+    receipts.set('gp1dev', 0);
+    await ensureProjectChannels('gp1', 1);
+    await ensureInboxChannel('gp1', 'dev', undefined, 1);
+    const board = getBulletinBoard('gp1');
+    const seeds = await board.getAllMessages();
+    expect(seeds).toHaveLength(3);
+    expect(seeds.every((m) => m.housekeeping === true && m.seq === 1)).toBe(true);
+    const agent = await board.postMessage('system', 'general', 'authored agent', 1, undefined, 'qa');
+    const person = await board.postMessage('system', 'general', seeds.find((m) => m.topic === 'general')!.body, 2);
+    const reserved = await board.postMessage('someone', 'system', 'reserved topic', 3);
+    fx.messages = [...seeds, agent, person, reserved];
+    if (legacy) {
+      const topics: Record<string, BulletinMessage[]> = {};
+      for (const message of fx.messages) {
+        const stored = { ...message };
+        delete stored.housekeeping;
+        (topics[stored.topic] ??= []).push(stored);
+      }
+      fx.boards.set('/boards/gp1', JSON.stringify({ topics, protectedTopics: ['general', 'control', 'inbox-dev'] }));
+      _resetAllBoardsForTesting();
+      fx.messages = await getBulletinBoard('gp1').getAllMessages();
+    }
+    if (path === 'live') {
+      for (const message of fx.messages) {
+        for (const fn of fx.changeListeners) fn({ groupProjectId: 'gp1', seq: message.seq!, part: 'board', messageId: message.id });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    } else {
+      for (const fn of fx.connected) fn('dev');
+      await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    }
+    expect(sentTexts(dev)).toEqual([expect.stringContaining('2 new messages in "general" from "system"')]);
+    expect(ledgerState.attempts.filter((a) => a.recipient.agentId === 'dev').flatMap((a) => a.postIds).sort()).toEqual([agent.id, person.id].sort());
+  });
+
+  it.each(['live', 'reconnect'] as const)('remote forged provenance remains authored and notifies on %s', async (path) => {
+    const dev = runtime('dev');
+    receipts.set('gp1dev', 0);
+    const request = readWriteRequest({ v: 1, writes: [{ id: 'remote-post', groupProjectId: 'gp1', queuedAt: new Date().toISOString(), author: { label: 'user' },
+      write: { op: 'post', sender: 'system', topic: 'general', body: 'remote person', housekeeping: true } }] });
+    const input = request.writes[0].write;
+    expect(input).not.toHaveProperty('housekeeping');
+    if (input.op !== 'post') throw new Error('Expected post');
+    const message = await getBulletinBoard('gp1').postMessage(input.sender, input.topic, input.body, 1);
+    expect(message.housekeeping).toBe(false);
+    fx.messages = [message];
+    if (path === 'live') {
+      for (const fn of fx.changeListeners) fn({ groupProjectId: 'gp1', seq: 1, part: 'board', messageId: message.id });
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    } else {
+      for (const fn of fx.connected) fn('dev');
+      await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    }
+    expect(sentTexts(dev)).toEqual([expect.stringContaining('1 new message in "general" from "system"')]);
+  });
 });

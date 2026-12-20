@@ -286,12 +286,14 @@ export interface GroupProjectScopeOptions {
 
 /** A message posted to the bulletin board. */
 export interface BulletinMessage {
+  /** Set only by local channel bootstrap; false distinguishes authored posts from legacy seeds. */
+  housekeeping?: boolean;
   /** Bypass notice batching and notice rate limits; never interrupt a turn. */
   urgent?: boolean;
   id: string;            // "msg_<timestamp>_<random>"
   /** Host-relative authenticated agent address; absent on older/user messages. */
   senderAddress?: string;
-  sender: string;        // "agentName@projectName" or "system"
+  sender: string;        // display label; never authentication or housekeeping provenance
   topic: string;         // freeform; "system" is reserved
   body: string;          // up to ~100KB
   timestamp: string;     // ISO 8601
