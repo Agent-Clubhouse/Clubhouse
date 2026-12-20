@@ -42,3 +42,12 @@ describe('subscriptions (#3042)', () => {
       .toBe('When web is pushed, pulled or fetched (main) → Tell the Dispatcher');
   });
 });
+
+it('supports a delayed queued-message subscription without including message content', () => {
+  const trigger = { kind: 'event', event: 'agent.message_queued', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 } as const;
+  expect(suggestSubscriptionName(trigger, 'pm', names)).toBe('Tell pm when release-lead has a message queued for 30 seconds');
+  expect(suggestSubscriptionName({ ...trigger, delaySeconds: undefined, delayMinutes: 5 }, 'pm', names)).toBe('Tell pm when release-lead has a message queued for 5 minutes');
+  expect(isSubscriptionShape({ trigger, steps: [subscriptionStep('pm', undefined)] }, 'pm')).toBe(true);
+  expect(describeAction({ trigger, steps: [subscriptionStep('pm', undefined)], subscription: true }, names))
+    .toContain('has a message queued for 30 seconds → Tell pm');
+});

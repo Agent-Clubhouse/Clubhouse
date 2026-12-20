@@ -111,6 +111,7 @@ const EVENT_PHRASES: Record<ActionEventKind, string> = {
   'agent.turn_failed': 'has a turn fail',
   'agent.idle': 'goes idle',
   'agent.no_progress': 'makes no progress',
+  'agent.message_queued': 'has a message still queued',
   'agent.waiting': 'waits on you',
   'agent.error': 'hits an error',
   'agent.compacted': 'compacts its context',
@@ -146,6 +147,7 @@ export const EVENT_LABELS: Record<ActionEventKind, string> = {
   'agent.turn_failed': 'Has a turn fail',
   'agent.idle': 'Goes idle for a while',
   'agent.no_progress': 'Makes no progress for a while',
+  'agent.message_queued': 'A queued message is not picked up',
   'agent.waiting': 'Waits on you',
   'agent.error': 'Hits an error',
   'agent.compacted': 'Compacts its context',
@@ -205,6 +207,7 @@ export function describeTrigger(trigger: ActionTrigger, names: ActionNames = NO_
     : trigger.delayMinutes ? formatMinutes(trigger.delayMinutes) : undefined;
   let description = trigger.event === 'agent.idle'
     ? `${subject} goes idle for ${delay ?? formatMinutes(0)}`
+    : trigger.event === 'agent.message_queued' ? `${subject} has a message queued for ${delay ?? formatMinutes(0)}`
     : trigger.event === 'agent.no_progress' ? `${subject} makes no progress for ${delay ?? formatMinutes(0)}`
     : delay ? `${delay} after ${what}` : `When ${what}`;
   if (src.kind === 'any') description += `, grouped for ${trigger.coalesceSeconds ?? DEFAULT_COALESCE_SECONDS} seconds from the first ${trigger.event === 'agent.quick_finished' ? 'finish' : 'turn'}`;

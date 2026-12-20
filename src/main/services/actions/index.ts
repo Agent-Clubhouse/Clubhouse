@@ -1,3 +1,5 @@
+import { onLocalQueueTransition } from '../message-queue-events';
+import { withoutGroupWriteScope } from '../group-project-write-authority';
 import { readSelectedActionRelationshipPage, unavailableActionRelationshipPage, type SelectedActionPageOptions } from './selected-details-page';
 import { projectActionDetails } from './details-read';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -40,7 +42,7 @@ import { pendingInteractions } from '../mobile-control';
 import { summarizePendingQuestions, summarizePendingPermissions } from '../agent-runtime/pending-interaction-summary';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
-import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
+import { currentAgentChain, isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
 import { getAgentRuntime } from '../agent-runtime';
 import { lastSleepReason } from '../agent-runtime/last-sleep-reason';
 import { listPendingForAgent } from '../annex-permission-queue';
@@ -142,6 +144,9 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   // The Dispatcher counts as an agent here, so its subscriptions can message it (#3042).
   agentExists: (id) => !!knownAgent(id) || isDispatcherAgentId(id),
   isRunning: (id) => isAgentRunning(id),
+  // Local queues and restart custody are in-memory. An absent runtime after app
+  // relaunch is conclusive absence, so persisted waits must fail closed.
+  isMessageStillQueued: (id, messageId) => getAgentRuntime(id)?.getPendingSnapshot?.()?.queuedMessages?.some((message) => message.messageId === messageId) ?? false,
   sleepReason: (id) => isAgentRunning(id) ? undefined : lastSleepReason(id),
   isWaiting: (id) => {
     const runtime = getAgentRuntime(id);
@@ -559,6 +564,9 @@ async function startActionsNow(): Promise<void> {
     }
     engine?.handleEvent(event);
   }));
+  unsubs.push(onLocalQueueTransition((event) => withoutGroupWriteScope(() => {
+    engine?.handleQueueTransition(event, currentAgentChain(event.agentId, event.at));
+  })));
   const onSuspend = () => engine?.suspend();
   powerMonitor.on('suspend', onSuspend);
   unsubs.push(() => powerMonitor.removeListener('suspend', onSuspend));
