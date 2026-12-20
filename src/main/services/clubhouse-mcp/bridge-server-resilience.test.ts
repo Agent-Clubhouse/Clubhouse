@@ -148,7 +148,7 @@ describe('MCP bridge request resilience', () => {
   it.each(['error', 'close', 'aborted'])('settles an incomplete body on %s without writing a response', async (event) => {
     const req = Object.assign(new EventEmitter(), {
       url: `/mcp/${agentId}`, method: 'POST', headers: { 'x-clubhouse-nonce': nonce }, destroyed: false,
-    }) as http.IncomingMessage;
+    }) as unknown as http.IncomingMessage;
     const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as http.ServerResponse;
     const completion = transport.handler!(req, res);
     req.emit('data', Buffer.from('{'));
@@ -164,7 +164,7 @@ describe('MCP bridge request resilience', () => {
   it('ends a response safely if an SSE write throws after sending headers', async () => {
     const req = Object.assign(new EventEmitter(), {
       url: `/mcp/${agentId}/events`, method: 'GET', headers: { 'x-clubhouse-nonce': nonce },
-    }) as http.IncomingMessage;
+    }) as unknown as http.IncomingMessage;
     const res = {
       headersSent: false, writableEnded: false,
       writeHead: vi.fn(() => { res.headersSent = true; }),
