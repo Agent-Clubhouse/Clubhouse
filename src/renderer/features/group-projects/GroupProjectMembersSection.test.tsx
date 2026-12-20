@@ -44,6 +44,30 @@ describe('GroupProjectMembersSection', () => {
     expect(add).toHaveBeenCalledWith('gp1', 'dev');
   });
 
+  it('shows remote exclusion labels and restores only the selected qualified identity', async () => {
+    const laptop = 'durable_builder@bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb:bb';
+    const desktop = 'durable_builder@cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc';
+    const excluded = [
+      { agentId: laptop, name: 'Builder (Laptop)', excludedAt: '2026-12-01' },
+      { agentId: desktop, name: 'Builder (Desktop)', excludedAt: '2026-12-01' },
+      { agentId: 'builder', name: 'Builder', excludedAt: '2026-12-01' },
+      { agentId: 'durable_unknown@offline', name: 'Unavailable agent (Travel Mac)', excludedAt: '2026-12-01' },
+    ];
+    vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view({ excluded }));
+    const add = vi.spyOn(window.clubhouse.groupProject, 'addMember').mockResolvedValue(view({ excluded: excluded.filter((entry) => entry.agentId !== desktop) }));
+    render(<GroupProjectMembersSection groupProjectId="gp1" />);
+    const list = await screen.findByRole('list', { name: 'Excluded agents' });
+    expect(list).toHaveTextContent('Builder (Laptop)');
+    expect(list).toHaveTextContent('Builder (Desktop)');
+    expect(list).toHaveTextContent('Unavailable agent (Travel Mac)');
+    expect(list).not.toHaveTextContent('durable_');
+    fireEvent.click(screen.getByRole('button', { name: 'Include Builder (Desktop) again' }));
+    await waitFor(() => expect(add).toHaveBeenCalledExactlyOnceWith('gp1', desktop));
+    expect(screen.getByRole('button', { name: 'Include Builder (Laptop) again' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Include Builder again' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Include Builder (Desktop) again' })).not.toBeInTheDocument();
+  });
+
   it('shows the one-time offer with who would join, and answers it', async () => {
     vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view({
       autoJoin: false,

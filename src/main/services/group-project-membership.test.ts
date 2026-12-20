@@ -88,6 +88,7 @@ import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
 import { hostStatePath } from './group-project-paths';
 import * as coverageService from './group-project-coverage';
+import * as annexPeers from './annex-peers';
 import { listCoverage } from './group-project-coverage';
 import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-project-lifecycle';
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
@@ -1101,6 +1102,96 @@ async function linkedGroup() {
   await start();
 }
 function linkCopy() { fx.linkGroups = [[{ machine: SELF, projectId: PROJ_A.id }, { machine: REMOTE, projectId: 'remote_project' }]]; }
+
+describe('excluded remote member labels (#3725)', () => {
+  const address = remoteAddress('durable_historical');
+  const excludedAt = '2026-12-01T00:00:00.000Z';
+
+  async function historical(extra: Record<string, unknown> = {}) {
+    await linkedGroup();
+    linkCopy();
+    await updateMembership('gp_linked', (draft) => {
+      draft.excluded.push({ address, excludedAt, ...extra });
+    });
+  }
+
+  it('resolves nameless historical exclusions from verified linked inventory and restores their exact address', async () => {
+    await historical();
+    fx.satellites[0].snapshot = remoteSnapshot([agent('durable_historical', { name: 'Builder' })]);
+    expect((await describeMembership('gp_linked')).excluded).toEqual([
+      { agentId: address, name: 'Builder (Laptop)', excludedAt },
+    ]);
+    await addMember('gp_linked', address);
+    expect((await getMembership('gp_linked')).excluded).toEqual([]);
+    expect((await getMembership('gp_linked')).explicit).toContainEqual(expect.objectContaining({ address, name: 'Builder' }));
+  });
+
+  it('saves the live name and computer when excluding, even if the explicit name is stale', async () => {
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    fx.satellites[0].snapshot = remoteSnapshot([agent('remote', { name: 'Renamed Builder' })]);
+    await excludeMember('gp_linked', remoteAddress('remote'));
+    expect((await getMembership('gp_linked')).excluded).toContainEqual(expect.objectContaining({
+      address: remoteAddress('remote'), name: 'Renamed Builder', computerName: 'Laptop',
+    }));
+    fx.satellites = [];
+    restart();
+    expect((await describeMembership('gp_linked')).excluded).toContainEqual(expect.objectContaining({
+      agentId: remoteAddress('remote'), name: 'Renamed Builder (Laptop)',
+    }));
+  });
+
+  it.each(['name', 'savedName'])('uses a saved %s while the remote computer is offline', async (field) => {
+    await historical({ [field]: 'Saved Builder', computerName: 'Old Laptop' });
+    fx.satellites[0].state = 'disconnected';
+    fx.satellites[0].snapshot = remoteSnapshot([agent('durable_historical', { name: 'Unverified Builder' })]);
+    expect((await describeMembership('gp_linked')).excluded).toEqual([
+      { agentId: address, name: 'Saved Builder (Laptop)', excludedAt },
+    ]);
+  });
+
+  it('shows an explicit unavailable label with a snapshot computer name for an offline nameless exclusion', async () => {
+    await historical({ name: address });
+    fx.satellites[0].state = 'disconnected';
+    fx.satellites[0].alias = '';
+    fx.satellites[0].snapshot = { ...remoteSnapshot([agent('durable_historical', { name: 'Unverified Builder' })]), machine: { name: 'Travel Mac' } };
+    expect((await describeMembership('gp_linked')).excluded).toEqual([
+      { agentId: address, name: 'Unavailable agent (Travel Mac)', excludedAt },
+    ]);
+    fx.satellites = [];
+    expect((await describeMembership('gp_linked')).excluded[0].name).toBe('Unavailable agent (Unknown computer)');
+    expect((await getMembership('gp_linked')).excluded[0].address).toBe(address);
+  });
+
+  it('uses a known paired peer alias even without a satellite snapshot', async () => {
+    await historical();
+    fx.satellites = [];
+    vi.spyOn(annexPeers, 'peekPeerAlias').mockImplementation((machine) => machine === REMOTE ? 'Paired Mac' : undefined);
+    expect((await describeMembership('gp_linked')).excluded[0].name).toBe('Unavailable agent (Paired Mac)');
+  });
+
+  it('does not trust a connected but incomplete inventory for a historical name', async () => {
+    await historical();
+    fx.satellites[0].snapshotUnavailable = true;
+    fx.satellites[0].snapshot = remoteSnapshot([agent('durable_historical', { name: 'Unverified Builder' })]);
+    expect((await describeMembership('gp_linked')).excluded[0].name).toBe('Unavailable agent (Laptop)');
+  });
+
+  it('disambiguates the same name locally and on two computers and restores only the selected address', async () => {
+    await historical();
+    const otherMachine = 'cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc:cc';
+    const otherAddress = `durable_historical@${otherMachine}`;
+    fx.satellites[0].snapshot = remoteSnapshot([agent('durable_historical', { name: 'Builder' })]);
+    fx.satellites.push({ fingerprint: otherMachine, alias: 'Desktop', state: 'connected', snapshot: fx.satellites[0].snapshot });
+    fx.linkGroups[0].push({ machine: otherMachine, projectId: 'remote_project' });
+    fx.configs.get(PROJ_A.path)!.push(agent('durable_historical', { name: 'Builder' }));
+    await updateMembership('gp_linked', (draft) => {
+      draft.excluded.push({ address: otherAddress, excludedAt }, { address: 'durable_historical', excludedAt });
+    });
+    expect((await describeMembership('gp_linked')).excluded.map((entry) => entry.name)).toEqual(['Builder (Laptop)', 'Builder (Desktop)', 'Builder']);
+    await addMember('gp_linked', otherAddress);
+    expect((await getMembership('gp_linked')).excluded.map((entry) => entry.address)).toEqual([address, 'durable_historical']);
+  });
+});
 
 describe('linked automatic membership (#3546)', () => {
   afterEach(() => vi.restoreAllMocks());
