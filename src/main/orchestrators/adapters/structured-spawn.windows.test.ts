@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { killStructuredChild, resolveStructuredSpawn, type StructuredSpawnCommand } from './structured-spawn';
+import { discoveryTimingFromStderr, WindowsTreeCleanupError, treeCleanupDiagnostics, killStructuredChild, resolveStructuredSpawn, type StructuredSpawnCommand } from './structured-spawn';
 import { writeFakeCliShims, type FakeCliReport } from './testing/fake-cli';
 import { clearBinaryCache, findBinaryInPath } from '../shared';
 
@@ -197,4 +197,35 @@ describe.runIf(process.platform === 'win32')('arguments through a real launch ar
     expect(cmd.binary).toBe('node');
     expect(argv).toEqual(args);
   }, 20_000);
+});
+
+
+describe('Windows discovery timing diagnostics', () => {
+  const entered = 'clubhouse-tree-discovery:script_entered';
+  const started = 'clubhouse-tree-discovery:query_started';
+  const returned = 'clubhouse-tree-discovery:query_returned';
+  const diagnostics = (stderr: string) => treeCleanupDiagnostics(new WindowsTreeCleanupError(
+    'discovery', 'timeout', undefined, { elapsedMs: 10000, ...discoveryTimingFromStderr(stderr, 1000) },
+  ));
+
+  it('reports numeric startup and query durations with the phase', () => {
+    expect(diagnostics(`${entered}:1123\n${started}\n${returned}:45\n`)).toEqual({
+      cleanupStep: 'discovery', cleanupOutcome: 'timeout', cleanupElapsedMs: 10000,
+      cleanupDiscoveryPhase: 'query_returned', cleanupStartupMs: 123, cleanupQueryMs: 45,
+    });
+  });
+
+  it('omits timings before entry and query timing while the query is running', () => {
+    expect(diagnostics('')).toEqual({ cleanupStep: 'discovery', cleanupOutcome: 'timeout', cleanupElapsedMs: 10000 });
+    expect(diagnostics(`${entered}:1123\n${started}\n`)).toEqual({
+      cleanupStep: 'discovery', cleanupOutcome: 'timeout', cleanupElapsedMs: 10000,
+      cleanupDiscoveryPhase: 'query_started', cleanupStartupMs: 123,
+    });
+  });
+
+  it.each(['-1', 'NaN', '999999999999999999999999999999', 'private output'])('omits invalid values: %s', (value) => {
+    const result = diagnostics(`${entered}:${value}\n${started}\n${returned}:${value}\n`);
+    expect(result).toEqual({ cleanupStep: 'discovery', cleanupOutcome: 'timeout', cleanupElapsedMs: 10000, cleanupDiscoveryPhase: 'query_returned' });
+    expect(JSON.stringify(result)).not.toContain(value);
+  });
 });
