@@ -11,6 +11,7 @@ import { parentLinkFields } from './parentLink';
 import { clearResumeEntries } from '../../services/resume-entries';
 import { isRemoteProjectId } from '../remoteProjectStore';
 import { createRunGit } from '../../features/agents/states/run-git';
+import { tel } from '../../telemetry';
 
 export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): AgentLifecycleSlice {
   return {
@@ -396,6 +397,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
         return { ok: false, message: result.message };
       }
+      const failedStops: string[] = [];
       if (agent?.kind === 'durable') {
         // Main already stops quick runs inside the worktree. Only after it
         // accepts deletion do we clean up parent-linked runs elsewhere too.
@@ -404,15 +406,43 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         );
         for (const child of children) {
           const active = child.status === 'running' || child.status === 'spawning' || child.status === 'waking';
-          if (active) await get().killAgent(child.id, projectPath);
-          // onExit captures the row before reading its summary/transcript,
-          // writes the finished record, then removes it. A kill IPC response
-          // need not mean that renderer callback has started yet.
-          if (!active || !(child.mission || child.headless)) get().removeAgent(child.id);
+          if (active) {
+            try {
+              await get().killAgent(child.id, projectPath, { waitForExit: true });
+            } catch (err) {
+              tel.exception(err, { handled: true });
+              failedStops.push(child.name);
+              // Main already deleted the parent. Keep a potentially live child
+              // visible, but continue reconciling the remaining children.
+              continue;
+            }
+          }
+          if (!active || !(child.mission || child.headless)) {
+            get().removeAgent(child.id);
+          } else if (get().agents[child.id]) {
+            // onExit captures the row before awaiting summary/transcript reads.
+            // Give a queued renderer exit a short grace period after main's
+            // waitForExit. Main can also resolve without emitting an exit, so
+            // don't rely on stale cleanup (which retains protected rows).
+            const spawnedAt = get().agentSpawnedAt[child.id];
+            // This one-shot belongs to the store, not the delete dialog: it
+            // expires even after the dialog unmounts and never reschedules.
+            setTimeout(() => {
+              const state = get();
+              const current = state.agents[child.id];
+              if (current?.kind === 'quick' && current.status === 'sleeping'
+                && current.parentAgentId === agentId && state.agentSpawnedAt[child.id] === spawnedAt) {
+                state.removeAgent(child.id);
+              }
+            }, 1_000);
+          }
         }
       }
       get().removeAgent(agentId);
-      return { ok: true, message: result.message };
+      const stopWarning = failedStops.length > 0
+        ? `Could not stop ${plural(failedStops.length, 'quick agent', 'quick agents')}: ${joinNames(failedStops)}. Their rows were kept so you can try stopping them again.`
+        : '';
+      return { ok: true, message: [result.message, stopWarning].filter(Boolean).join(' ') };
     },
   };
 }

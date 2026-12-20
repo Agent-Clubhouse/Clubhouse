@@ -631,6 +631,8 @@ describe('initAppEventBridge', () => {
     };
 
     describe.each(['force', 'save-patch'] as const)('accepted %s parent deletion (#4511)', mode => {
+      beforeEach(() => { vi.useFakeTimers(); });
+      afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
       it.each([false, true])('preserves a delayed exit and finished record (headless: %s)', async headless => {
         const addCompleted = vi.fn();
         const state: AgentState = {
@@ -662,12 +664,14 @@ describe('initAppEventBridge', () => {
         vi.mocked(consumeCancelled).mockReturnValueOnce(true);
 
         expect(await state.executeDelete('target', mode, '/repo')).toEqual({ ok: true, message: 'Deleted' });
-        expect(window.clubhouse.agent.killAgent).toHaveBeenCalledExactlyOnceWith('q1', '/repo', undefined);
+        expect(window.clubhouse.agent.killAgent).toHaveBeenCalledExactlyOnceWith('q1', '/repo', true);
         expect(state.agents.target).toBeUndefined();
         expect(state.agents.q1).toBeDefined();
         expect(state.cancelledAgentIds.q1).toBe(true);
         expect(addCompleted).not.toHaveBeenCalled();
 
+        vi.advanceTimersByTime(999);
+        expect(state.agents.q1).toBeDefined();
         const onExit = vi.mocked(window.clubhouse.pty.onExit).mock.calls[0][0];
         await onExit('q1', 137);
         expect(addCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -675,6 +679,9 @@ describe('initAppEventBridge', () => {
         }));
         expect(state.agents.q1).toBeUndefined();
         expect(state.removeAgent).toHaveBeenCalledWith('q1');
+        vi.advanceTimersByTime(1);
+        expect(state.removeAgent).toHaveBeenCalledTimes(2); // parent and child, no fallback duplicate
+        expect(addCompleted).toHaveBeenCalledTimes(1);
       });
     });
 

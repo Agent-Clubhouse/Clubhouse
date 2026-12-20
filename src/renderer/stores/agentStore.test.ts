@@ -1755,10 +1755,58 @@ describe('agentStore', () => {
       });
       await getState().executeDelete('target', mode, projectPath);
       // Running child should be killed
-      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child_1', projectPath, undefined);
+      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child_1', projectPath, true);
       // Both children removed from store
       expect(getState().agents['child_1']).toBeUndefined();
       expect(getState().agents['child_2']).toBeUndefined();
+    });
+
+    it('continues accepted deletion after a child stop rejects and reports the retained child', async () => {
+      vi.useFakeTimers();
+      const failed = seedAgent({ id: 'child_1', name: 'Scout', kind: 'quick', parentAgentId: 'target', mission: 'inspect' });
+      seedAgent({ id: 'child_2', name: 'Fixer', kind: 'quick', parentAgentId: 'target' });
+      vi.mocked(window.clubhouse.agent.deleteAgent).mockResolvedValueOnce({ ok: true, message: 'Deleted', deleted: true });
+      vi.mocked(window.clubhouse.agent.killAgent).mockRejectedValueOnce(new Error('IPC transport failed'));
+
+      expect(await getState().executeDelete('target', 'force', projectPath)).toEqual({
+        ok: true,
+        message: 'Deleted Could not stop 1 quick agent: Scout. Their rows were kept so you can try stopping them again.',
+      });
+      expect(window.clubhouse.agent.killAgent).toHaveBeenNthCalledWith(1, 'child_1', projectPath, true);
+      expect(window.clubhouse.agent.killAgent).toHaveBeenNthCalledWith(2, 'child_2', projectPath, true);
+      expect(getState().agents.target).toBeUndefined();
+      expect(getState().deleteDialogAgent).toBeNull();
+      expect(getState().agents.child_2).toBeUndefined();
+      vi.advanceTimersByTime(1_000);
+      expect(getState().agents.child_1).toBe(failed);
+      expect(getState().agents.child_1.status).toBe('running');
+    });
+
+    it.each([false, true])('prunes a stopped quick run without an exit event, even when selected (headless: %s)', async headless => {
+      vi.useFakeTimers();
+      seedAgent({ id: 'child', kind: 'quick', parentAgentId: 'target', headless, mission: headless ? undefined : 'inspect' });
+      useAgentStore.setState({ activeAgentId: 'child', agentSpawnedAt: { child: 1_000 } });
+
+      expect(await getState().executeDelete('target', 'force', projectPath)).toEqual({ ok: true, message: '' });
+      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('child', projectPath, true);
+      expect(getState().agents.child.status).toBe('sleeping');
+      vi.advanceTimersByTime(999);
+      expect(getState().agents.child).toBeDefined();
+      vi.advanceTimersByTime(1);
+      expect(getState().agents.child).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not prune a child restarted during the exit grace period', async () => {
+      vi.useFakeTimers();
+      seedAgent({ id: 'child', kind: 'quick', parentAgentId: 'target', mission: 'inspect' });
+      useAgentStore.setState({ agentSpawnedAt: { child: 1_000 } });
+      await getState().executeDelete('target', 'force', projectPath);
+      // A subsequent run may already have gone back to sleep before fallback.
+      useAgentStore.setState({ agentSpawnedAt: { child: 2_000 } });
+      vi.advanceTimersByTime(1_000);
+      expect(getState().agents.child).toBeDefined();
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it.each(['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'] as const)('%s refusal preserves running and sleeping child quick agents', async mode => {
