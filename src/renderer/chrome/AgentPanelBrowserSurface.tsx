@@ -39,23 +39,23 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
         .then(() => { if (!active) void window.clubhouse.panelBrowser.unregisterTab(scope.agentId, id).catch(report); }).catch(report);
     };
     const destination = (event: Event) => (event as Event & { url?: string }).url ?? view.getURL();
-    const checkNavigation = (event: Event, committed: boolean) => {
-      if (blockedRef.current) { event.preventDefault(); return false; }
+    // Main's applyWebviewGuestGuards provides cancellable pre-load scheme/file://
+    // enforcement for persist:plugin-browser. Renderer navigation events cannot cancel
+    // loading; these checks refuse/unmount the guest as defense in depth for renderer
+    // protocol settings such as allowLocalhost.
+    const checkNavigation = (event: Event) => {
+      if (blockedRef.current) return false;
       const result = validateUrl(destination(event), protocolsRef.current);
       if (result.valid) return true;
-      event.preventDefault();
       setError(result.error ?? 'Navigation refused by Browser policy.');
-      if (committed) {
-        // Remove the guest immediately on the next render, including its agent binding.
-        blockedRef.current = true;
-        setBlocked(true);
-      }
+      blockedRef.current = true;
+      setBlocked(true);
       return false;
     };
-    const willNavigate = (event: Event) => { checkNavigation(event, false); };
-    const redirect = (event: Event) => { checkNavigation(event, true); };
+    const willNavigate = (event: Event) => { checkNavigation(event); };
+    const redirect = (event: Event) => { checkNavigation(event); };
     const navigate = (event: Event) => {
-      if (!checkNavigation(event, true)) return;
+      if (!checkNavigation(event)) return;
       const currentUrl = destination(event);
       setError('');
       setAddress(currentUrl); setPageUrl(currentUrl);

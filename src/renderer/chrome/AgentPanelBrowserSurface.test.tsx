@@ -71,7 +71,7 @@ it('pins page notes to the scoped agent and loaded URL', async () => {
 it.each(['http://localhost:3000', 'file:///etc/passwd'])('refuses guest link navigation to %s', destination => {
   const view = render(<AgentPanelBrowserSurface scope={scope} />);
   const guest = view.container.querySelector('webview')!;
-  const event = Object.assign(new Event('will-navigate', { cancelable: true }), { url: destination });
+  const event = Object.assign(new Event('will-navigate'), { url: destination });
   fireEvent(guest, event);
   expect(event.defaultPrevented).toBe(true);
   expect(screen.getByRole('alert')).toHaveTextContent('disabled');
@@ -79,6 +79,10 @@ it.each(['http://localhost:3000', 'file:///etc/passwd'])('refuses guest link nav
   expect(screen.getByLabelText('Address')).toHaveValue('https://example.com');
 });
 it.each([
+  ['will-navigate', 'http://localhost:3000'],
+  ['will-navigate', 'file:///etc/passwd'],
+  ['did-navigate-in-page', 'http://localhost:3000'],
+  ['did-navigate-in-page', 'file:///etc/passwd'],
   ['did-redirect-navigation', 'http://localhost:3000'],
   ['did-redirect-navigation', 'file:///etc/passwd'],
   ['did-navigate', 'http://localhost:3000'],
@@ -96,12 +100,13 @@ it('accepts allowed guest links and redirects and removes listeners on teardown'
   const view = render(<AgentPanelBrowserSurface scope={scope} />);
   const guest = view.container.querySelector('webview')!;
   const remove = vi.spyOn(guest, 'removeEventListener');
-  const event = Object.assign(new Event('will-navigate', { cancelable: true }), { url: 'https://example.com/next' });
+  const event = Object.assign(new Event('will-navigate'), { url: 'https://example.com/next' });
   fireEvent(guest, event);
-  expect(event.defaultPrevented).toBe(false);
+  expect(view.container.querySelector('webview')).toBe(guest);
   fireEvent(guest, Object.assign(new Event('did-redirect-navigation'), { url: 'https://example.com/final' }));
   fireEvent(guest, Object.assign(new Event('did-navigate'), { url: 'https://example.com/final' }));
-  expect(screen.getByLabelText('Address')).toHaveValue('https://example.com/final');
+  fireEvent(guest, Object.assign(new Event('did-navigate-in-page'), { url: 'https://example.com/final#section' }));
+  expect(screen.getByLabelText('Address')).toHaveValue('https://example.com/final#section');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(view.container.querySelector('webview')).toBe(guest);
   view.unmount();
@@ -114,12 +119,14 @@ it('checks guest navigation against the latest protocol settings', () => {
   usePluginStore.setState({ pluginSettings: { 'project:browser': { allowLocalhost: true } } });
   const view = render(<AgentPanelBrowserSurface scope={scope} />);
   const guest = view.container.querySelector('webview')!;
-  const allowed = Object.assign(new Event('will-navigate', { cancelable: true }), { url: 'http://localhost:3000' });
+  const allowed = Object.assign(new Event('will-navigate'), { url: 'http://localhost:3000' });
   fireEvent(guest, allowed);
-  expect(allowed.defaultPrevented).toBe(false);
+  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(api.unregisterTab).not.toHaveBeenCalled();
   act(() => usePluginStore.setState({ pluginSettings: { 'project:browser': { allowLocalhost: false } } }));
-  const refused = Object.assign(new Event('will-navigate', { cancelable: true }), { url: 'http://localhost:3000' });
+  const refused = Object.assign(new Event('will-navigate'), { url: 'http://localhost:3000' });
   fireEvent(guest, refused);
-  expect(refused.defaultPrevented).toBe(true);
+  expect(view.container.querySelector('webview')).toBeNull();
+  expect(api.unregisterTab).toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent('Localhost URLs are disabled');
 });
