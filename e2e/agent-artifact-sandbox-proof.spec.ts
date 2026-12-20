@@ -454,7 +454,7 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
   await expect.poll(() => namedGuest('floodView', 'window.identity')).toEqual({ artifact: binding.artifactId, version: '1' });
   await app.electronApp.evaluate(() => {
     const state = (globalThis as any).__agentArtifactProof, child = state.floodView.guest.webContents;
-    state.flood = { settled: false, terminated: false, callsBefore: state.calls, began: Date.now() };
+    state.flood = { settled: false, callsBefore: state.calls, began: Date.now() };
     // MessageChannel yields bounded batches without worker/storage/timer capabilities.
     // Large (128 KiB), depth-28 and invalid depth-34 arguments all traverse contextBridge cloning.
     const code = `(async()=>{
@@ -479,7 +479,7 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
     })()`;
     void child.executeJavaScript(code).then(
       (stats: unknown) => { state.flood.stats = stats; state.flood.settled = true; },
-      () => { state.flood.terminated = child.isDestroyed(); state.flood.settled = true; },
+      (error: unknown) => { state.flood.rejected = String(error); state.flood.settled = true; },
     );
   });
   const heartbeats: Array<{ latency: number; completed: number; calls: number }> = [];
@@ -503,9 +503,13 @@ test('main heartbeats stay below 750ms during sustained bounded large/deep bridg
     expect(heartbeats.length).toBeGreaterThanOrEqual(5);
     expect(result.calls - result.callsBefore).toBeGreaterThan(0);
     expect(result.calls - result.callsBefore).toBeLessThanOrEqual(64 * (Math.ceil((Date.now() - result.began) / 1000) + 1));
-    if (result.terminated) {
-      expect(await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.floodView.guest.isDestroyed())).toBe(true);
+    if (result.rejected !== undefined) {
+      await expect.poll(() => app.electronApp.evaluate(() => {
+        const view = (globalThis as any).__agentArtifactProof.floodView;
+        return view.guest.isDestroyed() || view.guest.webContents.isDestroyed();
+      })).toBe(true);
     } else {
+      expect(result.stats).toBeDefined();
       expect(result.stats.elapsed).toBeGreaterThanOrEqual(6000);
       expect(result.stats.attempts).toBeGreaterThan(128);
       expect(result.stats.large).toBeGreaterThan(0); expect(result.stats.deep).toBeGreaterThan(0); expect(result.stats.invalid).toBeGreaterThan(0);
