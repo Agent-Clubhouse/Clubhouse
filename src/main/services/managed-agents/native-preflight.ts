@@ -41,6 +41,16 @@ import {
 } from '../../../shared/providers/antigravity';
 import { appLog } from '../log-service';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
+import { isInjectedClubhouseBridge } from '../clubhouse-mcp/injection';
+import { isCopilotClubhouseHookEntry } from '../../orchestrators/copilot-hooks-document';
+import {
+  emptyOwnership,
+  memoryReceiptStore,
+  setAntigravityReceiptStore,
+  stripOwned,
+  type CommittedOwnership,
+  type ReceiptStore,
+} from '../../orchestrators/antigravity/workspace-json';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 
 const MAX_INSPECT_BYTES = 1024 * 1024;
@@ -52,6 +62,7 @@ export type NativeInputKind =
   | 'claude-settings'
   | 'claude-local-settings'
   | 'json-hooks'
+  | 'copilot-hooks'
   | 'github-hooks-dir'
   | 'codex-toml'
   | 'antigravity-hooks'
@@ -112,7 +123,7 @@ export const NATIVE_INPUT_EVIDENCE_MATRIX: readonly NativeInputMatrixEntry[] = [
   { provider: 'copilot-cli', family: 'plugins', relativePath: '.github/plugins', kind: 'non-empty-dir', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
   { provider: 'copilot-cli', family: 'plugins', relativePath: '.agents/plugins', kind: 'non-empty-dir', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
   { provider: 'copilot-cli', family: 'plugins', relativePath: 'plugins.json', kind: 'file', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
-  { provider: 'copilot-cli', family: 'hooks', relativePath: '.github/hooks/hooks.json', kind: 'json-hooks', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
+  { provider: 'copilot-cli', family: 'hooks', relativePath: '.github/hooks/hooks.json', kind: 'copilot-hooks', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
   { provider: 'copilot-cli', family: 'hooks', relativePath: '.github/hooks', kind: 'github-hooks-dir', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
   { provider: 'copilot-cli', family: 'hooks', relativePath: 'hooks/hooks.json', kind: 'file', isolatable: true, reloadResumeRule: 'recheck_every_launch_and_resume' },
   { provider: 'copilot-cli', family: 'mcp', relativePath: '.github/mcp.json', kind: 'symlink-only', isolatable: false, reloadResumeRule: 'recheck_every_launch_and_resume' },
@@ -319,6 +330,143 @@ function parseDottedKey(raw: string, start: number): { ok: true; segments: strin
   }
 }
 
+interface TomlValueNode {
+  kind: 'value';
+}
+
+interface TomlTableNode {
+  kind: 'table';
+  children: Map<string, TomlNode>;
+  /** Defined via an explicit `[a.b]` header. */
+  explicit: boolean;
+  /** Implicitly created via dotted key `a.b = ...`; cannot be reopened by `[a]`. */
+  dotted: boolean;
+}
+
+interface TomlArrayTableNode {
+  kind: 'array_of_tables';
+  items: TomlTableNode[];
+}
+
+type TomlNode = TomlValueNode | TomlTableNode | TomlArrayTableNode;
+
+function makeTomlTable(explicit: boolean, dotted: boolean): TomlTableNode {
+  return { kind: 'table', children: new Map(), explicit, dotted };
+}
+
+function insertTomlDottedValue(table: TomlTableNode, segments: string[]): { ok: true } | { ok: false; reason: string } {
+  let cur = table;
+  for (let idx = 0; idx < segments.length - 1; idx++) {
+    const seg = segments[idx];
+    const existing = cur.children.get(seg);
+    if (!existing) {
+      const next = makeTomlTable(false, true);
+      cur.children.set(seg, next);
+      cur = next;
+    } else if (existing.kind === 'table') {
+      if (existing.explicit) return { ok: false, reason: `cannot reopen explicit TOML table "${seg}" via dotted key` };
+      cur = existing;
+    } else {
+      return { ok: false, reason: `cannot extend non-table TOML key "${seg}"` };
+    }
+  }
+  const leaf = segments[segments.length - 1];
+  if (cur.children.has(leaf)) {
+    return { ok: false, reason: `duplicate TOML key "${leaf}"` };
+  }
+  cur.children.set(leaf, { kind: 'value' });
+  return { ok: true };
+}
+
+function enterTomlHeaderTable(root: TomlTableNode, segments: string[], arrayTable: boolean): { ok: true; table: TomlTableNode } | { ok: false; reason: string } {
+  let cur = root;
+  for (let idx = 0; idx < segments.length - 1; idx++) {
+    const seg = segments[idx];
+    const existing = cur.children.get(seg);
+    if (!existing) {
+      const next = makeTomlTable(false, false);
+      cur.children.set(seg, next);
+      cur = next;
+    } else if (existing.kind === 'table') {
+      if (existing.dotted) return { ok: false, reason: `cannot define TOML table under dotted key "${seg}"` };
+      cur = existing;
+    } else if (existing.kind === 'array_of_tables') {
+      cur = existing.items[existing.items.length - 1];
+    } else {
+      return { ok: false, reason: `cannot define TOML table under value key "${seg}"` };
+    }
+  }
+  const leaf = segments[segments.length - 1];
+  const existing = cur.children.get(leaf);
+  if (arrayTable) {
+    if (!existing) {
+      const item = makeTomlTable(true, false);
+      cur.children.set(leaf, { kind: 'array_of_tables', items: [item] });
+      return { ok: true, table: item };
+    }
+    if (existing.kind !== 'array_of_tables') {
+      return { ok: false, reason: `duplicate TOML table "${leaf}" conflicts with existing key` };
+    }
+    const item = makeTomlTable(true, false);
+    existing.items.push(item);
+    return { ok: true, table: item };
+  }
+  if (!existing) {
+    const next = makeTomlTable(true, false);
+    cur.children.set(leaf, next);
+    return { ok: true, table: next };
+  }
+  if (existing.kind !== 'table' || existing.explicit || existing.dotted) {
+    return { ok: false, reason: `duplicate TOML table "${leaf}"` };
+  }
+  existing.explicit = true;
+  return { ok: true, table: existing };
+}
+
+const TOML_DEC_INT = /^[+-]?(?:0|[1-9](?:_?[0-9])*)$/;
+const TOML_HEX_INT = /^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/;
+const TOML_OCT_INT = /^0o[0-7](?:_?[0-7])*$/;
+const TOML_BIN_INT = /^0b[01](?:_?[01])*$/;
+const TOML_FLOAT = /^[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)$/;
+const TOML_SPECIAL_FLOAT = /^[+-]?(?:inf|nan)$/;
+const TOML_DATE_PART = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TOML_TIME_PART = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
+const TOML_DATETIME = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:([Zz])|([+-])(\d{2}):(\d{2}))?$/;
+
+function validYmd(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const maxDay = month === 2
+    ? ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28)
+    : ([4, 6, 9, 11].includes(month) ? 30 : 31);
+  return day <= maxDay;
+}
+
+function validHms(hour: number, minute: number, second: number): boolean {
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 60;
+}
+
+function isValidTomlScalar(token: string): boolean {
+  if (token === 'true' || token === 'false') return true;
+  if (TOML_DEC_INT.test(token) || TOML_HEX_INT.test(token) || TOML_OCT_INT.test(token) || TOML_BIN_INT.test(token)) return true;
+  if (TOML_FLOAT.test(token) || TOML_SPECIAL_FLOAT.test(token)) return true;
+  const dt = TOML_DATETIME.exec(token);
+  if (dt) {
+    if (!validYmd(Number(dt[1]), Number(dt[2]), Number(dt[3]))) return false;
+    if (!validHms(Number(dt[4]), Number(dt[5]), Number(dt[6]))) return false;
+    if (dt[8] !== undefined) {
+      const offH = Number(dt[9]);
+      const offM = Number(dt[10]);
+      if (offH > 23 || offM > 59) return false;
+    }
+    return true;
+  }
+  const d = TOML_DATE_PART.exec(token);
+  if (d) return validYmd(Number(d[1]), Number(d[2]), Number(d[3]));
+  const t = TOML_TIME_PART.exec(token);
+  if (t) return validHms(Number(t[1]), Number(t[2]), Number(t[3]));
+  return false;
+}
+
 function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: number } | { ok: false; reason: string } {
   if (depth > 32) return { ok: false, reason: 'TOML nesting limit exceeded' };
   let i = skipWs(raw, start);
@@ -328,10 +476,33 @@ function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: 
   if (raw.startsWith('"""', i)) {
     i += 3;
     while (i < raw.length) {
-      if (raw[i] === '\\') { i += 2; continue; }
+      if (raw[i] === '\\') {
+        const next = raw[i + 1];
+        if (next === undefined) return { ok: false, reason: 'unterminated escape in multiline basic string' };
+        if (next === ' ' || next === '\t' || next === '\r' || next === '\n') {
+          let j = i + 1;
+          while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t')) j++;
+          if (raw[j] === '\r' && raw[j + 1] === '\n') j += 2;
+          else if (raw[j] === '\n') j += 1;
+          else return { ok: false, reason: 'invalid line-ending backslash in multiline basic string' };
+          while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) j++;
+          i = j;
+          continue;
+        }
+        if ('"\\btnfr'.includes(next)) { i += 2; continue; }
+        if (next === 'u' && /^[0-9A-Fa-f]{4}$/.test(raw.slice(i + 2, i + 6))) { i += 6; continue; }
+        if (next === 'U' && /^[0-9A-Fa-f]{8}$/.test(raw.slice(i + 2, i + 10))) {
+          if (parseInt(raw.slice(i + 2, i + 10), 16) > 0x10ffff) return { ok: false, reason: 'invalid unicode escape' };
+          i += 10;
+          continue;
+        }
+        return { ok: false, reason: 'invalid escape in multiline basic string' };
+      }
       if (raw.startsWith('"""', i)) {
         i += 3;
-        while (raw[i] === '"') i++;
+        let extra = 0;
+        while (raw[i] === '"') { i++; extra++; }
+        if (extra > 2) return { ok: false, reason: 'too many quotes closing multiline basic string' };
         return { ok: true, end: i };
       }
       i++;
@@ -343,7 +514,9 @@ function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: 
     while (i < raw.length) {
       if (raw.startsWith("'''", i)) {
         i += 3;
-        while (raw[i] === "'") i++;
+        let extra = 0;
+        while (raw[i] === "'") { i++; extra++; }
+        if (extra > 2) return { ok: false, reason: 'too many quotes closing multiline literal string' };
         return { ok: true, end: i };
       }
       i++;
@@ -374,10 +547,13 @@ function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: 
     return { ok: true, end: i + 1 };
   }
   if (raw[i] === '{') {
+    const inlineTable = makeTomlTable(true, false);
     i = skipWs(raw, i + 1);
     while (i < raw.length && raw[i] !== '}') {
       const key = parseDottedKey(raw, i);
       if (key.ok === false) return key;
+      const inserted = insertTomlDottedValue(inlineTable, key.segments);
+      if (inserted.ok === false) return inserted;
       i = skipWs(raw, key.end);
       if (raw[i] !== '=') return { ok: false, reason: 'expected = in inline table' };
       const val = skipTomlValue(raw, i + 1, depth + 1);
@@ -385,6 +561,7 @@ function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: 
       i = skipWs(raw, val.end);
       if (raw[i] === ',') {
         i = skipWs(raw, i + 1);
+        if (raw[i] === '}') return { ok: false, reason: 'trailing comma in inline table' };
       } else if (raw[i] !== '}') {
         return { ok: false, reason: 'expected comma or closing brace in inline table' };
       }
@@ -392,18 +569,20 @@ function skipTomlValue(raw: string, start: number, depth = 0): { ok: true; end: 
     if (raw[i] !== '}') return { ok: false, reason: 'unterminated inline table' };
     return { ok: true, end: i + 1 };
   }
-  // Scalar value (boolean, number, date/time) up to delimiter/newline/comment.
+  // Strict scalar value (boolean, integer, float, or RFC 3339 date/time).
   let end = i;
   while (end < raw.length && !/[\r\n#,}\]]/.test(raw[end])) end++;
-  if (end === i) return { ok: false, reason: 'empty TOML scalar' };
+  const token = raw.slice(i, end).replace(/[ \t]+$/, '');
+  if (!token) return { ok: false, reason: 'empty TOML scalar' };
+  if (!isValidTomlScalar(token)) return { ok: false, reason: 'invalid TOML scalar value' };
   return { ok: true, end };
 }
 
-/** Structural TOML scanner that extracts every top-level key and table root segment, failing closed on malformed syntax. */
+/** Structural TOML scanner that extracts every top-level key and table root segment, failing closed on malformed syntax, invalid scalars, or duplicate keys/tables. */
 export function scanTomlRootKeys(raw: string): TomlParseResult {
   const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  const rootKeys: string[] = [];
-  let inTable = false;
+  const root = makeTomlTable(true, false);
+  let activeTable = root;
   let i = skipWsAndComments(text, 0);
   while (i < text.length) {
     if (text[i] === '[') {
@@ -422,8 +601,9 @@ export function scanTomlRootKeys(raw: string): TomlParseResult {
       if (i < text.length && text[i] !== '\n' && text[i] !== '\r' && text[i] !== '#') {
         return { ok: false, reason: 'unexpected trailing tokens after table header' };
       }
-      rootKeys.push(key.segments[0]);
-      inTable = true;
+      const entered = enterTomlHeaderTable(root, key.segments, arrayTable);
+      if (entered.ok === false) return entered;
+      activeTable = entered.table;
       i = skipWsAndComments(text, i);
       continue;
     }
@@ -433,14 +613,15 @@ export function scanTomlRootKeys(raw: string): TomlParseResult {
     if (text[i] !== '=') return { ok: false, reason: 'expected = after TOML key' };
     const val = skipTomlValue(text, i + 1);
     if (val.ok === false) return val;
-    if (!inTable) rootKeys.push(key.segments[0]);
+    const inserted = insertTomlDottedValue(activeTable, key.segments);
+    if (inserted.ok === false) return inserted;
     i = skipWs(text, val.end);
     if (i < text.length && text[i] !== '\n' && text[i] !== '\r' && text[i] !== '#') {
       return { ok: false, reason: 'unexpected trailing tokens after TOML value' };
     }
     i = skipWsAndComments(text, i);
   }
-  return { ok: true, rootKeys };
+  return { ok: true, rootKeys: [...root.children.keys()] };
 }
 
 function hasAmbientCodexToml(raw: string): string | null {
@@ -641,6 +822,33 @@ function hasAmbientJsonHooks(parsed: unknown): string | null {
   return hasUnownedHooksMap(parsed, isExactClubhouseCurlCommand);
 }
 
+/**
+ * Provider-specific strict validation for Copilot CLI `.github/hooks/hooks.json`,
+ * matching the exact `{ version: 1, hooks: { <event>: [{ type: 'command', bash, timeoutSec }] } }`
+ * structure emitted by `CopilotCliProvider.writeHooksConfig`.
+ */
+function hasAmbientCopilotHooks(parsed: unknown): string | null {
+  if (!isPlainRecord(parsed)) return 'is not a valid Copilot hooks JSON object';
+  for (const key of Object.keys(parsed)) {
+    if (key !== 'version' && key !== 'hooks') {
+      return `contains unreviewed top-level Copilot hooks key "${key}"`;
+    }
+  }
+  if (parsed.version !== undefined && parsed.version !== 1) {
+    return 'uses an unsupported Copilot hooks version';
+  }
+  if (!isPlainRecord(parsed.hooks)) return 'contains an unreadable Copilot hooks section';
+  for (const [eventKey, entries] of Object.entries(parsed.hooks)) {
+    if (!Array.isArray(entries)) return `has non-array hooks entry for "${eventKey}"`;
+    for (const entry of entries) {
+      if (!isCopilotClubhouseHookEntry(entry)) {
+        return `contains unreviewed non-Clubhouse Copilot hook handler under "${eventKey}"`;
+      }
+    }
+  }
+  return null;
+}
+
 function hasAmbientAntigravityHooks(raw: string): string | null {
   let parsed: unknown;
   try {
@@ -661,13 +869,36 @@ function hasAmbientAntigravityHooks(raw: string): string | null {
   return null;
 }
 
+/** Read the currently active Antigravity receipt store without modifying it (synchronous peek). */
+function peekAntigravityReceiptStore(): ReceiptStore {
+  const placeholder = memoryReceiptStore();
+  const current = setAntigravityReceiptStore(placeholder);
+  setAntigravityReceiptStore(current);
+  return current;
+}
+
+/**
+ * Read committed Antigravity MCP ownership hashes for `<worktree>/.agents/mcp_config.json`
+ * strictly read-only (never mutating disk or receipts). Pending records never confer ownership.
+ */
+async function readCommittedAntigravityMcpOwnership(worktree: string): Promise<CommittedOwnership | null> {
+  try {
+    const realWorktree = await fsp.realpath(worktree);
+    const realFile = path.join(realWorktree, ...ANTIGRAVITY_PATHS.mcpConfig.split('/'));
+    const receipt = await peekAntigravityReceiptStore().get(realFile);
+    if (!receipt) return emptyOwnership();
+    return { ...emptyOwnership(), ...receipt.committed };
+  } catch {
+    // telemetry-exempt: receipt store unavailable or unreadable; fail closed with no assumed ownership
+    return null;
+  }
+}
+
 function isClubhouseBridgeDef(def: unknown): boolean {
   if (!isPlainRecord(def)) return false;
   const keys = Object.keys(def);
   if (keys.some((k) => k !== 'command' && k !== 'args')) return false;
-  if (def.command !== 'node') return false;
-  if (!Array.isArray(def.args) || def.args.length !== 1 || typeof def.args[0] !== 'string') return false;
-  return /mcp-bridge\.js$/i.test(def.args[0]);
+  return isInjectedClubhouseBridge(ANTIGRAVITY_BRIDGE_SERVER_NAME, def);
 }
 
 function matchesAdmittedMcpDef(actual: unknown, expected: McpServerDef): boolean {
@@ -678,10 +909,22 @@ function matchesAdmittedMcpDef(actual: unknown, expected: McpServerDef): boolean
   return canonical(actual) === canonical(expected as unknown as Record<string, unknown>);
 }
 
-function hasAmbientAntigravityMcp(raw: string, admitted?: Readonly<Record<string, McpServerDef>>): string | null {
+function hasAmbientAntigravityMcp(
+  raw: string,
+  admitted?: Readonly<Record<string, McpServerDef>>,
+  committedOwned?: CommittedOwnership | null,
+): string | null {
+  let effectiveRaw = raw;
+  if (committedOwned && Object.keys(committedOwned.members).length > 0) {
+    const stripped = stripOwned(raw, committedOwned, () => true);
+    if (stripped.ok === false) {
+      return `cannot be parsed safely as MCP JSON (${stripped.reason})`;
+    }
+    effectiveRaw = stripped.text;
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsoncComments(raw));
+    parsed = JSON.parse(stripJsoncComments(effectiveRaw));
   } catch {
     // telemetry-exempt: unparseable Antigravity MCP config fails closed
     return 'cannot be parsed safely as MCP JSON';
@@ -869,7 +1112,7 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
       continue;
     }
 
-    if (entry.kind === 'json-hooks') {
+    if (entry.kind === 'json-hooks' || entry.kind === 'copilot-hooks') {
       let parsed: unknown;
       try {
         parsed = JSON.parse(content.text);
@@ -878,7 +1121,9 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
         detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} cannot be parsed safely as hooks JSON`, allowIsolate: false });
         continue;
       }
-      const problem = hasAmbientJsonHooks(parsed);
+      const problem = entry.kind === 'copilot-hooks'
+        ? hasAmbientCopilotHooks(parsed)
+        : hasAmbientJsonHooks(parsed);
       if (problem) {
         detected.push({ entry, relativePath: entry.relativePath, reason: `${entry.relativePath} ${problem}`, allowIsolate: entry.isolatable });
       }
@@ -894,7 +1139,8 @@ async function detectMatrixInputs(worktree: string, providerId: string, options:
     }
 
     if (entry.kind === 'antigravity-mcp') {
-      const problem = hasAmbientAntigravityMcp(content.text, options.admittedMcpServers);
+      const committedOwned = await readCommittedAntigravityMcpOwnership(worktree);
+      const problem = hasAmbientAntigravityMcp(content.text, options.admittedMcpServers, committedOwned);
       if (problem) {
         detected.push({
           entry,
@@ -990,9 +1236,12 @@ export function assertNoAmbientNativeInputsSync(worktree: string, providerId: st
     if (entry.kind === 'codex-toml') {
       const problem = hasAmbientCodexToml(content.text);
       if (problem) problems.push(problem);
-    } else if (entry.kind === 'json-hooks') {
+    } else if (entry.kind === 'json-hooks' || entry.kind === 'copilot-hooks') {
       try {
-        const problem = hasAmbientJsonHooks(JSON.parse(content.text));
+        const parsed = JSON.parse(content.text);
+        const problem = entry.kind === 'copilot-hooks'
+          ? hasAmbientCopilotHooks(parsed)
+          : hasAmbientJsonHooks(parsed);
         if (problem) problems.push(`${entry.relativePath} ${problem}`);
       } catch {
         // telemetry-exempt: unparseable hooks JSON fails closed

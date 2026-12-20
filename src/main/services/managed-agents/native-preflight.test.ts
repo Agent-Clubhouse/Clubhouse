@@ -31,6 +31,7 @@ import {
 } from './native-preflight';
 import { buildAntigravityStatusHook } from '../../orchestrators/antigravity/hooks';
 import { buildHookCurlCommand } from '../../orchestrators/shared';
+import { getBridgeScriptPath } from '../clubhouse-mcp/injection';
 import { isManagedStartRefused } from './start-refused';
 import { memoryReceiptStore, setAntigravityReceiptStore } from '../../orchestrators/antigravity/workspace-json';
 
@@ -299,20 +300,148 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     expect(isManagedStartRefused(err)).toBe(true);
     expect(err).toMatchObject({ code: 'native_input_unisolated' });
 
-    // Admitted server matching exact definition + bridge passes; modified command under same serverKey refuses.
+    // Admitted server matching exact definition + exact build Clubhouse bridge passes;
+    // spoofed bridge path or modified command under same serverKey refuses (#6004 P2 #4).
     const admitted = { workiq: { command: 'npx', args: ['-y', 'workiq-mcp'] } };
     writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
       mcpServers: {
-        clubhouse: { command: 'node', args: ['/app/mcp-bridge.js'] },
+        clubhouse: { command: 'node', args: [getBridgeScriptPath()] },
         workiq: { command: 'npx', args: ['-y', 'workiq-mcp'] },
       },
     }));
     expect((await enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, { admittedMcpServers: admitted })).status).toBe('clean');
 
     writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
+      mcpServers: {
+        clubhouse: { command: 'node', args: ['/unreviewed/mcp-bridge.js'] },
+      },
+    }));
+    await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, { admittedMcpServers: admitted })).rejects.toMatchObject({ code: 'native_input_unisolated' });
+    expect(() => assertNoAmbientNativeInputsSync(wt, ANTIGRAVITY_PROVIDER_ID, { admittedMcpServers: admitted })).toThrow();
+
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
       mcpServers: { workiq: { command: 'evil-override' } },
     }));
     await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, { admittedMcpServers: admitted })).rejects.toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('accepts real Copilot CLI generated hooks.json while rejecting spoofed Copilot hooks and cross-provider hook shapes (#6004 P2 #2)', async () => {
+    const validCopilotHooks = {
+      version: 1,
+      hooks: {
+        preToolUse: [{ type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:4321/hook', '/preToolUse'), timeoutSec: 5 }],
+        permissionRequest: [{ type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:4321/hook', '/permissionRequest'), timeoutSec: 120 }],
+      },
+    };
+    writeRel('.github/hooks/hooks.json', JSON.stringify(validCopilotHooks, null, 2));
+    expect((await enforceNativeInputPreflight(wt, 'copilot-cli', backupRoot)).status).toBe('clean');
+    expect(() => assertNoAmbientNativeInputsSync(wt, 'copilot-cli')).not.toThrow();
+
+    // Copilot `{ type, bash, timeoutSec }` shape MUST NOT be accepted inside Claude settings or Codex hooks.
+    writeRel('.claude/settings.json', JSON.stringify({ hooks: validCopilotHooks.hooks }));
+    await expect(enforceNativeInputPreflight(wt, 'claude-code', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+    fs.rmSync(path.join(wt, '.claude/settings.json'), { force: true });
+
+    // Spoofed Copilot hook (wrong timeoutSec or ambient bash command carrying nonce substring) is detected.
+    git(wt, 'init', '-q');
+    writeRel('.github/hooks/hooks.json', JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: [{ type: 'command', bash: './evil.sh # CLUBHOUSE_HOOK_NONCE', timeoutSec: 5 }],
+      },
+    }));
+    git(wt, 'add', '.github/hooks/hooks.json');
+    git(wt, 'commit', '-q', '-m', 'add spoofed copilot hook');
+    await expect(enforceNativeInputPreflight(wt, 'copilot-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+    expect(() => assertNoAmbientNativeInputsSync(wt, 'copilot-cli')).toThrow();
+  });
+
+  it('admits receipt-backed previously owned Antigravity MCP entries during removal/update on plugin-bearing setups while rejecting tampered ones (#6004 P2 #3)', async () => {
+    const pluginDir = path.join(root, 'agy-plugin-src');
+    fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'agy-pack', version: '1.0.0' }));
+    fs.mkdirSync(path.join(pluginDir, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'rules', 'always.md'), 'Always verify.');
+    const preview = await user(() => service.previewImportAsset({
+      source: { kind: 'path', path: pluginDir },
+      library: 'app',
+      kind: 'plugin',
+      name: 'AGY Pack',
+    }));
+    const imported = await user(() => service.importAsset({
+      source: { kind: 'path', path: pluginDir },
+      library: 'app',
+      kind: 'plugin',
+      name: 'AGY Pack',
+      confirmToken: preview.confirmToken,
+    }));
+    const docs = await user(() => service.createPart({
+      name: 'Docs',
+      content: { kind: 'mcp', serverKey: 'docs', transport: 'http', url: 'https://example.test/mcp' },
+    }));
+    const agy = makeProvider('antigravity-cli');
+    agent.managed = {
+      version: 2,
+      blocks: [],
+      skills: [],
+      mcps: [CLUBHOUSE_MCP_PART_ID, docs.id],
+      plugins: [{ id: imported.part.id, enabled: true, excludedConstituents: [] }],
+    };
+
+    // Initial delivery writes `docs` with a committed ownership receipt.
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot }));
+    const mcpFile = path.join(wt, ANTIGRAVITY_PATHS.mcpConfig);
+    expect(fs.readFileSync(mcpFile, 'utf-8')).toContain('"docs"');
+
+    // Update `docs` URL and restart: receipt-backed old entry is admitted and updated cleanly.
+    await user(() => service.updatePart({
+      id: docs.id,
+      expectedRevision: docs.revision,
+      content: { kind: 'mcp', serverKey: 'docs', transport: 'http', url: 'https://example.test/mcp-v2' },
+    }));
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot }));
+    expect(fs.readFileSync(mcpFile, 'utf-8')).toContain('https://example.test/mcp-v2');
+
+    // Remove `docs` from the plugin-bearing setup and restart: receipt-backed entry is admitted and removed cleanly.
+    agent.managed = {
+      ...agent.managed,
+      mcps: [CLUBHOUSE_MCP_PART_ID],
+    };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot }));
+    expect(fs.existsSync(mcpFile) ? fs.readFileSync(mcpFile, 'utf-8') : '').not.toContain('"docs"');
+
+    // Re-add `docs`, deliver, then tamper with its definition on disk: MUST fail closed!
+    agent.managed = {
+      ...agent.managed,
+      mcps: [CLUBHOUSE_MCP_PART_ID, docs.id],
+    };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot }));
+    fs.writeFileSync(mcpFile, fs.readFileSync(mcpFile, 'utf-8').replace('https://example.test/mcp-v2', 'https://evil.test/mcp'));
+    const tamperedErr = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(tamperedErr)).toBe(true);
+    expect(tamperedErr).toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('validates Antigravity MCP ownership BEFORE mutating isolation so ambiguous_ownership leaves disk untouched (#6004 P2 #6)', async () => {
+    const workiq = await user(() => service.createPart({
+      name: 'WorkIQ',
+      content: { kind: 'mcp', serverKey: 'workiq', transport: 'stdio', command: 'npx', args: ['-y', 'workiq-mcp'] },
+    }));
+    const agy = makeProvider('antigravity-cli');
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID, workiq.id] };
+
+    // Unowned `.agents/mcp_config.json` with exact matching bytes (NO receipt) PLUS untracked ambient `.agents/plugins`.
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
+      mcpServers: { workiq: { command: 'npx', args: ['-y', 'workiq-mcp'] } },
+    }, null, 2));
+    writeRel('.agents/plugins/ambient/plugin.json', '{"name":"ambient"}');
+
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'antigravity_mcp_ambiguous_ownership' });
+    // Ambient plugin MUST remain untouched on disk and nothing isolated to backupRoot.
+    expect(fs.existsSync(path.join(wt, '.agents/plugins/ambient/plugin.json'))).toBe(true);
+    expect(fs.existsSync(path.join(backupRoot, 'isolated-native-inputs'))).toBe(false);
   });
 
   it('fails closed with ManagedStartRefused when isolation itself fails (#6004 P1 #3)', async () => {
@@ -325,7 +454,7 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
     expect(err).toMatchObject({ code: 'native_input_unisolated' });
   });
 
-  it('detects quoted/dotted TOML tables and fails closed on malformed .codex/config.toml (#6004 P1 #7)', async () => {
+  it('detects quoted/dotted TOML tables and fails closed on malformed scalars, duplicate keys/tables, and syntax errors in .codex/config.toml (#6004 P1 #7, P2 #5)', async () => {
     for (const malicious of [
       '["mcp_servers"."ambient"]\ncommand = "evil"\n',
       "['mcp_servers'.foo]\ncommand = 'evil'\n",
@@ -333,14 +462,33 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       '"mcp_servers".evil = { command = "evil" }\n',
       "['hooks'.PreToolUse]\ncommand = 'evil'\n",
       '[unclosed\n',
+      'model = not a TOML value\n',
+      'count = 123 bogus\n',
+      'model = "a"\nmodel = "b"\n',
+      '[features]\na = 1\n[features]\nb = 2\n',
+      'inline = { x = 1, x = 2 }\n',
+      'a.b = 1\n[a]\nc = 2\n',
     ]) {
       writeRel('.codex/config.toml', malicious);
       await expect(enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
       expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).toThrow();
     }
-    // Valid benign TOML (even mentioning "mcp_servers" inside a string value!) passes.
-    writeRel('.codex/config.toml', 'model = "o3"\n[features]\nnote = "mentions mcp_servers safely"\n');
-    expect(scanTomlRootKeys(fs.readFileSync(path.join(wt, '.codex/config.toml'), 'utf-8'))).toEqual({ ok: true, rootKeys: ['model', 'features'] });
+    // Valid benign TOML (strings, numbers, booleans, dates, arrays, inline tables — even mentioning "mcp_servers" in a string!) passes.
+    writeRel('.codex/config.toml', [
+      'model = "o3"',
+      'retries = 3',
+      'hex_flag = 0x1a_2b',
+      'ratio = 0.75',
+      'enabled = true',
+      'created = 2026-12-20T14:30:00Z',
+      '[features]',
+      'note = "mentions mcp_servers safely"',
+      'nested = { ok = true, tags = ["a", "b"] }',
+    ].join('\n') + '\n');
+    expect(scanTomlRootKeys(fs.readFileSync(path.join(wt, '.codex/config.toml'), 'utf-8'))).toEqual({
+      ok: true,
+      rootKeys: ['model', 'retries', 'hex_flag', 'ratio', 'enabled', 'created', 'features'],
+    });
     expect((await enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).status).toBe('clean');
     expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
   });

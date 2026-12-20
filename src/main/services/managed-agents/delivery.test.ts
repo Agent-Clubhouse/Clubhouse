@@ -72,6 +72,7 @@ import {
   setGrantedSkills,
   rootFileExcludes,
   quickManagedLaunch,
+  _setSkillsDeliveryRaceHooksForTesting,
   quickRunSetup,
   removeManagedClaudeExcludes,
   resolveManagedMcpServers,
@@ -1313,6 +1314,67 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
     await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: codex, backupRoot: backupRoot() }));
     expect(fs.readFileSync(path.join(prevRoot, 'victim', 'SKILL.md'), 'utf-8')).toBe('# keep previous victim');
+  });
+
+  it('catches ancestor swap races after file open before writing payload bytes and before removing former skills (#6004 P1 #1)', async () => {
+    const wt = agent.worktreePath!;
+    const outsideTarget = path.join(root, 'outside-race-target');
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    fs.writeFileSync(path.join(outsideTarget, 'keep.txt'), 'untouched');
+    await mineSkill();
+    const movedAsideDir = path.join(root, 'moved-skill-dir');
+    let openedFilePath = '';
+    try {
+      _setSkillsDeliveryRaceHooksForTesting({
+        afterSkillFileOpen: async (target) => {
+          openedFilePath = target;
+          const skillDir = path.dirname(target);
+          fs.renameSync(skillDir, movedAsideDir);
+          linkDir(outsideTarget, skillDir);
+        },
+      });
+      const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+      expect(isManagedStartRefused(err)).toBe(true);
+      expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+      // Opened file inside moved-aside directory MUST have 0 payload bytes written!
+      expect(openedFilePath).toBeTruthy();
+      expect(fs.readFileSync(path.join(movedAsideDir, path.basename(openedFilePath)), 'utf-8')).toBe('');
+      expect(fs.existsSync(path.join(outsideTarget, 'SKILL.md'))).toBe(false);
+    } finally {
+      _setSkillsDeliveryRaceHooksForTesting(null);
+      fs.rmSync(path.join(wt, '.claude', 'skills', 'mine'), { recursive: true, force: true });
+    }
+
+    // Clean initial delivery, then inject a swap right before removing the former skill directory.
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    const swappedPrev = path.join(root, 'swapped-prev-skill');
+    try {
+      _setSkillsDeliveryRaceHooksForTesting({
+        beforeSkillDirRemove: async (target) => {
+          fs.renameSync(target, swappedPrev);
+          linkDir(outsideTarget, target);
+        },
+      });
+      const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+      expect(isManagedStartRefused(err)).toBe(true);
+      expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+      expect(fs.readFileSync(path.join(outsideTarget, 'keep.txt'), 'utf-8')).toBe('untouched');
+    } finally {
+      _setSkillsDeliveryRaceHooksForTesting(null);
+    }
+  });
+
+  it('refuses with ManagedStartRefused when a regular non-symlink file occupies an individual skill folder name (#6004 P2 #7)', async () => {
+    const skillsDir = path.join(agent.worktreePath!, '.claude', 'skills');
+    fs.mkdirSync(skillsDir, { recursive: true });
+    const collidingFile = path.join(skillsDir, 'mine');
+    fs.writeFileSync(collidingFile, 'plain file occupying skill name');
+    await mineSkill();
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+    expect(fs.readFileSync(collidingFile, 'utf-8')).toBe('plain file occupying skill name');
   });
 
   it('treats a submodule folder as tracked: git lists it with no trailing slash', async () => {
