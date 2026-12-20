@@ -156,7 +156,7 @@ const TreeNode = React.memo(function TreeNodeInner({
 // ── Main CanvasFileTree ─────────────────────────────────────────────────
 
 interface CanvasFileTreeProps {
-  api: PluginAPI;
+  api?: PluginAPI;
   projectPath: string;
   isAppMode: boolean;
   selectedPath: string | null;
@@ -175,6 +175,7 @@ export function CanvasFileTree({
 
   const loadDir = useCallback((dirPath: string) => {
     if (fileLoader) return fileLoader(dirPath);
+    if (!api) return Promise.reject(new Error('A scoped file loader is required.'));
     return loadChildren(api, isAppMode, projectPath, dirPath);
   }, [api, isAppMode, projectPath, fileLoader]);
 

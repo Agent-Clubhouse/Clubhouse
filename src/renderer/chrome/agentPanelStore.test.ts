@@ -64,4 +64,39 @@ describe('agent panel preferences', () => {
       expect(spy).toHaveBeenCalledWith('chrome_state_save', expect.any(Error));
     } finally { save.mockRestore(); spy.mockRestore(); }
   });
+  it('follows edits in new file tabs and persists Follow separately for each file', () => {
+    const store = useAgentPanelStore.getState();
+    store.toggle(scope, 'files');
+    store.openFile(scope, 'first.ts');
+    store.setFileFollow(scope, false);
+    store.agentEdited(scope, 'second.ts', [{ startLine: 4, endLine: 6 }]);
+    const files = useAgentPanelStore.getState().panels[panelScopeKey(scope)];
+    expect(files.innerTabs.files?.activeTab).toBe('second.ts');
+    expect(files.innerTabs.files?.tabs[1]).toMatchObject({ follow: true, changed: false, changedLines: [{ startLine: 4, endLine: 6 }] });
+    store.agentEdited(scope, 'first.ts', [{ startLine: 1, endLine: 1 }]);
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.files?.activeTab).toBe('second.ts');
+    expect(loadAgentPanels()[panelScopeKey(scope)].innerTabs.files?.tabs[0]).toMatchObject({ follow: false, changed: true });
+  });
+  it('records hidden edits without changing the active surface or file, then clears dots on view', () => {
+    const store = useAgentPanelStore.getState();
+    store.openFile(scope, 'first.ts');
+    store.toggle(scope, 'browser');
+    store.agentEdited(scope, 'second.ts', []);
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ surface: 'browser', changed: { files: true, changes: true },
+      innerTabs: { files: { activeTab: 'first.ts', tabs: [{ id: 'first.ts' }, { id: 'second.ts', changed: true }] } } });
+    store.toggle(scope, 'changes');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].changed.changes).toBe(false);
+    store.toggle(scope, 'files'); store.openFile(scope, 'second.ts');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].innerTabs.files?.tabs[1].changed).toBe(false);
+  });
+  it('persists Changes scopes and never shares file state across host or project', () => {
+    const store = useAgentPanelStore.getState();
+    store.update(scope, { changesScope: 'turn' });
+    store.openFile(scope, 'a.ts'); store.setFileFollow(scope, false);
+    store.agentEdited({ ...scope, hostId: 'elsewhere' }, 'a.ts', []);
+    store.agentEdited({ ...scope, projectId: 'elsewhere' }, 'a.ts', []);
+    expect(loadAgentPanels()[panelScopeKey(scope)].changesScope).toBe('turn');
+    expect(loadAgentPanels()[panelScopeKey({ ...scope, hostId: 'elsewhere' })].innerTabs.files?.tabs[0].follow).toBe(true);
+    expect(loadAgentPanels()[panelScopeKey({ ...scope, projectId: 'elsewhere' })].innerTabs.files?.tabs[0].follow).toBe(true);
+  });
 });
