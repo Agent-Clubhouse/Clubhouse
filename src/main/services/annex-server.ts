@@ -666,22 +666,31 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
       }
       const recheck = ctx.reauthorize();
       if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
-      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return; }
+      try { body = JSON.parse(raw); } catch {
+        // telemetry-exempt: malformed input receives the fixed bad_request refusal.
+        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
+      }
     } else {
       ctx.req.resume();
     }
-    const broker = await loadVoiceBroker();
-    // The body and the first load can take a while: the admission is checked again before the broker is asked,
-    // and once more before its answer goes out.
-    if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-    const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
-    if (answer.status !== 200) refusedWith(answer);
-    // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
-    // ended) is hung up here: the caller never got its id. A 200 answer replaced by a refusal at the
-    // write (the admission or publication witness ended) is logged as that refusal, once.
-    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
-      answer.status === 200 ? startRefused : undefined);
-    if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
+    const ac = kind === 'start' ? new AbortController() : undefined;
+    const onClose = (): void => { if (!ctx.res.writableFinished) ac?.abort(); };
+    // Reverse-connection virtual responses may have no socket event API.
+    if (ac && typeof ctx.res.once === 'function') ctx.res.once('close', onClose);
+    if (ctx.res.destroyed) ac?.abort();
+    try {
+      const broker = await loadVoiceBroker();
+      // The body and the first load can take a while: admission is checked again before the broker starts.
+      if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
+      const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted, ac?.signal);
+      if (answer.status !== 200) refusedWith(answer);
+      const onAbandoned = (): void => { appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } }); };
+      const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
+        answer.status === 200 ? startRefused : undefined, onAbandoned);
+      if (published.abandoned) onAbandoned();
+    } finally {
+      if (ac && typeof ctx.res.off === 'function') ctx.res.off('close', onClose);
+    }
   };
   // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
   // publication witness, is checked again at the control send, and is never kept for a replay.

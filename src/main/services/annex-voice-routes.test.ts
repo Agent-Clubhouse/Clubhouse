@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import type { AnnexVoiceBroker } from './annex-voice-broker';
 import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, abandonUnpublishedStart, answerVoiceRoute, publishVoiceAnswer, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
 
@@ -110,7 +111,7 @@ describe('answerVoiceRoute', () => {
     const broker = fakeBroker();
     const body = { offerSdp: 'v=0', clientSessionId: 'x'.repeat(16), disclosureVersion: 1 };
     const answer = await answerVoiceRoute(() => broker, caller, 'start', '/api/v1/mobile/voice/session', [''] as unknown as RegExpMatchArray, body);
-    expect(broker.start).toHaveBeenCalledWith(caller, body);
+    expect(broker.start).toHaveBeenCalledWith(caller, body, undefined);
     expect(answer.status).toBe(200);
   });
 
@@ -386,5 +387,89 @@ describe('the phone group call routes (#5189, voice-group-v1 §6)', () => {
     const url = '/api/v1/mobile/voice/group/vb_0123/snapshot';
     const answer = await answerVoiceRoute(() => broker, caller, 'groupSnapshot', url, route('GET', url)!.match, undefined);
     expect(answer).toEqual({ status: 410, body: { code: 'not_active', message: 'That call has ended.' } });
+  });
+});
+
+describe('voice start delivery cancellation (#5980)', () => {
+  const started = { status: 200, body: { sessionId: 'vb_5', answerSdp: 'v=0', expiresAt: 1 } };
+  const holds = () => undefined;
+  const flush = async () => { for (let n = 0; n < 10; n++) await Promise.resolve(); };
+
+  it('forwards the request AbortSignal to broker.start', async () => {
+    const broker = fakeBroker();
+    const signal = new AbortController().signal;
+    const body = { offerSdp: 'v=0', clientSessionId: 'x'.repeat(16), disclosureVersion: 1 };
+    await answerVoiceRoute(() => broker, caller, 'start', '/', [''] as unknown as RegExpMatchArray, body, () => true, signal);
+    expect(broker.start).toHaveBeenCalledWith(caller, body, { signal });
+  });
+
+  function response() {
+    const events = new EventEmitter();
+    const res = Object.assign(events, fakeResponse(), { writableFinished: false });
+    res.end = (body: string) => { res.written.push(body); res.writableEnded = true; };
+    return res;
+  }
+
+  it('abandons once on close before finish after end(), and removes both listeners', async () => {
+    const broker = fakeBroker();
+    const res = response();
+    const onAbandoned = vi.fn();
+    expect(await publishVoiceAnswer(res, started, holds, () => broker, caller, 'start', undefined, onAbandoned))
+      .toEqual({ written: true, abandoned: false });
+    expect(res.writableEnded).toBe(true);
+    expect(broker.hangUp).not.toHaveBeenCalled();
+    res.destroyed = true;
+    res.emit('close');
+    res.emit('close');
+    await flush();
+    expect(broker.hangUp).toHaveBeenCalledExactlyOnceWith(caller, { sessionId: 'vb_5' });
+    expect(onAbandoned).toHaveBeenCalledTimes(1);
+    expect(res.listenerCount('close')).toBe(0);
+    expect(res.listenerCount('finish')).toBe(0);
+  });
+
+  it('finish before close preserves the call and removes both listeners', async () => {
+    const broker = fakeBroker();
+    const res = response();
+    const onAbandoned = vi.fn();
+    await publishVoiceAnswer(res, started, holds, () => broker, caller, 'start', undefined, onAbandoned);
+    res.writableFinished = true;
+    res.emit('finish');
+    res.emit('close');
+    await flush();
+    expect(broker.hangUp).not.toHaveBeenCalled();
+    expect(onAbandoned).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+    expect(res.listenerCount('finish')).toBe(0);
+  });
+
+  it('handles an immediate drop inside end()', async () => {
+    const broker = fakeBroker();
+    const res = response();
+    res.end = () => { res.writableEnded = true; res.destroyed = true; res.emit('close'); };
+    expect(await publishVoiceAnswer(res, started, holds, () => broker, caller, 'start'))
+      .toEqual({ written: false, abandoned: true });
+    expect(broker.hangUp).toHaveBeenCalledExactlyOnceWith(caller, { sessionId: 'vb_5' });
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it('a synchronous finish (reverse response) installs no abandonment listener', async () => {
+    const broker = fakeBroker();
+    const res = response();
+    res.end = () => { res.writableEnded = true; res.writableFinished = true; res.emit('finish'); res.emit('close'); };
+    expect(await publishVoiceAnswer(res, started, holds, () => broker, caller, 'start'))
+      .toEqual({ written: true, abandoned: false });
+    expect(broker.hangUp).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it.each(['transcript', 'hangUp'] as const)('does not install abandonment listeners for %s', async (kind) => {
+    const broker = fakeBroker();
+    const res = response();
+    await publishVoiceAnswer(res, { status: 200, body: {} }, holds, () => broker, caller, kind);
+    res.emit('close');
+    await flush();
+    expect(broker.hangUp).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
   });
 });
