@@ -24,7 +24,7 @@ vi.mock('./annex-peers', () => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-direction-pause-'));
 
 import {
-  AGENT_CALL_VERSION, captureControllerPublication, currentRemoteCaller, directionSyncPaused, forwardAgentCall, receiveAgentCall, receiveDirections, shareForAnswer,
+  AGENT_CALL_VERSION, captureControllerPublication, currentRemoteCaller, directionSyncPaused, flushOutbox, forwardAgentCall, receiveAgentCall, receiveDirections, shareForAnswer,
   startAgentCalls, syncDirectionsOutcome, syncDirectionsWith, waitingFor, _clearOutboxForTesting, type AgentCallTransport,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore } from './annex-delivery-store';
@@ -34,6 +34,10 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 
 const CONNECTIONS = '/api/v1/network/connections';
 const AGENT_CALL = '/api/v1/network/agent-call';
+// These conditions include real atomic store writes (fsync plus Windows rename
+// retries can exceed vi.waitFor's 1 s default). Poll within the 15 s test budget.
+const STORE_WAIT_MS = 10_000;
+const eventually = (check: () => void) => vi.waitFor(check, { timeout: STORE_WAIT_MS });
 const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }] });
 
 let posts: Array<{ machine: string; path: string; body: Record<string, unknown> }> = [];
@@ -100,13 +104,26 @@ beforeEach(async () => {
   // A saved direction from here to the other computer.
   await setConnectionLink(here, there, true);
   await setConnectionTools(here, there, []);
-  await vi.waitFor(() => expect(posts.some((p) => p.path === CONNECTIONS)).toBe(true));
-  // Joins the sync that saving started, so each test begins with none under way.
+  await eventually(() => expect(posts.some((p) => p.path === CONNECTIONS)).toBe(true));
+  // Join the sync that saving started and the startup syncThenFlush continuation.
+  // The direction exchange alone does not wait for its outbox pass to finish.
   await syncDirectionsOutcome(OTHER);
+  await flushOutbox(OTHER);
   posts = [];
   learned.length = 0;
 });
-afterEach(() => { stop(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  // Stop admitting sends, then drain the exchange and any flush it started before
+  // stop clears their maps/timers. Clearing those maps does not join promises.
+  connected = false;
+  try {
+    await syncDirectionsOutcome(OTHER);
+    await flushOutbox(OTHER);
+  } finally {
+    stop();
+    vi.restoreAllMocks();
+  }
+});
 
 describe('membership on: the exchange is as before', () => {
   it('sends and applies directions, answers with its own, and calls that synced', async () => {
@@ -180,9 +197,9 @@ describe('membership off', () => {
     connected = true;
     posts = [];
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    await eventually(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
     expect(sentDirections()).toEqual([[]]);
-    await vi.waitFor(() => expect(waitingFor(OTHER)).toHaveLength(0));
+    await eventually(() => expect(waitingFor(OTHER)).toHaveLength(0));
   });
 
   it.each([
@@ -201,7 +218,7 @@ describe('membership off', () => {
     // Today's failure path: what waited is kept and a retry is scheduled (a minute later).
     const timers = vi.spyOn(globalThis, 'setTimeout');
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
+    await eventually(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
     expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
     expect(posts.some((p) => p.path === AGENT_CALL)).toBe(false);
     expect(waitingFor(OTHER)).toHaveLength(1);
@@ -223,7 +240,7 @@ describe('older and newer computers together', () => {
     posts = [];
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    await eventually(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
     expect(sentDirections()[0]).toHaveLength(1);
     expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
     expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
@@ -236,7 +253,7 @@ describe('older and newer computers together', () => {
     posts = [];
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([], { marker: true }) : delivered(body));
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    await eventually(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
     expect(sentDirections()[0]).toHaveLength(1);
     expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
     expect(await syncDirectionsWith(OTHER)).toBe(false);
@@ -317,10 +334,17 @@ describe('membership turned off while a received direction waits for the store',
     describeHook = (id) => { if (id === 'receiver') looked = true; };
     state.onRead = () => { if (looked) queued = true; };
     const running = work();
-    await vi.waitFor(() => expect(queued).toBe(true));
-    state.onRead = () => {};
-    flip();
-    release();
+    try {
+      await eventually(() => expect(queued).toBe(true));
+      state.onRead = () => {};
+      flip();
+    } finally {
+      state.onRead = () => {};
+      release();
+      // A failed assertion must still release the store lock and settle both
+      // operations before teardown or the next test touches the same stores.
+      await Promise.allSettled([blocker, running]);
+    }
     await blocker;
     return running;
   }
@@ -382,7 +406,7 @@ describe('membership turned off while an answer\'s directions are being taken', 
     describeHook = (id) => { if (id === 'receiver') state.membership = false; };
     const timers = vi.spyOn(globalThis, 'setTimeout');
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
+    await eventually(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
     expect(posts.some((p) => p.path === AGENT_CALL)).toBe(false);
     expect(waitingFor(OTHER)).toHaveLength(1);
     expect(getConnectionDirection(there, receiver)).toBeUndefined();
@@ -396,8 +420,8 @@ describe('membership turned off while an answer\'s directions are being taken', 
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], options) : delivered(body));
     describeHook = (id) => { if (id === 'receiver') state.membership = false; };
     connectedListener!(OTHER);
-    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
-    await vi.waitFor(() => expect(waitingFor(OTHER)).toHaveLength(0));
+    await eventually(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    await eventually(() => expect(waitingFor(OTHER)).toHaveLength(0));
     expect(getConnectionDirection(there, receiver)).toBeUndefined();
   });
 });
