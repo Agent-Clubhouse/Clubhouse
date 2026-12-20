@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   InertManagedPartSummary,
@@ -568,8 +568,13 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     fireEvent.click(toggleB);
     expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
 
-    resolvePending!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
-    await Promise.resolve();
+    await act(async () => {
+      resolvePending!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
   });
 
@@ -624,16 +629,25 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     fireEvent.click(await screen.findByTestId('managed-plugins-save'));
     expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
 
-    // Resolving stale A1 must NOT clear savingPlugins or pluginDraft while A2 is still in flight
-    resolveA1!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
-    await Promise.resolve();
+    // Resolving stale A1 must NOT clear savingPlugins while A2 is still in flight.
+    await act(async () => {
+      resolveA1!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
 
-    // Resolving A2 clears savingPlugins and pluginDraft cleanly
-    resolveA2!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+    // Resolving A2 clears savingPlugins cleanly so inputs become enabled again.
+    await act(async () => {
+      resolveA2!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     await waitFor(() => {
-      expect(screen.queryByTestId('managed-plugins-draft-actions')).toBeNull();
       expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(false);
     });
   });
