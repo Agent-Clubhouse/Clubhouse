@@ -5,7 +5,7 @@
  * helper only. Nothing is saved back.
  */
 import type { HelperStartArgs } from '../../../shared/types';
-import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup, type ManagedHelperChanges, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
+import { managedPluginSelections, CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup, type ManagedHelperChanges, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
 import type { ManagedAgentsService } from './service';
 import { ensureBuiltinsOnceFor } from './builtins-once';
 import { appLog } from '../log-service';
@@ -72,6 +72,7 @@ export async function managedHelperSetup(
     // telemetry-exempt: refused to the orchestrator as the start's reason.
     throw new Error(`there is no template "${templateId}". Call list_agent_templates, or leave template out for the default helper template.`);
   }
+  if (managedPluginSelections(base.setup.plugins).length) throw new Error('Managed plugins are unsupported for helper starts in Phase 1A. Choose a template without plugin selections.');
   const live = await service.liveEntries();
   // checkSetup lets the Clubhouse part through before it is installed (a saved setup always has it),
   // but a helper's setup is built from the built-in parts, so a start whose built-ins didn't install is refused here.

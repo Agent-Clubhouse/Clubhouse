@@ -1,3 +1,4 @@
+import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
 import { hasExecutionPolicy } from '../../../shared/execution-policy';
@@ -995,10 +996,11 @@ export interface QuickManagedLaunch {
  */
 export async function quickRunSetup(
   service: ManagedAgentsService,
-  working: { blocks: string[]; skills: string[]; mcps: string[] },
+  working: Pick<ManagedAgentSetup, 'blocks' | 'skills' | 'mcps' | 'plugins'>,
   choice: { addParts?: string[]; removeParts?: string[] },
   opts: { mcpLaunchFlags?: boolean } = {},
 ): Promise<{ setup: { blocks: string[]; skills: string[]; mcps: string[] }; changes: QuickRunChanges }> {
+  if (managedPluginSelections(working.plugins).length) throw new ManagedError('not_permitted', 'Managed plugins are unsupported for quick runs in Phase 1A. Choose a template without plugin selections.');
   const add = choice.addParts ?? [];
   const remove = choice.removeParts ?? [];
   if (add.length === 0 && remove.length === 0) return { setup: working, changes: { added: [], removed: [] } };
@@ -1066,6 +1068,7 @@ export async function quickManagedLaunch(params: {
   if (hasExecutionPolicy(template.settings)) {
     throw new Error('Independent execution settings in a template require a durable agent. Quick templates currently deliver parts only.');
   }
+  if (managedPluginSelections(template.setup.plugins).length) throw new ManagedError('not_permitted', 'Managed plugins are unsupported for quick runs in Phase 1A. Choose a template without plugin selections.');
   const { setup: fromTemplate } = await params.service.setupFromTemplate(params.templateId);
   const { setup, changes } = await quickRunSetup(params.service, withWorkingIdentity(fromTemplate), params, { mcpLaunchFlags: params.mcpLaunchFlags });
   const resolved = await resolveSetup(params.service, { version: 1, ...setup });

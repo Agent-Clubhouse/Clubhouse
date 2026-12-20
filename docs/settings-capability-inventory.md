@@ -480,3 +480,39 @@ review classifies them all.
   confirm token when other agents or templates are reached.
 
 `managed-agents-handlers.ts` is pinned. These reviews add no new capability.
+
+### Managed plugin import, Phase 1A (#6004)
+
+`managedPluginImportV1` classifies the existing discovery/import tools' opt-in
+plugin capability. The v3 catalog holds closed rule, hook and composite payloads
+with immutable child revision/hash pins. Existing v2 entries migrate without
+rewriting payloads. Ordered setup/template selections default to empty and keep
+helper bookkeeping; project scope is checked in main. Future schemas refuse.
+
+The existing Dispatcher grants and caller-bound, single-use ten-minute confirm
+flow remain in force. A registered-project source adds project-target read
+checks while retaining its source agent authorization context. Paths come only
+from registered anchors or a main-issued desktop handle. Import is atomic and
+inert: no command, hook, MCP, install, network fetch, assignment or restart.
+Literal env maps are dropped in favor of names before persistence. Safe
+projections omit script bodies. Imported MCP children cannot use ordinary
+standalone delivery. Re-import into a referenced shared plugin requires an
+independent disabled copy in this phase.
+
+Renderer selection, delivery, execution admission and composite lifecycle pushes
+remain later-phase capabilities. Remote plugin mutation/content inspection is
+unavailable; legacy writers cannot discard existing selections. Static source
+pins and deterministic test definitions are review evidence only. The
+orchestrator owns gated test/typecheck/lint execution; independent security and
+runtime/device acceptance remain separate.
+
+The Phase 1A review correction makes `inventoryFiles` a required, bounded part
+of every composite revision, including hook-free imports. Exact-content reuse
+compares that persisted inventory as well as child pins and refuses missing or
+unreadable strict consumer evidence. Helper starts and quick runs explicitly
+refuse plugin-bearing setups until those routes support them. Template setup
+versions are checked on migration, save and expansion; selected metadata reads
+check that selected row while preserving isolation from unrelated malformed
+rows. Catalog v3 legacy-only metadata remains readable through the legacy remote
+library DTO; managed state v2 and plugin-bearing metadata remain unavailable on
+that route. Execution of the new regressions remains delegated to the gate.

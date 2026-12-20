@@ -26,14 +26,14 @@ describe('passive bounded restart receipt inspection', () => {
     expect(JSON.parse(await fs.readFile(path.join(dir, 'retained-history.json'), 'utf8')).restarts[0].outcome).toBe('requested');
   });
 
-  it('returns only the selected last validated receipt and never changes the file', async () => {
-    await write({ version: 1, restarts: [receipt, { ...receipt, outcome: 'failed' }] });
+  it.each([1, 2])('returns only the selected last validated receipt from state v%s and never changes the file', async version => {
+    await write({ version, restarts: [receipt, { ...receipt, outcome: 'failed' }] });
     const before = await fs.readFile(path.join(dir, 'state.json'));
     expect(await readRestartReceiptForDisplay('a', dir)).toMatchObject({ agentId: 'a', outcome: 'failed' });
     expect(await fs.readFile(path.join(dir, 'state.json'))).toEqual(before);
     expect(await fs.readdir(dir)).toEqual(['state.json']);
   });
-  it.each([{ version: 1, restarts: {} }, { version: 1, restarts: [{ ...receipt, outcome: 'malformed' }] }, { version: 2, restarts: [receipt] }, { version: 1, restarts: Array.from({ length: 101 }, () => receipt) }])('refuses damaged or unbounded history instead of dropping it', async value => {
+  it.each([{ version: 1, restarts: {} }, { version: 1, restarts: [{ ...receipt, outcome: 'malformed' }] }, { version: 3, restarts: [receipt] }, { version: 1, restarts: Array.from({ length: 101 }, () => receipt) }])('refuses damaged or unbounded history instead of dropping it', async value => {
     await write(value); await expect(readRestartReceiptForDisplay('a', dir)).rejects.toThrow('unavailable');
     expect(await fs.readdir(dir)).toEqual(['state.json']);
   });

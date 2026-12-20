@@ -6,7 +6,7 @@
  * recency-weighted `sum(Δ5h) / sum(Δweekly)` over same-window pairs once at least
  * 50 percentage points of 5-hour movement have been observed (docs/auto-quota-window-ratios.md).
  *
- * Pure and deterministic: no CLI probes, no prompts, no network or filesystem I/O.
+ * The tracker stays deterministic; the shared service persists learned deltas atomically with quota history.
  */
 
 import {
@@ -21,6 +21,8 @@ import {
   MIN_LEARNED_FIVE_HOUR_DELTA_BP,
   PACING_END_OF_WEEK_MS,
   PACING_URGENT_END_OF_WEEK_MS,
+  PACING_COHORT_RETENTION_MS, PACING_MAX_PAIRS, PACING_MAX_COHORTS, normalizePacingCohorts,
+  type PersistedPacingCohort,
   type AutoPacingReceipt,
   type AutoPacingUrgency,
   type QuotaPacingRatioEstimate,
@@ -34,12 +36,14 @@ export {
   PACING_URGENT_END_OF_WEEK_MS,
 };
 
+import { SAME_RESET_TOLERANCE_MS } from '../../shared/quota-pace';
+
 const AUTO_WEEK_MS = 7 * 24 * 60 * 60_000;
-const RESET_TOLERANCE_MS = 60_000;
+const RESET_TOLERANCE_MS = SAME_RESET_TOLERANCE_MS;
 const RATIO_HALF_LIFE_MS = 14 * 24 * 60 * 60_000;
-const RATIO_RETENTION_MS = 30 * 24 * 60 * 60_000;
-const MAX_PAIRS_PER_COHORT = 128;
-const MAX_COHORTS = 32;
+const RATIO_RETENTION_MS = PACING_COHORT_RETENTION_MS;
+const MAX_PAIRS_PER_COHORT = PACING_MAX_PAIRS;
+const MAX_COHORTS = PACING_MAX_COHORTS;
 const MIN_RATIO = 0.5;
 const MAX_RATIO = 33.6;
 const HIGH_UTILIZATION_THRESHOLD = 0.75;
@@ -60,6 +64,9 @@ interface DeltaPair {
 }
 
 interface CohortState {
+  provider: string;
+  plan: string;
+  modelGroup: string;
   last?: ReadingSnapshot;
   pairs: DeltaPair[];
   touchedAtMs: number;
@@ -209,7 +216,27 @@ export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: Qu
 export class QuotaPacingTracker {
   private readonly cohorts = new Map<string, CohortState>();
 
+  constructor(cohorts: readonly PersistedPacingCohort[] = [], now = Date.now()) {
+    for (const cohort of normalizePacingCohorts(cohorts, now)) {
+      this.cohorts.set(cohortKey(cohort.provider, cohort.plan, cohort.modelGroup), { ...cohort });
+    }
+  }
+
+  /** Last snapshots are deliberately omitted: a restart must not invent an interval across downtime. */
+  exportCohorts(now = Date.now()): PersistedPacingCohort[] {
+    this.prune(now);
+    return normalizePacingCohorts([...this.cohorts.values()], now);
+  }
+
+  private prune(now: number): void {
+    for (const [key, state] of this.cohorts) {
+      state.pairs = state.pairs.filter((p) => p.atMs <= now && p.atMs >= now - RATIO_RETENTION_MS).slice(-MAX_PAIRS_PER_COHORT);
+      if (state.touchedAtMs < now - RATIO_RETENTION_MS) this.cohorts.delete(key);
+    }
+  }
+
   observe(provider: string, quota: QuotaView, plan?: string, now = Date.now()): void {
+    this.prune(now);
     const normalizedPlan = normalizePlan(plan);
     for (const { modelGroup, snapshot } of extractReadings(provider, quota)) {
       const key = cohortKey(provider, normalizedPlan, modelGroup);
@@ -223,13 +250,13 @@ export class QuotaPacingTracker {
           }
           if (oldestKey !== undefined) this.cohorts.delete(oldestKey);
         }
-        state = { pairs: [], touchedAtMs: now };
+        state = { provider, plan: normalizedPlan, modelGroup, pairs: [], touchedAtMs: now };
         this.cohorts.set(key, state);
       }
-      state.touchedAtMs = now;
       const prev = state.last;
       // Deduplicate identical or older timestamps so calling from both provider-quota and recordQuotaSample is idempotent.
       if (prev && snapshot.asOfMs <= prev.asOfMs) continue;
+      state.touchedAtMs = Math.max(state.touchedAtMs, now);
       if (prev) {
         const sameWeek = Math.abs(snapshot.weeklyResetsAtMs - prev.weeklyResetsAtMs) <= RESET_TOLERANCE_MS;
         const sameFive = Math.abs(snapshot.fiveHourResetsAtMs - prev.fiveHourResetsAtMs) <= RESET_TOLERANCE_MS;
@@ -373,17 +400,45 @@ export function computePacingAssessment(input: PacingAssessmentInput): AutoPacin
   };
 }
 
-const defaultTracker = new QuotaPacingTracker();
+export interface QuotaPacingPersistence {
+  load(now: number): PersistedPacingCohort[];
+  save(cohorts: readonly PersistedPacingCohort[], now: number): void;
+}
+let persistence: QuotaPacingPersistence | undefined;
+let defaultTracker: QuotaPacingTracker | undefined;
+let lastPersistedCohorts: string | undefined;
+
+/** Installed by the app quota lifecycle; isolated trackers and existing readers stay deterministic. */
+export function setQuotaPacingPersistence(store: QuotaPacingPersistence | undefined, now = Date.now()): void {
+  persistence = store;
+  lastPersistedCohorts = undefined;
+  if (store) defaultTracker = new QuotaPacingTracker([...store.load(now), ...(defaultTracker?.exportCohorts(now) ?? [])], now);
+}
+
+function tracker(now: number): QuotaPacingTracker {
+  defaultTracker ??= new QuotaPacingTracker(persistence?.load(now) ?? [], now);
+  return defaultTracker;
+}
 
 export function observeQuotaPacingSample(provider: string, quota: QuotaView, plan?: string, now = Date.now()): void {
-  defaultTracker.observe(provider, quota, plan, now);
+  const active = tracker(now);
+  active.observe(provider, quota, plan, now);
+  if (persistence) {
+    const cohorts = active.exportCohorts(now);
+    const serialized = JSON.stringify(cohorts);
+    if (serialized !== lastPersistedCohorts) {
+      persistence.save(cohorts, now);
+      lastPersistedCohorts = serialized;
+    }
+  }
 }
 
 export function peekQuotaPacingRatio(provider: string, plan?: string, modelGroup?: string, now = Date.now()): QuotaPacingRatioEstimate {
-  return defaultTracker.ratioFor(provider, plan, modelGroup, now);
+  return tracker(now).ratioFor(provider, plan, modelGroup, now);
 }
 
 /** For testing. */
 export function _resetQuotaPacingForTesting(): void {
-  defaultTracker.clear();
+  defaultTracker = undefined;
+  lastPersistedCohorts = undefined;
 }

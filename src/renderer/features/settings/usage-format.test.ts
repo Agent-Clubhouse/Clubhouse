@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaBar } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
-import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText, roleName, usageText } from './usage-format';
+import { asOfText, groupPlanBars, projectionText, usedFill, usedText, resetText, roleName, usageText } from './usage-format';
 
 const totals = (over: Partial<UsageRollupTotals>): UsageRollupTotals => ({
   turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 100, missing: {}, sources: {},
@@ -12,19 +12,19 @@ const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 const bar = (over: Partial<QuotaBar>): QuotaBar => ({ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: null, usedPercent: 61.6, resetsAt: null, ...over });
 
 describe('plan limit text', () => {
-  it('reads every window as percent remaining', () => {
-    expect(remainingText(bar({}), NOW)).toBe('38% remaining');
-    expect(remainingFill(bar({}), NOW)).toBe(38);
-    expect(remainingText(bar({ usedPercent: 0 }), NOW)).toBe('100% remaining');
-    expect(remainingText(bar({ usedPercent: 100 }), NOW)).toBe('0% remaining');
-    expect(remainingText(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe('Limit reached');
-    expect(remainingFill(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe(0);
+  it('reads every window as percent used', () => {
+    expect(usedText(bar({}), NOW)).toBe('62% used');
+    expect(usedFill(bar({}), NOW)).toBe(62);
+    expect(usedText(bar({ usedPercent: 0 }), NOW)).toBe('0% used');
+    expect(usedText(bar({ usedPercent: 100 }), NOW)).toBe('100% used');
+    expect(usedText(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe('100% used (Limit reached)');
+    expect(usedFill(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe(100);
   });
 
   it('says unknown, never a percentage, when there is none or the window has reset since', () => {
-    expect(remainingText(bar({ usedPercent: null }), NOW)).toBe('unknown');
+    expect(usedText(bar({ usedPercent: null }), NOW)).toBe('unknown');
     const past = bar({ resetsAt: new Date(NOW - 1).toISOString() });
-    expect(remainingText(past, NOW)).toBe('unknown');
+    expect(usedText(past, NOW)).toBe('unknown');
     expect(resetText(past, NOW)).toBe('Reset since this reading');
   });
 
@@ -71,7 +71,7 @@ describe('plan limit text', () => {
 
   it('words a projection by its lookback and outcome', () => {
     expect(projectionText(bar({}), { lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs: 47 * 3_600_000 })).toBe('At the last 2 hours’ rate, weekly limit reached ~2 days early');
-    expect(projectionText(bar({}), { lookback: '24h', newestAt: NOW, outcome: 'left', leftPercent: 20 })).toBe('At the last 24 hours’ rate, ~20% left at reset');
+    expect(projectionText(bar({}), { lookback: '24h', newestAt: NOW, outcome: 'left', leftPercent: 20 })).toBe('At the last 24 hours’ rate, projected ~80% used at reset');
     const early = (earlyMs: number) => projectionText(bar({ limitName: '5-hour limit' }), { lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs });
     expect(early(30 * 3_600_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~30 hours early');
     expect(early(44 * 60_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~45 minutes early');
@@ -99,4 +99,14 @@ describe('usageText', () => {
     expect(roleName('helper')).toBe('Helpers');
     expect(roleName('something-new')).toBe('something-new');
   });
+});
+
+it('projects Gemini-first tiers through groupPlanBars', () => {
+  const result = groupPlanBars([
+    bar({ group: 'Claude and GPT models', limitReached: true }),
+    bar({ group: 'Gemini Models', usedPercent: 15 }),
+  ], NOW, 'antigravity-cli');
+  expect(result.groups.map((g) => [g.group, g.tier])).toEqual([
+    ['Gemini Models', 'primary'], ['Claude and GPT models', 'secondary'],
+  ]);
 });

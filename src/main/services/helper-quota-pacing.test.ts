@@ -288,3 +288,31 @@ describe('computePacingAssessment (#4770)', () => {
     expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', weeklyOnlyProjected, 'gemini-3-pro')).toBe(false);
   });
 });
+
+
+describe('persistable pacing cohorts', () => {
+  it('imports only bounded numeric deltas and known plan classes, without any last snapshot', () => {
+    const good = { provider: 'codex-cli', plan: 'plus', modelGroup: 'default', touchedAtMs: T0,
+      pairs: [{ atMs: T0, delta5hBp: 6000, deltaWeeklyBp: 1000 }] };
+    const tracker = new QuotaPacingTracker([
+      { ...good, account: 'person@example.com', last: { weeklyUsedBp: 1 } } as typeof good,
+      { ...good, plan: 'person@example.com' },
+      { ...good, plan: 'pro', pairs: [{ atMs: T0, delta5hBp: -1, deltaWeeklyBp: 1000 }] },
+      { ...good, plan: 'max', touchedAtMs: T0 - 31 * DAY },
+    ], T0);
+    expect(tracker.ratioFor('codex-cli', 'plus', 'default', T0)).toMatchObject({ source: 'learned', ratio: 6 });
+    expect(tracker.exportCohorts(T0)).toEqual([good]);
+    expect(tracker.exportCohorts(T0 + 31 * DAY)).toEqual([]);
+  });
+
+  it('caps imported cohorts and pairs and falls back cleanly when restored evidence is corrupt', () => {
+    const cohorts = Array.from({ length: 40 }, (_, i) => ({ provider: 'codex-cli', plan: 'plus', modelGroup: `group:${i}`, touchedAtMs: T0,
+      pairs: Array.from({ length: 200 }, (_, j) => ({ atMs: T0 - 200 + j, delta5hBp: 50, deltaWeeklyBp: 10 })) }));
+    const restored = new QuotaPacingTracker(cohorts, T0).exportCohorts(T0);
+    expect(restored).toHaveLength(32);
+    expect(restored.every((c) => c.pairs.length === 128)).toBe(true);
+    const corrupt = new QuotaPacingTracker([{ ...cohorts[0], pairs: [{ atMs: NaN, delta5hBp: Infinity, deltaWeeklyBp: 1 }] }], T0);
+    expect(corrupt.exportCohorts(T0)).toEqual([]);
+    expect(corrupt.ratioFor('codex-cli', 'plus', 'default', T0).source).toBe('default');
+  });
+});

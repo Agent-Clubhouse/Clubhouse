@@ -111,3 +111,10 @@ describe('saved quotas', () => {
     }
   });
 });
+
+it('keeps existing v2 percentages canonical when upgrading the count-up display', () => {
+  const cached = shown();
+  localStorage.setItem(USAGE_QUOTA_CACHE_KEY, JSON.stringify({ 'codex-cli': cached }));
+  expect(loadShownQuotas()['codex-cli']).toEqual(cached);
+  expect(loadShownQuotas()['codex-cli'].bars[0].usedPercent).toBe(40);
+});

@@ -1,8 +1,9 @@
 /**
  * Plain text for Settings › Usage. A limit the provider can't report, or a
  * figure no turn reported, reads "unknown": never a percentage, never 0.
- * Every CLI's limits read the same way, as percent remaining.
+ * Every CLI's limits read the same way, as percent used.
  */
+import { orderProviderQuotaGroups } from '../../../shared/chat/usage-limits';
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
@@ -16,23 +17,25 @@ export function hasReset(bar: Pick<QuotaBar, 'resetsAt'>, now: number): boolean 
   return !!bar.resetsAt && Date.parse(bar.resetsAt) <= now;
 }
 
-/** Percent remaining to fill a bar with (100 = full budget, 0 = depleted), or null when there is nothing to say. */
-export function remainingFill(bar: QuotaBar, now: number): number | null {
+/** Percent used to fill a bar with (0 = fresh, 100 = depleted), or null when there is nothing to say. */
+export function usedFill(bar: QuotaBar, now: number): number | null {
   if (hasReset(bar, now)) return null;
-  if (bar.limitReached) return 0;
-  return bar.usedPercent === null ? null : Math.min(100, Math.max(0, Math.round(100 - bar.usedPercent)));
+  if (bar.limitReached) return 100;
+  return bar.usedPercent === null ? null : Math.min(100, Math.max(0, Math.round(bar.usedPercent)));
 }
 
-/** "62% remaining", "Limit reached" or "unknown". */
-export function remainingText(bar: QuotaBar, now: number): string {
-  const remaining = remainingFill(bar, now);
-  if (remaining === null) return 'unknown';
-  return bar.limitReached ? 'Limit reached' : `${remaining}% remaining`;
+/** "62% used", "100% used (Limit reached)" or "unknown". */
+export function usedText(bar: QuotaBar, now: number): string {
+  const used = usedFill(bar, now);
+  if (used === null) return 'unknown';
+  return bar.limitReached ? '100% used (Limit reached)' : `${used}% used`;
 }
 
 export interface BarGroup<T extends QuotaBar = QuotaBar> {
   group: string;
   bars: T[];
+  primary?: true;
+  tier?: 'primary' | 'secondary';
 }
 
 export interface GroupedBars<T extends QuotaBar = QuotaBar> {
@@ -41,7 +44,7 @@ export interface GroupedBars<T extends QuotaBar = QuotaBar> {
 }
 
 /** Show all groups, keeping the CLI's order within each set and reached groups last. */
-export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: number): GroupedBars<T> {
+export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: number, providerId = ''): GroupedBars<T> {
   const ungrouped: T[] = [];
   const byGroup = new Map<string, T[]>();
   for (const bar of bars) {
@@ -59,7 +62,7 @@ export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: numbe
     const limited = windows.some((bar) => bar.limitReached && !hasReset(bar, now));
     (limited ? reached : groups).push({ group, bars: windows });
   }
-  return { ungrouped, groups: [...groups, ...reached] };
+  return { ungrouped, groups: orderProviderQuotaGroups(providerId, [...groups, ...reached], now) };
 }
 
 /** "Resets Mon 9:00 AM", with the date when it is more than a week away. */
@@ -93,7 +96,7 @@ function early(ms: number): string {
 /** "At the last 2 hours' rate, weekly limit reached ~2 days early". */
 export function projectionText(bar: Pick<QuotaBar, 'limitName'>, projection: QuotaProjection): string {
   const rate = `At the last ${projection.lookback === '2h' ? '2 hours' : '24 hours'}’ rate`;
-  if (projection.outcome === 'left') return `${rate}, ~${projection.leftPercent}% left at reset`;
+  if (projection.outcome === 'left') return `${rate}, projected ~${100 - projection.leftPercent}% used at reset`;
   if (projection.earlyMs < 5 * MINUTE_MS) return `${rate}, ${bar.limitName} reached about when it resets`;
   return `${rate}, ${bar.limitName} reached ${early(projection.earlyMs)}`;
 }

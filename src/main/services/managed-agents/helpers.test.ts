@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { helperTemplateModel } from './helpers';
+import type { ManagedAgentsService } from './service';
+import { helperTemplateModel, managedHelperSetup } from './helpers';
 
 const fits = (accepted: Record<string, string[]>) => vi.fn(async (cli: string, model: string) => (accepted[cli] ?? []).includes(model));
 
@@ -32,5 +33,25 @@ describe('helperTemplateModel (D52)', () => {
     expect(check).toHaveBeenLastCalledWith('codex-cli', 'gpt-5');
     expect(await helperTemplateModel({ model: 'gpt-5' }, {}, 'claude-code', check)).toBeUndefined();
     expect(await helperTemplateModel({ model: 'haiku' }, {}, 'codex-cli', check)).toBeUndefined();
+  });
+});
+
+describe('helper plugin route admission (#6004)', () => {
+  it.each([{}, { addParts: ['extra'], removeParts: ['removed'] }])('refuses plugin selections before rebuilding a helper setup: %j', async args => {
+    const plugins = [
+      { id: 'project-plugin', enabled: false, excludedConstituents: ['hook:0'] },
+      { id: 'app-plugin', enabled: false, excludedConstituents: [] },
+    ];
+    const liveEntries = vi.fn(), checkSetup = vi.fn();
+    const service = {
+      ensureBuiltins: vi.fn(async () => undefined), defaultHelperTemplateId: vi.fn(async () => 'plugin-helper'),
+      helperTemplateChoice: vi.fn(async () => true), setupFromTemplate: vi.fn(async () => ({ setup: { version: 2, blocks: [], skills: [], mcps: [], plugins }, settings: {} })),
+      liveEntries, checkSetup,
+    } as unknown as ManagedAgentsService;
+    const before = JSON.stringify(plugins);
+    await expect(managedHelperSetup(service, args)).rejects.toThrow('Managed plugins are unsupported for helper starts');
+    expect(liveEntries).not.toHaveBeenCalled();
+    expect(checkSetup).not.toHaveBeenCalled();
+    expect(JSON.stringify(plugins)).toBe(before);
   });
 });
