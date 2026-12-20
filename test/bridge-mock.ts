@@ -8,6 +8,7 @@
  * needs a shaped value. Tests override members per test.
  */
 import { vi } from 'vitest';
+import type { PanelBrowserState } from '../src/shared/panel-browser';
 import type { ClubhouseAPI } from '../src/preload/index';
 import { projectNotificationSnapshot } from '../src/shared/remote-notification-settings';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
@@ -1000,6 +1001,14 @@ export function createBridgeMock() {
       remoteBoardRetentionSubmit: async () => undefined,
       remoteBoardRetentionOutcome: async () => undefined,
     },
+    panelBrowser: {
+      registerTab: asyncNoop,
+      unregisterTab: asyncNoop,
+      unregisterAgent: asyncNoop,
+      setTakeOver: asyncNoop,
+      listState: async (): Promise<PanelBrowserState[]> => [],
+      onStateChanged: () => noop,
+    },
     mcpBinding: {
       getBindings: async () => [],
       bind: asyncNoop,
@@ -1199,6 +1208,36 @@ export function createBridgeMock() {
       keepProjectTemplate: async () => ({ ok: true, value: undefined }),
       onChanged: () => noop,
       restartStatus: async () => undefined,
+      listPlugins: async () => ({ ok: true, value: [] }),
+      inspectPlugin: async () => ({ ok: false, code: 'not_found' }),
+      discoverPlugins: async () => ({ ok: true, value: [] }),
+      previewPluginImport: async () => ({ ok: false, code: 'not_found' }),
+      importPlugin: async () => ({ ok: false, code: 'failed' }),
+      previewSetup: async () => ({
+        ok: true,
+        value: {
+          pluginProjection: {
+            target: { provider: 'claude-code', runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+            executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '0'.repeat(64) },
+            blocked: false,
+            reasons: [],
+            plugins: [],
+            constituents: [],
+            inertConstituents: [],
+          },
+          antigravityBudget: {
+            file: 'AGENTS.md',
+            bytes: 0,
+            maxBytes: 24000,
+            remainingBytes: 24000,
+            fits: true,
+            estimated: false,
+            status: 'within_per_file_limit_aggregate_unverified',
+            contributions: [],
+          },
+          blocked: false,
+        },
+      }),
     },
     dispatcher: {
       wake: asyncNoop,

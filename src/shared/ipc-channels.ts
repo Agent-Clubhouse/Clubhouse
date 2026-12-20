@@ -5,6 +5,11 @@ export const AGENT_ARTIFACT_IPC = {
 
 export const IPC = {
   AGENT_ARTIFACT: AGENT_ARTIFACT_IPC,
+  PANEL_BROWSER: {
+    REGISTER_TAB: 'panel-browser:register-tab', UNREGISTER_TAB: 'panel-browser:unregister-tab',
+    UNREGISTER_AGENT: 'panel-browser:unregister-agent', SET_TAKE_OVER: 'panel-browser:set-take-over',
+    LIST_STATE: 'panel-browser:list-state', STATE_CHANGED: 'panel-browser:state-changed',
+  },
   MCP_INSTALL: {
     LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
     ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
@@ -75,6 +80,13 @@ export const IPC = {
     CHANGED: 'managed:changed',
     /** Content-free restart inspection, shared with the existing managed host transport (#4260). */
     RESTART_STATUS: 'managed:restart-status',
+    /** Managed plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview. */
+    LIST_PLUGINS: 'managed:list-plugins',
+    INSPECT_PLUGIN: 'managed:inspect-plugin',
+    DISCOVER_PLUGINS: 'managed:discover-plugins',
+    PREVIEW_PLUGIN_IMPORT: 'managed:preview-plugin-import',
+    IMPORT_PLUGIN: 'managed:import-plugin',
+    PREVIEW_SETUP: 'managed:preview-setup',
   },
   /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */
   LEGACY_DEFAULTS: {

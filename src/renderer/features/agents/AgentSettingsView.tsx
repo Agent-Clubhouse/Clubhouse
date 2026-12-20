@@ -198,9 +198,20 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       preview: isManagedAgent && builderAgent ? <PreviewPane agent={builderAgent} /> : null,
     };
     if (isManagedAgent && builderTarget) {
-      content.instructions = <ManagedBuilder target={builderTarget} tab="instructions" />;
-      content.skills = <ManagedBuilder target={builderTarget} tab="skills" />;
-      content.mcp = <ManagedBuilder target={builderTarget} tab="mcp" />;
+      const targetWithProvider = builderTarget.kind === 'agent'
+        ? { ...builderTarget, agent: { ...builderTarget.agent, providerId: cli.id } }
+        : builderTarget;
+      content.instructions = <ManagedBuilder target={targetWithProvider} tab="instructions" />;
+      content.skills = (
+        <div className="flex flex-col gap-6">
+          <ManagedBuilder target={targetWithProvider} tab="skills" />
+          <section aria-label="Managed plugins" className="pt-4 border-t border-surface-0">
+            <h3 className="text-[13px] font-semibold text-ctp-text mb-2">Managed plugins</h3>
+            <ManagedBuilder target={targetWithProvider} tab="plugins" />
+          </section>
+        </div>
+      );
+      content.mcp = <ManagedBuilder target={targetWithProvider} tab="mcp" />;
     }
     // Every page stays mounted and only the selected one shows, so edits held
     // inside a page (an open skill editor, .mcp.json) survive a page switch.
@@ -211,6 +222,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       </div>
     ));
   } else if (isManagedAgent && builderAgent && builderTarget) {
+    const targetWithProvider = builderTarget.kind === 'agent'
+      ? { ...builderTarget, agent: { ...builderTarget.agent, providerId: cli.id } }
+      : builderTarget;
     // Classic shell, managed agent: Clubhouse writes its instructions, skills and
     // MCP files at every start, so the builder takes the place of the file editors.
     const builderNote = isRunning ? 'Changes apply when the next session starts' : undefined;
@@ -218,13 +232,16 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
       <>
         <ClassicSection page="settings">{managedSettings}</ClassicSection>
         <ClassicSection page="skills" title="Skills" sub={builderNote ?? `Copied into ${agent.name}'s folder at its next start`}>
-          <ManagedBuilder target={builderTarget} tab="skills" />
+          <ManagedBuilder target={targetWithProvider} tab="skills" />
         </ClassicSection>
         <ClassicSection page="instructions" title="Instructions" sub={builderNote ?? `In the order ${agent.name} reads them`}>
-          <ManagedBuilder target={builderTarget} tab="instructions" />
+          <ManagedBuilder target={targetWithProvider} tab="instructions" />
         </ClassicSection>
         <ClassicSection page="mcp" title="MCP servers" sub={builderNote ?? 'Sign-in comes from your environment'}>
-          <ManagedBuilder target={builderTarget} tab="mcp" />
+          <ManagedBuilder target={targetWithProvider} tab="mcp" />
+        </ClassicSection>
+        <ClassicSection page="skills" title="Managed plugins" sub={builderNote ?? 'Skills and always-on rules delivered; scoped rules, MCPs and hooks stay inert'}>
+          <ManagedBuilder target={targetWithProvider} tab="plugins" />
         </ClassicSection>
         {general}
         {grantsSection}

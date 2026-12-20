@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedPart, type ManagedPartKind, type ManagedPartSummary } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
+import { tabPanelProps } from '../../components/TabList';
 import { Toggle } from '../../components/Toggle';
 import { formatAgo } from '../agents/states/format';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { PartDialog } from './PartDialog';
+import { PartLibraryTabs, PluginLibrarySection } from './PluginLibrarySection';
 import { errorText, managed, partKindLabel, unwrap, useManagedParts } from './managedApi';
 import { failedOutcome } from './partWriteOutcome';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
@@ -312,10 +314,13 @@ function isCopyName(name: string, of: string): boolean {
 
 /**
  * Settings, Managed agents, Agent parts (#2894): every instruction block,
- * skill or MCP server in the library, who uses it, and what it holds.
+ * skill, MCP server, or imported managed plugin (#6004) in the library, who
+ * uses it, and what it holds.
  */
-export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
-  const { value: loaded, error } = useManagedParts(kind);
+export function PartLibraryView({ kind, initialTab = 'parts' }: { kind: ManagedPartKind; initialTab?: 'parts' | 'plugins' }) {
+  const [libraryTab, setLibraryTab] = useState<'parts' | 'plugins'>(initialTab);
+  const tabsId = useId();
+  const { value: loaded, error } = useManagedParts(kind, libraryTab === 'parts');
   // What a read after a failed rename found, shown until the list is next loaded.
   const [fresh, setFresh] = useState<{ kind: ManagedPartKind; parts: ManagedPartSummary[] } | null>(null);
   useEffect(() => { setFresh(null); }, [loaded, kind]);
@@ -364,70 +369,79 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
     <SettingsPage
       title={plural}
       description="Agent parts your agents use. Built-in parts update with Clubhouse."
-      actions={<Button kind="primary" onClick={() => setDialog({})} data-testid="managed-library-new">New {singular}</Button>}
+      actions={libraryTab === 'parts' ? <Button kind="primary" onClick={() => setDialog({})} data-testid="managed-library-new">New {singular}</Button> : undefined}
       testId={`managed-library-${kind}`}
     >
-      <div className="flex items-center gap-2 flex-wrap mt-4 mb-2">
-        <input
-          className={`${settingsInput} w-[220px] max-w-full`}
-          placeholder={`Search ${plural.toLowerCase()}`}
-          aria-label={`Search ${plural.toLowerCase()}`}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <select className={`${settingsInput} w-[110px]`} aria-label="Source" value={source} onChange={(e) => setSource(e.target.value as SourceFilter)}>
-          <option value="all">All</option>
-          <option value="builtin">Built-in</option>
-          <option value="custom">Custom</option>
-        </select>
-        <label className="ml-auto flex items-center gap-2 text-xs text-ctp-subtext1 cursor-pointer">
-          <Toggle checked={showSingle} onChange={setShowSingle} aria-label="Show parts used by one agent" data-testid="managed-library-show-single" />
-          Show parts used by one agent
-          {hidden > 0 && <span className="text-ctp-overlay1" data-testid="managed-library-hidden">{hidden} hidden</span>}
-        </label>
-      </div>
-      {(error || actionError) && <p role="alert" className={`${settingsError} mb-2`}>{error ?? actionError}</p>}
-      <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
-        <span>Name</span><span>Used by</span><span>Updated</span>
-      </div>
-      <ul className="border-t border-surface-0" data-testid="managed-library-rows">
-        {parts === null && !error && <li className={`${settingsHelp} px-3 py-3`}>Loading…</li>}
-        {shown.map((p) => {
-          const open = selected === p.id;
-          return (
-            <li key={p.id} className={`border-b border-surface-0 ${open ? 'bg-ctp-mantle' : ''}`} data-testid="managed-library-row">
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => setSelected(open ? null : p.id)}
-                className={`${GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
-              >
-                <span className="min-w-0">
-                  <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>
-                  <span className="block text-xs text-ctp-overlay1 truncate">{p.builtin ? 'Built-in' : p.fromRetiredBuiltin ? 'Custom, from a retired built-in' : 'Custom'}{p.description ? ` · ${p.description}` : ''}</span>
-                </span>
-                <UsedBy part={p} />
-                <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p)}</span>
-              </button>
-              {open && (
-                <PartDetail
-                  part={p}
-                  onEdit={() => setDialog({ editId: p.id })}
-                  onFork={() => void fork(p)}
-                  onDelete={() => setDeleting(p)}
-                  readLibrary={() => unwrap(managed().listParts(kind))}
-                  onLibrary={(list) => setFresh({ kind, parts: list })}
-                />
+      <PartLibraryTabs value={libraryTab} partsLabel={plural} tabsId={tabsId} onChange={setLibraryTab} />
+      <div {...tabPanelProps(tabsId, libraryTab)}>
+        {libraryTab === 'plugins' ? (
+          <PluginLibrarySection />
+        ) : (
+          <>
+            <div className="flex items-center gap-2 flex-wrap mt-2 mb-2">
+              <input
+                className={`${settingsInput} w-[220px] max-w-full`}
+                placeholder={`Search ${plural.toLowerCase()}`}
+                aria-label={`Search ${plural.toLowerCase()}`}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <select className={`${settingsInput} w-[110px]`} aria-label="Source" value={source} onChange={(e) => setSource(e.target.value as SourceFilter)}>
+                <option value="all">All</option>
+                <option value="builtin">Built-in</option>
+                <option value="custom">Custom</option>
+              </select>
+              <label className="ml-auto flex items-center gap-2 text-xs text-ctp-subtext1 cursor-pointer">
+                <Toggle checked={showSingle} onChange={setShowSingle} aria-label="Show parts used by one agent" data-testid="managed-library-show-single" />
+                Show parts used by one agent
+                {hidden > 0 && <span className="text-ctp-overlay1" data-testid="managed-library-hidden">{hidden} hidden</span>}
+              </label>
+            </div>
+            {(error || actionError) && <p role="alert" className={`${settingsError} mb-2`}>{error ?? actionError}</p>}
+            <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
+              <span>Name</span><span>Used by</span><span>Updated</span>
+            </div>
+            <ul className="border-t border-surface-0" data-testid="managed-library-rows">
+              {parts === null && !error && <li className={`${settingsHelp} px-3 py-3`}>Loading…</li>}
+              {shown.map((p) => {
+                const open = selected === p.id;
+                return (
+                  <li key={p.id} className={`border-b border-surface-0 ${open ? 'bg-ctp-mantle' : ''}`} data-testid="managed-library-row">
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      onClick={() => setSelected(open ? null : p.id)}
+                      className={`${GRID} w-full px-3 py-2 text-left cursor-pointer hover:bg-surface-0/60`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-[13px] text-ctp-text truncate">{p.name}</span>
+                        <span className="block text-xs text-ctp-overlay1 truncate">{p.builtin ? 'Built-in' : p.fromRetiredBuiltin ? 'Custom, from a retired built-in' : 'Custom'}{p.description ? ` · ${p.description}` : ''}</span>
+                      </span>
+                      <UsedBy part={p} />
+                      <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p)}</span>
+                    </button>
+                    {open && (
+                      <PartDetail
+                        part={p}
+                        onEdit={() => setDialog({ editId: p.id })}
+                        onFork={() => void fork(p)}
+                        onDelete={() => setDeleting(p)}
+                        readLibrary={() => unwrap(managed().listParts(kind))}
+                        onLibrary={(list) => setFresh({ kind, parts: list })}
+                      />
+                    )}
+                  </li>
+                );
+              })}
+              {parts !== null && shown.length === 0 && (
+                <li className={`${settingsHelp} px-3 py-3`}>
+                  {parts.length === 0 ? `No ${plural.toLowerCase()} yet.` : hidden > 0 ? 'Only parts used by one agent match. Turn on the switch above to see them.' : 'Nothing matches.'}
+                </li>
               )}
-            </li>
-          );
-        })}
-        {parts !== null && shown.length === 0 && (
-          <li className={`${settingsHelp} px-3 py-3`}>
-            {parts.length === 0 ? `No ${plural.toLowerCase()} yet.` : hidden > 0 ? 'Only parts used by one agent match. Turn on the switch above to see them.' : 'Nothing matches.'}
-          </li>
+            </ul>
+          </>
         )}
-      </ul>
+      </div>
       {dialog && (
         <PartDialog
           open

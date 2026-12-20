@@ -10,6 +10,7 @@
  */
 import type { OrchestratorId } from './types';
 import type { OrchestrationPolicyConfig } from './orchestration-policy';
+import type { BuiltinProviderId } from './providers/descriptors';
 
 /** A single admission identity, computed by main from the complete canonical plan. */
 export interface ExecutionPlanDigest { version: 1; algorithm: 'sha256'; sha256: string }
@@ -153,12 +154,138 @@ export interface ManagedPartSummary {
   project?: { projectId: string; projectName?: string };
 }
 
+export interface ManagedPluginRemoteCapability {
+  metadataRead: 'available';
+  mutation: 'unavailable';
+  executionReview: 'unavailable';
+  implicitMutationFallback: false;
+}
+
 /** Safe summaries for catalog kinds whose execution/content inspection is not admitted yet. */
 export interface InertManagedPartSummary extends Omit<ManagedPartSummary, 'kind'> {
   kind: import('./asset-catalog-types').AssetKind;
   projection: import('./asset-catalog-types').AssetProjection;
   inert: true;
-  activation: 'unavailable';
+  activation: 'unavailable' | 'skills_and_always_on_rules_only';
+  remoteCapability?: ManagedPluginRemoteCapability;
+}
+
+export type ManagedPluginTargetProvider = BuiltinProviderId;
+export type ManagedPluginCompatibility = 'supported' | 'partial' | 'unsupported';
+export type ManagedPluginConstituentApproval = 'not_required' | 'needs_review' | 'approved' | 'stale' | 'denied';
+export type ManagedPluginConstituentDelivery = 'not_materialized' | 'materialized' | 'failed';
+export type ManagedPluginProviderLoaded = 'confirmed' | 'not_in_report' | 'awaiting_report' | 'not_confirmed';
+
+export type ManagedPluginProjectionReasonCode =
+  | 'scoped_rule_unsupported'
+  | 'hook_execution_disabled'
+  | 'bundled_mcp_disabled'
+  | 'missing_plugin'
+  | 'scope_violation'
+  | 'corrupt_or_missing_constituent'
+  | 'invalid_exclusion'
+  | 'skill_folder_collision'
+  | 'reserved_skill_name'
+  | 'antigravity_instructions_too_large'
+  | 'unknown_provider';
+
+export interface ManagedPluginProjectionReason {
+  code: ManagedPluginProjectionReasonCode;
+  message: string;
+  affectedItems: string[];
+}
+
+export interface ManagedPluginProjectionTarget {
+  provider: string;
+  runtime: string;
+  platform: string;
+  adapterVersion: number;
+}
+
+export interface ManagedPluginConstituentReceipt {
+  pluginId: string;
+  pluginName: string;
+  pluginRevision: number;
+  constituentKey: string;
+  constituentKind: 'skill' | 'rule' | 'mcp' | 'hook';
+  constituentAssetId: string;
+  constituentRevision: number;
+  sha256: string;
+  target: ManagedPluginProjectionTarget;
+  compatibility: ManagedPluginCompatibility;
+  reasons: ManagedPluginProjectionReason[];
+  projection: {
+    destination?: string;
+    semanticConversion?: string;
+    instructionBytes?: number;
+  };
+  selected: boolean;
+  excluded: boolean;
+  approval: ManagedPluginConstituentApproval;
+  delivery: ManagedPluginConstituentDelivery;
+  providerLoaded: ManagedPluginProviderLoaded;
+}
+
+export interface ManagedPluginProjectionSummary {
+  target: ManagedPluginProjectionTarget;
+  executionPlanDigest: ExecutionPlanDigest;
+  blocked: boolean;
+  reasons: ManagedPluginProjectionReason[];
+  plugins: Array<{
+    id: string;
+    name: string;
+    revision: number;
+    bundleSha256: string;
+    enabled: boolean;
+    excludedConstituents: string[];
+    blocked: boolean;
+  }>;
+  constituents: ManagedPluginConstituentReceipt[];
+  inertConstituents: Array<{
+    pluginId: string;
+    constituentKey: string;
+    kind: 'rule' | 'mcp' | 'hook';
+    excluded: boolean;
+    reason: ManagedPluginProjectionReasonCode;
+    message: string;
+  }>;
+}
+
+export interface AntigravityByteBudgetContribution {
+  source: 'block' | 'plugin_rule';
+  id: string;
+  name: string;
+  pluginId?: string;
+  constituentKey?: string;
+  bytes: number;
+}
+
+export interface AntigravityByteBudgetPreview {
+  file: string;
+  bytes: number;
+  maxBytes: number;
+  remainingBytes: number;
+  fits: boolean;
+  /** True when rendered for a template without a concrete agent (wildcards unexpanded). */
+  estimated: boolean;
+  status: 'within_per_file_limit_aggregate_unverified' | 'exceeds_per_file_limit';
+  contributions: AntigravityByteBudgetContribution[];
+}
+
+export interface ManagedNativeInputFinding {
+  provider: string;
+  family: 'mcp' | 'hooks' | 'plugins' | 'config';
+  relativePath: string;
+  action: 'isolated' | 'refused';
+  reason: string;
+}
+
+export interface ManagedNativeInputPreflightReport {
+  provider: string;
+  status: 'clean' | 'isolated' | 'refused';
+  findings: ManagedNativeInputFinding[];
+  isolatedPaths: string[];
+  refusalMessage?: string;
 }
 
 /** Why two skills can't share a setup: they install to one folder. Builder, setup checks and templates all say this. */
@@ -459,6 +586,12 @@ export interface ManagedPreview {
   alsoRead?: string[];
   /** The CLI's name, for "Also read by …". */
   cliName?: string;
+  /** Canonical plugin projection plan, diagnostics and inert constituent exclusions (#6004). */
+  pluginProjection?: ManagedPluginProjectionSummary;
+  /** Antigravity 24,000-byte UTF-8 per-file instruction budget preview (#5893, #6004). */
+  antigravityBudget?: AntigravityByteBudgetPreview;
+  /** Read-only native executable-input preflight report for the agent's worktree (#6004). */
+  nativeInputPreflight?: ManagedNativeInputPreflightReport;
 }
 
 /**
@@ -680,4 +813,87 @@ export interface ManagedRestartStatus {
   waiting: { access: boolean | null; context: boolean | null; model: boolean | null; other: boolean | null };
   receiptAvailable: boolean;
   receipt: null | { outcome: 'requested' | 'completed' | 'failed'; requestedAt: string; finishedAt?: string; fresh: boolean };
+}
+
+/** Safe inspection detail for one constituent inside an imported managed plugin (#6004 Phase 1). */
+export interface ManagedPluginConstituentDetail {
+  key: string;
+  kind: 'skill' | 'rule' | 'mcp' | 'hook';
+  name: string;
+  assetId: string;
+  revision: number;
+  sha256: string;
+  /** Skills and always-on rules are active in Phase 1; scoped rules, MCPs, and hooks stay inert. */
+  phase1Status: 'active' | 'inert';
+  /** Explicit plain-language reason why this constituent is not activated in Phase 1. */
+  exclusionReason?: string;
+  activation?: import('./asset-catalog-types').RuleAssetPayload['activation'];
+  skillName?: string;
+  fileCount?: number;
+  serverKey?: string;
+  transport?: 'stdio' | 'http' | 'sse';
+  sourceEvent?: string;
+  event?: import('./asset-catalog-types').HookEvent;
+  corrupt?: boolean;
+  corruptMessage?: string;
+}
+
+/** Complete safe metadata inspection for one imported managed plugin (#6004 Phase 1). */
+export interface ManagedPluginInspection {
+  id: string;
+  name: string;
+  description: string;
+  revision: number;
+  updatedAt: string;
+  usedBy: ManagedPartConsumer[];
+  templates: Array<{ id: string; name: string }>;
+  scope: import('./asset-catalog-types').ManagedPluginScope;
+  bundleSha256: string;
+  upstreamVersion?: string;
+  provenance: import('./asset-catalog-types').ManagedPluginProvenance;
+  constituents: ManagedPluginConstituentDetail[];
+  remoteCapability: ManagedPluginRemoteCapability;
+}
+
+/** A discovered plugin candidate from a registered project source (#6004 Phase 1). */
+export interface ManagedPluginDiscoveryCandidate {
+  id: string;
+  nativeName: string;
+  format: import('./asset-catalog-types').ManagedPluginFormat;
+  state: 'available' | 'refused';
+  problem?: string;
+  diagnostics: Array<{ code: string; constituent?: string }>;
+}
+
+/** Result of discovering plugins in a registered project source (#6004 Phase 1). */
+export interface ManagedPluginDiscoveryResult {
+  projectPath: string;
+  projectId: string;
+  projectName: string;
+  candidates: ManagedPluginDiscoveryCandidate[];
+  notes: string[];
+}
+
+/** Preview of importing a discovered plugin candidate as an independent disabled copy (#6004 Phase 1). */
+export interface ManagedPluginImportPreview {
+  candidate: ManagedPluginDiscoveryCandidate;
+  suggestedName: string;
+  scope: import('./asset-catalog-types').ManagedPluginScope;
+  bundleSha256: string;
+  provenance: import('./asset-catalog-types').ManagedPluginProvenance;
+  constituents: Array<{ key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; sha256: string }>;
+  matches: Array<{ id: string; name: string; revision: number; consumers: number; templates: number }>;
+  /** Phase 1 disables re-import into an already-referenced shared plugin; independent disabled copy is offered instead. */
+  sharedReimportDisabled: true;
+  droppedEnvValues: string[];
+  diagnostics: Array<{ code: string; constituent?: string }>;
+  note: string;
+}
+
+/** Live projection + Antigravity 24,000-byte UTF-8 budget preview for any setup or template (#6004). */
+export interface ManagedSetupProjectionPreview {
+  pluginProjection: ManagedPluginProjectionSummary;
+  antigravityBudget: AntigravityByteBudgetPreview;
+  blocked: boolean;
+  refusalMessage?: string;
 }

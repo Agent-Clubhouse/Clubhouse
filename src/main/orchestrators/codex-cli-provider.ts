@@ -1,3 +1,4 @@
+import { tel } from '../telemetry/facade';
 import { codexTerminalSettings } from '../../shared/codex-policy-settings';
 import { PassiveSessionLookup } from './passive-session-lookup';
 import { assertExecutionPolicy, hasExecutionPolicy } from '../../shared/execution-policy';
@@ -103,6 +104,7 @@ function rawJsonField(raw: string, key: string): string | undefined {
     const value: unknown = JSON.parse(m[1]);
     return typeof value === 'string' ? value : undefined;
   } catch {
+    // telemetry-exempt: A truncated JSON field is optional; invalid fragments have no usable value.
     return undefined;
   }
 }
@@ -163,6 +165,7 @@ export function parseCodexDebugModels(stdout: string): Array<{ id: string; label
   try {
     parsed = JSON.parse(stdout);
   } catch {
+    // telemetry-exempt: Unsupported or non-JSON model output selects the static model list.
     return null;
   }
 
@@ -376,6 +379,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       binary = await this.findBinaryAsync();
     } catch (err: unknown) {
+      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
       return {
         available: false,
         error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
@@ -398,6 +402,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       this.lastVersion = version || undefined;
       await this.featuresFor(binary, version, env);
     } catch {
+      // telemetry-exempt: The execution probe returns an unavailable result and diagnostic to the caller.
       // A Codex that doesn't run now may not be the one an earlier check listed.
       this.lastVersion = undefined;
       return {
@@ -696,7 +701,10 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       let entries;
       try {
         entries = await fsp.readdir(dir, { withFileTypes: true });
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+          tel.exception(Object.assign(new Error('codex_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+        }
         return;
       }
       // Newest date partitions sort last by name, so descend in reverse to hit
@@ -737,7 +745,10 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       } finally {
         await handle.close();
       }
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+        tel.exception(Object.assign(new Error('codex_session_metadata_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+      }
       return {};
     }
 
@@ -753,6 +764,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
         startedAt: typeof payload.timestamp === 'string' ? payload.timestamp : undefined,
       };
     } catch {
+      // telemetry-exempt: A prefix-truncated metadata line falls back to extracting its leading fields.
       // A meta line longer than the prefix doesn't parse: its leading fields
       // (id, timestamp, cwd come before the large ones) can still be read.
       return { cwd: rawJsonField(firstLine, 'cwd'), startedAt: rawJsonField(firstLine, 'timestamp') };
@@ -802,6 +814,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       try {
         entries = await fsp.readdir(dir, { withFileTypes: true });
       } catch (err) {
+        // telemetry-exempt: Missing stores return false; unreadable partitions mark the caller result unknown.
         // No store at all means no sessions; anything else means we can't tell.
         if (depth > 0 || (err as NodeJS.ErrnoException).code !== 'ENOENT') unreadable = true;
         return false;
@@ -835,6 +848,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       files = await this.collectRolloutFiles(sessionsDir);
     } catch (err) {
+      tel.exception(Object.assign(new Error('codex_session_scan_failed'), { stack: undefined }), { origin: 'main', handled: true });
       appLog('core:orchestrator', 'warn', 'Failed to scan Codex session store', {
         meta: { sessionsDir, error: err instanceof Error ? err.message : String(err) },
       });
@@ -861,7 +875,10 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       let lastActiveAt: string;
       try {
         lastActiveAt = (await fsp.stat(filePath)).mtime.toISOString();
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+          tel.exception(Object.assign(new Error('codex_session_stat_failed'), { stack: undefined }), { origin: 'main', handled: true });
+        }
         continue;
       }
 
@@ -888,6 +905,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       files = await this.collectRolloutFiles(sessionsDir);
     } catch {
+      tel.exception(Object.assign(new Error('codex_transcript_lookup_failed'), { stack: undefined }), { origin: 'main', handled: true });
       return null;
     }
     return files.find((f) => ROLLOUT_FILE_PATTERN.exec(path.basename(f))?.[2] === sessionId) ?? null;

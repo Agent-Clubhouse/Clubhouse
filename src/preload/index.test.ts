@@ -29,6 +29,7 @@ import { annex } from './annex';
 import { window as windowApi } from './window';
 import { log } from './log';
 import { mcpBinding } from './mcpBinding';
+import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
 import { goobers } from './goobers';
 import { voice } from './voice';
@@ -152,6 +153,7 @@ describe('preload IPC bridge', () => {
       windowApi,
       groupProject,
       mcpBinding,
+      panelBrowser,
       canvas,
       hookServer,
       goobers,
@@ -614,6 +616,27 @@ describe('preload IPC bridge', () => {
 
       await api.annexClient.gpCreateOnHost('sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
       expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
+    });
+
+    it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {
+      await api.managed.listPlugins();
+      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugins');
+
+      await api.managed.inspectPlugin('plug-1');
+      expect(invoke).toHaveBeenLastCalledWith('managed:inspect-plugin', 'plug-1');
+
+      await api.managed.discoverPlugins('/repo');
+      expect(invoke).toHaveBeenLastCalledWith('managed:discover-plugins', '/repo');
+
+      await api.managed.previewPluginImport('/repo', 'cand-1', 'My Plugin');
+      expect(invoke).toHaveBeenLastCalledWith('managed:preview-plugin-import', '/repo', 'cand-1', 'My Plugin');
+
+      await api.managed.importPlugin('/repo', 'cand-1', 'My Plugin');
+      expect(invoke).toHaveBeenLastCalledWith('managed:import-plugin', '/repo', 'cand-1', 'My Plugin');
+
+      const previewInput = { setup: { blocks: ['b1'], skills: [], mcps: [], plugins: [] }, provider: 'antigravity-cli' };
+      await api.managed.previewSetup(previewInput);
+      expect(invoke).toHaveBeenLastCalledWith('managed:preview-setup', previewInput);
     });
   });
 });

@@ -26,6 +26,7 @@ export class PassiveSessionLookup {
     let dir: Awaited<ReturnType<typeof fsp.opendir>>;
     try { dir = await fsp.opendir(directory, { bufferSize: 1 }); }
     catch (error) {
+      // telemetry-exempt: Missing directories yield no match; other failures mark lookupIncomplete for the caller.
       if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) this.limited();
       return null;
     }
@@ -46,7 +47,11 @@ export class PassiveSessionLookup {
           if (this.incomplete) return null;
         }
       }
-    } catch { this.limited(); return null; }
+    } catch {
+      // telemetry-exempt: Iteration failure marks lookupIncomplete for the caller and returns no match.
+      this.limited();
+      return null;
+    }
     finally { await dir.close(); }
   }
 }
