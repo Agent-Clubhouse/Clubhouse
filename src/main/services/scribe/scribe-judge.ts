@@ -38,8 +38,11 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
+import type { BlindedHelperEvalRollupBucket, HelperEvalRollupSummary } from '../../../shared/helper-evals';
 import { helperExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
+import { blindHelperEvalRollup, getHelperEvalRollup } from '../helper-evals-rollup';
+import type { HelperEvalsStore } from '../helper-evals-store';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import * as agentSystem from '../agent-system';
@@ -293,6 +296,7 @@ export interface ScribeSynthesisRunResult {
   denominators: CrossScribeDenominators;
   calibration: ObservationalCalibrationReport;
   recurringProposals: RecurringProposalCandidate[];
+  helperEvals?: HelperEvalRollupSummary;
   headline: string | null;
   summary: string | null;
   playbookSteps: string[];
@@ -353,6 +357,7 @@ export interface ScribeShadowRunResult {
   tokenCapEnforced: boolean;
   spend: ScribeSynthesisSpendDisplay;
   denominators: CrossScribeDenominators;
+  helperEvals?: HelperEvalRollupSummary;
   blinding: {
     applied: true;
     limitationNote: string;
@@ -394,6 +399,7 @@ export interface JudgeProviderResolution {
 export interface ScribeJudgeDeps {
   clock: ScribeJudgeClock;
   store: ScribeStore;
+  helperEvalsStore?: HelperEvalsStore;
   activeHelperStore: ActiveJudgeHelperStore;
   onChatEvent: (listener: (event: ChatEvent) => void) => () => void;
   isScribeEnabled: () => boolean;
@@ -911,6 +917,7 @@ export function buildJudgeSynthesisPrompt(params: {
   buckets: readonly BlindedObservationalModelBucket[];
   episodes: readonly BlindedScribeEpisode[];
   findings: readonly BlindedScribeFinding[];
+  helperEvalBuckets?: readonly BlindedHelperEvalRollupBucket[];
   budget: ScribeRunBudget;
 }): string {
   const startOut = outputStartMarker(params.outputNonce);
@@ -920,6 +927,7 @@ export function buildJudgeSynthesisPrompt(params: {
       {
         denominators: params.denominators,
         calibrationBuckets: params.buckets,
+        ...(params.helperEvalBuckets ? { helperEvalBuckets: params.helperEvalBuckets } : {}),
         episodes: params.episodes.slice(0, 40),
         findings: params.findings.slice(0, 60),
       },
@@ -977,6 +985,7 @@ export function buildShadowRunPrompt(params: {
   denominators: BlindedCrossScribeDenominators;
   buckets: readonly BlindedObservationalModelBucket[];
   findings: readonly BlindedScribeFinding[];
+  helperEvalBuckets?: readonly BlindedHelperEvalRollupBucket[];
   budget: ScribeRunBudget;
 }): string {
   const startOut = outputStartMarker(params.outputNonce);
@@ -991,6 +1000,7 @@ export function buildShadowRunPrompt(params: {
         ],
         denominators: params.denominators,
         calibrationBuckets: params.buckets,
+        ...(params.helperEvalBuckets ? { helperEvalBuckets: params.helperEvalBuckets } : {}),
         findings: params.findings.slice(0, 60),
       },
       null,
@@ -1543,6 +1553,23 @@ export class ScribeJudgeEngine {
       const blindedBuckets = calibration.buckets.map((b) => blinding.blindCalibrationBucket(b));
       const blindedEpisodes = episodes.map((e) => blinding.blindEpisode(e));
       const blindedFindings = findings.map((f) => blinding.blindFinding(f));
+      let helperEvals: HelperEvalRollupSummary | undefined;
+      let blindedHelperEvalBuckets: BlindedHelperEvalRollupBucket[] | undefined;
+      if (input.filters?.includeHelperEvals === true) {
+        helperEvals = await getHelperEvalRollup(
+          {
+            ...(input.filters.projectId ? { projectId: input.filters.projectId } : {}),
+            ...(input.filters.taskProfile ? { taskProfile: input.filters.taskProfile } : {}),
+            ...(input.filters.fromTs !== undefined ? { fromTs: input.filters.fromTs } : {}),
+            ...(input.filters.toTs !== undefined ? { toTs: input.filters.toTs } : {}),
+          },
+          {
+            ...(this.deps.helperEvalsStore ? { store: this.deps.helperEvalsStore } : {}),
+            now: () => this.deps.clock.now(),
+          },
+        );
+        blindedHelperEvalBuckets = blindHelperEvalRollup(helperEvals, blinding);
+      }
 
       const dataNonce = randomBytes(12).toString('hex');
       const outputNonce = randomBytes(12).toString('hex');
@@ -1553,6 +1580,7 @@ export class ScribeJudgeEngine {
         buckets: blindedBuckets,
         episodes: blindedEpisodes,
         findings: blindedFindings,
+        ...(blindedHelperEvalBuckets ? { helperEvalBuckets: blindedHelperEvalBuckets } : {}),
         budget,
       });
 
@@ -1603,6 +1631,7 @@ export class ScribeJudgeEngine {
         denominators: calibration.denominators,
         calibration,
         recurringProposals,
+        ...(helperEvals ? { helperEvals } : {}),
         headline,
         summary,
         playbookSteps,
@@ -1684,6 +1713,23 @@ export class ScribeJudgeEngine {
       const blindedBuckets = calibration.buckets.map((b) => blinding.blindCalibrationBucket(b));
       const blindedFindings = findings.map((f) => blinding.blindFinding(f));
       const blindedHypothesis = blinding.blindText(cleanHypothesis);
+      let helperEvals: HelperEvalRollupSummary | undefined;
+      let blindedHelperEvalBuckets: BlindedHelperEvalRollupBucket[] | undefined;
+      if (input.filters?.includeHelperEvals === true) {
+        helperEvals = await getHelperEvalRollup(
+          {
+            ...(input.filters.projectId ? { projectId: input.filters.projectId } : {}),
+            ...(input.filters.taskProfile ? { taskProfile: input.filters.taskProfile } : {}),
+            ...(input.filters.fromTs !== undefined ? { fromTs: input.filters.fromTs } : {}),
+            ...(input.filters.toTs !== undefined ? { toTs: input.filters.toTs } : {}),
+          },
+          {
+            ...(this.deps.helperEvalsStore ? { store: this.deps.helperEvalsStore } : {}),
+            now: () => this.deps.clock.now(),
+          },
+        );
+        blindedHelperEvalBuckets = blindHelperEvalRollup(helperEvals, blinding);
+      }
 
       const dataNonce = randomBytes(12).toString('hex');
       const outputNonce = randomBytes(12).toString('hex');
@@ -1696,6 +1742,7 @@ export class ScribeJudgeEngine {
         denominators: blindedDenominators,
         buckets: blindedBuckets,
         findings: blindedFindings,
+        ...(blindedHelperEvalBuckets ? { helperEvalBuckets: blindedHelperEvalBuckets } : {}),
         budget,
       });
 
@@ -1768,6 +1815,7 @@ export class ScribeJudgeEngine {
         tokenCapEnforced: helperRes.tokenCapEnforced,
         spend: helperRes.spend,
         denominators: calibration.denominators,
+        ...(helperEvals ? { helperEvals } : {}),
         blinding: {
           applied: true,
           limitationNote: BLINDING_LIMITATION_NOTE,

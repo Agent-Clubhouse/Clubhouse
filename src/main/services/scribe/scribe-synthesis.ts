@@ -22,6 +22,10 @@
  * Contains NO token-spending judge/shadow launcher and NO spending settings.
  */
 
+import type { HelperEvalRollupSummary } from '../../../shared/helper-evals';
+import type { HelperTaskProfile } from '../../../shared/telemetry/helper-usage-contract';
+import { getHelperEvalRollup } from '../helper-evals-rollup';
+import type { HelperEvalsStore } from '../helper-evals-store';
 import { validateScribeId } from './scribe-paths';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
 import { getScribeStore, type ScribeStore } from './scribe-store';
@@ -255,12 +259,17 @@ export interface ScribeSynthesisFilters {
   machineId?: string;
   fromTs?: number;
   toTs?: number;
+  /** Optional additive read-only bridge (#5937): include local zero-token helper eval rollup. */
+  includeHelperEvals?: boolean;
+  /** Optional helper task profile filter when `includeHelperEvals` is true. */
+  taskProfile?: HelperTaskProfile;
 }
 
 export interface ScribeCalibrationSummaryResult {
   denominators: CrossScribeDenominators;
   calibration: ObservationalCalibrationReport;
   recurringProposals: RecurringProposalCandidate[];
+  helperEvals?: HelperEvalRollupSummary;
   applyMode: 'proposal_only';
   autoApplied: false;
   memoryMutated: false;
@@ -1340,17 +1349,30 @@ export async function loadCrossScribeData(
  */
 export async function getScribeCalibrationSummary(
   filters: ScribeSynthesisFilters = {},
-  options: { store?: ScribeStore; now?: () => number } = {},
+  options: { store?: ScribeStore; helperEvalsStore?: HelperEvalsStore; now?: () => number } = {},
 ): Promise<ScribeCalibrationSummaryResult> {
   const store = options.store ?? getScribeStore();
   const now = options.now ?? (() => Date.now());
   const { scribes, rawRecords, episodes, findings } = await loadCrossScribeData(store, filters);
   const calibration = buildObservationalCalibrationReport(scribes, rawRecords, episodes, findings, now());
   const recurringProposals = extractRecurringProposalCandidates(findings);
+  let helperEvals: HelperEvalRollupSummary | undefined;
+  if (filters.includeHelperEvals === true) {
+    helperEvals = await getHelperEvalRollup(
+      {
+        ...(filters.projectId ? { projectId: filters.projectId } : {}),
+        ...(filters.taskProfile ? { taskProfile: filters.taskProfile } : {}),
+        ...(filters.fromTs !== undefined ? { fromTs: filters.fromTs } : {}),
+        ...(filters.toTs !== undefined ? { toTs: filters.toTs } : {}),
+      },
+      { ...(options.helperEvalsStore ? { store: options.helperEvalsStore } : {}), now },
+    );
+  }
   return {
     denominators: calibration.denominators,
     calibration,
     recurringProposals,
+    ...(helperEvals ? { helperEvals } : {}),
     applyMode: 'proposal_only',
     autoApplied: false,
     memoryMutated: false,
