@@ -79,6 +79,7 @@ export function launchCopilotServer(opts: CopilotLaunchOptions): Promise<Copilot
         windowsVerbatimArguments: cmd.windowsVerbatimArguments,
       });
     } catch (err) {
+      // telemetry-exempt: the launch promise rejects with spawn_failed for the caller.
       reject(new CopilotLaunchError(`Could not launch ${opts.binary}: ${(err as Error).message}`, 'spawn_failed'));
       return;
     }

@@ -307,3 +307,19 @@ async function renderSettled(...args: Parameters<typeof render>) {
   await act(async () => { view = render(...args); });
   return view;
 }
+
+describe('project tab routes alongside the panel foundation (#5995)', () => {
+  it('keeps saved project tab routes and layout data until the final cutover', async () => {
+    const saved = '["agents","plugin:files"]';
+    localStorage.setItem('clubhouse_explorer_tab_order_p1', saved);
+    useUIStore.setState({ explorerTab: 'plugin:files', dispatcherOpen: false });
+    await renderSettled(<ChromeBody />);
+    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
+    expect(useAgentStore.getState().activeAgentId).toBe('a1');
+    expect(screen.getByTestId('main-content')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-panel-rail')).toBeNull();
+    expect(localStorage.getItem('clubhouse_explorer_tab_order_p1')).toBe(saved);
+    act(() => useUIStore.setState({ explorerTab: 'agents' }));
+    expect(screen.getByTestId('agent-panel-rail')).toBeInTheDocument();
+  });
+});

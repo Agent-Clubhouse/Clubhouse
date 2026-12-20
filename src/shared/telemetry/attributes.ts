@@ -569,8 +569,8 @@ export const ATTR = {
     'notify_user',
     // orchestration: hand off and dispose (#2229)
     'hand_off', 'dispose_helper',
-    // helpers (#2227, #5888)
-    'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'transfer_helper', 'call_wire_tool',
+    // helpers (#2227, #5888, #5937)
+    'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'write_helper_closeout', 'transfer_helper', 'call_wire_tool',
     // helpers in other projects (#2515)
     'list_projects',
     // models per CLI (#2569)
@@ -1131,6 +1131,7 @@ export const ATTR = {
     'POST /api/v1/network/linked-project-state-capabilities',
     'POST /api/v1/network/linked-project-state',
     'POST /api/v1/network/handoff-capacity',
+    'POST /api/v1/network/quota-forecast',
     'POST /api/v1/network/handoffs',
     'POST /api/v1/network/handoffs/transfer',
     'POST /api/v1/network/handoffs/artifacts/offers',

@@ -8,6 +8,12 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 /** Explicit snapshot: never derive entries from IPC at runtime. New channels must be classified.
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
+// #5995 agent panel shell (ChromeBody/AgentPanelShell/agentPanelStore): renderer-only
+// presentation, no new or changed IPC channels. Local preferences use host key
+// `local`; paired agents use `remote:<pinned satellite fingerprint>` + original
+// project/agent IDs. Missing paired identity refuses a scope. Surface content
+// and tools remain separate slices; this shell adds no remote content route,
+// artifact guest, phone UI or host authority. Live Annex acceptance is deferred.
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
   "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },
@@ -474,7 +480,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "marketplace:get-settings": {"kind":"legacy-unclassified","reason":"The host’s preview plugins switch has no remote read. Tracked in #4683."},
   "marketplace:save-settings": {"kind":"legacy-unclassified","reason":"The host’s preview plugins switch has no remote write. Tracked in #4683."},
   // ANNEX
-  "annex:get-settings": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/settings"}},"reason":"Reads the complete bounded AnnexSettings record from annexSettings.getSettings without exposing secrets, keys, PINs, or host paths (#4676)."},
+  "annex:get-settings": {"kind":"remote","equivalent":{"route":{"method":"GET","path":"/api/v1/annex/settings"}},"reason":"Reads the bounded AnnexSettings projection from annexSettings.getSettings without exposing secrets, keys, PINs, or host paths (#4676). Local peer subscription-sharing topology (`sharedQuotaPools`, #5935) is intentionally host-only and omitted from the remote projection."},
   "annex:save-settings": {"kind":"host-only","reason":"Whole-record AnnexSettings overwrite can independently disable the host Annex server/client, change listener scope, and toggle statusDebug endpoint disclosure without local human confirmation; reviewed remote per-key writes remain bounded to PATCH /api/v1/app/settings (#4676)."},
   "annex:get-status": {"kind":"host-only","reason":"Returns the host\u2019s live pairing secret (pin and pairingUrl), triggers local peer-store repair retry, and exposes desktop-local recovery/port notices; pairing secrets must never be passively read over Annex (diagnostic status uses GET /api/v1/annex/status and pairing recovery uses POST /api/v1/annex/pairing/recovery) (#4676)."},
   "annex:regenerate-pin": {"kind": "host-only", "reason": "Rotates the pairing secret displayed on this host; pairing must originate at the computer being paired."},
@@ -894,7 +900,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "annex-client:app-start-telemetry-backfill": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/app/telemetry/destinations/azure/backfill/start' } }, reason: 'Controller IPC forwards telemetry backfill start to the selected paired host behind the local human window gate (#4665).' },
   "annex-client:app-cancel-telemetry-backfill": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/app/telemetry/destinations/azure/backfill/cancel' } }, reason: 'Controller IPC forwards telemetry backfill cancel to the selected paired host behind the local human window gate (#4665).' },
   "annex-client:app-dismiss-telemetry-backfill": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/app/telemetry/destinations/azure/backfill/dismiss' } }, reason: 'Controller IPC forwards telemetry backfill dismiss to the selected paired host behind the local human window gate (#4665).' },
-  "annex-client:annex-get-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/annex/settings' } }, reason: 'Controller IPC forwards to the selected paired host Annex settings read route (#4676).' },
+  "annex-client:annex-get-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/annex/settings' } }, reason: 'Controller IPC forwards to the selected paired host Annex settings read route (#4676); local host-only `sharedQuotaPools` (#5935) is intentionally omitted from the remote projection.' },
   "annex-client:annex-list-network-members": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/annex/network-members' } }, reason: 'Controller IPC forwards to the selected paired host Annex network-members read route (#4676).' },
   "annex-client:annex-rename-device": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/annex/devices/rename' } }, reason: 'Controller IPC forwards network member rename to the selected paired host behind the local human window gate (#4676).' },
   "annex-client:managed-create-part": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/app/managed-library/parts' } }, reason: 'Controller IPC forwards managed part creation to the selected paired host behind the local human window gate (#4662).' },

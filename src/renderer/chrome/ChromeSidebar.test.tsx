@@ -201,7 +201,7 @@ describe('ChromeSidebar', () => {
     act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
     await renderSidebar(<ChromeSidebar />);
     await act(async () => { fireEvent.click(screen.getByTestId('app-row-canvas')); });
-    expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas-hub');
     expect(screen.queryByText('Goobers', { selector: '[role=menuitem]' })).toBeNull();
     await act(async () => { fireEvent.click(screen.getByLabelText('More app views')); });
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Goobers/ })); });
@@ -330,10 +330,10 @@ describe('ChromeSidebar', () => {
       expect(items).toEqual(['Goobers']);
     });
 
-    it('stays when Canvas is off', async () => {
+    it('keeps both core items when no app plugins are enabled', async () => {
       act(() => { usePluginStore.setState({ appEnabled: [] }); });
       await renderSidebar(<ChromeSidebar />);
-      expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Group Projects']);
+      expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Group Projects']);
     });
 
     describe('collapse rule', () => {
@@ -429,7 +429,7 @@ describe('ChromeSidebar', () => {
       });
 
       it('keeps the icon-only entries at the shared icon width, and the selected one flexible', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas-hub' }); });
         await renderSidebar(<ChromeSidebar />);
         expect(screen.getByTestId('app-row-group-projects').style.width).toBe(`${APP_ROW_ICON_BUTTON_PX}px`);
         expect(screen.getByTestId('app-row-canvas').style.width).toBe('');
@@ -449,7 +449,7 @@ describe('ChromeSidebar', () => {
       beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvas(); });
 
       it('shows each label as text that matches its aria-label, selected or not', async () => {
-        for (const explorerTab of ['agents', 'plugin:app:canvas', 'plugin:app:group-projects']) {
+        for (const explorerTab of ['agents', 'plugin:app:canvas-hub', 'plugin:app:group-projects']) {
           act(() => { useUIStore.setState({ explorerTab }); });
           const { unmount } = await renderSidebar(<ChromeSidebar />);
           entries().forEach((button, i) => {
@@ -470,7 +470,7 @@ describe('ChromeSidebar', () => {
       });
 
       it('marks the selected entry', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas-hub' }); });
         await renderSidebar(<ChromeSidebar />);
         expect(screen.getByTestId('app-row-canvas')).toHaveAttribute('aria-current', 'page');
         expect(screen.getByTestId('app-row-group-projects')).toHaveAttribute('data-active', 'false');
@@ -540,7 +540,7 @@ describe('ChromeSidebar', () => {
     it('selects no tree row while an app view is open', async () => {
       act(() => {
         useAgentStore.setState({ activeAgentId: 'a1' });
-        useUIStore.setState({ explorerTab: 'plugin:app:canvas' });
+        useUIStore.setState({ explorerTab: 'plugin:app:canvas-hub' });
       });
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('agent-item-a1').getAttribute('data-active')).toBe('false');

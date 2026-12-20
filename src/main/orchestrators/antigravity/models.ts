@@ -75,6 +75,7 @@ export function probeAgyModels(ctx: ModelProbeContext): Promise<ModelInfo[] | nu
       try {
         resolve(parseAgyModels(String(stdout)));
       } catch (parseErr) {
+        // telemetry-exempt: the parser failure rejects the promise for the caller to handle.
         reject(new Error(`agy models output refused: ${parseErr instanceof Error ? parseErr.message : 'unreadable'}`));
       }
     });

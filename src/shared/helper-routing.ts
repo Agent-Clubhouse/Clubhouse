@@ -1,6 +1,6 @@
 import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
-import type { AutoPacingReceipt } from './helper-quota-pacing';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt } from './helper-quota-pacing';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
 import type { HelperTaskProfile } from './telemetry/helper-usage-contract';
 import type { QuotaProjection } from './quota-pace';
@@ -57,7 +57,7 @@ export function isAutoBoundLevel(value: unknown): value is AutoBoundLevel {
 }
 
 /** Recorded on each decision, so telemetry can tell which values produced it. */
-export const HELPER_ROUTING_POLICY_VERSION = 4;
+export const HELPER_ROUTING_POLICY_VERSION = 5;
 
 /**
  * The providers with an Auto mapping: presets for every level, which
@@ -308,6 +308,8 @@ export interface HelperRouting {
   autoBudget?: AutoBudgetReceipt;
   /** Decision-time pacing snapshot: 5-hour-to-weekly ratio (or weekly-only) and end-of-week stranding risk. */
   pacing?: AutoPacingReceipt;
+  /** Decision-time burn-rate decomposition and coast-to-reset pacing receipt (#5935). */
+  burnPacing?: AutoBurnPacingReceipt;
   /** The plan-limit pool Auto chose inside the provider, when it reports more than one (#5689). */
   pool?: string;
   skipped?: Record<string, HelperRoutingSkip>;

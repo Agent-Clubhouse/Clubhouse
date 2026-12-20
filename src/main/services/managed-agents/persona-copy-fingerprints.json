@@ -585,6 +585,16 @@
           "sha256": "8c68a39e40c9012dd652e0f530863c7ab4f3c4072fc53f884efdeb30f78f681e"
         },
         {
+          "first": "# Helper",
+          "length": 1283,
+          "sha256": "d920c5770f84fb6dd30eaa80a0c003e050a6957424b0e8cad7b86dc5dd8e2f08"
+        },
+        {
+          "first": "# Helper",
+          "length": 1293,
+          "sha256": "64f7e91b9e775f5c6749f0ccd83a36882462ed7084b03acf6e5e0a401a28b83a"
+        },
+        {
           "first": "# Generalist",
           "length": 2041,
           "sha256": "685330421c4cd5595c186a4bd3bc0e27dd8589dc85d980a698e7376e3babdf34"

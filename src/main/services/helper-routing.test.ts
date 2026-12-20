@@ -226,7 +226,7 @@ describe('planHelperStart: precedence', () => {
     const result = await plan({ difficulty: 'hard', orchestratorCli: 'codex-cli' });
     expect(result).toMatchObject({ provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high' });
     expect(result!.routing).toMatchObject({
-      mode: 'preset', balanced: false, policyVersion: 4, reason: 'preset_on_cli', fallback: 'none',
+      mode: 'preset', balanced: false, policyVersion: 5, reason: 'preset_on_cli', fallback: 'none',
       requested: { provider: null, model: null, effort: null, difficulty: 'hard' },
       resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
       source: { provider: 'orchestrator', model: 'builtin_mapping', effort: 'builtin_mapping' },
@@ -916,7 +916,7 @@ describe('Copilot (#3085)', () => {
       plan: {
         provider: 'copilot-cli', model: 'claude-haiku-5.5', effort: 'low',
         routing: { reason: 'last_resort_unmeasured', quotaBasis: 'unknown_fallback', quota: { 'copilot-cli': { state: 'unknown', unknownReason: 'not_supported' } } },
-        decision: { reason: 'last_resort_unmeasured', policyVersion: 4, candidates: expect.arrayContaining([
+        decision: { reason: 'last_resort_unmeasured', policyVersion: 5, candidates: expect.arrayContaining([
           expect.objectContaining({ provider: 'copilot-cli', chosen: true, eligible: true, tier: 3, mapped: expect.objectContaining({ verified: true }), score: { basis: 'unmeasured', rank: 0 } }),
         ]) },
       },
@@ -1663,7 +1663,7 @@ describe('Auto (#2671)', () => {
     const plan = await decided({ 'claude-code': 2 });
     expect(plan).toMatchObject({ provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high' });
     expect(plan.routing).toMatchObject({
-      mode: 'auto', balanced: true, policyVersion: 4, reason: 'lower_load', fallback: 'candidate_skipped', quotaBasis: 'known',
+      mode: 'auto', balanced: true, policyVersion: 5, reason: 'lower_load', fallback: 'candidate_skipped', quotaBasis: 'known',
       decisionId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
       resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
@@ -1677,7 +1677,7 @@ describe('Auto (#2671)', () => {
     const plan = await decided({ 'claude-code': 2 });
     const record = plan.decision!;
     expect(record).toMatchObject({
-      decisionId: plan.routing.decisionId, policyVersion: 4, mode: 'auto', outcome: 'chosen', orchestratorProvider: 'claude-code',
+      decisionId: plan.routing.decisionId, policyVersion: 5, mode: 'auto', outcome: 'chosen', orchestratorProvider: 'claude-code',
       requested: { provider: 'auto', difficulty: 'hard' }, resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol' },
       reason: 'lower_load', mappingKind: 'builtin', mappingRevision: helperRoutingRevision(),
       tie: { setSize: 2, bandBp: 0, reason: 'lower_load', byLoad: true },

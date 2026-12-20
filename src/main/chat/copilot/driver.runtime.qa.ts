@@ -77,7 +77,9 @@ describe('CopilotSdkChatDriver on the real runtime', () => {
   });
   afterAll(() => {
     model.close();
-    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* the CLI can still be flushing logs */ }
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {
+      // telemetry-exempt: best-effort QA temp cleanup while the CLI can still be flushing logs.
+    }
   });
 
   // Someone's own model key, set the way they'd set it for the CLI. It's what gets the driver past its login check.
