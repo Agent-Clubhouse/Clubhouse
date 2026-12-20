@@ -419,19 +419,23 @@ test('a native subframe in a registered exact-profile guest reaches and fails th
           const positive = state.intercepted({ sender: child, senderFrame: main }, { generation, operation: { op: 'subscribe' } }).then(() => true, () => false);
           const negative = state.intercepted({ sender: child, senderFrame: frame }, { generation, operation: { op: 'get', key: 'subframe' } }).then(() => false, () => true);
           void Promise.all([positive, negative]).then(([registeredMainAccepted, registeredSubframeDenied]) => {
-            state.subframeProof = { ...nativeChecks, registeredMainAccepted, registeredSubframeDenied, nativeParent, sandbox: prefs.sandbox, contextIsolation: prefs.contextIsolation, webSecurity: prefs.webSecurity, subframeNode: prefs.nodeIntegrationInSubFrames, retired: child.isDestroyed() };
+            state.subframeProof = { ...nativeChecks, registeredMainAccepted, registeredSubframeDenied, nativeParent, sandbox: prefs.sandbox, contextIsolation: prefs.contextIsolation, webSecurity: prefs.webSecurity, subframeNode: prefs.nodeIntegrationInSubFrames };
           });
         });
         void child.executeJavaScript(`const frame=document.createElement('iframe');frame.srcdoc='<p>must never acquire the bridge</p>';document.body.append(frame);void 0`).then(
           () => { state.frameExecutionSettled = true; }, () => { state.frameExecutionSettled = true; },
         );
       });
-      await expect.poll(() => app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.subframeProof)).toEqual({
+      const liveProof = () => app.electronApp.evaluate(() => {
+        const state = (globalThis as any).__agentArtifactProof;
+        return state.subframeProof ? { ...state.subframeProof, retired: state.frameView.guest.webContents.isDestroyed() } : null;
+      });
+      await expect.poll(liveProof).toEqual({
         mainAccepted: true, subframeDenied: true, reboundSubframeDenied: true,
         registeredMainAccepted: true, registeredSubframeDenied: true, nativeParent: true,
         sandbox: true, contextIsolation: true, webSecurity: true, subframeNode: false, retired: true,
       });
-      const proof = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.subframeProof);
+      const proof = await liveProof();
       notes.push({ remote, proof });
       await app.electronApp.evaluate(async () => { await (globalThis as any).__agentArtifactProof.frameView.close(); });
     }
