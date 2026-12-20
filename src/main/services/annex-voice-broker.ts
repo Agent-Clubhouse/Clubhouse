@@ -265,7 +265,7 @@ export interface AnnexVoiceBrokerDeps {
 
 export interface AnnexVoiceBroker {
   /** POST /api/v1/mobile/voice/session */
-  start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>>;
+  start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>>;
   /** PUT /api/v1/mobile/voice/session/{id}/offer, with the path's id as body.sessionId. */
   renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>>;
   /** DELETE /api/v1/mobile/voice/session/{id}, with the path's id as body.sessionId. */
@@ -418,7 +418,7 @@ interface Call {
 }
 
 class Refused extends Error {
-  constructor(readonly code: VoiceBrokerRefusalCode) {
+  constructor(readonly code: VoiceBrokerRefusalCode, readonly reason?: VoiceBrokerResumeReason) {
     super(code);
     this.name = 'VoiceBrokerRefused';
   }
@@ -972,7 +972,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     return old;
   }
 
-  async function start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+  async function start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
     forgetOld();
     const denied = authorize(caller);
     if (denied) return voiceBrokerRefusal(denied);
@@ -987,6 +987,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
     let old: Call | null = null;
+    let recoveringDescendant = false;
     if (parsed.resumeOf !== null) {
       const found = resumable(caller, parsed.resumeOf);
       if ('code' in found) {
@@ -996,6 +997,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // A resume keeps what the call was: a group leg resumes only as a group leg, and a 1:1 call only as one.
       if (found.group !== (parsed.group !== null)) return voiceBrokerRefusal('session_gone');
       old = found;
+      recoveringDescendant = old.id !== parsed.resumeOf;
       const retryAfter = resumes.take(caller.deviceId, now());
       if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
     } else {
@@ -1106,7 +1108,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       } finally {
         letGo(call);
       }
-      return voiceBrokerRefusal(code);
+      return voiceBrokerRefusal(code, err instanceof Refused ? { reason: err.reason } : {});
     };
     /**
      * After EVERY await, before anything more is made: an unpair, revoke,
@@ -1116,6 +1118,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
      * below (the one failed-start path) closes what was.
      */
     const stillWanted = (): void => {
+      try { options?.assertCurrent?.(); } catch {
+        // telemetry-exempt: a retired admission or publication witness becomes a fixed failed refusal.
+        throw new Refused('failed');
+      }
       if (signal?.aborted) throw new Refused('failed');
       if (disposed) throw new Refused(call.cancelled ?? 'failed');
       if (call.cancelled) throw new Refused(call.cancelled);
@@ -1124,6 +1130,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
       if (host) throw new Refused(host);
       if (parsed.group && !groupCallsAllowed()) throw new Refused('group_calls_off');
+      // A group may adopt the target while setup awaits. Never tear down that adopted call.
+      // A group leg may still resume as a group leg, as required by the existing contract.
+      if (old && (old.handedOver || old.group !== (parsed.group !== null))) throw new Refused('session_gone');
+      if (recoveringDescendant && old && old.lastSeq > 0) throw new Refused('resume_refused', 'already_resumed');
+      for (const target of replaceTargets) {
+        if (target.handedOver || target.group) throw new Refused('busy');
+        if (!parsed.replaceOwn && target.lastSeq > 0) throw new Refused('busy');
+      }
       // The person hung up by voice while this resume was starting: it doesn't bring the call back.
       if (old?.endCall?.isEnding) throw new Refused('session_gone');
     };
@@ -1150,7 +1164,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       stillWanted();
       if (session.isClosed) throw new Refused('failed');
       // The replaced call ends first, so the Dispatcher chat has one voice at a time.
-      if (old) await end(old, 'replaced');
+      if (old) {
+        stillWanted();
+        await end(old, 'replaced');
+      }
       for (const target of replaceTargets) {
         stillWanted();
         if (target.endCall?.isEnding) await end(target, 'hangup', 'failed', 'voice');
@@ -1981,7 +1998,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   /** Every start is tracked until it settles. */
-  function trackedStart(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+  function trackedStart(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
     const running = start(caller, body, options);
     startsInFlight.add(running);
     // telemetry-exempt: only the bookkeeping is chained here; the caller gets the start's own outcome.

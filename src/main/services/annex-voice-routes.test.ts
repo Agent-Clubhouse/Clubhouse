@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { AnnexVoiceBroker } from './annex-voice-broker';
-import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, abandonUnpublishedStart, answerVoiceRoute, publishVoiceAnswer, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, abandonUnpublishedStart, answerVoiceRoute, createVoiceStartAbortController, publishVoiceAnswer, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
 
 const caller = { deviceId: 'phone-1', pairingIncarnation: 'abc123' };
 
@@ -470,6 +470,94 @@ describe('voice start delivery cancellation (#5980)', () => {
     res.emit('close');
     await flush();
     expect(broker.hangUp).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
+});
+
+
+describe('voice start request cancellation (#5980)', () => {
+  function request() { return Object.assign(new EventEmitter(), { complete: true, destroyed: false, aborted: false }); }
+  function response() { return Object.assign(new EventEmitter(), { destroyed: false, writableFinished: false }); }
+
+  it('forwards the current publication assertion to the broker with the AbortSignal', async () => {
+    const broker = fakeBroker();
+    const signal = new AbortController().signal;
+    const assertCurrent = vi.fn();
+    const body = { offerSdp: 'v=0' };
+    await answerVoiceRoute(() => broker, caller, 'start', '/', [''] as unknown as RegExpMatchArray,
+      body, () => true, signal, assertCurrent);
+    expect(broker.start).toHaveBeenCalledWith(caller, body, { signal, assertCurrent });
+  });
+
+  it('aborts on a response close before finish', () => {
+    const req = request(), res = response();
+    const abort = createVoiceStartAbortController(req, res);
+    res.emit('close');
+    expect(abort.signal.aborted).toBe(true);
+    abort.dispose();
+  });
+
+  it('does not abort on normal request close after a completed body, or finished response close', () => {
+    const req = request(), res = response();
+    const abort = createVoiceStartAbortController(req, res);
+    req.destroyed = true;
+    req.emit('close');
+    expect(abort.signal.aborted).toBe(false);
+    res.writableFinished = true;
+    res.emit('close');
+    expect(abort.signal.aborted).toBe(false);
+    abort.dispose();
+  });
+
+  it('aborts a reverse request on aborted even while its response stays open', () => {
+    const req = request(), res = response();
+    const abort = createVoiceStartAbortController(req, res);
+    req.emit('aborted');
+    expect(abort.signal.aborted).toBe(true);
+    expect(res.destroyed).toBe(false);
+    abort.dispose();
+  });
+
+  it.each(['aborted', 'incomplete destroyed', 'response destroyed', 'context aborted'] as const)('detects %s before setup', (kind) => {
+    const req = request(), res = response(), context = new AbortController();
+    if (kind === 'aborted') req.aborted = true;
+    if (kind === 'incomplete destroyed') { req.destroyed = true; req.complete = false; }
+    if (kind === 'response destroyed') res.destroyed = true;
+    if (kind === 'context aborted') context.abort();
+    const abort = createVoiceStartAbortController(req, res, context.signal);
+    expect(abort.signal.aborted).toBe(true);
+    abort.dispose();
+  });
+
+  it('does not abort a fully read synthetic reverse request already auto-destroyed by its Readable', () => {
+    const req = request(), res = response();
+    req.destroyed = true;
+    const abort = createVoiceStartAbortController(req, res);
+    expect(abort.signal.aborted).toBe(false);
+    abort.dispose();
+  });
+
+  it('aborts immediately on context signal, with all listeners removed by dispose', () => {
+    const req = request(), res = response(), context = new AbortController();
+    const off = vi.spyOn(context.signal, 'removeEventListener');
+    const abort = createVoiceStartAbortController(req, res, context.signal);
+    context.abort();
+    expect(abort.signal.aborted).toBe(true);
+    abort.dispose();
+    expect(off).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(req.listenerCount('aborted')).toBe(0);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it('dispose detaches request, response and context cancellation', () => {
+    const req = request(), res = response(), context = new AbortController();
+    const abort = createVoiceStartAbortController(req, res, context.signal);
+    abort.dispose();
+    req.emit('aborted');
+    res.emit('close');
+    context.abort();
+    expect(abort.signal.aborted).toBe(false);
+    expect(req.listenerCount('aborted')).toBe(0);
     expect(res.listenerCount('close')).toBe(0);
   });
 });

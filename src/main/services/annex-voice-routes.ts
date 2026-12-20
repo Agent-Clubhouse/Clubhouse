@@ -74,6 +74,38 @@ interface VoiceAnswerResponse {
   end(body: string): unknown;
 }
 
+/** The request state relevant to cancellation; completed request closes are normal. */
+interface VoiceStartRequest {
+  readonly aborted?: boolean;
+  readonly destroyed?: boolean;
+  readonly complete?: boolean;
+  once?(event: 'aborted', listener: () => void): unknown;
+  off?(event: 'aborted', listener: () => void): unknown;
+}
+
+/** Wire direct and reverse request cancellation without treating a fully read body's close as an abort. */
+export function createVoiceStartAbortController(
+  req: VoiceStartRequest,
+  res: Pick<VoiceAnswerResponse, 'destroyed' | 'writableFinished' | 'once' | 'off'>,
+  signal?: AbortSignal,
+): { signal: AbortSignal; dispose: () => void } {
+  const ac = new AbortController();
+  const onAbort = (): void => { ac.abort(); };
+  const onClose = (): void => { if (!res.writableFinished) onAbort(); };
+  req.once?.('aborted', onAbort);
+  res.once?.('close', onClose);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (req.aborted || (req.destroyed && !req.complete) || res.destroyed || signal?.aborted) onAbort();
+  return {
+    signal: ac.signal,
+    dispose: () => {
+      req.off?.('aborted', onAbort);
+      res.off?.('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 /**
  * Writes a voice answer. The admission is checked again here, synchronously, with nothing awaited
  * between the check and the write: an admission that ended while the answer was being made sends
@@ -177,9 +209,10 @@ export async function answerVoiceRoute(
   body?: unknown,
   stillAdmitted: () => boolean = () => true,
   signal?: AbortSignal,
+  assertCurrent?: () => void,
 ): Promise<VoiceHttpAnswer> {
   if (!caller) return notPairedAnswer();
-  const answer = await brokerAnswer(broker, caller, kind, url, match, body, signal);
+  const answer = await brokerAnswer(broker, caller, kind, url, match, body, signal, assertCurrent);
   // The broker's answer can wait on disk (a transcript, a summary). If the caller's admission ended
   // meanwhile (unpaired, paired again, Annex turned off), nothing it read goes out, and a call it
   // started is hung up: the caller never learns its id.
@@ -220,11 +253,12 @@ async function brokerAnswer(
   match: RegExpMatchArray,
   body?: unknown,
   signal?: AbortSignal,
+  assertCurrent?: () => void,
 ): Promise<VoiceHttpAnswer> {
   // The path id is passed on as it is: the broker answers an id that isn't one of its own as session_gone.
   const sessionId = match[1];
   switch (kind) {
-    case 'start': return answerOf(await broker().start(caller, body, signal ? { signal } : undefined));
+    case 'start': return answerOf(await broker().start(caller, body, signal || assertCurrent ? { ...(signal && { signal }), ...(assertCurrent && { assertCurrent }) } : undefined));
     case 'renegotiate': {
       const fields = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
       return answerOf(await broker().renegotiate(caller, { sessionId, offerSdp: fields.offerSdp }));

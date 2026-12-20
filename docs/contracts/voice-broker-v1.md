@@ -143,7 +143,9 @@ refused. A `capabilities` that isn't an array of short strings is a
   in-flight target is cancelled before the new backend is created. This is
   a fresh call: new chain, greeting, and `resumed: false`; it does not give
   the replaced call a resume descendant. A target already saying goodbye
-  ends as `hangup`, preserving the person's hang-up.
+  ends as `hangup`, preserving the person's hang-up. Ownership and group
+  adoption are checked again after setup waits and immediately before ending
+  the target; a call adopted by a group while setup waits is retained.
 - `provider_reason`: the caller can show the provider reason (§3 and
   [§10](#catalog)). Without it:
   - the catalog says `calls_from_devices_off` with `providerAvailable:
@@ -298,14 +300,23 @@ On the wire each one is the paired event connection's envelope,
   been live for at least 5 s (`VOICE_BROKER_UNCONFIRMED_REPLACE_MS`). Before
   5 s, a synchronous double start still gets `409 busy`; confirmed calls
   still get `409 busy`. This uses the same attach-before-replace path and
-  all the same authorization, replay, rate and reservation checks.
+  all the same authorization, replay, rate and reservation checks. The
+  unconfirmed condition is checked again after backend creation/attachment:
+  a newly confirmed target stays live (`busy` for fresh recovery, or
+  `resume_refused` with `already_resumed` for descendant recovery). Explicit
+  `replace_own` may still replace a confirmed own 1:1 call.
 - **HTTP abandonment**: a start request whose response closes before it
   finishes is cancelled with an AbortSignal while starting. Cancellation
   is checked after every awaited setup step, before replacing the previous
   live call and before going live. If the successful answer was passed to
   `end()` but the socket closes before `finish`, the new call is hung up;
   successful `finish` removes the abandonment listener. Reverse responses
-  that finish synchronously retain their existing publication checks.
+  that finish synchronously retain their existing publication checks. A
+  request's `aborted` event or reverse dispatch cancellation also cancels
+  setup immediately, even while its response remains open. A normal request
+  close after the whole body was read does not cancel the start. Setup
+  rechecks the admission and publication witness before replacing a target
+  as well as checking cancellation.
 - **Incarnation** means the PAIRING incarnation. It changes on re-pair or
   revoke, not on a reconnect, so a network switch keeps the session.
 
