@@ -1324,27 +1324,30 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     fs.mkdirSync(outsideTarget, { recursive: true });
     fs.writeFileSync(path.join(outsideTarget, 'keep.txt'), 'untouched');
     await mineSkill();
-    const movedAsideDir = path.join(root, 'moved-skill-dir');
-    let openedFilePath = '';
-    try {
-      _setSkillsDeliveryRaceHooksForTesting({
-        afterSkillFileOpen: async (target) => {
-          openedFilePath = target;
-          const skillDir = path.dirname(target);
-          fs.renameSync(skillDir, movedAsideDir);
-          linkDir(outsideTarget, skillDir);
-        },
-      });
-      const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
-      expect(isManagedStartRefused(err)).toBe(true);
-      expect(err).toMatchObject({ code: 'skills_path_unsafe' });
-      // Opened file inside moved-aside directory MUST have 0 payload bytes written!
-      expect(openedFilePath).toBeTruthy();
-      expect(fs.readFileSync(path.join(movedAsideDir, path.basename(openedFilePath)), 'utf-8')).toBe('');
-      expect(fs.existsSync(path.join(outsideTarget, 'SKILL.md'))).toBe(false);
-    } finally {
-      _setSkillsDeliveryRaceHooksForTesting(null);
-      fs.rmSync(path.join(wt, '.claude', 'skills', 'mine'), { recursive: true, force: true });
+    // NTFS forbids renaming a directory while a child file handle is open, so Part 1's simulated open-handle swap runs on POSIX only.
+    if (process.platform !== 'win32') {
+      const movedAsideDir = path.join(root, 'moved-skill-dir');
+      let openedFilePath = '';
+      try {
+        _setSkillsDeliveryRaceHooksForTesting({
+          afterSkillFileOpen: async (target) => {
+            openedFilePath = target;
+            const skillDir = path.dirname(target);
+            fs.renameSync(skillDir, movedAsideDir);
+            linkDir(outsideTarget, skillDir);
+          },
+        });
+        const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+        expect(isManagedStartRefused(err)).toBe(true);
+        expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+        // Opened file inside moved-aside directory MUST have 0 payload bytes written!
+        expect(openedFilePath).toBeTruthy();
+        expect(fs.readFileSync(path.join(movedAsideDir, path.basename(openedFilePath)), 'utf-8')).toBe('');
+        expect(fs.existsSync(path.join(outsideTarget, 'SKILL.md'))).toBe(false);
+      } finally {
+        _setSkillsDeliveryRaceHooksForTesting(null);
+        fs.rmSync(path.join(wt, '.claude', 'skills', 'mine'), { recursive: true, force: true });
+      }
     }
 
     // Clean initial delivery, then inject a swap right before removing the former skill directory.
