@@ -398,7 +398,7 @@ export function aggregateLocalAndPeerForecasts(args: {
       now,
       resetToleranceMs: tolerance,
     });
-    if (!check.ok) {
+    if ('reason' in check) {
       hasUncoveredPeer = true;
       peerRejections.push({ machine: peer.machine, reason: check.reason });
       if (check.reason === 'plan_mismatch' || check.reason === 'reset_mismatch' || check.reason === 'pool_mismatch') {
@@ -478,12 +478,17 @@ export function aggregateLocalAndPeerForecasts(args: {
 export interface QuotaForecastHostBridge {
   readCachedPeerForecastsForProvider(provider: string, now?: number): ConfiguredPeerForecast[];
   localActivePoolCounts(provider: string, pool?: string, quota?: import('../../shared/helper-routing').QuotaView): { fixedActive: number; helperActive: number };
+  triggerSharedPeerForecastRefresh?(): void;
 }
 
 let hostBridge: QuotaForecastHostBridge | undefined;
 
 export function setQuotaForecastHostBridge(bridge: QuotaForecastHostBridge | undefined): void {
   hostBridge = bridge;
+}
+
+export function triggerSharedPeerForecastRefresh(): void {
+  hostBridge?.triggerSharedPeerForecastRefresh?.();
 }
 
 export function peekCachedPeerForecastsForProvider(provider: string, now = Date.now()): ConfiguredPeerForecast[] {

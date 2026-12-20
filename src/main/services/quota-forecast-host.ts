@@ -88,7 +88,7 @@ export function localActivePoolCounts(provider: string, pool = 'default', quota?
   const counts: LocalActivityCounts = { fixedActive: 0, helperActive: 0 };
   const buckets = quota?.buckets ?? [];
   for (const [id, reg] of agentRegistry.getAllRegistrations()) {
-    if (reg.orchestrator !== provider) continue;
+    if ((reg.orchestrator as string) !== provider) continue;
     const runtime = getAgentRuntime(id);
     const active = reg.runtime === 'headless'
       ? isHeadless(id)
@@ -461,4 +461,13 @@ export function _resetQuotaForecastHostForTesting(): void {
 setQuotaForecastHostBridge({
   readCachedPeerForecastsForProvider,
   localActivePoolCounts,
+  triggerSharedPeerForecastRefresh: () => {
+    if (Object.keys(getSharedQuotaPools()).length === 0) return;
+    void refreshSharedPeerForecasts().catch((err: unknown) => {
+      // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
+      appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', {
+        meta: { error: err instanceof Error ? err.name : 'unknown' },
+      });
+    });
+  },
 });

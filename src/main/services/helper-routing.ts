@@ -6,13 +6,13 @@ import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, autoReserve, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { forecastHistory } from '../telemetry/helper-decision-ledger';
 import type { PressureDecision } from '../../shared/helper-burn-pressure';
-import { getSharedQuotaPools } from './annex-settings';
 import { quotaHistoryV2 } from './quota-history';
 import {
   aggregateLocalAndPeerForecasts,
   computeBurnDecomposition,
   peekCachedPeerForecastsForProvider,
   peekLocalActivePoolCounts,
+  triggerSharedPeerForecastRefresh,
 } from './quota-burn-forecast';
 /**
  * Helper presets and what a start decides from them (#2671,
@@ -583,16 +583,9 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   const poolSkips: PoolSkip[] = [];
   const cooldownCleared: Record<string, QuotaCooldownClearReason> = {};
   // Never await remote peer forecast I/O on the local Auto start critical path:
-  // kick off a single-flight background refresh with failure backoff while Auto
-  // consumes the synchronous in-memory cache (degrading immediately to partial).
-  if (Object.keys(getSharedQuotaPools()).length > 0) {
-    void import('./quota-forecast-host')
-      .then((host) => host.refreshSharedPeerForecasts())
-      .catch((err: unknown) => {
-        // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
-        appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', { meta: { error: errorType(err) } });
-      });
-  }
+  // kick off a single-flight background refresh via the host bridge (no static
+  // annex-settings import) while Auto consumes the synchronous in-memory cache.
+  triggerSharedPeerForecastRefresh();
   await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));

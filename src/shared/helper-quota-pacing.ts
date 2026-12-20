@@ -246,6 +246,7 @@ export interface AutoBurnPacingReceipt {
 
 const hasOnlyKeys = (v: Record<string, unknown>, allowed: readonly string[]): boolean =>
   Object.keys(v).every((k) => allowed.includes(k));
+const isInt = (v: unknown): v is number => finite(v) && Number.isInteger(v);
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const nullableTimestamp = (v: unknown): v is number | null => v === null || nonNegInt(v);
 const nullableRate = (v: unknown): v is number | null =>
@@ -273,7 +274,7 @@ function parsePeerFiveHour(raw: unknown): PeerFiveHourSnapshot {
   return {
     usedBp: raw.usedBp,
     resetsAtMs: raw.resetsAtMs,
-    ...(raw.limitReached !== undefined && { limitReached: raw.limitReached }),
+    ...(typeof raw.limitReached === 'boolean' && { limitReached: raw.limitReached }),
   };
 }
 
@@ -300,14 +301,14 @@ function parsePeerPoolForecast(raw: unknown): PeerPoolForecast {
     asOfMs: raw.asOfMs,
     usedBp: raw.usedBp,
     resetsAtMs: raw.resetsAtMs,
-    ...(raw.limitReached !== undefined && { limitReached: raw.limitReached }),
+    ...(typeof raw.limitReached === 'boolean' && { limitReached: raw.limitReached }),
     activeFixedCount: raw.activeFixedCount,
     activeHelperCount: raw.activeHelperCount,
     fixedRateBpPerHr: raw.fixedRateBpPerHr,
     helperRateBpPerHr: raw.helperRateBpPerHr,
-    ...(raw.residualRateBpPerHr !== undefined && { residualRateBpPerHr: raw.residualRateBpPerHr }),
-    ...(raw.totalRateBpPerHr !== undefined && { totalRateBpPerHr: raw.totalRateBpPerHr }),
-    ...(raw.confidence !== undefined && { confidence: raw.confidence }),
+    ...(nullableRate(raw.residualRateBpPerHr) && { residualRateBpPerHr: raw.residualRateBpPerHr }),
+    ...(nullableRate(raw.totalRateBpPerHr) && { totalRateBpPerHr: raw.totalRateBpPerHr }),
+    ...(isConfidence(raw.confidence) && { confidence: raw.confidence }),
     ...(fiveHour && { fiveHour }),
   };
 }
@@ -387,7 +388,7 @@ export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt |
     usedForRanking: raw.usedForRanking,
     pool: raw.pool,
     effectiveUsedBp: raw.effectiveUsedBp,
-    ...(raw.effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp: raw.effectiveFiveHourUsedBp }),
+    ...(bp(raw.effectiveFiveHourUsedBp) && { effectiveFiveHourUsedBp: raw.effectiveFiveHourUsedBp }),
     usableWeeklyBp: raw.usableWeeklyBp,
     localFixedRateBpPerHr: raw.localFixedRateBpPerHr,
     localHelperRateBpPerHr: raw.localHelperRateBpPerHr,
@@ -401,10 +402,10 @@ export function readAutoBurnPacingReceipt(raw: unknown): AutoBurnPacingReceipt |
     projectedUsedAtResetBp: raw.projectedUsedAtResetBp,
     projectedSurplusBp: raw.projectedSurplusBp,
     projectedOvershootBp: raw.projectedOvershootBp,
-    ...(raw.demotedNoSteerableHeadroom !== undefined && { demotedNoSteerableHeadroom: raw.demotedNoSteerableHeadroom }),
-    ...(raw.coastScoreBp !== undefined && { coastScoreBp: raw.coastScoreBp }),
+    ...(typeof raw.demotedNoSteerableHeadroom === 'boolean' && { demotedNoSteerableHeadroom: raw.demotedNoSteerableHeadroom }),
+    ...(isInt(raw.coastScoreBp) && { coastScoreBp: raw.coastScoreBp }),
     peerCoverage: raw.peerCoverage,
     matchedPeerCount: raw.matchedPeerCount,
-    ...(raw.mismatchedPeerCount !== undefined && { mismatchedPeerCount: raw.mismatchedPeerCount }),
+    ...(nonNegInt(raw.mismatchedPeerCount) && { mismatchedPeerCount: raw.mismatchedPeerCount }),
   };
 }
