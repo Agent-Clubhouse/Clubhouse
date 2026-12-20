@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatErrorCode } from '../chat/events';
 import {
   ATTR,
   countBucket,
   allAttributeKeys,
   EVENTS,
+  ERROR_TYPES,
   getAttributeSpec,
   isKnownEvent,
   isKnownMetric,
@@ -989,4 +991,33 @@ describe('telemetry attribute registry', () => {
     expect(ATTR.pluginApiVersion('0.6').value).toBe('other');
     expect(ATTR.pluginApiVersion('7.5').value).toBe('other');
   });
+});
+
+// Keep this exhaustive so a new chat code requires an explicit telemetry check.
+const CHAT_ERROR_CODES = {
+  max_tokens: true,
+  refusal: true,
+  rpc_timeout: true,
+  process_exited: true,
+  spawn_failed: true,
+  unhandled_server_request: true,
+  protocol_error: true,
+  driver_stream_failed: true,
+  auth_required: true,
+  account_issue: true,
+  rate_limited: true,
+  hook_denied: true,
+  service_unavailable: true,
+  model_not_found: true,
+  context_overflow: true,
+  empty_response: true,
+  tool_failed: true,
+  unknown: true,
+} satisfies Record<ChatErrorCode, true>;
+
+it('registers and preserves every chat error code', () => {
+  for (const code of Object.keys(CHAT_ERROR_CODES) as ChatErrorCode[]) {
+    expect(ERROR_TYPES).toContain(code);
+    expect(ATTR.errorType(code)).toEqual({ key: 'error.type', kind: 'enum', value: code });
+  }
 });
