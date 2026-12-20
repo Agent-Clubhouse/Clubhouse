@@ -11,6 +11,30 @@ import { parentLinkFields } from './parentLink';
 import { clearResumeEntries } from '../../services/resume-entries';
 import { isRemoteProjectId } from '../remoteProjectStore';
 import { createRunGit } from '../../features/agents/states/run-git';
+import { tel } from '../../telemetry';
+
+// Exit completion owns the quick row while its summary/transcript read is pending.
+const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightQuickExits = new Set<string>();
+
+export function clearPendingQuickDeleteFallback(agentId: string): void {
+  const timer = pendingQuickDeleteFallbacks.get(agentId);
+  if (timer !== undefined) clearTimeout(timer);
+  pendingQuickDeleteFallbacks.delete(agentId);
+}
+
+export function beginQuickExit(agentId: string): void {
+  inFlightQuickExits.add(agentId);
+  clearPendingQuickDeleteFallback(agentId);
+}
+
+export function endQuickExit(agentId: string): void {
+  inFlightQuickExits.delete(agentId);
+}
+
+export function isQuickExitInFlight(agentId: string): boolean {
+  return inFlightQuickExits.has(agentId);
+}
 
 export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): AgentLifecycleSlice {
   return {
@@ -366,10 +390,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
       });
     },
 
-    executeDelete: async (mode, projectPath, helperChoice, previewReference) => {
-      const agentId = get().deleteDialogAgent;
-      if (!agentId) return { ok: false, message: 'No agent selected' };
-
+    executeDelete: async (agentId, mode, projectPath, helperChoice, previewReference) => {
       const agent = get().agents[agentId];
 
       if (agent?.kind === 'durable') {
@@ -382,19 +403,6 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           // Checked before its quick agents stop. Main checks again before it removes anything.
           const preview: HelperCascadeResult = await window.clubhouse.agent.resolveHelpersForDelete(projectPath, agentId, helperChoice, true);
           if (!preview.ok) return { ok: false, message: describeHelperBlock(preview) };
-        }
-
-        // Save must first finish its picker and main preservation preflight.
-        // A refusal/cancel cannot stop or hide children.
-        // Other modes keep their existing early quick-agent cleanup.
-        const children = Object.values(get().agents).filter(
-          (a) => mode !== 'save-patch' && a.kind === 'quick' && a.parentAgentId === agentId,
-        );
-        for (const child of children) {
-          if (child.status === 'running') {
-            await window.clubhouse.agent.killAgent(child.id, projectPath);
-          }
-          get().removeAgent(child.id);
         }
       }
 
@@ -412,9 +420,56 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
         if (result.helpers && !result.helpers.ok) return { ok: false, message: describeHelperBlock(result.helpers) };
         return { ok: false, message: result.message };
       }
+      const failedStops: string[] = [];
+      if (agent?.kind === 'durable') {
+        // Main already stops quick runs inside the worktree. Only after it
+        // accepts deletion do we clean up parent-linked runs elsewhere too.
+        const children = Object.values(get().agents).filter(
+          (child) => child.kind === 'quick' && child.parentAgentId === agentId,
+        );
+        for (const child of children) {
+          const active = child.status === 'running' || child.status === 'spawning' || child.status === 'waking';
+          if (active) {
+            try {
+              await get().killAgent(child.id, projectPath, { waitForExit: true });
+            } catch (err) {
+              tel.exception(err, { handled: true });
+              failedStops.push(child.name);
+              // Main already deleted the parent. Keep a potentially live child
+              // visible, but continue reconciling the remaining children.
+              continue;
+            }
+          }
+          if (!active || !(child.mission || child.headless)) {
+            get().removeAgent(child.id);
+          } else if (get().agents[child.id] && !isQuickExitInFlight(child.id)) {
+            // onExit captures the row before awaiting summary/transcript reads.
+            // Give a queued renderer exit a short grace period after main's
+            // waitForExit. Main can also resolve without emitting an exit, so
+            // don't rely on stale cleanup (which retains protected rows).
+            const spawnedAt = get().agentSpawnedAt[child.id];
+            // This one-shot belongs to the store, not the delete dialog: it
+            // expires even after the dialog unmounts and never reschedules.
+            clearPendingQuickDeleteFallback(child.id);
+            const timer = setTimeout(() => {
+              pendingQuickDeleteFallbacks.delete(child.id);
+              if (isQuickExitInFlight(child.id)) return;
+              const state = get();
+              const current = state.agents[child.id];
+              if (current?.kind === 'quick' && current.status === 'sleeping'
+                && current.parentAgentId === agentId && state.agentSpawnedAt[child.id] === spawnedAt) {
+                state.removeAgent(child.id);
+              }
+            }, 1_000);
+            pendingQuickDeleteFallbacks.set(child.id, timer);
+          }
+        }
+      }
       get().removeAgent(agentId);
-      set({ deleteDialogAgent: null });
-      return { ok: true, message: result.message };
+      const stopWarning = failedStops.length > 0
+        ? `Could not stop ${plural(failedStops.length, 'quick agent', 'quick agents')}: ${joinNames(failedStops)}. Their rows were kept so you can try stopping them again.`
+        : '';
+      return { ok: true, message: [result.message, stopWarning].filter(Boolean).join(' ') };
     },
   };
 }

@@ -238,12 +238,14 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
         });
       } else if (activeProject) {
         const result = mode === 'save-patch'
-          ? await executeDelete(mode, activeProject.path, choice ?? undefined, localPreview.preview!.reference)
+          ? await executeDelete(deleteDialogAgent, mode, activeProject.path, choice ?? undefined, localPreview.preview!.reference)
           : helperChoice
-          ? await executeDelete(mode, activeProject.path, helperChoice)
-          : await executeDelete(mode, activeProject.path);
+          ? await executeDelete(deleteDialogAgent, mode, activeProject.path, helperChoice)
+          : await executeDelete(deleteDialogAgent, mode, activeProject.path);
         if (mode === 'save-patch') localPreview.refresh();
-        if (!result.ok && result.message !== 'cancelled') {
+        if (result.ok) {
+          closeDeleteDialog();
+        } else if (result.message !== 'cancelled') {
           setError(result.message);
           // Read again what is there now: helpers that blocked the delete, or
           // ones that appeared since it opened, get the choice; none left, none asked.

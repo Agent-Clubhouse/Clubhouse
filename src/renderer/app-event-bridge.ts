@@ -13,6 +13,7 @@ import { initControllerAskSync, readControllerAsks, currentControllerSnapshot, u
 
 import { initChatRelease } from './stores/chatRelease';
 import { useAgentStore, consumeCancelled } from './stores/agentStore';
+import { beginQuickExit, endQuickExit } from './stores/agent/agentLifecycleSlice';
 import { useProjectStore } from './stores/projectStore';
 import { applyDurableCreationEvent } from './features/agents/durable-creation-events';
 import { effectiveOrchestratorOf } from './features/agents/effective-orchestrator';
@@ -267,98 +268,103 @@ function initPtyExitListener(): () => void {
       // back to a PTY, but the agent is still marked headless and shows the run
       // monitor, which only a record can end (#2813).
       if (agent?.kind === 'quick' && (agent.mission || agent.headless)) {
-        let summary: string | null = null;
-        let filesModified: string[] = [];
-        let costUsd: number | undefined;
-        let durationMs: number | undefined;
-        let toolsUsed: string[] | undefined;
-        let toolCalls: number | undefined;
-        let inputTokens: number | undefined;
-        let outputTokens: number | undefined;
-        // Headless exits carry the stderr tail (or spawn error) as lastOutput.
-        const stderrTail = agent.headless && lastOutput ? lastOutput : undefined;
+        beginQuickExit(agentId);
+        try {
+          let summary: string | null = null;
+          let filesModified: string[] = [];
+          let costUsd: number | undefined;
+          let durationMs: number | undefined;
+          let toolsUsed: string[] | undefined;
+          let toolCalls: number | undefined;
+          let inputTokens: number | undefined;
+          let outputTokens: number | undefined;
+          // Headless exits carry the stderr tail (or spawn error) as lastOutput.
+          const stderrTail = agent.headless && lastOutput ? lastOutput : undefined;
 
-        if (agent.headless) {
-          // Headless agents: read enriched data from transcript
-          try {
-            const transcript = await window.clubhouse.agent.readTranscript(agentId);
-            if (transcript) {
-              const events = transcript.split('\n')
-                .filter((line: string) => line.trim())
-                .map((line: string) => {
-                  try { return JSON.parse(line); } catch { return null; }
-                })
-                .filter(Boolean);
+          if (agent.headless) {
+            // Headless agents: read enriched data from transcript
+            try {
+              const transcript = await window.clubhouse.agent.readTranscript(agentId);
+              if (transcript) {
+                const events = transcript.split('\n')
+                  .filter((line: string) => line.trim())
+                  .map((line: string) => {
+                    try { return JSON.parse(line); } catch { return null; }
+                  })
+                  .filter(Boolean);
 
-              const parsed = summarizeHeadlessTranscript(events);
-              summary = parsed.summary;
-              filesModified = parsed.filesModified;
-              costUsd = parsed.costUsd;
-              durationMs = parsed.durationMs;
-              if (parsed.toolsUsed.length > 0) toolsUsed = parsed.toolsUsed;
-              toolCalls = parsed.toolCalls;
-              inputTokens = parsed.inputTokens;
-              outputTokens = parsed.outputTokens;
+                const parsed = summarizeHeadlessTranscript(events);
+                summary = parsed.summary;
+                filesModified = parsed.filesModified;
+                costUsd = parsed.costUsd;
+                durationMs = parsed.durationMs;
+                if (parsed.toolsUsed.length > 0) toolsUsed = parsed.toolsUsed;
+                toolCalls = parsed.toolCalls;
+                inputTokens = parsed.inputTokens;
+                outputTokens = parsed.outputTokens;
+              }
+            } catch {
+              // Transcript not available
             }
-          } catch {
-            // Transcript not available
-          }
-        } else {
-          // PTY agents: read /tmp summary file
-          try {
-            const result = await window.clubhouse.agent.readQuickSummary(agentId);
-            if (result) {
-              summary = result.summary;
-              filesModified = result.filesModified;
+          } else {
+            // PTY agents: read /tmp summary file
+            try {
+              const result = await window.clubhouse.agent.readQuickSummary(agentId);
+              if (result) {
+                summary = result.summary;
+                filesModified = result.filesModified;
+              }
+            } catch {
+              // Summary not available
             }
-          } catch {
-            // Summary not available
           }
+
+          // If the summary was found, treat as success regardless of exit code
+          // (we often force-kill quick agents after they finish, giving >128 codes)
+          const cancelled = consumeCancelled(agentId);
+          const effectiveExitCode = summary ? 0 : exitCode;
+
+          useQuickAgentStore.getState().addCompleted({
+            id: agentId,
+            projectId: agent.projectId,
+            name: agent.name,
+            mission: agent.mission ?? '',
+            summary,
+            filesModified,
+            exitCode: effectiveExitCode,
+            completedAt: Date.now(),
+            parentAgentId: agent.parentAgentId,
+            headless: agent.headless,
+            costUsd,
+            durationMs,
+            toolsUsed,
+            orchestrator: effectiveOrchestratorOf(agent, useProjectStore.getState().projects.find((p) => p.id === agent.projectId), useOrchestratorStore.getState().allOrchestrators),
+            model: agent.model,
+            cancelled,
+            pluginMetadata: agent.pluginMetadata,
+            stderrTail,
+            cwd: agent.runCwd,
+            baseSha: agent.runBaseSha,
+            startedAt,
+            freeAgentMode: agent.freeAgentMode,
+            ...(agent.access && { access: agent.access }),
+            toolCalls,
+            inputTokens,
+            outputTokens,
+            ...(agent.managedTemplateId && { managedTemplateId: agent.managedTemplateId }),
+            ...(agent.managedQuickChanges && { managedQuickChanges: agent.managedQuickChanges }),
+          });
+
+          // Keep the finished run on screen when it was the one being viewed,
+          // instead of dropping to the start page (#2019).
+          if (useAgentStore.getState().activeAgentId === agentId) {
+            useQuickAgentStore.getState().selectCompleted(agentId);
+          }
+
+          useAgentStore.getState().removeAgent(agentId);
+        } finally {
+          endQuickExit(agentId);
         }
-
-        // If the summary was found, treat as success regardless of exit code
-        // (we often force-kill quick agents after they finish, giving >128 codes)
-        const cancelled = consumeCancelled(agentId);
-        const effectiveExitCode = summary ? 0 : exitCode;
-
-        useQuickAgentStore.getState().addCompleted({
-          id: agentId,
-          projectId: agent.projectId,
-          name: agent.name,
-          mission: agent.mission ?? '',
-          summary,
-          filesModified,
-          exitCode: effectiveExitCode,
-          completedAt: Date.now(),
-          parentAgentId: agent.parentAgentId,
-          headless: agent.headless,
-          costUsd,
-          durationMs,
-          toolsUsed,
-          orchestrator: effectiveOrchestratorOf(agent, useProjectStore.getState().projects.find((p) => p.id === agent.projectId), useOrchestratorStore.getState().allOrchestrators),
-          model: agent.model,
-          cancelled,
-          pluginMetadata: agent.pluginMetadata,
-          stderrTail,
-          cwd: agent.runCwd,
-          baseSha: agent.runBaseSha,
-          startedAt,
-          freeAgentMode: agent.freeAgentMode,
-          ...(agent.access && { access: agent.access }),
-          toolCalls,
-          inputTokens,
-          outputTokens,
-          ...(agent.managedTemplateId && { managedTemplateId: agent.managedTemplateId }),
-          ...(agent.managedQuickChanges && { managedQuickChanges: agent.managedQuickChanges }),
-        });
-
-        // Keep the finished run on screen when it was the one being viewed,
-        // instead of dropping to the start page (#2019).
-        if (useAgentStore.getState().activeAgentId === agentId) {
-          useQuickAgentStore.getState().selectCompleted(agentId);
-        }
-
-        useAgentStore.getState().removeAgent(agentId);
       }
 
       // Emit plugin event after completion logic (wrapped to prevent silent failures)
