@@ -172,7 +172,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     if (!facts.isWaiting?.(id)) return {};
     const queued = listPendingForAgent(id);
     if (!queued.length) return undefined;
-    const permissions: Array<Extract<ChatEvent, { type: 'permission_request' }>> = queued.map((permission) => ({
+    const permissions = queued.map((permission): Extract<ChatEvent, { type: 'permission_request' }> => ({
       v: CHAT_CONTRACT_VERSION, type: 'permission_request', agentId: id, sessionId: '', seq: 0, ts: permission.createdAt,
       data: {
         requestId: permission.requestId, title: permission.message || permission.toolName,
