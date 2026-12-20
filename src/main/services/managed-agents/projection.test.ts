@@ -558,6 +558,8 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
     const imported = await user(() => plan.commit('user'));
 
     // Safe remote capability advertisement on inert plugin summary.
+    expect('inert' in imported && imported.inert).toBe(true);
+    if (!('inert' in imported) || !imported.inert) throw new Error('Expected inert managed part summary');
     expect(imported.remoteCapability).toEqual({
       metadataRead: 'available',
       mutation: 'unavailable',

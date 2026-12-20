@@ -640,8 +640,19 @@ function hasAmbientCodexToml(raw: string): string | null {
 
 // ── Path safety & JSONC helpers ──
 
+function optionalFspMethod<K extends keyof typeof fsp>(key: K): (typeof fsp)[K] | undefined {
+  try {
+    const fn = fsp[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    // telemetry-exempt: Vitest partial fs/promises mocks throw synchronously on unmocked property access
+    return undefined;
+  }
+}
+
 function lstatCompat(p: string): Promise<fs.Stats> {
-  if (typeof fsp.lstat === 'function') return fsp.lstat(p);
+  const lstatFn = optionalFspMethod('lstat');
+  if (lstatFn) return lstatFn(p);
   try {
     return Promise.resolve(fs.lstatSync(p));
   } catch (err) {
@@ -650,7 +661,8 @@ function lstatCompat(p: string): Promise<fs.Stats> {
 }
 
 function realpathCompat(p: string): Promise<string> {
-  if (typeof fsp.realpath === 'function') return fsp.realpath(p);
+  const realpathFn = optionalFspMethod('realpath');
+  if (realpathFn) return realpathFn(p);
   try {
     return Promise.resolve(fs.realpathSync(p));
   } catch (err) {
@@ -738,10 +750,11 @@ function probeRelativeSync(worktree: string, relativePath: string): 'missing' | 
 }
 
 async function readBoundedUtf8(file: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
-  if (typeof fsp.open !== 'function') return readBoundedUtf8Sync(file);
+  const openFn = optionalFspMethod('open');
+  if (!openFn) return readBoundedUtf8Sync(file);
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
-    handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    handle = await openFn(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     const st = await handle.stat();
     if (!st.isFile()) return { ok: false, reason: 'path is not an ordinary file' };
     if (st.size > MAX_INSPECT_BYTES) return { ok: false, reason: 'file exceeds bounded preflight inspection limit' };
@@ -908,7 +921,7 @@ function peekAntigravityReceiptStore(): ReceiptStore {
  */
 async function readCommittedAntigravityMcpOwnership(worktree: string): Promise<CommittedOwnership | null> {
   try {
-    const realWorktree = await fsp.realpath(worktree);
+    const realWorktree = await realpathCompat(worktree);
     const realFile = path.join(realWorktree, ...ANTIGRAVITY_PATHS.mcpConfig.split('/'));
     const receipt = await peekAntigravityReceiptStore().get(realFile);
     if (!receipt) return emptyOwnership();
@@ -1007,7 +1020,8 @@ interface DetectedInput {
 
 async function readDirSafe(dir: string): Promise<string[] | null> {
   try {
-    return typeof fsp.readdir === 'function' ? await fsp.readdir(dir) : fs.readdirSync(dir);
+    const readdirFn = optionalFspMethod('readdir');
+    return readdirFn ? await readdirFn(dir) : fs.readdirSync(dir);
   } catch {
     // telemetry-exempt: unreadable directory fails closed in preflight
     return null;
@@ -1335,7 +1349,7 @@ async function isolatePath(worktree: string, relativePath: string, backupRoot: s
     // Verify removal actually succeeded before trusting isolation.
     let stillExists = false;
     try {
-      await fsp.lstat(fullPath);
+      await lstatCompat(fullPath);
       stillExists = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
