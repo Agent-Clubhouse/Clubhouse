@@ -430,7 +430,7 @@ export async function readQuickSummary(agentId: string): Promise<{ summary: stri
       filesModified: Array.isArray(data.filesModified) ? data.filesModified : [],
     };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
       tel.exception(Object.assign(new Error('orchestrator_quick_summary_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
     }
     return null;
@@ -512,7 +512,7 @@ export async function parseJsonlFile(
     }
     return events.length > 0 ? events : null;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
       tel.exception(Object.assign(new Error('orchestrator_transcript_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
     }
     return null;
