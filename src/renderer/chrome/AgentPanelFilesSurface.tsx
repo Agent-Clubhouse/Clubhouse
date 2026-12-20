@@ -1,0 +1,103 @@
+import { useEffect, useMemo, useState } from 'react';
+import { CanvasFileTree } from '../plugins/builtin/canvas/CanvasFileTree';
+import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
+import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
+import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
+import { tel } from '../telemetry';
+import { panelFiles, panelTargetCurrent, relativePanelPath, usePanelChatBridge, usePanelTarget } from './agentPanelChatBridge';
+import { DEFAULT_PANEL, agentPanelShortcutAllowed, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
+
+/** Shared tree and cached Files editor; the host owns only agent routing and panel state. */
+export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
+  const target = usePanelTarget(scope);
+  const key = panelScopeKey(scope);
+  const panel = useAgentPanelStore(s => s.panels[key] ?? DEFAULT_PANEL);
+  const tab = panel.innerTabs.files?.tabs.find(t => t.id === panel.innerTabs.files?.activeTab);
+  const path = target && tab ? relativePanelPath(target.root, tab.id) : null;
+  const identity = target && path ? `${key}/${target.root}/${path}` : null;
+  const files = useMemo(() => target ? panelFiles(target) : null,
+    [key, target?.root, target?.satelliteId, target?.generation]);
+  const [reload, setReload] = useState(0);
+  const [loaded, setLoaded] = useState<{ identity: string; text?: string; error?: string } | null>(null);
+  const [selection, setSelection] = useState<{ identity: string; lines: ChangedLines } | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!files || !target) return;
+    const subscription = files.watch('**/*', events => {
+      if (!path || events.some(event => relativePanelPath(target.root, event.path) === path || event.path === target.root)) setReload(value => value + 1);
+    });
+    return () => subscription.dispose();
+  }, [files, path]);
+
+  useEffect(() => {
+    if (!identity || !files || !path) return;
+    let active = true;
+    setSaveError(null);
+    files.stat(path).then(stat => {
+      if (stat.size > 1_000_000) throw new Error('This file is too large for the text editor (over 1 MB).');
+      return files.readFile(path);
+    }).then(text => { if (active) setLoaded({ identity, text }); })
+      .catch(error => {
+        tel.exception(error, { handled: true });
+        if (active) setLoaded({ identity, error: error instanceof Error ? error.message : 'Could not read this file.' });
+      });
+    return () => { active = false; };
+  }, [files, identity, path, tab?.revision, reload]);
+
+  const fileLoader = useMemo(() => files ? async (directory: string) => {
+    const nodes = await files.readTree(directory || '.', { includeHidden: true, depth: 1 });
+    return nodes.map(node => ({ name: node.name, isDirectory: node.isDirectory, path: directory ? `${directory}/${node.name}` : node.name }));
+  } : undefined, [files]);
+  const current = loaded?.identity === identity ? loaded : null;
+  const selected = selection?.identity === identity ? selection.lines : null;
+  const stopFollowing = () => useAgentPanelStore.getState().setFileFollow(scope, false);
+  const reveal = useMemo(() => panel.open && panel.surface === 'files' && tab?.follow !== false && tab?.changedLines?.length
+    ? { line: tab.changedLines[0].startLine } : null, [panel.open, panel.surface, tab?.follow, tab?.changedLines]);
+  const save = async (text: string): Promise<boolean> => {
+    if (!files || !path || !target || !panelTargetCurrent(target)) return false;
+    try {
+      await files.writeFile(path, text);
+      if (panelTargetCurrent(target)) { setLoaded({ identity: identity!, text }); setSaveError(null); }
+      return true;
+    } catch (error) {
+      tel.exception(error, { handled: true });
+      setSaveError('Could not save this file. Your editor draft is retained.');
+      return false;
+    }
+  };
+
+  if (!target || !files) return <p role="status" className="p-3 text-xs">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
+  return <div className="h-full min-h-0 flex flex-col">
+    <div className="flex items-center gap-2 px-2 py-1 text-xs border-b border-surface-0">
+      <span className="truncate mr-auto">{path ?? 'Select a file in this agent worktree'}</span>
+      {dirty && <span>Unsaved</span>}
+      {selected && path && <button type="button" className="px-2 py-1 rounded hover:bg-surface-0" onClick={() => {
+        usePanelChatBridge.getState().add(scope, { path, ...selected });
+      }}>Add to chat</button>}
+    </div>
+    {saveError && <p role="alert" className="p-2 text-xs">{saveError}</p>}
+    {target.satelliteId && path && <RemoteSaveReconciliation key={identity!} files={files} filePath={path} />}
+    <div className="flex flex-1 min-h-0">
+      <div className="w-32 min-w-0 overflow-auto border-r border-surface-0">
+        <CanvasFileTree key={`${key}:${target.root}`} projectPath={target.root} isAppMode selectedPath={path} showHidden
+          fileLoader={fileLoader} onSelectFile={file => {
+            const relative = relativePanelPath(target.root, file);
+            if (relative) useAgentPanelStore.getState().openFile(scope, relative);
+          }} />
+      </div>
+      <div className="flex-1 min-w-0 min-h-0">
+        {current?.error ? <p role="alert" className="p-3 text-xs">{current.error}</p> : current?.text !== undefined && identity && path ?
+          <MonacoEditor value={current.text} filePath={identity} language={EXT_TO_LANG[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'plaintext'}
+            onSave={save} onDirtyChange={setDirty} onUserEdit={stopFollowing}
+            onLineSelection={lines => {
+              setSelection(lines ? { identity, lines } : null);
+              if (lines) stopFollowing();
+            }} changedLines={tab?.changedLines}
+            scrollTo={reveal} canFocusEditor={agentPanelShortcutAllowed} />
+          : <p role="status" className="p-3 text-xs">{path ? 'Loading file…' : 'Select a file to view.'}</p>}
+      </div>
+    </div>
+  </div>;
+}

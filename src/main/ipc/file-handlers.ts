@@ -8,13 +8,23 @@ import { startWatch, stopWatch } from '../services/file-watch-service';
 import { appLog } from '../services/log-service';
 import { assertAllowedPath } from '../services/path-sandbox';
 import { editorSettings } from './settings-handlers';
-import type { FileSearchOptions } from '../../shared/types';
+import type { FileAccessOptions, FileSearchOptions, FileTreeOptions } from '../../shared/types';
 import { booleanArg, numberArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 import { tel } from '../telemetry/facade';
 import { classifyFsError, classifySearchError, editorBucket, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR, countBucket } from '../../shared/telemetry/attributes';
 
 type FileOp = Parameters<typeof ATTR.fileOp>[0];
+
+function validateFileAccessOptions(value: FileAccessOptions, argName: string): void {
+  if (value.withinRoot !== undefined) stringArg()(value.withinRoot, `${argName}.withinRoot`);
+}
+const fileAccessOptionsArg = () => objectArg<FileAccessOptions>({ optional: true, validate: validateFileAccessOptions });
+
+async function assertFileAccess(filePath: string, options?: FileAccessOptions): Promise<void> {
+  if (options?.withinRoot !== undefined) await assertAllowedPath(options.withinRoot);
+  await assertAllowedPath(filePath);
+}
 
 /**
  * The handlers rethrow a friendlier Error; keep the errno code on it so
@@ -58,17 +68,18 @@ export function registerFileHandlers(): void {
   ipcMain.handle(IPC.FILE.READ_TREE, withHostValidatedArgs(
     [
       stringArg(),
-      objectArg<{ includeHidden?: boolean; depth?: number }>({
+      objectArg<FileTreeOptions>({
         optional: true,
         validate: (value, argName) => {
+          validateFileAccessOptions(value, argName);
           if (value.includeHidden !== undefined) booleanArg()(value.includeHidden, `${argName}.includeHidden`);
           if (value.depth !== undefined) numberArg({ integer: true, min: 0 })(value.depth, `${argName}.depth`);
         },
       }),
     ],
-    (event, dirPath: string, options?: { includeHidden?: boolean; depth?: number }) => fileOp('read_tree', () =>
+    (event, dirPath: string, options?: FileTreeOptions) => fileOp('read_tree', () =>
     tel.flow('clubhouse.file.tree.read', {}, async (span) => {
-    await assertAllowedPath(dirPath);
+    await assertFileAccess(dirPath, options);
     const controller = new AbortController();
     const abort = () => controller.abort();
     event.sender.once('destroyed', abort);
@@ -77,16 +88,16 @@ export function registerFileHandlers(): void {
       return await fileService.readTree(dirPath, { ...options, signal: controller.signal, stats });
     } finally {
       span.set(ATTR.treeNodeCount(countBucket(stats.nodeCount)), ATTR.treeHitCap(stats.hitCap));
-      try { event.sender.off('destroyed', abort); } catch { /* sender already destroyed */ }
+      try { event.sender.off('destroyed', abort); } catch { /* telemetry-exempt: sender already destroyed; cleanup cannot restore its listener. */ }
     }
     })),
     IPC.FILE.READ_TREE,
   ));
 
-  ipcMain.handle(IPC.FILE.READ, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read', async () => {
-    await assertAllowedPath(filePath);
+  ipcMain.handle(IPC.FILE.READ, withHostValidatedArgs([stringArg(), fileAccessOptionsArg()], (_event, filePath: string, options?: FileAccessOptions) => fileOp('read', async () => {
+    await assertFileAccess(filePath, options);
     try {
-      return await fileService.readFile(filePath);
+      return await (options?.withinRoot !== undefined ? fileService.readFile(filePath, options) : fileService.readFile(filePath));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
@@ -97,10 +108,10 @@ export function registerFileHandlers(): void {
     }
   }), IPC.FILE.READ));
 
-  ipcMain.handle(IPC.FILE.WRITE, withHostValidatedArgs([stringArg(), stringArg({ minLength: 0 })], (_event, filePath: string, content: string) => fileOp('write', async () => {
-    await assertAllowedPath(filePath);
+  ipcMain.handle(IPC.FILE.WRITE, withHostValidatedArgs([stringArg(), stringArg({ minLength: 0 }), fileAccessOptionsArg()], (_event, filePath: string, content: string, options?: FileAccessOptions) => fileOp('write', async () => {
+    await assertFileAccess(filePath, options);
     try {
-      await fileService.writeFile(filePath, content);
+      await (options?.withinRoot !== undefined ? fileService.writeFile(filePath, content, options) : fileService.writeFile(filePath, content));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
@@ -205,10 +216,10 @@ export function registerFileHandlers(): void {
     }
   }), IPC.FILE.COPY));
 
-  ipcMain.handle(IPC.FILE.STAT, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('stat', async () => {
-    await assertAllowedPath(filePath);
+  ipcMain.handle(IPC.FILE.STAT, withHostValidatedArgs([stringArg(), fileAccessOptionsArg()], (_event, filePath: string, options?: FileAccessOptions) => fileOp('stat', async () => {
+    await assertFileAccess(filePath, options);
     try {
-      return await fileService.stat(filePath);
+      return await (options?.withinRoot !== undefined ? fileService.stat(filePath, options) : fileService.stat(filePath));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';

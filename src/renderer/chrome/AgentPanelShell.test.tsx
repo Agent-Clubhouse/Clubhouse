@@ -122,13 +122,13 @@ describe('agent panel shell', () => {
     composer.focus();
     available = 645; act(() => window.dispatchEvent(new Event('resize')));
     const sheet = screen.getByRole('dialog', { name: 'Files panel' });
-    expect(within(sheet).getByRole('checkbox', { name: 'Follow' })).toHaveFocus();
+    expect(within(sheet).getByRole('switch', { name: /^Follow$/ })).toHaveFocus();
     expect(composer.closest('[inert]')).not.toBeNull();
     available = 1000; act(() => window.dispatchEvent(new Event('resize')));
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'split');
     expect(composer).toHaveFocus();
     available = 645; act(() => window.dispatchEvent(new Event('resize')));
-    expect(within(screen.getByRole('dialog', { name: 'Files panel' })).getByRole('checkbox', { name: 'Follow' })).toHaveFocus();
+    expect(within(screen.getByRole('dialog', { name: 'Files panel' })).getByRole('switch', { name: /^Follow$/ })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
     expect(opener).toHaveFocus();
     expect(screen.getByRole('textbox', { name: 'Chat draft' })).toBe(composer);
