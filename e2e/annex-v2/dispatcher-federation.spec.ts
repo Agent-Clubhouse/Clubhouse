@@ -317,6 +317,33 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
         return { pid: report.pid, agentId: report.env.CLUBHOUSE_AGENT_ID, argv: report.argv };
       }),
       sourceRequest: await capture(async () => (await remoteRequests(a.controller)).find((r) => r.id === sent.id)),
+      outboxDiagnostics: await capture(async () => {
+        const deliveryId: string | undefined = sent.deliveryId;
+        const contents = await fs.promises.readFile(path.join(here.profile.userDataDir, 'annex-agent-outbox.json'), 'utf8')
+          .catch((failure: NodeJS.ErrnoException) => { if (failure.code === 'ENOENT') return null; throw failure; });
+        if (contents === null) return { deliveryId: deliveryId ?? null, sourceDelivery: null, sourceOutbox: null, storeMissing: true };
+        const store: Omit<import('../../src/main/services/annex-delivery-store').DeliveryFile, 'deliveries'> & {
+          deliveries: (import('../../src/main/services/annex-delivery-store').SenderDelivery & { createdAt?: string })[];
+        } = JSON.parse(contents);
+        const delivery = deliveryId ? store.deliveries.find((item) => item.callId === deliveryId) : undefined;
+        const sanitizeOutbox = (item: import('../../src/main/services/annex-delivery-store').DeliveryOutboxItem) => ({
+          id: item.id, machine: item.machine, queuedAt: item.queuedAt,
+          heldCancellation: item.heldCancellation, heldCancellationReason: item.heldCancellationReason,
+        });
+        const machineOutbox = store.outbox.filter((item) => item.machine === b.ids.machine);
+        const matchingOutbox = deliveryId ? store.outbox.find((item) => item.id === deliveryId) : undefined;
+        return {
+          deliveryId: deliveryId ?? null,
+          sourceDelivery: delivery ? {
+            callId: delivery.callId, state: delivery.state, reason: delivery.reason, attempts: delivery.attempts,
+            nextAttemptAt: delivery.nextAttemptAt, createdAt: delivery.createdAt, updatedAt: delivery.updatedAt,
+            readinessRetry: delivery.readinessRetry, heldAdmitted: delivery.heldAdmitted, failureNotified: delivery.failureNotified,
+          } : null,
+          sourceOutbox: matchingOutbox ? sanitizeOutbox(matchingOutbox) : null,
+          machineOutboxCount: machineOutbox.length,
+          machineOutbox: machineOutbox.map(sanitizeOutbox),
+        };
+      }),
       sourcePresence: await capture(() => presence(here.window)),
       receiver: await capture(() => there.window.evaluate(async () => {
         const annex = await window.clubhouse.annex.getStatus();
