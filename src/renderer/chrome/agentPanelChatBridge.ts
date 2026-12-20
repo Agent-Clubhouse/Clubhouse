@@ -9,6 +9,7 @@ import { namespacedAgentId, namespacedProjectId, useRemoteProjectStore } from '.
 import { onRemoteChatEvent, useAnnexClientStore } from '../stores/annexClientStore';
 import { useChatStore, type ToolCallItem } from '../stores/chatStore';
 import { remoteFiles } from '../plugins/remote-files';
+import { tel } from '../telemetry';
 import { panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
 export interface PanelTarget {
@@ -88,11 +89,12 @@ export function panelFiles(target: PanelTarget): PanelFiles {
   }
   const full = (p: string) => `${target.root}/${check(p)}`;
   return {
-    readFile: p => window.clubhouse.file.read(full(p)), writeFile: (p, text) => window.clubhouse.file.write(full(p), text),
-    stat: p => window.clubhouse.file.stat(full(p)),
+    readFile: p => window.clubhouse.file.read(full(p), { withinRoot: target.root }),
+    writeFile: (p, text) => window.clubhouse.file.write(full(p), text, { withinRoot: target.root }),
+    stat: p => window.clubhouse.file.stat(full(p), { withinRoot: target.root }),
     readTree: (p = '.', options) => {
       if (!panelTargetCurrent(target)) return Promise.reject(new Error('The worktree selection changed.'));
-      return window.clubhouse.file.readTree(p === '.' ? target.root : full(p), options);
+      return window.clubhouse.file.readTree(p === '.' ? target.root : full(p), { ...options, withinRoot: target.root });
     },
     watch: (glob, callback) => {
       const watchId = `agent-panel:${crypto.randomUUID()}`;
@@ -101,9 +103,9 @@ export function panelFiles(target: PanelTarget): PanelFiles {
         if (!disposed && data.watchId === watchId && panelTargetCurrent(target)) callback(data.events);
       };
       window.clubhouse.file.onWatchEvent(handler);
-      const stop = () => window.clubhouse.file.watchStop(watchId).catch(error => console.error('[AgentPanel] Watch stop failed', error));
+      const stop = () => window.clubhouse.file.watchStop(watchId).catch(error => tel.exception(error, { handled: true }));
       void window.clubhouse.file.watchStart(watchId, `${target.root}/${glob}`).then(() => { if (disposed) void stop(); })
-        .catch(error => console.error('[AgentPanel] Watch start failed', error));
+        .catch(error => tel.exception(error, { handled: true }));
       return { dispose() { disposed = true; window.clubhouse.file.offWatchEvent(handler); void stop(); } };
     },
   };
@@ -186,7 +188,7 @@ export function useAgentPanelEditBridge(scope: AgentPanelScope | null): void {
         if (!files || files.tabs.find(tab => tab.id === relative)?.revision !== revision) return;
         useAgentPanelStore.getState().update(scope, { innerTabs: { ...current.innerTabs, files: { ...files,
           tabs: files.tabs.map(tab => tab.id === relative ? { ...tab, changedLines } : tab) } } });
-      }).catch(error => console.error('[AgentPanel] Edited file location read failed', error));
+      }).catch(error => tel.exception(error, { handled: true }));
     };
     const seen = new Set<string>();
     const calls = new Map<string, ToolCallItem>();

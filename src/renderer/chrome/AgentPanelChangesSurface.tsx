@@ -4,6 +4,7 @@ import type { GitInfo } from '../../shared/types';
 import { isRemoteAgentChanges, type RemoteAgentChanges, type RemoteChangedFile } from '../../shared/remote-agent-changes';
 import { FileList, type DiffResult } from '../features/agents/details/ChangesCard';
 import { createReviewGit } from '../features/agents/review/review-git';
+import { tel } from '../telemetry';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope } from './agentPanelStore';
 import { panelTargetCurrent, usePanelTarget } from './agentPanelChatBridge';
 
@@ -80,7 +81,7 @@ export function AgentPanelChangesSurface({ scope }: { scope: AgentPanelScope }) 
       setRead(previous => JSON.stringify(previous) === JSON.stringify(result) ? previous : result); setError(null);
     } })
       .catch(reason => {
-        console.error('[AgentPanel] Changes read failed', reason);
+        tel.exception(reason, { handled: true });
         if (active) setError({ key: readKey, message: reason instanceof Error ? reason.message : 'Could not read changes.' });
       });
     return () => { active = false; };
@@ -120,7 +121,7 @@ export function AgentPanelChangesSurface({ scope }: { scope: AgentPanelScope }) 
     }
     const diff = await git.diff(path, false, 'HEAD');
     return diff ? { type: 'diff', path, oldText: diff.original, newText: diff.modified } : { unavailable: 'No text diff is available for this path.' };
-  }, [git, target, current, changesScope, scope.agentId]);
+  }, [git, target, current, changesScope, scope.agentId, revision, refresh]);
 
   if (!target) return <p role="status" className="p-3 text-xs">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
   return <div className="h-full overflow-auto text-xs">

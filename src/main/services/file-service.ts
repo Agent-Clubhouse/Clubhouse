@@ -1,15 +1,13 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { shell } from 'electron';
-import { FileNode } from '../../shared/types';
+import type { FileAccessOptions, FileNode, FileTreeOptions } from '../../shared/types';
 
 const IGNORED = new Set([
   'node_modules', '.git', '.DS_Store', '.webpack', 'dist', '.next', '__pycache__',
 ]);
 
-export interface ReadTreeOptions {
-  includeHidden?: boolean;
-  depth?: number;
+export interface ReadTreeOptions extends FileTreeOptions {
   /** Maximum total file/directory nodes to return. Limits traversal on large repos. */
   maxFiles?: number;
   /** AbortSignal to cancel an in-progress tree read. */
@@ -22,6 +20,53 @@ interface ReadTreeState {
   count: number;
   maxFiles: number;
   signal?: AbortSignal;
+  withinRoot?: string;
+}
+
+function assertContained(root: string, candidate: string): void {
+  const relative = path.relative(root, candidate);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw Object.assign(new Error('Access denied: path escapes the selected worktree root'), { code: 'EACCES' });
+  }
+}
+
+/** Resolve each component against one pinned canonical root, refusing an escaping intermediate link too. */
+async function resolveInsideRoot(candidate: string, root: string, allowNewFile = false): Promise<string> {
+  assertContained(root, candidate);
+  let current = await fs.realpath(root);
+  assertContained(root, current);
+  const relative = path.relative(root, candidate);
+  const segments = relative ? relative.split(path.sep) : [];
+  for (let index = 0; index < segments.length; index++) {
+    const entry = path.join(current, segments[index]);
+    try {
+      await fs.lstat(entry);
+    } catch (error) {
+      // Only a missing final name may be created. Dangling links and unreadable parents never qualify.
+      if (allowNewFile && index === segments.length - 1 && (error as NodeJS.ErrnoException).code === 'ENOENT') return entry;
+      throw error;
+    }
+    current = await fs.realpath(entry);
+    assertContained(root, current);
+  }
+  return current;
+}
+
+async function scopedPath(candidate: string, withinRoot: string, allowNewFile = false): Promise<{ path: string; root: string }> {
+  const separator = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  if (!path.isAbsolute(withinRoot) || !path.isAbsolute(candidate)) {
+    throw Object.assign(new Error('An absolute path and selected worktree root are required'), { code: 'EACCES' });
+  }
+  if ([candidate, withinRoot].some(value => value.split(separator).includes('..'))) {
+    throw Object.assign(new Error('Access denied: parent traversal in the selected worktree root'), { code: 'EACCES' });
+  }
+  const givenRoot = path.resolve(withinRoot);
+  const givenPath = path.resolve(candidate);
+  assertContained(givenRoot, givenPath);
+  const root = await fs.realpath(givenRoot);
+  if (!(await fs.stat(root)).isDirectory()) throw Object.assign(new Error('The selected worktree root is not a directory'), { code: 'ENOTDIR' });
+  const resolved = await resolveInsideRoot(path.join(root, path.relative(givenRoot, givenPath)), root, allowNewFile);
+  return { path: resolved, root };
 }
 
 async function readTreeInternal(
@@ -34,6 +79,7 @@ async function readTreeInternal(
   if (state.signal?.aborted) return [];
 
   try {
+    if (state.withinRoot) dirPath = await resolveInsideRoot(dirPath, state.withinRoot);
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
     const filtered = entries
       .filter((e) => !IGNORED.has(e.name) && (includeHidden || !e.name.startsWith('.')))
@@ -50,6 +96,7 @@ async function readTreeInternal(
 
       state.count++;
       const fullPath = path.join(dirPath, e.name);
+      if (state.withinRoot) await resolveInsideRoot(fullPath, state.withinRoot);
       const node: FileNode = {
         name: e.name,
         path: fullPath,
@@ -61,7 +108,10 @@ async function readTreeInternal(
       results.push(node);
     }
     return results;
-  } catch {
+  } catch (error) {
+    // Scoped reads fail closed, including a boundary failure below the requested directory.
+    if (state.withinRoot) throw error;
+    // telemetry-exempt: legacy unscoped tree callers retain their empty-tree fallback on inaccessible folders.
     return [];
   }
 }
@@ -72,8 +122,9 @@ export async function readTree(dirPath: string, options?: ReadTreeOptions): Prom
   const depth = options?.depth ?? 10;
   const includeHidden = options?.includeHidden ?? false;
   const maxFiles = options?.maxFiles ?? DEFAULT_MAX_FILES;
-  const state: ReadTreeState = { count: 0, maxFiles, signal: options?.signal };
-  const tree = await readTreeInternal(dirPath, includeHidden, depth, state);
+  const scoped = options?.withinRoot !== undefined ? await scopedPath(dirPath, options.withinRoot) : undefined;
+  const state: ReadTreeState = { count: 0, maxFiles, signal: options?.signal, withinRoot: scoped?.root };
+  const tree = await readTreeInternal(scoped?.path ?? dirPath, includeHidden, depth, state);
   if (options?.stats) {
     options.stats.nodeCount = state.count;
     options.stats.hitCap = state.count >= maxFiles;
@@ -81,11 +132,13 @@ export async function readTree(dirPath: string, options?: ReadTreeOptions): Prom
   return tree;
 }
 
-export async function readFile(filePath: string): Promise<string> {
+export async function readFile(filePath: string, options?: FileAccessOptions): Promise<string> {
+  if (options?.withinRoot !== undefined) filePath = (await scopedPath(filePath, options.withinRoot)).path;
   return fs.readFile(filePath, 'utf-8');
 }
 
-export async function writeFile(filePath: string, content: string): Promise<void> {
+export async function writeFile(filePath: string, content: string, options?: FileAccessOptions): Promise<void> {
+  if (options?.withinRoot !== undefined) filePath = (await scopedPath(filePath, options.withinRoot, true)).path;
   await fs.writeFile(filePath, content, 'utf-8');
 }
 
@@ -121,7 +174,8 @@ export interface FileStatResult {
   modifiedAt: number;
 }
 
-export async function stat(filePath: string): Promise<FileStatResult> {
+export async function stat(filePath: string, options?: FileAccessOptions): Promise<FileStatResult> {
+  if (options?.withinRoot !== undefined) filePath = (await scopedPath(filePath, options.withinRoot)).path;
   const s = await fs.stat(filePath);
   return {
     size: s.size,

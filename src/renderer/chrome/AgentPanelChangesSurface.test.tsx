@@ -86,6 +86,31 @@ describe('agent panel Changes host', () => {
     await act(async () => { resolve(info); });
   });
 
+  it.each(['agent edit', 'Refresh', 'poll'] as const)('refreshes an expanded diff after %s when Git status is unchanged', async trigger => {
+    if (trigger === 'poll') vi.useFakeTimers();
+    let modified = 'first version';
+    vi.mocked(window.clubhouse.git.diff).mockImplementation(async () => ({ original: 'original version', modified }));
+    useAgentPanelStore.getState().toggle(scope, 'changes');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    await act(async () => { await Promise.resolve(); });
+    const row = screen.getByTestId('changes-file-row');
+    fireEvent.click(row);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('chat-diff-card')).toHaveTextContent('first version');
+    modified = 'second version';
+    if (trigger === 'agent edit') act(() => useAgentPanelStore.getState().agentEdited(scope, 'working.ts', [{ startLine: 1, endLine: 1 }]));
+    else if (trigger === 'Refresh') fireEvent.click(screen.getByRole('button', { name: /^Refresh changes$/ }));
+    else act(() => vi.advanceTimersByTime(3000));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('chat-diff-card')).toHaveTextContent('second version');
+    expect(screen.getByTestId('chat-diff-card')).not.toHaveTextContent('first version');
+    expect(screen.getByTestId('changes-file-row')).toBe(row);
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByText('Loading changes…')).toBeNull();
+    expect(window.clubhouse.git.diff).toHaveBeenCalledTimes(2);
+    expect(window.clubhouse.git.info).toHaveBeenCalledTimes(2);
+  });
+
   it('scopes Annex Git reads to host/project/agent and never calls local file or Git APIs', async () => {
     const remoteScope = { hostId: 'remote:pinned', projectId: 'project', agentId: 'agent' };
     useAnnexClientStore.setState({ satellites: [{ id: 'paired', fingerprint: 'PINNED', state: 'connected', connectionGeneration: 1 } as never] });

@@ -3,6 +3,7 @@ import { CanvasFileTree } from '../plugins/builtin/canvas/CanvasFileTree';
 import { MonacoEditor } from '../plugins/builtin/files/MonacoEditor';
 import { EXT_TO_LANG } from '../plugins/builtin/files/file-icons';
 import { RemoteSaveReconciliation } from '../plugins/RemoteSaveReconciliation';
+import { tel } from '../telemetry';
 import { panelFiles, panelTargetCurrent, relativePanelPath, usePanelChatBridge, usePanelTarget } from './agentPanelChatBridge';
 import { DEFAULT_PANEL, agentPanelShortcutAllowed, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
@@ -39,7 +40,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
       return files.readFile(path);
     }).then(text => { if (active) setLoaded({ identity, text }); })
       .catch(error => {
-        console.error('[AgentPanel] File read failed', error);
+        tel.exception(error, { handled: true });
         if (active) setLoaded({ identity, error: error instanceof Error ? error.message : 'Could not read this file.' });
       });
     return () => { active = false; };
@@ -47,7 +48,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
 
   const fileLoader = useMemo(() => files ? async (directory: string) => {
     const nodes = await files.readTree(directory || '.', { includeHidden: true, depth: 1 });
-    return nodes.map(node => ({ ...node, path: directory ? `${directory}/${node.name}` : node.name }));
+    return nodes.map(node => ({ name: node.name, isDirectory: node.isDirectory, path: directory ? `${directory}/${node.name}` : node.name }));
   } : undefined, [files]);
   const current = loaded?.identity === identity ? loaded : null;
   const selected = selection?.identity === identity ? selection.lines : null;
@@ -61,7 +62,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
       if (panelTargetCurrent(target)) { setLoaded({ identity: identity!, text }); setSaveError(null); }
       return true;
     } catch (error) {
-      console.error('[AgentPanel] File save failed', error);
+      tel.exception(error, { handled: true });
       setSaveError('Could not save this file. Your editor draft is retained.');
       return false;
     }

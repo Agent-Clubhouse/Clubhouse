@@ -388,7 +388,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},
     {"file":"src/shared/plugin-types.ts","sha256":"54d156fe5cd826475ed40a95f1be39b396c3f0274e9c6b063a67ada56d030c37"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
-    {"file":"src/shared/types.ts","sha256":"28766914efa04a15de62078fdf53429284d0231b31ff4dbc25797f9da617a1e0"},
+    {"file":"src/shared/types.ts","sha256":"8ed30ff7763860cbd42ae029b6aa4fadb67a437fc58d5a2a607e4bbeffb9e38c"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"749c6af6cd2d440c55bdb91a5c9767c3b319b65cd6391856f2006123a1c46fc8"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6be3997f9ca39d8c8681d7b647cade60ee887ea36a8f076d17e01bf71d800f03"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"9b660f089a2c9963365bb28b0d8bc65a965f8e2bfded9fe6ef795041a54275d8"},

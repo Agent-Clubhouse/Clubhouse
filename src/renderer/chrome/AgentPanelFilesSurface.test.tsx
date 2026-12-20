@@ -9,6 +9,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { createChatViewState, useChatStore } from '../stores/chatStore';
+import { tel } from '../telemetry';
 import { Composer } from '../features/agents/chat/Composer';
 import { promptSource } from '../features/agents/chat/prompt-editor.testing';
 import { AgentPanelShell } from './AgentPanelShell';
@@ -18,10 +19,11 @@ import { changedLinesFromPatch, relativePanelPath, resolvePanelTarget, usePanelC
 vi.mock('../plugins/builtin/files/MonacoEditor', async importOriginal => ({
   ...await importOriginal<typeof import('../plugins/builtin/files/MonacoEditor')>(),
   MonacoEditor: (props: { filePath: string; value: string; changedLines?: unknown; scrollTo?: { line: number }; onUserEdit(): void;
-    onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
+    onSave(text: string): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
       data-file={props.filePath} data-lines={JSON.stringify(props.changedLines)} data-reveal={props.scrollTo?.line}>
       {props.value}
       <button type="button" onClick={props.onUserEdit}>Type in file</button>
+      <button type="button" onClick={() => { void props.onSave('unsaved draft'); }}>Save file</button>
       <button type="button" onClick={() => props.onLineSelection({ startLine: 2, endLine: 4 })}>Select lines</button>
     </div>,
 }));
@@ -78,8 +80,38 @@ describe('agent panel Files host', () => {
     expect(state().innerTabs.files?.activeTab).toBe('src/changed.ts');
     expect(editor).toHaveAttribute('data-lines', JSON.stringify([{ startLine: 2, endLine: 2 }]));
     expect(editor).toHaveAttribute('data-reveal', '2');
-    expect(window.clubhouse.file.read).toHaveBeenCalledWith('/work/agent/src/changed.ts');
+    expect(window.clubhouse.file.read).toHaveBeenCalledWith('/work/agent/src/changed.ts', { withinRoot: '/work/agent' });
+    expect(window.clubhouse.file.stat).toHaveBeenCalledWith('/work/agent/src/changed.ts', { withinRoot: '/work/agent' });
     expect(screen.getByRole('switch', { name: /^Follow$/ })).toBeChecked();
+  });
+
+  it('lazy-loads nested files when the depth-one service response contains empty directory children', async () => {
+    vi.mocked(window.clubhouse.file.readTree).mockImplementation(async path => path === '/work/agent'
+      ? [{ name: 'src', path: '/work/agent/src', isDirectory: true, children: [] }]
+      : [{ name: 'nested.ts', path: '/work/agent/src/nested.ts', isDirectory: false }]);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    fireEvent.click(await screen.findByText('src'));
+    fireEvent.click(await screen.findByText('nested.ts'));
+    await screen.findByTestId('shared-editor');
+    expect(window.clubhouse.file.readTree).toHaveBeenCalledWith('/work/agent/src', { withinRoot: '/work/agent', depth: 1, includeHidden: true });
+    expect(window.clubhouse.file.read).toHaveBeenCalledWith('/work/agent/src/nested.ts', { withinRoot: '/work/agent' });
+    expect(state().innerTabs.files?.activeTab).toBe('src/nested.ts');
+  });
+
+  it('reports failed saves through the telemetry facade and preserves the editor draft contract', async () => {
+    const failure = new Error('write denied');
+    const report = vi.spyOn(tel, 'exception').mockImplementation(() => {});
+    vi.spyOn(window.clubhouse.file, 'write').mockRejectedValue(failure);
+    useAgentPanelStore.getState().toggle(scope, 'files');
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    edited('/work/agent/first.ts');
+    await screen.findByTestId('shared-editor');
+    fireEvent.click(screen.getByRole('button', { name: /^Save file$/ }));
+    await screen.findByText(/Could not save this file. Your editor draft is retained/);
+    expect(report).toHaveBeenCalledWith(failure, { handled: true });
+    expect(window.clubhouse.file.write).toHaveBeenCalledWith('/work/agent/first.ts', 'unsaved draft', { withinRoot: '/work/agent' });
+    expect(screen.getByTestId('shared-editor')).toBeInTheDocument();
   });
 
   it.each(['Type in file', 'Select lines'])('%s disables Follow for this file; the header switch enables it again', async action => {
