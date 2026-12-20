@@ -339,11 +339,11 @@ export class HelperEvalsStore {
     return file;
   }
 
-  /** Check storage-root ancestry, both canonical and lexical, before any mkdir/write. */
-  private async assertOutsideGitWorktree(): Promise<void> {
-    let ancestor = this.root;
+  /** Check storage-root ancestry, both canonical and lexical, before any mkdir/write/read. */
+  private async assertOutsideGitWorktree(targetPath: string = this.root): Promise<void> {
+    let ancestor = targetPath;
     const missing: string[] = [];
-    let canonical = this.root;
+    let canonical = targetPath;
     while (true) {
       const resolved = await fsp.realpath(ancestor).catch((err: NodeJS.ErrnoException): undefined => {
         if (err.code === 'ENOENT') return undefined;
@@ -356,7 +356,7 @@ export class HelperEvalsStore {
       ancestor = parent;
     }
     const checked = new Set<string>();
-    for (const base of [this.root, canonical]) {
+    for (const base of [targetPath, canonical]) {
       for (let cursor = base; !checked.has(cursor); cursor = path.dirname(cursor)) {
         checked.add(cursor);
         const marker = await fsp.lstat(path.join(cursor, '.git')).catch((err: NodeJS.ErrnoException): undefined => {
@@ -387,15 +387,18 @@ export class HelperEvalsStore {
 
   private async ensureCloseoutsDir(): Promise<void> {
     await this.verifyRoot();
+    await this.assertOutsideGitWorktree(this.closeoutsRoot);
     const identity = await ensureContainedPrivateDir(this.root, this.closeoutsRoot);
     if (this.closeoutsIdentity && !sameExactFileIdentity(identity, this.closeoutsIdentity)) {
       throw new Error('Helper eval closeouts directory identity changed');
     }
     this.closeoutsIdentity = identity;
+    await this.assertOutsideGitWorktree(this.closeoutsRoot);
   }
 
   private async verifyCloseoutsDir(): Promise<void> {
     await this.verifyRoot();
+    await this.assertOutsideGitWorktree(this.closeoutsRoot);
     const identity = await verifyExistingContainedDir(this.root, this.closeoutsRoot);
     if (this.closeoutsIdentity && !sameExactFileIdentity(identity, this.closeoutsIdentity)) {
       throw new Error('Helper eval closeouts directory identity changed');
@@ -895,7 +898,7 @@ export class HelperEvalsStore {
   async readCloseout(evalId: string): Promise<string | undefined> {
     if (!UUID_RE.test(evalId)) throw new Error('Invalid helper eval closeout identifier');
     await this.tail;
-    await this.assertOutsideGitWorktree();
+    await this.assertOutsideGitWorktree(this.closeoutsRoot);
     const rootStat = await fsp.lstat(this.root).catch((err: NodeJS.ErrnoException): undefined => {
       if (err.code === 'ENOENT') return undefined;
       throw err;

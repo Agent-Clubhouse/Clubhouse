@@ -506,21 +506,63 @@ describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
     expect(await store.readCloseout(res.evalId)).toBe(md);
   });
 
-  it('enforces the 16 KiB UTF-8 byte ceiling before writing bytes to disk', async () => {
-    await start('helper', 'Multi-byte UTF-8 stress');
-    // 4-byte emoji repeated so char counts stay within per-field caps while UTF-8 bytes exceed 16 KiB.
-    const emoji4 = '😀';
-    const bigSummary = emoji4.repeat(1_800); // 7,200 UTF-8 bytes
-    const bigItem = emoji4.repeat(350); // 1,400 UTF-8 bytes each
-    await expect(store.writeCloseout('helper', {
-      summary: bigSummary,
-      learnings: Array.from({ length: 8 }, () => bigItem), // 11,200 UTF-8 bytes -> total > 16 KiB
-    })).rejects.toThrow('16 KiB UTF-8 size cap');
+  it('accepts exact 16,384 UTF-8 bytes and rejects exact 16,385 UTF-8 bytes with multi-byte UTF-8 text', async () => {
+    await start('helper-exact', 'Exact 16 KiB boundary');
+    await start('helper-over', 'Over 16 KiB boundary');
 
-    const record = await store.read('helper');
-    expect(record?.outcome.closeout).toBeUndefined();
-    const closeoutsExists = await fsp.lstat(store.closeoutsRoot).then(() => true, () => false);
-    expect(closeoutsExists).toBe(false);
+    // Use 3-byte UTF-8 BMP chars ('€' = 1 UTF-16 unit, 3 UTF-8 bytes) so every field
+    // stays strictly within its character cap while rendered UTF-8 reaches 16 KiB.
+    const makePayload = (padChars: number) => ({
+      summary: '€'.repeat(1_500), // 4,500 UTF-8 bytes (< 2,000 chars)
+      learnings: Array.from({ length: 10 }, () => '€'.repeat(300)), // 10 * 900 UTF-8 bytes (< 400 chars each)
+      gotchas: ['€'.repeat(300), '€'.repeat(300), '€'.repeat(250), 'a'.repeat(padChars)],
+    });
+
+    const baseline = await store.writeCloseout('helper-exact', makePayload(1));
+    const delta = (16 * 1024) - baseline.bytes;
+    expect(delta).toBeGreaterThan(0);
+    expect(1 + delta + 1).toBeLessThanOrEqual(400);
+
+    // Exact 16,384 UTF-8 bytes MUST be accepted.
+    const exact = await store.writeCloseout('helper-exact', makePayload(1 + delta));
+    expect(exact.bytes).toBe(16 * 1024);
+    const exactMd = await store.readCloseout(exact.evalId);
+    expect(exactMd).toBeDefined();
+    expect(Buffer.byteLength(exactMd!, 'utf8')).toBe(16 * 1024);
+
+    // Exact 16,385 UTF-8 bytes MUST be rejected before writing any closeout file.
+    await expect(store.writeCloseout('helper-over', makePayload(1 + delta + 1))).rejects.toThrow('16 KiB UTF-8 size cap');
+    const overRecord = await store.read('helper-over');
+    expect(overRecord?.outcome.closeout).toBeUndefined();
+    expect(await store.readCloseout(overRecord!.evalId)).toBeUndefined();
+  });
+
+  it.each(['file', 'directory'])('rejects preexisting closeouts/.git %s before writing', async (kind) => {
+    await start('helper', 'Preexisting closeouts git marker');
+    await fsp.mkdir(store.closeoutsRoot, { recursive: true, mode: 0o700 });
+    if (kind === 'directory') await fsp.mkdir(path.join(store.closeoutsRoot, '.git'));
+    else await fsp.writeFile(path.join(store.closeoutsRoot, '.git'), 'gitdir: /host-managed/worktree');
+
+    await expect(store.writeCloseout('helper', { summary: 'Must refuse git marker in closeouts' }))
+      .rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readdir(store.closeoutsRoot)).toEqual(['.git']);
+    expect((await store.read('helper'))?.outcome.closeout).toBeUndefined();
+  });
+
+  it.each(['file', 'directory'])('rejects newly introduced closeouts/.git %s on subsequent writes and reads', async (kind) => {
+    await start('helper', 'Newly introduced closeouts git marker');
+    const first = await store.writeCloseout('helper', { summary: 'Initial closeout before git marker' });
+    const filePath = path.join(store.closeoutsRoot, first.file);
+    const original = await fsp.readFile(filePath, 'utf8');
+
+    if (kind === 'directory') await fsp.mkdir(path.join(store.closeoutsRoot, '.git'));
+    else await fsp.writeFile(path.join(store.closeoutsRoot, '.git'), 'gitdir: /host-managed/worktree');
+
+    await expect(store.writeCloseout('helper', { summary: 'Must refuse after git marker added' }))
+      .rejects.toThrow('Helper eval storage must be outside every git worktree');
+    await expect(store.readCloseout(first.evalId))
+      .rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readFile(filePath, 'utf8')).toBe(original);
   });
 
   it('rejects symlinks at closeouts root, symlinks at closeout target file, and path traversal IDs', async () => {
