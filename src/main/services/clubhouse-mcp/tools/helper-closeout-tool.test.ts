@@ -215,7 +215,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     expect(getScopedToolList('scribe-1').map((t) => t.name)).not.toContain('write_helper_closeout');
 
     setMcpCaller('disp-chat', '/proj', {});
-    setDispatcherChatAgent('disp-chat');
+    setDispatcherChatAgent('disp-chat', true);
     expect(getScopedToolList('disp-chat').map((t) => t.name)).not.toContain('write_helper_closeout');
   });
 
