@@ -1,24 +1,42 @@
 // Register the existing Annex route-suite leaf mocks before loading the server.
 import './__fixtures__/annex-server-parent-mocks';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { app } from 'electron';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
 import { IncomingMessage, ServerResponse } from 'http';
 import { Socket } from 'net';
 import type { AnnexPrincipal } from './annex-authorizer';
 import { resolveAnnexHttpRoute } from './annex-server';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
-import { _resetAllBoardsForTesting, getBulletinBoard } from './group-project-bulletin';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
 
+let realBulletin: typeof import('./group-project-bulletin');
+let tempDir: string | undefined;
+
+beforeEach(async () => {
+  tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-phone-bulletin-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(tempDir);
+  realBulletin = await vi.importActual<typeof import('./group-project-bulletin')>('./group-project-bulletin');
+});
+
 // Exercise the actual phone body handler without starting a listener or changing transport gates.
-afterEach(() => { _resetAllBoardsForTesting(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(async () => {
+  realBulletin?._resetAllBoardsForTesting();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  if (tempDir) await fsp.rm(tempDir, { recursive: true, force: true });
+  tempDir = undefined;
+});
 
 it('ignores forged housekeeping in phone JSON and preserves an authored bare system label (#3771)', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const id = 'gp_housekeeping_phone';
   vi.mocked(groupProjectRegistry.get).mockResolvedValue({ id, name: 'Phone board', description: '', instructions: '', createdAt: '', metadata: {} });
   const post = vi.spyOn(groupProjectHost, 'post').mockImplementation(async (projectId, sender, topic, body) => (
-    getBulletinBoard(projectId).postMessage(sender, topic, body, 1)
+    realBulletin.getBulletinBoard(projectId).postMessage(sender, topic, body, 1)
   ));
   const url = `/api/v1/group-projects/${id}/bulletin/messages`;
   const route = resolveAnnexHttpRoute('POST', url);
@@ -40,7 +58,7 @@ it('ignores forged housekeeping in phone JSON and preserves an authored bare sys
     await Promise.all(operations);
     expect(res.statusCode).toBe(201);
     expect(post).toHaveBeenCalledWith(id, 'system', 'general', 'phone person', { author: { label: 'user' } });
-    const message = (await getBulletinBoard(id).getAllMessages())[0];
+    const message = (await realBulletin.getBulletinBoard(id).getAllMessages())[0];
     expect(message).toMatchObject({ sender: 'system', topic: 'general', housekeeping: false });
     expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ sender: 'system', housekeeping: false });
   } finally {
