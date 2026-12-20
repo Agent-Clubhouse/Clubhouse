@@ -16,7 +16,9 @@ import { resolveOrchestrator } from '../agent-system';
 import { contextWindowCheck } from '../context-window';
 import { legacyClubhouseModeEnabled, materializedDefaults, materializedInstructions, type MaterializedDefaults } from './legacy-migration';
 import type { DurableAgentConfig } from '../../../shared/types';
-import { MANAGED_WILDCARDS } from '../../../shared/wildcard-replacer';
+import { MANAGED_WILDCARDS, replaceManagedWildcards } from '../../../shared/wildcard-replacer';
+import { buildWildcardContext } from '../agent-wildcards';
+import { antigravityInstructionsTooLargeMessage, evaluateAntigravityInstructionsBudget } from './antigravity-instructions';
 import type {
   ManagedAgentSetup,
   ManagedConvertPreview,
@@ -207,6 +209,24 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
   checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), namesAccess(input.settings) ? 'settings' : namesAccess(base?.settings) ? 'template' : 'default');
   settings.orchestrator = await availableOrchestrator(projectPath, settings.orchestrator);
   await validateCreationContext(projectPath, settings);
+  // Enforce canonical plugin projection and Antigravity's 24,000-byte UTF-8 budget before creating any durable record or worktree.
+  const projectId = await service.projectIdForPath?.(projectPath);
+  const draft: DurableAgentConfig = {
+    id: 'draft',
+    name: input.name,
+    color: input.color,
+    createdAt: '',
+    worktreePath: path.join(projectPath, '.clubhouse', 'agents', input.name),
+    branch: `${input.name}/standby`,
+    orchestrator: settings.orchestrator,
+  };
+  await service.checkSetup(setup, {
+    projectId,
+    providerId: settings.orchestrator,
+    ...(settings.orchestrator === ANTIGRAVITY_PROVIDER_ID && {
+      renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(draft, projectPath)),
+    }),
+  });
   return { settings, setup };
 }
 
@@ -687,9 +707,16 @@ export async function convertToManaged(
   }
   if (!options.keep && !options.templateId) throw new ManagedError('invalid', 'Choose a template, or keep what the agent has now.');
   const provider = await resolveOrchestrator(projectPath, agent.orchestrator);
+  const projectId = await service.projectIdForPath?.(projectPath);
   if (!options.keep && options.templateId) {
     const { setup, settings } = await service.setupFromTemplate(options.templateId);
-    await service.checkSetup(setup);
+    await service.checkSetup(setup, {
+      projectId,
+      providerId: provider.id,
+      ...(provider.id === ANTIGRAVITY_PROVIDER_ID && {
+        renderInstructions: (raw) => replaceManagedWildcards(raw, buildWildcardContext(agent, projectPath)),
+      }),
+    });
     return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
       await stillUnmanaged(projectPath, agentId);
       return commitHooks?.setupPrecondition
@@ -707,6 +734,13 @@ export async function convertToManaged(
     });
   }
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
+  if (provider.id === ANTIGRAVITY_PROVIDER_ID && plan.keepInstructions) {
+    const rendered = replaceManagedWildcards(plan.instructions, buildWildcardContext(agent, projectPath));
+    const budget = evaluateAntigravityInstructionsBudget(rendered);
+    if (!budget.fits) {
+      throw new ManagedError('invalid', antigravityInstructionsTooLargeMessage(budget.bytes, 'save'));
+    }
+  }
   // The Clubhouse part is in every managed setup: the Clubhouse MCP always runs.
   const bridge = [CLUBHOUSE_MCP_PART_ID];
   // Before any part is made, so a setup that can't be saved leaves nothing behind.

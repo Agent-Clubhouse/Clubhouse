@@ -29,8 +29,11 @@ import type { OrchestratorProvider } from '../../orchestrators/types';
 import {
   CLUBHOUSE_MCP_PART_ID,
   GRANT_GATED_SKILL_IDS,
+  type ExecutionPlanDigest,
   type ManagedAgentSetup,
   type ManagedMcpContent,
+  type ManagedNativeInputPreflightReport,
+  type ManagedPluginProjectionSummary,
   type ManagedPreview,
   type ManagedRunningSnapshot,
   type ManagedSettingsRow,
@@ -43,9 +46,22 @@ import { BUILTIN_BLOCK_IDS, withWorkingIdentity } from './builtins';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../../shared/skills-folder';
 import { helperTemplateFor } from './helpers';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
-import { commitAntigravityInstructions, planAntigravityInstructions, removeAntigravityInstructionsBlock, type AntigravityInstructionsReceipt } from './antigravity-instructions';
+import {
+  commitAntigravityInstructions,
+  evaluateAntigravityInstructionsBudget,
+  planAntigravityInstructions,
+  removeAntigravityInstructionsBlock,
+  type AntigravityInstructionsReceipt,
+} from './antigravity-instructions';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 import { withCodexHelperNote } from './codex-helper-note';
+import {
+  blockingErrorMessage,
+  materializeProjectionSummary,
+  planManagedPluginProjection,
+  type LoadedPluginEntry,
+} from './projection';
+import { enforceNativeInputPreflight, inspectNativeInputs } from './native-preflight';
 
 /** Written beside the managed skills so a later start removes only what Clubhouse put there. */
 export const SKILLS_MANIFEST = MANAGED_SKILLS_MANIFEST;
@@ -53,9 +69,9 @@ export const SKILLS_MANIFEST = MANAGED_SKILLS_MANIFEST;
 export const EXCLUDES_MANIFEST = '.clubhouse-managed-excludes.json';
 
 interface Resolved {
-  blocks: Array<{ id: string; name: string; builtin: boolean; revision: number; content: string }>;
+  blocks: Array<{ id: string; name: string; builtin: boolean; revision: number; content: string; pluginId?: string; constituentKey?: string }>;
   /** `retiredCopy`: the person's copy of a retired built-in (D99), which a project's own folder still wins over (D74). */
-  skills: Array<{ id: string; name: string; revision: number; builtin: boolean; retiredCopy?: true; content: ManagedSkillContent }>;
+  skills: Array<{ id: string; name: string; revision: number; builtin: boolean; retiredCopy?: true; content: ManagedSkillContent; pluginId?: string; constituentKey?: string; contributors?: string[] }>;
   /** `droppedEnvValues`: env names the part stored literal values for, which now come from the environment (D46). */
   mcps: Array<{ id: string; name: string; revision: number; builtin: boolean; content: ManagedMcpContent; droppedEnvValues: string[] }>;
   missing: string[];
@@ -64,6 +80,12 @@ interface Resolved {
    * installs to the same folder (#3344, like D75): the person's skill wins.
    */
   grantedSkipped?: Array<{ name: string; folder: string; keptName: string }>;
+  /** Canonical projection summary when the setup includes managed plugin selections (#6004). */
+  pluginProjection?: ManagedPluginProjectionSummary;
+  /** Content-addressed digest of the canonical projection plan when plugins are present. */
+  executionPlanDigest?: ExecutionPlanDigest;
+  /** Opaque plan digest hex string included in setupFingerprint when any plugin is enabled. */
+  pluginPlan?: string;
 }
 
 /**
@@ -84,7 +106,12 @@ export function grantedSkippedNote(skipped: { name: string; folder: string; kept
   return `${skipped.keptName} uses ${skipped.folder}/, so the built-in ${skipped.name} skill isn't delivered. Rename one to get both.`;
 }
 
-async function resolveSetup(service: ManagedAgentsService, saved: ManagedAgentSetup, agent?: DurableAgentConfig): Promise<Resolved> {
+async function resolveSetup(
+  service: ManagedAgentsService,
+  saved: ManagedAgentSetup,
+  agent?: DurableAgentConfig,
+  opts?: { projectPath?: string; provider?: OrchestratorProvider },
+): Promise<Resolved> {
   // Both sides of the delivery fingerprint (delivered and current) resolve here,
   // so a setup saved before the Clubhouse part was required fingerprints the same.
   const base = withClubhouseSetup(saved);
@@ -102,19 +129,62 @@ async function resolveSetup(service: ManagedAgentsService, saved: ManagedAgentSe
     if (!head || head.content.kind !== 'skill') { out.missing.push(id); continue; }
     out.skills.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: head.entry.source.kind === 'builtin', ...(head.fromRetiredBuiltin && { retiredCopy: true as const }), content: head.content });
   }
-  for (const id of granted) {
-    const head = await service.headContent(id);
-    if (!head || head.content.kind !== 'skill') { out.missing.push(id); continue; }
-    const folder = head.content.skillName;
-    // Two skills never share a folder (D75). The person chose theirs; the built-in steps aside.
-    const kept = out.skills.find((s) => s.content.skillName.toLowerCase() === folder.toLowerCase());
-    if (kept) { (out.grantedSkipped ??= []).push({ name: head.entry.name, folder, keptName: kept.name }); continue; }
-    out.skills.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: true, content: head.content });
-  }
   for (const id of setup.mcps) {
     const head = await service.headContent(id);
     if (!head || head.content.kind !== 'mcp') { out.missing.push(id); continue; }
     out.mcps.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: head.entry.source.kind === 'builtin', content: head.content, droppedEnvValues: head.droppedEnvValues });
+  }
+  const plugins = setup.plugins ?? [];
+  if (plugins.length > 0) {
+    const loadedPlugins = new Map<string, LoadedPluginEntry>();
+    for (const selection of plugins) {
+      if (!loadedPlugins.has(selection.id)) {
+        loadedPlugins.set(selection.id, service.readPluginBundle ? await service.readPluginBundle(selection.id) : { missing: true });
+      }
+    }
+    const projectId = service.projectIdForPath
+      ? await service.projectIdForPath(opts?.projectPath ?? '', agent?.worktreePath)
+      : undefined;
+    const targetProvider = opts?.provider?.id ?? agent?.orchestrator ?? 'claude-code';
+    const renderInstructions = opts?.projectPath && agent
+      ? (raw: string) => withCodexHelperNote(replaceManagedWildcards(raw, wildcardContextFor(opts.projectPath!, agent)), agent, targetProvider)
+      : undefined;
+    const plan = planManagedPluginProjection({
+      standaloneBlocks: out.blocks,
+      standaloneSkills: out.skills,
+      standaloneMcps: out.mcps,
+      selections: plugins,
+      loadedPlugins,
+      target: {
+        provider: targetProvider,
+        ...(opts?.provider && {
+          conventions: {
+            instructionsFile: instructionsFileRel(opts.provider),
+            skillsRoot: skillsFolderOf(opts.provider.conventions),
+          },
+        }),
+      },
+      projectId,
+      ...(renderInstructions && { renderInstructions }),
+    });
+    out.blocks = plan.blocks;
+    out.skills = plan.skills;
+    // Bundled plugin MCPs never enter out.mcps in Phase 1B.
+    out.mcps = plan.mcps;
+    out.pluginProjection = plan.summary;
+    out.executionPlanDigest = plan.executionPlanDigest;
+    if (plan.summary.plugins.some((p) => p.enabled)) {
+      out.pluginPlan = plan.executionPlanDigest.sha256;
+    }
+  }
+  for (const id of granted) {
+    const head = await service.headContent(id);
+    if (!head || head.content.kind !== 'skill') { out.missing.push(id); continue; }
+    const folder = head.content.skillName;
+    // Two skills never share a folder (D75). The person's standalone or plugin skill wins; the built-in steps aside.
+    const kept = out.skills.find((s) => s.content.skillName.toLowerCase() === folder.toLowerCase());
+    if (kept) { (out.grantedSkipped ??= []).push({ name: head.entry.name, folder, keptName: kept.name }); continue; }
+    out.skills.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: true, content: head.content });
   }
   return out;
 }
@@ -443,15 +513,59 @@ export function projectOwnSkillNote(folder: string): string {
   return `Using the project's own ${folder} skill`;
 }
 
+/**
+ * Whether any existing prefix segment on the way from `base` to `target` is a
+ * symlink, junction, or non-directory (or escapes `base` once resolved). Runs
+ * BEFORE `mkdir` so Clubhouse never creates folders outside the worktree.
+ */
+async function hasUnsafeLinkPrefix(base: string, target: string): Promise<boolean> {
+  if (!isWithin(base, target)) return true;
+  let realBase: string;
+  try {
+    realBase = await fsp.realpath(base);
+  } catch {
+    // telemetry-exempt: unreadable base fails closed
+    return true;
+  }
+  let cur = base;
+  for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, part);
+    let st;
+    try {
+      st = await fsp.lstat(cur);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      // telemetry-exempt: unreadable segment fails closed
+      return true;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return true;
+    try {
+      const realCur = await fsp.realpath(cur);
+      if (!isWithin(realBase, realCur)) return true;
+    } catch {
+      // telemetry-exempt: unresolvable segment fails closed
+      return true;
+    }
+  }
+  return false;
+}
+
+const skillsLinkRefused = (detail?: string) => new ManagedStartRefused(
+  'skills_path_unsafe',
+  `The skills folder${detail ? ` (${detail})` : ''} is a link or leads outside the agent's folder, so Clubhouse won't delete or write skills through it. Replace it with a plain folder.`,
+);
+
 /** Writes the setup's skills; returns the built-in skill folders left to the project's own copy (D74). */
 async function writeSkills(worktree: string, provider: OrchestratorProvider, skills: Resolved['skills'], backupRoot?: string): Promise<string[]> {
   await removePreviousManagedSkills(worktree, provider);
   const conv = provider.conventions;
   const root = path.join(worktree, skillsFolderOf(conv));
+  // Uniformly gate mkdir, rm, writeFile and SKILLS_MANIFEST on no-link confinement (#6004).
+  if (await hasUnsafeLinkPrefix(worktree, root)) throw skillsLinkRefused(skillsFolderOf(conv));
   assertRemoteManagementAuthority();
   await fsp.mkdir(root, { recursive: true });
-  // A linked skills folder (or .claude) leads outside the agent's folder: nothing is moved out of it (D48).
   const safeToMove = await insideWithoutLinks(worktree, root);
+  if (!safeToMove) throw skillsLinkRefused(skillsFolderOf(conv));
   const previous = await deliveredBefore(root);
   const tracked = await trackedSkillFolders(worktree, provider);
   // Never written, recorded or cleaned up: the folder is the project's (D74).
@@ -462,15 +576,25 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
     if (current.includes(name) || projectOwn.has(name)) continue;
     // One Clubhouse wrote that the project has since committed is the project's now; when git can't say, it stays.
     if (tracked.ok === false || tracked.names.has(name.toLowerCase())) continue;
+    const prevDir = insideDir(root, name);
+    if (!safeToMove || !(await insideWithoutLinks(worktree, prevDir))) throw skillsLinkRefused(name);
     assertRemoteManagementAuthority();
-    await fsp.rm(insideDir(root, name), { recursive: true, force: true });
+    await fsp.rm(prevDir, { recursive: true, force: true });
   }
   for (const skill of delivered) {
+    if (!safeToMove || !(await insideWithoutLinks(worktree, root))) throw skillsLinkRefused(skill.content.skillName);
     const dir = insideDir(root, skill.content.skillName);
     let exists = false;
-    try { exists = (await fsp.stat(dir)).isDirectory(); } catch { /* telemetry-exempt: not there yet */ }
+    try {
+      const st = await fsp.lstat(dir);
+      if (st.isSymbolicLink()) throw skillsLinkRefused(skill.content.skillName);
+      exists = st.isDirectory();
+    } catch (err) {
+      if (isManagedStartRefused(err)) throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      // telemetry-exempt: skill folder does not exist yet
+    }
     if (exists && !previous.includes(skill.content.skillName)) {
-      if (!safeToMove) throw new Error(`the skills folder is a link to somewhere outside the agent's folder, so Clubhouse won't move ${skill.content.skillName} out of the way`);
       await moveAside(dir, backupRoot);
     }
     // Replace the folder whole, so a file removed from the skill doesn't linger.
@@ -478,18 +602,37 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
     await fsp.rm(dir, { recursive: true, force: true });
     assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
+    if (!(await insideWithoutLinks(worktree, dir))) throw skillsLinkRefused(skill.content.skillName);
     for (const file of skill.content.files) {
       const target = insideDir(dir, file.path);
+      if (await hasUnsafeLinkPrefix(dir, path.dirname(target))) throw skillsLinkRefused(file.path);
       assertRemoteManagementAuthority();
       await fsp.mkdir(path.dirname(target), { recursive: true });
+      if (!(await insideWithoutLinks(worktree, path.dirname(target)))) throw skillsLinkRefused(file.path);
+      try {
+        if ((await fsp.lstat(target)).isSymbolicLink()) throw skillsLinkRefused(file.path);
+      } catch (err) {
+        if (isManagedStartRefused(err)) throw err;
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        // telemetry-exempt: new skill file
+      }
       const data = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
       assertRemoteManagementAuthority();
       await fsp.writeFile(target, data);
       if (file.executable && process.platform !== 'win32') { assertRemoteManagementAuthority(); await fsp.chmod(target, 0o755); }
     }
   }
+  if (!safeToMove || !(await insideWithoutLinks(worktree, root))) throw skillsLinkRefused(SKILLS_MANIFEST);
+  const manifestPath = path.join(root, SKILLS_MANIFEST);
+  try {
+    if ((await fsp.lstat(manifestPath)).isSymbolicLink()) throw skillsLinkRefused(SKILLS_MANIFEST);
+  } catch (err) {
+    if (isManagedStartRefused(err)) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    // telemetry-exempt: manifest not created yet
+  }
   assertRemoteManagementAuthority();
-  await fsp.writeFile(path.join(root, SKILLS_MANIFEST), JSON.stringify({ skills: current }, null, 2), 'utf-8');
+  await fsp.writeFile(manifestPath, JSON.stringify({ skills: current }, null, 2), 'utf-8');
   // Exactly its skills: anything else here would load too, so it moves to app data (D48).
   if (backupRoot) {
     const other = await otherSkillFolders(worktree, provider, [...current, ...projectOwn]);
@@ -806,6 +949,10 @@ export interface DeliveryRecord {
   launch?: LaunchSettings;
   /** Antigravity (#3792): the instructions file was within its per-file limit. The aggregate rules budget isn't checked. */
   instructionsLimit?: AntigravityInstructionsReceipt;
+  /** Canonical plugin projection receipt, including named inert exclusions/diagnostics (#6004). */
+  pluginProjection?: ManagedPluginProjectionSummary;
+  /** Native executable-input preflight report recorded for this launch/resume (#6004). */
+  nativeInputPreflight?: ManagedNativeInputPreflightReport;
 }
 
 /** Settings only a start delivers: launch flags, or the chat session's options. */
@@ -837,8 +984,16 @@ export function setupFingerprint(agent: DurableAgentConfig, resolved: ResolvedSe
     access: agent.access !== undefined && agent.access !== 'ask' ? agent.access : null,
     freeAgentMode: agent.freeAgentMode ?? null,
   };
+  const pluginPlan = resolved.pluginPlan;
   // Preserve fingerprints for default-context launches captured before this field existed.
-  const fingerprint = canonicalHash({ parts, order, orchestrator: agent.orchestrator ?? null, ...launch, ...(agent.contextWindow && { contextWindow: agent.contextWindow }) });
+  const fingerprint = canonicalHash({
+    parts,
+    order,
+    orchestrator: agent.orchestrator ?? null,
+    ...launch,
+    ...(agent.contextWindow && { contextWindow: agent.contextWindow }),
+    ...(pluginPlan && { pluginPlan }),
+  });
   launch.contextWindow = agent.contextWindow ?? null;
   return { fingerprint, deliveredAt: new Date().toISOString(), ...(agent.orchestrator && { orchestrator: agent.orchestrator }), parts, order, launch };
 }
@@ -869,7 +1024,13 @@ export async function deliverManagedSetup(params: {
 }): Promise<DeliveryRecord | null> {
   const { service, projectPath, agent, provider } = params;
   if (!agent.managed || !agent.worktreePath) return null;
-  const resolved = await resolveSetup(service, agent.managed, agent);
+  const resolved = await resolveSetup(service, agent.managed, agent, { projectPath, provider });
+  if (resolved.pluginProjection?.blocked) {
+    const nonBudget = resolved.pluginProjection.reasons.filter((r) => r.code !== 'antigravity_instructions_too_large');
+    if (nonBudget.length > 0) {
+      throw new ManagedStartRefused('plugin_projection_blocked', blockingErrorMessage({ reasons: nonBudget }));
+    }
+  }
   installationDelivery.require(agent.id, params.installation);
   const servers = mcpServersOf(resolved, params.installation);
   if (resolved.missing.length > 0) {
@@ -883,6 +1044,8 @@ export async function deliverManagedSetup(params: {
   const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const worktree = agent.worktreePath;
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
+  // Session-scoped native auto-discovery preflight runs before any file is written or launch proceeds (#6004).
+  const nativeInputPreflight = await enforceNativeInputPreflight(worktree, provider.id, params.backupRoot);
   // Antigravity: every check runs before anything is written, so a refusal leaves the folder as it was (#3792).
   const agyInstructions = antigravity ? await planAntigravityInstructions(worktree, instructions) : null;
   params.installation?.check();
@@ -932,6 +1095,7 @@ export async function deliverManagedSetup(params: {
   }
   params.installation?.check();
   const record = setupFingerprint(agent, resolved);
+  const deliveredSkillFolders = new Set(resolved.skills.filter((sk) => !projectOwn.includes(sk.content.skillName)).map((sk) => sk.content.skillName));
   return {
     ...record,
     provider: provider.id,
@@ -946,6 +1110,8 @@ export async function deliverManagedSetup(params: {
     },
     ...(resolved.missing.length > 0 && { missing: resolved.missing.length }),
     ...(agyInstructions && { instructionsLimit: agyInstructions.receipt }),
+    ...(resolved.pluginProjection && { pluginProjection: materializeProjectionSummary(resolved.pluginProjection, deliveredSkillFolders) }),
+    nativeInputPreflight,
   };
 }
 
@@ -1111,13 +1277,15 @@ export async function previewManagedSetup(params: {
   const setup = params.setup ?? params.agent.managed;
   if (!setup) return { instructions: '', blocks: [], skills: [], mcps: [], missing: [] };
   // What it may do decides prepare-handoff (#3344), as at delivery.
-  const resolved = await resolveSetup(params.service, setup, params.agent);
+  const resolved = await resolveSetup(params.service, setup, params.agent, { projectPath: params.projectPath, provider: params.provider });
   const rawInstructions = composeManagedText(resolved);
   // The same render delivery writes, so Preview matches the file byte for byte.
   const instructions = await renderManagedInstructions(params.projectPath, params.agent, resolved, params.provider?.id);
   const ctx = wildcardContextFor(params.projectPath, params.agent);
   const usage = new Map<string, number>();
-  for (const b of resolved.blocks) usage.set(b.id, (await params.service.consumers(b.id)).length);
+  for (const b of resolved.blocks) {
+    usage.set(b.id, b.pluginId ? 0 : (await params.service.consumers(b.id)).length);
+  }
   let line = 1;
   let rawLine = 1;
   const blocks = resolved.blocks.map((b) => {
@@ -1142,6 +1310,22 @@ export async function previewManagedSetup(params: {
     : params.projectOwnFrom && params.provider
       ? await projectOwnSkills(params.projectOwnFrom, params.provider, resolved.skills, [])
       : new Set<string>();
+  const antigravityBudget = params.provider?.id === ANTIGRAVITY_PROVIDER_ID
+    ? evaluateAntigravityInstructionsBudget(
+        instructions,
+        resolved.blocks.map((b) => ({
+          source: b.pluginId ? ('plugin_rule' as const) : ('block' as const),
+          id: b.id,
+          name: b.name,
+          ...(b.pluginId && { pluginId: b.pluginId }),
+          ...(b.constituentKey && { constituentKey: b.constituentKey }),
+          bytes: Buffer.byteLength(replaceManagedWildcards(b.content, ctx), 'utf8'),
+        })),
+      )
+    : undefined;
+  const nativeInputPreflight = worktree && params.provider
+    ? await inspectNativeInputs(worktree, params.provider.id)
+    : undefined;
   return {
     ...extra,
     instructions,
@@ -1155,6 +1339,9 @@ export async function previewManagedSetup(params: {
     mcps: resolved.mcps.map((m) => ({ id: m.id, name: m.name, serverKey: m.content.serverKey, builtin: m.builtin, ...(m.droppedEnvValues.length > 0 && { droppedEnvValues: m.droppedEnvValues }) })),
     missing: resolved.missing,
     ...(resolved.grantedSkipped?.length && { grantedSkipped: resolved.grantedSkipped.map(grantedSkippedNote) }),
+    ...(resolved.pluginProjection && { pluginProjection: resolved.pluginProjection }),
+    ...(antigravityBudget && { antigravityBudget }),
+    ...(nativeInputPreflight && nativeInputPreflight.findings.length > 0 && { nativeInputPreflight }),
   };
 }
 
@@ -1202,6 +1389,8 @@ export interface ResolvedSetupMetadata {
   mcps: Array<{ id: string; name: string; revision: number; builtin: boolean }>;
   missing: string[];
   grantedSkipped?: Array<{ name: string; folder: string; keptName: string }>;
+  /** Opaque canonical plugin projection digest when any plugin is enabled. */
+  pluginPlan?: string;
 }
 
 /** Recorded index metadata only; payload integrity and provider loading are not verified. */

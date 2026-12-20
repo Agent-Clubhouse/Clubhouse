@@ -1573,11 +1573,32 @@ describe('managed plugin scope and inert admission (#6004)', () => {
     const t = await user(() => service.saveTemplate({ name: 'Project template', description: '', setup, settings: {} }, { source: { kind: 'project', projectId: 'p1', key: 'review' }, projectHash: 'source-hash' }));
     expect(t.setup.plugins).toEqual(setup.plugins);
   });
-  it('allows app plugins across projects, but blocks activation until the projection gate', async () => {
+  it('allows app plugins across projects, unlocks enabled clean plugins through projection, and refuses unexcluded inert constituents', async () => {
     const entry = await plugin({ kind: 'app' });
     const setup = { blocks: [], skills: [], mcps: [], plugins: selection(entry.id) };
     expect((await service.checkSetup(setup, { projectId: 'p2' })).plugins).toEqual(setup.plugins);
-    await expect(service.checkSetup({ ...setup, plugins: [{ ...setup.plugins[0], enabled: true }] })).rejects.toMatchObject({ code: 'not_permitted' });
+    // Clean plugin with no unexcluded inert items can be enabled in Phase 1B-1.
+    const enabled = await service.checkSetup({ ...setup, plugins: [{ ...setup.plugins[0], enabled: true }] }, { projectId: 'p2' });
+    expect(enabled.plugins).toEqual([{ ...setup.plugins[0], enabled: true }]);
+    // A plugin with an inert hook is refused when enabled unless the hook is explicitly excluded.
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const hook = await user(() => catalog.createAsset({ kind: 'hook', name: 'guard-hook', payload: { event: 'tool.before', sourceEvent: 'PreToolUse', sourceContract: 'claude-code', command: 'sh check.sh', files: [{ path: 'check.sh', content: '#!/bin/sh\nexit 0\n' }] } }));
+    const hash = 'b'.repeat(64);
+    const hookedPlugin = await user(() => catalog.createAsset({
+      kind: 'plugin',
+      name: 'Hooked plugin',
+      payload: {
+        schemaVersion: 1,
+        scope: { kind: 'app' },
+        description: 'Has inert hook',
+        inventoryFiles: [],
+        constituents: [{ key: 'hook:0', kind: 'hook', assetId: hook.id, revision: 1, sha256: hook.revisions[0].contentHash }],
+        bundleSha256: hash,
+        provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash },
+      },
+    }));
+    await expect(service.checkSetup({ blocks: [], skills: [], mcps: [], plugins: [{ id: hookedPlugin.id, enabled: true, excludedConstituents: [] }] })).rejects.toMatchObject({ code: 'not_permitted' });
+    expect((await service.checkSetup({ blocks: [], skills: [], mcps: [], plugins: [{ id: hookedPlugin.id, enabled: true, excludedConstituents: ['hook:0'] }] })).plugins).toEqual([{ id: hookedPlugin.id, enabled: true, excludedConstituents: ['hook:0'] }]);
     const t = await user(() => service.saveTemplate({ name: 'App plugin template', description: '', setup, settings: {} }));
     await expect(user(() => service.saveTemplate({ ...t, setup: { blocks: [], skills: [], mcps: [] } }))).rejects.toThrow('preserve');
   });

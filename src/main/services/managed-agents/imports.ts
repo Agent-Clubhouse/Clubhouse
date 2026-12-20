@@ -41,7 +41,7 @@ async function preparePluginImport(service: ManagedAgentsService, source: Native
     scope: snapshot.plugin.scope, bundleSha256: snapshot.plugin.bundleSha256, provenance: snapshot.plugin.provenance,
     diagnostics: snapshot.diagnostics, droppedEnvValues: snapshot.droppedEnvValues, enabled: false,
     providerCompatibility: 'not_confirmed', providerLoaded: 'not_confirmed',
-    note: 'Import is inert. No hook, command or MCP is run. No agent or template changes. Plugin activation is unavailable in Phase 1A. Command conversions are explicitly listed for review.',
+    note: 'Import is inert. No hook, command or MCP is run. No agent or template changes. Imported plugins start disabled; enabling resolves skills and always-on rules through the canonical projection plan while scoped rules, hooks and bundled MCPs stay inert. Command conversions are explicitly listed for review.',
   };
   const fingerprint = canonicalHash({ source: snapshot.fingerprint, request, projectId, library, preview, reuseConsumers });
   return { preview, fingerprint,

@@ -39,6 +39,19 @@ export async function resolveSetupForStatus(
   agent: DurableAgentConfig,
   libraryHeads: () => Promise<LibraryHeads> = libraryHeadsOnce(service),
 ): Promise<ResolvedSetupMetadata> {
+  const setup = withClubhouseSetup(agent.managed!);
+  // Plugin selections resolve pinned revisions and projection plans dynamically; never serve stale cached heads.
+  if (setup.plugins && setup.plugins.length > 0) {
+    const resolved = await resolveManagedSetup(service, agent.managed!, agent);
+    const bare = ({ id, name, revision, builtin }: ResolvedSetupMetadata['blocks'][number]) => ({ id, name, revision, builtin });
+    return {
+      blocks: resolved.blocks.map(bare),
+      skills: resolved.skills.map(bare),
+      mcps: resolved.mcps.map(bare),
+      missing: resolved.missing,
+      ...(resolved.pluginPlan && { pluginPlan: resolved.pluginPlan }),
+    };
+  }
   const heads = await libraryHeads();
   let memo = memos.get(service);
   if (!memo) memos.set(service, memo = new Map());

@@ -75,7 +75,9 @@ import {
   quickRunSetup,
   removeManagedClaudeExcludes,
   resolveManagedMcpServers,
+  SKILLS_MANIFEST,
 } from './delivery';
+import { isManagedStartRefused } from './start-refused';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 
 const user = <T>(fn: () => T) => withSettingsSurface('ui', undefined, fn);
@@ -1179,15 +1181,21 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     agent.managed = { version: 1, blocks: [], skills: [mine.id], mcps: [] };
   }
 
-  it('moves nothing when the skills folder is a link to somewhere outside, and Preview lists the folders', async () => {
+  it('refuses delivery without writing or moving when the skills folder is a link to somewhere outside, and Preview lists the folders', async () => {
     const outside = path.join(root, 'shared-skills');
     fs.mkdirSync(path.join(outside, 'theirs'), { recursive: true });
     fs.writeFileSync(path.join(outside, 'theirs', 'SKILL.md'), '# theirs');
     fs.mkdirSync(path.join(agent.worktreePath!, '.claude'), { recursive: true });
     linkDir(outside, path.join(agent.worktreePath!, '.claude', 'skills'));
     await mineSkill();
-    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+    expect((err as Error).message).toMatch(/link/);
+    // Never creates skill folders, deletes existing folders, or writes SKILLS_MANIFEST through the link.
     expect(fs.readFileSync(path.join(outside, 'theirs', 'SKILL.md'), 'utf-8')).toBe('# theirs');
+    expect(fs.existsSync(path.join(outside, 'mine'))).toBe(false);
+    expect(fs.existsSync(path.join(outside, SKILLS_MANIFEST))).toBe(false);
     expect(backedUp()).toEqual([]);
     const preview = await user(() => previewManagedSetup({ service, projectPath: project, agent, provider: provider() }));
     expect(preview.keptSkills).toEqual(['.claude/skills/theirs']);
@@ -1195,22 +1203,70 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     expect(preview.repoSkills).toBeUndefined();
   });
 
-  it('moves nothing when .claude itself is a link, and refuses to move a clashing folder out of it', async () => {
+  it('refuses delivery when .claude itself is a link, leaving outside directories completely untouched', async () => {
     const outside = path.join(root, 'shared-claude');
     fs.mkdirSync(path.join(outside, 'skills', 'theirs'), { recursive: true });
     fs.writeFileSync(path.join(outside, 'skills', 'theirs', 'SKILL.md'), '# theirs');
     linkDir(outside, path.join(agent.worktreePath!, '.claude'));
     await mineSkill();
-    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
     expect(fs.readFileSync(path.join(outside, 'skills', 'theirs', 'SKILL.md'), 'utf-8')).toBe('# theirs');
+    expect(fs.existsSync(path.join(outside, 'skills', 'mine'))).toBe(false);
+    expect(fs.existsSync(path.join(outside, 'skills', SKILLS_MANIFEST))).toBe(false);
     expect(backedUp()).toEqual([]);
     const preview = await user(() => previewManagedSetup({ service, projectPath: project, agent, provider: provider() }));
     expect(preview.keptSkills).toEqual(['.claude/skills/theirs']);
-    // A folder in the way of a managed skill isn't moved out of a linked folder either.
+    // A clashing folder inside a linked .claude is also refused without moving or deleting it.
     const clash = await user(() => service.createPart({ name: 'Theirs', content: { kind: 'skill', skillName: 'theirs', files: [{ path: 'SKILL.md', content: '# managed' }] } }));
     agent.managed = { version: 1, blocks: [], skills: [clash.id], mcps: [] };
     await expect(user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }))).rejects.toThrow(/link/);
     expect(fs.readFileSync(path.join(outside, 'skills', 'theirs', 'SKILL.md'), 'utf-8')).toBe('# theirs');
+  });
+
+  it('never deletes previously listed skills or writes SKILLS_MANIFEST through a symlinked skills directory (#6004)', async () => {
+    const outside = path.join(root, 'outside-rm');
+    fs.mkdirSync(path.join(outside, 'stale-skill'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'stale-skill', 'SKILL.md'), '# keep me');
+    fs.writeFileSync(path.join(outside, SKILLS_MANIFEST), JSON.stringify({ skills: ['stale-skill'] }));
+    fs.mkdirSync(path.join(agent.worktreePath!, '.claude'), { recursive: true });
+    linkDir(outside, path.join(agent.worktreePath!, '.claude', 'skills'));
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+    expect(fs.readFileSync(path.join(outside, 'stale-skill', 'SKILL.md'), 'utf-8')).toBe('# keep me');
+    expect(JSON.parse(fs.readFileSync(path.join(outside, SKILLS_MANIFEST), 'utf-8'))).toEqual({ skills: ['stale-skill'] });
+  });
+
+  it('refuses a symlinked individual skill directory or SKILLS_MANIFEST file inside a real skills folder (#6004)', async () => {
+    const outsideDir = path.join(root, 'outside-skill-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'SKILL.md'), '# external');
+    const skillsDir = path.join(agent.worktreePath!, '.claude', 'skills');
+    fs.mkdirSync(skillsDir, { recursive: true });
+    linkDir(outsideDir, path.join(skillsDir, 'mine'));
+    await mineSkill();
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'skills_path_unsafe' });
+    expect(fs.readFileSync(path.join(outsideDir, 'SKILL.md'), 'utf-8')).toBe('# external');
+
+    // Remove linked skill dir, replace SKILLS_MANIFEST with a symlink to an outside file.
+    fs.rmSync(path.join(skillsDir, 'mine'), { recursive: true, force: true });
+    const outsideManifest = path.join(root, 'outside-manifest.json');
+    fs.writeFileSync(outsideManifest, '{"keep":true}');
+    try {
+      fs.symlinkSync(outsideManifest, path.join(skillsDir, SKILLS_MANIFEST));
+    } catch {
+      return; // telemetry-exempt: no file symlink privilege on this platform
+    }
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    const manifestErr = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(manifestErr)).toBe(true);
+    expect(manifestErr).toMatchObject({ code: 'skills_path_unsafe' });
+    expect(fs.readFileSync(outsideManifest, 'utf-8')).toBe('{"keep":true}');
   });
 
   it('treats a submodule folder as tracked: git lists it with no trailing slash', async () => {
