@@ -12,12 +12,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
-import { chatFixturePath } from '../../src/main/orchestrators/adapters/testing/fake-cli';
 import { launchApp, type LaunchedApp } from '../launch';
 import { createDisposableProfile, type DisposableProfile } from '../app-profile';
-import { untrackOpenApp } from '../e2e-cleanup';
 import { assertRunLayout } from '../smoke-helpers';
 import { enableAnnexViaPreload } from './helpers';
+import { cleanupResources, quietFixture } from './network-group-project-helpers';
 
 let fakesDesk: FakeClis | undefined;
 let fakesStudio: FakeClis | undefined;
@@ -28,27 +27,9 @@ const profiles: DisposableProfile[] = [];
 
 test.setTimeout(300_000);
 
-async function close(app: LaunchedApp | undefined): Promise<void> {
-  if (!app) return;
-  untrackOpenApp(app.electronApp);
-  await app.electronApp.close().catch((): undefined => undefined);
-}
-
 test.afterAll(async () => {
-  await close(desk);
-  await close(studio);
-  for (const profile of profiles) profile.dispose();
-  await fakesDesk?.cleanup();
-  await fakesStudio?.cleanup();
-  if (scratch) await fs.promises.rm(scratch, { recursive: true, force: true });
+  await cleanupResources({ apps: [desk, studio], profiles, fakes: [fakesDesk, fakesStudio], scratch });
 });
-
-async function quietFixture(dir: string): Promise<string> {
-  const lines = (await fs.promises.readFile(chatFixturePath('claude', 'session-info'), 'utf8')).split('\n').slice(0, 3);
-  const file = path.join(dir, 'quiet.jsonl');
-  await fs.promises.writeFile(file, `${lines.join('\n')}\n`);
-  return file;
-}
 
 async function launchDesktop(profile: DisposableProfile, label: string, fakes: FakeClis, deviceName: string): Promise<LaunchedApp> {
   const app = await launchApp({
