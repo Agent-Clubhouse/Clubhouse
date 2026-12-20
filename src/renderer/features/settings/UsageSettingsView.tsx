@@ -5,6 +5,8 @@
  * nothing is sent anywhere.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AutoBudgetPolicy } from '../../../shared/helper-auto-budget';
+import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { Button } from '../../components/Button';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
@@ -65,6 +67,22 @@ function usePlanLimits() {
 }
 
 export function UsageSettingsView() {
+  const [reservePolicy, setReservePolicy] = useState<AutoBudgetPolicy | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (window.clubhouse.app.getHelperRouting) void window.clubhouse.app.getHelperRouting().then(
+      (settings) => { if (alive) setReservePolicy(settings.autoBudget?.policy ?? null); },
+      // telemetry-exempt: optional reserve context; quota readings remain available
+      () => {},
+    );
+    return () => { alive = false; };
+  }, []);
+  const enabled = useOrchestratorStore((s) => s.enabled);
+  const [selected, setSelected] = useState('summary');
+  const providers = PLAN_PROVIDERS.filter((p) => enabled.includes(p.id));
+  const tabs = [{ id: 'summary', name: 'Summary' }, ...providers];
+  const active = tabs.some((t) => t.id === selected) ? selected : 'summary';
+  const visibleIds = active === 'summary' ? enabled : [active];
   const [days, setDays] = useState<UsageSummaryDays>(1);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +125,27 @@ export function UsageSettingsView() {
     >
       {error && <p className={settingsError}>{error}</p>}
 
-      <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} />
+      <div role="tablist" aria-label="Usage providers" className="flex gap-2 mb-4">
+        {tabs.map((tab, index) => <button key={tab.id} id={`usage-tab-${tab.id}`} role="tab"
+          aria-selected={active === tab.id} aria-controls={`usage-panel-${tab.id}`} tabIndex={active === tab.id ? 0 : -1}
+          className="px-3 py-2 rounded aria-selected:bg-surface-1"
+          onClick={() => setSelected(tab.id)} onKeyDown={(event) => {
+            let next: number;
+            if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+            else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+            else if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = tabs.length - 1;
+            else return;
+            event.preventDefault();
+            setSelected(tabs[next].id);
+            document.getElementById(`usage-tab-${tabs[next].id}`)?.focus();
+          }}>{tab.name}</button>)}
+      </div>
+      <div role="tabpanel" id={`usage-panel-${active}`} aria-labelledby={`usage-tab-${active}`} tabIndex={0}>
+      <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} providerIds={visibleIds} reservePolicy={reservePolicy} />
+      {active !== 'summary' && <p className={settingsHelp}>Burn charts will be available when quota history is supported.</p>}
+      {active === 'antigravity-cli' && <p className={settingsHelp}>ACP reports context fill rather than per-turn token counts; terminal runs are not metered.</p>}
+      {active === 'copilot-cli' && <p className={settingsHelp}>Terminal runs and plan limits are not reported by the CLI.</p>}
 
       <SettingsSection title="Tokens used" meta={summary ? `Since ${summary.since} (UTC)` : undefined} actions={period}>
         {summary?.noLines && (
@@ -117,15 +155,15 @@ export function UsageSettingsView() {
               : 'No usage recorded for this period. Usage is recorded while Logging is on, with core:usage on at Info or more detail.'}
           </p>
         )}
-        {summary && !summary.noLines && summary.providers.map((p) => (
+        {summary && !summary.noLines && summary.providers.filter((p) => visibleIds.includes(p.id)).map((p) => (
           <SettingsField key={p.id} label={p.name} help={usageText(p.usage)} testId={`usage-tokens-${p.id}`} />
         ))}
-        {summary && !summary.noLines && summary.otherProviders.map((p) => (
+        {active === 'summary' && summary && !summary.noLines && summary.otherProviders.map((p) => (
           <SettingsField key={p.provider} label={p.provider} help={usageText(p)} />
         ))}
       </SettingsSection>
 
-      {summary && !summary.noLines && (
+      {active === 'summary' && summary && !summary.noLines && (
         <SettingsSection title="By role">
           {summary.roles.map((r) => (
             <SettingsField key={r.role} label={roleName(r.role)} help={usageText(r)} testId={`usage-role-${r.role}`} />
@@ -133,6 +171,8 @@ export function UsageSettingsView() {
         </SettingsSection>
       )}
 
+      {active !== 'summary' && <SettingsSection title="By role"><p className={settingsHelp}>Provider-specific role breakdown is unavailable from this summary. Global role totals are available in Summary.</p></SettingsSection>}
+      </div>
       <p className={`${settingsHelp} mt-4`}>
         Copilot and Antigravity terminal runs aren’t counted. Input includes cached input.
       </p>

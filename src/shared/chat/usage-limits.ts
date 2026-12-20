@@ -208,3 +208,17 @@ export function relevantUsageLimits(
 ): UsageLimit[] {
   return scopeUsageLimits(limits, options).relevant;
 }
+
+/** Stable presentation order; secondary pressure never outranks Gemini pools. */
+export function orderProviderQuotaGroups<T extends { group: string; bars: readonly { limitReached?: boolean; resetsAt: string | null }[] }>(
+  providerId: string, groups: readonly T[], now: number,
+): Array<T & { tier: 'primary' | 'secondary'; primary?: true }> {
+  const gemini = antigravityGroupForModel('gemini', groups);
+  const classified = groups.map((group) => {
+    const primary = providerId !== ANTIGRAVITY_PROVIDER_ID || group.group === gemini || /gemini/i.test(group.group);
+    return { ...group, tier: primary ? 'primary' as const : 'secondary' as const, ...(primary && { primary: true as const }) };
+  });
+  const reached = (g: T) => g.bars.some((b) => b.limitReached && (!b.resetsAt || !(Date.parse(b.resetsAt) <= now)));
+  return classified.sort((a, b) => Number(a.tier === 'secondary') - Number(b.tier === 'secondary')
+    || (providerId === ANTIGRAVITY_PROVIDER_ID ? 0 : Number(reached(a)) - Number(reached(b))));
+}
