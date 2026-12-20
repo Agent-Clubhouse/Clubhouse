@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'crypto';
 import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -707,6 +708,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       this.contextLimits = limits;
       if (!same) this.push({ type: 'session_info', data: { contextLimits: limits } }, true);
     } catch (err) {
+      tel.exception(Object.assign(new Error('claude_context_limits_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log?.('debug', '[claude-chat] Could not read the context limits', { error: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -746,6 +748,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       if (JSON.stringify(servers) === key) return;
       this.push({ type: 'session_info', data: { mcpServers: servers } });
     } catch (err) {
+      tel.exception(Object.assign(new Error('claude_mcp_status_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       // Unanswered: the next init reads again, still once per init.
       if (this.mcpStatusReadFor === key) this.mcpStatusReadFor = undefined;
       this.log?.('debug', '[claude-chat] Could not read the MCP server status', { error: err instanceof Error ? err.message : String(err) });
@@ -1005,6 +1008,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         this.effortPinned = true;
       }
     } catch (err) {
+      // telemetry-exempt: the captured failure is rethrown after applied settings are refreshed.
       failure = err;
     }
     // The CLI may resolve or cap what was asked for, or have applied only part of it: report what it uses.
@@ -1032,6 +1036,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }),
       ]);
     } catch (err) {
+      tel.exception(Object.assign(new Error('claude_applied_settings_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log?.('warn', '[claude-chat] Could not read the applied model and effort', { error: err instanceof Error ? err.message : String(err) });
       return false;
     } finally {
@@ -1674,6 +1679,7 @@ export class ClaudeChatDriver implements ChatDriver {
       // resolves; let it, so a reported version never costs a lookup.
       if (cliVersion === undefined) await new Promise<void>((resolve) => setImmediate(resolve));
     } catch (err) {
+      // telemetry-exempt: the probe returns handshakeOk false and the error to its caller.
       return {
         handshakeOk: false, cliVersion, capabilities,
         error: err instanceof Error ? err.message : String(err),

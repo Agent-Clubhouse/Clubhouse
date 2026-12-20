@@ -8,6 +8,7 @@
  * answers it with error -32800.
  */
 
+import { tel } from '../../telemetry/facade';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
 import { ACP_ERROR_CODES, ACP_PROTOCOL_METHODS } from './protocol';
 
@@ -167,6 +168,7 @@ export class AcpConnection {
     try {
       this.transport.send({ jsonrpc: '2.0', method, params });
     } catch (err) {
+      tel.exception(Object.assign(new Error('acp_notification_write_failed'), { stack: undefined }), { origin: 'main', handled: true });
       // A notification has no answer to wait for; the transport reports its own end.
       this.log('warn', 'ACP notification not written', { method, error: err instanceof Error ? err.message : String(err) });
     }
@@ -242,6 +244,7 @@ export class AcpConnection {
       try {
         this.transport.send({ jsonrpc: '2.0', id, ...msg });
       } catch (err) {
+        tel.exception(Object.assign(new Error('acp_answer_write_failed'), { stack: undefined }), { origin: 'main', handled: true });
         this.log('warn', 'ACP answer not written', { error: err instanceof Error ? err.message : String(err) });
       }
     };
@@ -252,6 +255,7 @@ export class AcpConnection {
     try {
       work = this.opts.onRequest(method, params, controller.signal);
     } catch (err) {
+      // telemetry-exempt: the rejected handler promise is sent to the peer as a JSON-RPC error.
       work = Promise.reject(err);
     }
     work.then(
