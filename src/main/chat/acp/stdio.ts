@@ -4,6 +4,7 @@
  * comes from the provider's AcpLaunchSpec; nothing here knows which agent runs.
  */
 
+import { tel } from '../../telemetry/facade';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
 import { LogRedactor } from '../../../shared/log-redaction';
@@ -42,6 +43,7 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
         ...(opts.command.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
       });
     } catch (err) {
+      // telemetry-exempt: onEnd surfaces the spawn failure to the connection and its pending requests.
       // spawn can throw synchronously (EINVAL on Windows): report it as the transport ending.
       const error = err instanceof Error ? err : new Error(String(err));
       log('error', 'ACP agent spawn error', { error: error.message });
@@ -74,6 +76,7 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
       try {
         parsed = JSON.parse(text);
       } catch {
+        tel.exception(Object.assign(new Error('acp_malformed_json'), { stack: undefined }), { origin: 'main', handled: true });
         log('warn', 'Malformed JSON line from ACP agent', { length: text.length });
         return;
       }

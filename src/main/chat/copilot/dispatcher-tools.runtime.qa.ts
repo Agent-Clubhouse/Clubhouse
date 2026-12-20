@@ -104,7 +104,9 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
     bridge.stop();
     model.close();
     if (process.env.COPILOT_QA_MEASURE_OUT) fs.writeFileSync(process.env.COPILOT_QA_MEASURE_OUT, JSON.stringify(measured, null, 2));
-    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* the CLI can still be flushing logs */ }
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {
+      // telemetry-exempt: best-effort QA temp cleanup while the CLI can still be flushing logs.
+    }
   });
 
   /** A connected agent waking or sleeping: the bridge tells the coordinator its list changed. */
