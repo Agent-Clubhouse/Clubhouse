@@ -1,3 +1,4 @@
+import { CanvasSwitcher } from './CanvasHubView';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -12,7 +13,7 @@ import { computeOverflow } from './titlebar/overflow';
 import { titleBarPadding } from './titlebar/platform';
 import { useClickOutside } from './sidebar/useClickOutside';
 import { Tooltip } from '../components/Tooltip';
-import { coreAppItemFor, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
+import { chromeCoreAppItemFor, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
 import { useGroupProjectStore } from '../stores/groupProjectStore';
 
@@ -235,7 +236,7 @@ function useBreadcrumb(projectLabel: string | undefined, tabLabel: string | unde
   const appPluginLabel = usePluginStore((s) => {
     if (!appPluginId) return undefined;
     // A core app view has no plugin entry; it names itself.
-    const core = coreAppItemFor(appPluginId);
+    const core = chromeCoreAppItemFor(appPluginId);
     if (core) return core.title;
     const rail = s.plugins[appPluginId]?.manifest.contributes?.railItem;
     return rail?.title || rail?.label || s.plugins[appPluginId]?.manifest.name;
@@ -375,7 +376,7 @@ export function ChromeTitleBar() {
             <span className="text-ctp-overlay0" aria-hidden="true">/</span>
           </>
         )}
-        <span className="text-ctp-text font-medium truncate">{crumb.current}</span>
+        {(explorerTab === 'plugin:canvas' || explorerTab === 'plugin:app:canvas') && !newAgentOpen && !dispatcherOpen ? <CanvasSwitcher /> : <span className="text-ctp-text font-medium truncate">{crumb.current}</span>}
       </div>
     </div>
   );

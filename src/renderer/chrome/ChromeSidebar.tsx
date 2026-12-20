@@ -45,7 +45,7 @@ import { useClickOutside } from './sidebar/useClickOutside';
 import { hostOf, returnToThisMachine, switchHost } from './hosts';
 import { openNewAgentOrDialog } from './startPage';
 import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX } from './chromeStore';
-import { CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
+import { CHROME_CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID, CANVAS_VIEW_ID, CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { openGroupProjectsHub } from '../features/group-projects/groupProjectsNav';
 import { openAppView } from './openAppView';
 import { reportChromeFeature, reportChromeActionFailed } from './telemetry';
@@ -88,7 +88,7 @@ const PLUGIN_FALLBACK_ICON = (
 );
 
 /** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS = ['canvas'];
+const INLINE_APP_ITEMS: string[] = [];
 
 
 const railIcon = (entry: PluginRegistryEntry) => {
@@ -177,7 +177,7 @@ function AppRow({ inline, overflow, explorerTab, onOpen }: {
       const rail = entry.manifest.contributes!.railItem!;
       return { id: entry.manifest.id, label: rail.label, title: rail.title || rail.label, icon: railIcon(entry) };
     }),
-    ...CORE_APP_ITEMS,
+    ...CHROME_CORE_APP_ITEMS,
   ];
 
   // Narrow, the selected entry's label is the one that shows; with none selected they share the row as icons.
@@ -521,7 +521,7 @@ export function ChromeSidebar() {
     const top = items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top');
     return {
       inlineItems: INLINE_APP_ITEMS.map((id) => top.find((e) => e.manifest.id === id)).filter((e): e is PluginRegistryEntry => !!e),
-      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id)),
+      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id) && !CHROME_CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
       bottomItems: items.filter((e) => e.manifest.contributes!.railItem!.position === 'bottom'),
     };
   }, [appEnabled, plugins]);
@@ -616,7 +616,7 @@ export function ChromeSidebar() {
   // Group Projects opens its hub (all groups); any open group closes. Every other entry is a plain app view.
   const openAppItem = useCallback((id: string) => {
     if (id === GROUP_PROJECTS_VIEW_ID) openGroupProjectsHub();
-    else openAppView(id);
+    else openAppView(id === CANVAS_VIEW_ID ? CANVAS_HUB_VIEW_ID : id);
   }, []);
 
   const isProjectTab = explorerTab !== 'settings' && explorerTab !== 'help' && !explorerTab.startsWith('plugin:app:');
@@ -945,7 +945,7 @@ export function ChromeSidebar() {
         </MenuButton>
       </div>
 
-      <AppRow inline={inlineItems} overflow={overflowItems} explorerTab={explorerTab} onOpen={openAppItem} />
+      <AppRow inline={inlineItems} overflow={overflowItems} explorerTab={explorerTab === `plugin:app:${CANVAS_HUB_VIEW_ID}` ? `plugin:app:${CANVAS_VIEW_ID}` : explorerTab} onOpen={openAppItem} />
 
       <div data-testid="dispatcher-group">
       {dispatcherAgentId && (

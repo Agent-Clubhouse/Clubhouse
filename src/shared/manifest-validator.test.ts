@@ -63,6 +63,13 @@ describe('validateManifest', () => {
     expect(validateManifest(validManifest({ id: 'group-project' })).valid).toBe(true);
   });
 
+  it('reserves the Canvas Hub route while keeping the Canvas plugin id valid', () => {
+    const result = validateManifest(validManifest({ id: 'canvas-hub' }));
+    expect(result.valid).toBe(false);
+    expect(result.errors.join(' ')).toContain('reserved for a built-in app view');
+    expect(validateManifest(validManifest({ id: 'canvas' })).valid).toBe(true);
+  });
+
   it('rejects invalid id format', () => {
     const r = validateManifest(validManifest({ id: 'UPPER_CASE' }));
     expect(r.valid).toBe(false);

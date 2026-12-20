@@ -328,8 +328,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "agentPanelViewState": {"issue":5995,"source":"src/renderer/chrome/agentPanelStore.ts","kind":"renderer-local-view-state","owner":"clubhouse_agent_panels_v1; tuple [hostId, projectId, agentId]","identity":"local for this profile; remote:<pinned satellite fingerprint> for a paired host; no path or activeHostId identity","fields":["open","width","surface","innerTabs","follow","expanded","sheet","changed"],"migration":"Foundation rollout preserves active project-tab routes and Chrome/Classic tab keys. Saved route migration and number-shortcut cutover are deferred until all replacement surfaces and navigation land; new panel state defaults closed.","authority":"No settings, IPC, grant, agent tool or host mutation capability added. This desktop stores its own presentation preferences for local and paired-host agents.","acceptance":"Deterministic shell/store/scope/shortcut tests added; gated test execution and live desktop/Annex acceptance deferred."},
   "contractSources": [
     {"file":"src/renderer/features/command-palette/command-actions.ts","sha256":"5f5f102a67defbb774f977e130abe6f8968cdb2c3086c90f86dbe15269b6f448"},
-    {"file":"src/renderer/chrome/ChromeTitleBar.tsx","sha256":"126ff2d4c6c78222d17335aa1155e115d80acc64b410ad736c868e203d41f29c"},
-    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"1a2815b77611e8c6a8c1dfdfe30db29edb950db723ec2b1ee8e90f9567dbe166"},
+    {"file":"src/renderer/chrome/ChromeTitleBar.tsx","sha256":"977de12ecd531ea8ac94290d9d88a1f5f03fb1b3f188cf999865ce04f4e39d15"},
+    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"1dd0f676806fe123651c6963a49d9fa4cf31eac523648def8170906d1905d940"},
     {"file":"src/renderer/chrome/agentPanelScope.ts","sha256":"2745b48411f2c4a7045139c7c7a707fab16ca8b4a1b4c9b3b1b898163f7f7d52"},
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"6367153e78ea53efa6ce259b0213d39a38c5fa7cdb8db311b1d6619be87b4ff2"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"cf01f8a000ed40b8777a247468d6d116e2b1f1371f1b69a93a52098b157c4bcc"},
