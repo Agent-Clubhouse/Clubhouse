@@ -175,6 +175,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     try {
       binary = await this.findBinaryAsync();
     } catch (err: unknown) {
+      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
       return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
     }
     try {
@@ -184,6 +185,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
       const version = parseAgyVersion(stdout);
       return version ? { available: true, version } : { available: true };
     } catch {
+      // telemetry-exempt: The version probe returns an unavailable result and diagnostic to the caller.
       return { available: false, error: `Found Antigravity CLI at ${binary} but \`agy --version\` failed.` };
     }
   }

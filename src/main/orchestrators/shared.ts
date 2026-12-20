@@ -1,3 +1,4 @@
+import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -105,6 +106,7 @@ export function findBinaryInPath(names: string[], extraPaths: string[]): string 
         if (found) return lookup.accept(found);
       }
     } catch {
+      // telemetry-exempt: Binary lookup tries the next name, then throws a not-found error if none work.
       // not found — continue
     }
   }
@@ -321,6 +323,7 @@ export function validateWrapperConfig(
   try {
     findBinaryInPath([config.binary], []);
   } catch {
+    // telemetry-exempt: Wrapper availability failure is returned to the caller as a failed validation.
     return { ok: false, reason: `wrapper binary '${config.binary}' is not available on PATH` };
   }
   return { ok: true };
@@ -426,7 +429,10 @@ export async function readQuickSummary(agentId: string): Promise<{ summary: stri
       summary: typeof data.summary === 'string' ? data.summary : null,
       filesModified: Array.isArray(data.filesModified) ? data.filesModified : [],
     };
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      tel.exception(Object.assign(new Error('orchestrator_quick_summary_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+    }
     return null;
   }
 }
@@ -438,6 +444,7 @@ function parseJsonlText(content: string, events: StreamJsonEvent[]): void {
     try {
       events.push(JSON.parse(trimmed));
     } catch {
+      // telemetry-exempt: Malformed JSONL lines are expected in partial transcripts and skipped.
       // Skip malformed JSONL lines — expected in truncated sessions
     }
   }
@@ -504,7 +511,10 @@ export async function parseJsonlFile(
       await fh.close();
     }
     return events.length > 0 ? events : null;
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      tel.exception(Object.assign(new Error('orchestrator_transcript_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+    }
     return null;
   }
 }

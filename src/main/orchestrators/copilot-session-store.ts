@@ -258,6 +258,7 @@ async function locateSession(stateDir: string, sessionId: string): Promise<Locat
         await fsp.access(p);
         return found;
       } catch (err) {
+        // telemetry-exempt: Missing candidates are tried in other layouts; access failures return unknown.
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { kind: 'unknown' };
       }
     }

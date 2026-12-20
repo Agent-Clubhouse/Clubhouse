@@ -1,3 +1,4 @@
+import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { PassiveSessionLookup } from './passive-session-lookup';
 import type { ListModelsOptions } from './types';
@@ -407,12 +408,14 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
               lastActiveAt: stat.mtime.toISOString(),
             });
           } catch (err) {
+            tel.exception(Object.assign(new Error('claude_session_stat_failed'), { stack: undefined }), { origin: 'main', handled: true });
             appLog('core:orchestrator', 'warn', 'Failed to stat session file', {
               meta: { file: entry.name, error: err instanceof Error ? err.message : String(err) },
             });
           }
         }
       } catch (err) {
+        tel.exception(Object.assign(new Error('claude_session_directory_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
         appLog('core:orchestrator', 'warn', 'Failed to read session directory', {
           meta: { dir, error: err instanceof Error ? err.message : String(err) },
         });
@@ -436,6 +439,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
     try {
       projects = await fsp.readdir(projectsDir, { withFileTypes: true });
     } catch (err) {
+      // telemetry-exempt: Missing stores return false; unreadable stores return unknown to the caller.
       // No store at all means no sessions; anything else means we can't tell.
       return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined;
     }
@@ -494,6 +498,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
             jsonlPath = path.join(dirPath, jsonlFile);
           }
         } catch (err) {
+          tel.exception(Object.assign(new Error('claude_session_entries_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
           appLog('core:orchestrator', 'warn', 'Failed to read session directory entries', {
             meta: { dirPath, error: err instanceof Error ? err.message : String(err) },
           });

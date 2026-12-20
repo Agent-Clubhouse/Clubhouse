@@ -198,6 +198,7 @@ export function probeAgyQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading>
       env = buildCliSpawnEnv(ctx.env);
       launch = resolveProcessLaunch(ctx.binary, ['usage', '--json'], env);
     } catch {
+      // telemetry-exempt: A missing CLI produces an unknown quota reading rather than resolver details.
       // Missing executables (notably Windows resolution) are unreadable usage.
       // Empty evidence classifies as unknown; never propagate resolver details.
       resolve({ kind: 'windows', windows: [] });
@@ -209,7 +210,10 @@ export function probeAgyQuota(ctx: ModelProbeContext): Promise<PlanQuotaReading>
       // Never retain process errors: they can embed stdout/stderr with account data.
       if (err) { reject(new Error('agy usage unavailable')); return; }
       try { resolve(parseAgyUsage(JSON.parse(String(stdout)), Date.now())); }
-      catch { reject(new QuotaShapeError('agy usage unavailable')); }
+      catch {
+        // telemetry-exempt: Malformed quota output is surfaced by rejecting with a sanitized QuotaShapeError.
+        reject(new QuotaShapeError('agy usage unavailable'));
+      }
     });
   });
 }
