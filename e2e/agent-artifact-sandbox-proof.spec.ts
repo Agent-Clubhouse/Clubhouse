@@ -52,6 +52,7 @@ async function prepare(): Promise<string> {
   }
   const constants = await fs.readFile(path.join(dir, 'src/shared/ipc-channels.js'), 'utf8');
   await fs.writeFile(path.join(dir, 'unregistered-ipc-probe.js'), `
+    if (typeof location !== 'undefined' && location.protocol !== 'data:') return;
     const {ipcRenderer}=require('electron');
     const {AGENT_ARTIFACT_IPC}=(()=>{const exports={};${constants}\nreturn exports;})();
     const prefix='--agent-artifact-proof-generation=';
