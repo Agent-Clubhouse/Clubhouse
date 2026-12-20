@@ -22,18 +22,25 @@ function Session({ id, cwd, scope, focused, satelliteId }: { id: string; cwd: st
   } : undefined, [satelliteId]);
   useEffect(() => {
     let active = true;
+    let tail = '';
+    setLinks([]);
     const session = `agent-panel-${crypto.randomUUID()}`;
     setReady(false);
     const kill = () => satelliteId ? window.clubhouse.annexClient.ptyCloseShell(satelliteId, session) : window.clubhouse.pty.kill(session);
     const off = (io ?? window.clubhouse.pty).onData((key, data) => {
-      if (active && key === session) setLinks(previous => [...new Set([...previous, ...devServerLinks(data)])]);
+      if (!active || key !== session) return;
+      const combined = tail + data;
+      const found = devServerLinks(combined);
+      const lastNewline = Math.max(combined.lastIndexOf('\n'), combined.lastIndexOf('\r'));
+      tail = combined.slice(lastNewline + 1).slice(-256);
+      if (found.length) setLinks(previous => [...new Set([...previous, ...found])]);
     });
     setSessionId(session);
     void (satelliteId ? window.clubhouse.annexClient.ptySpawnShell(satelliteId, session, scope.projectId, scope.agentId) : window.clubhouse.pty.spawnShell(session, cwd)).then(() => {
       if (active) setReady(true);
       else void kill().catch(error => tel.exception(error, { handled: true }));
     }).catch(error => { tel.exception(error, { handled: true }); if (active) setError('Terminal could not start.'); });
-    return () => { active = false; off(); void kill().catch(error => tel.exception(error, { handled: true })); };
+    return () => { active = false; tail = ''; off(); void kill().catch(error => tel.exception(error, { handled: true })); };
   }, [id, cwd, io, satelliteId, scope.projectId, scope.agentId]);
   const [sessionId, setSessionId] = useState('');
   return <div hidden={!focused} className="h-full flex flex-col">

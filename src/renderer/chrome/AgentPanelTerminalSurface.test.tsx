@@ -38,3 +38,30 @@ it('tears down the prior agent session when selection changes', async () => {
   expect(window.clubhouse.pty.kill).toHaveBeenCalled();
   expect(screen.queryByText('Shell')).toBeNull();
 });
+it('reconstructs a dev server URL across PTY chunks and opens it in Browser', async () => {
+  render(<AgentPanelTerminalSurface scope={scope} />);
+  await screen.findByText('Shell');
+  const id = vi.mocked(window.clubhouse.pty.spawnShell).mock.calls[0][0];
+  const receive = vi.mocked(window.clubhouse.pty.onData).mock.calls[0][0];
+  act(() => receive(id, 'Ready http://local'));
+  expect(screen.queryByText('http://localhost:3000/dashboard')).toBeNull();
+  act(() => receive(id, 'host:3000/dashboard\n'));
+  act(() => receive(id, 'http://localhost:3000/dashboard\n'));
+  expect(screen.getAllByText('http://localhost:3000/dashboard')).toHaveLength(1);
+  fireEvent.click(screen.getByText('http://localhost:3000/dashboard'));
+  const panel = useAgentPanelStore.getState().panels[panelScopeKey(scope)];
+  expect(panel.surface).toBe('browser');
+  expect(panel.innerTabs.browser?.tabs[0].title).toBe('http://localhost:3000/dashboard');
+});
+it('does not join URL fragments across lines or beyond the bounded tail', async () => {
+  render(<AgentPanelTerminalSurface scope={scope} />);
+  await screen.findByText('Shell');
+  const id = vi.mocked(window.clubhouse.pty.spawnShell).mock.calls[0][0];
+  const receive = vi.mocked(window.clubhouse.pty.onData).mock.calls[0][0];
+  act(() => receive(id, 'Ready http://local\n'));
+  act(() => receive(id, 'host:3000/dashboard\n'));
+  expect(screen.queryByText('http://localhost:3000/dashboard')).toBeNull();
+  act(() => receive(id, `http://local${'x'.repeat(256)}`));
+  act(() => receive(id, 'host:3000/dashboard\n'));
+  expect(screen.queryByText('http://localhost:3000/dashboard')).toBeNull();
+});

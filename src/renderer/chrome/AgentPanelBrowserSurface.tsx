@@ -18,11 +18,14 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
   const [address, setAddress] = useState(url);
   const [pageUrl, setPageUrl] = useState(url);
   const [error, setError] = useState('');
+  const [blocked, setBlocked] = useState(false);
+  const blockedRef = useRef(false);
+  const protocolsRef = useRef(protocols); protocolsRef.current = protocols;
   const [note, setNote] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const guest = useRef<HTMLWebViewElement>(null);
   const activityRef = useRef(activity); activityRef.current = activity;
-  const valid = !!url && validateUrl(url, protocols).valid;
+  const valid = !blocked && !!url && validateUrl(url, protocols).valid && validateUrl(pageUrl, protocols).valid;
   useEffect(() => {
     const view = guest.current as (HTMLWebViewElement & { getWebContentsId(): number; getURL(): string; getTitle(): string }) | null;
     if (!view) return;
@@ -35,8 +38,26 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
       void window.clubhouse.panelBrowser.registerTab({ agentId: scope.agentId, tabId: id, webContentsId: view.getWebContentsId(), label: url.slice(0, 256) })
         .then(() => { if (!active) void window.clubhouse.panelBrowser.unregisterTab(scope.agentId, id).catch(report); }).catch(report);
     };
-    const navigate = () => {
-      const currentUrl = view.getURL();
+    const destination = (event: Event) => (event as Event & { url?: string }).url ?? view.getURL();
+    const checkNavigation = (event: Event, committed: boolean) => {
+      if (blockedRef.current) { event.preventDefault(); return false; }
+      const result = validateUrl(destination(event), protocolsRef.current);
+      if (result.valid) return true;
+      event.preventDefault();
+      setError(result.error ?? 'Navigation refused by Browser policy.');
+      if (committed) {
+        // Remove the guest immediately on the next render, including its agent binding.
+        blockedRef.current = true;
+        setBlocked(true);
+      }
+      return false;
+    };
+    const willNavigate = (event: Event) => { checkNavigation(event, false); };
+    const redirect = (event: Event) => { checkNavigation(event, true); };
+    const navigate = (event: Event) => {
+      if (!checkNavigation(event, true)) return;
+      const currentUrl = destination(event);
+      setError('');
       setAddress(currentUrl); setPageUrl(currentUrl);
       const store = useAgentPanelStore.getState();
       const panel = store.panels[panelScopeKey(scope)];
@@ -47,12 +68,16 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
     };
     const titled = () => setTitle(view.getTitle());
     view.addEventListener('dom-ready', ready);
+    view.addEventListener('will-navigate', willNavigate);
+    view.addEventListener('did-redirect-navigation', redirect);
     view.addEventListener('did-navigate', navigate);
     view.addEventListener('did-navigate-in-page', navigate);
     view.addEventListener('page-title-updated', titled);
     return () => {
       active = false;
       view.removeEventListener('dom-ready', ready);
+      view.removeEventListener('will-navigate', willNavigate);
+      view.removeEventListener('did-redirect-navigation', redirect);
       view.removeEventListener('did-navigate', navigate);
       view.removeEventListener('did-navigate-in-page', navigate);
       view.removeEventListener('page-title-updated', titled);
@@ -62,7 +87,7 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
   const navigate = () => {
     const next = normalizeAddress(address), result = validateUrl(next, protocols);
     setError(result.error ?? '');
-    if (result.valid) { setUrl(next); setPageUrl(next); }
+    if (result.valid) { blockedRef.current = false; setBlocked(false); setUrl(next); setPageUrl(next); }
   };
   return <div hidden={!focused} className="h-full flex flex-col text-xs">
     <div className="flex flex-wrap gap-1 p-2">
