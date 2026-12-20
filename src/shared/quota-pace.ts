@@ -110,8 +110,8 @@ export function pacePercent(window: Pick<QuotaBar, 'windowMs' | 'resetsAt'>, now
 
 // ── Projection ───────────────────────────────────────────────────────────
 
-/** One reading of one window: when (epoch ms), percent used, and when it resets (epoch ms). */
-export type QuotaSample = readonly [at: number, usedPercent: number, resetsAt: number];
+/** One reading of one window: epoch ms, percent used, and reset epoch ms (null when untimed). */
+export type QuotaSample = readonly [at: number, usedPercent: number, resetsAt: number | null];
 
 /** These are tunable starting proposals, not measured values. */
 export const PROJECTION_LOOKBACKS = [
@@ -133,7 +133,50 @@ export type QuotaProjection = {
 /** Whether the newest reading behind a projection is still recent enough for it to be said. */
 export const isProjectionCurrent = (projection: Pick<QuotaProjection, 'newestAt'>, now: number): boolean => now - projection.newestAt <= PROJECTION_MAX_AGE_MS;
 
-export const sameReset = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RESET_TOLERANCE_MS;
+export const sameReset = (a: number | null, b: number | null, toleranceMs = SAME_RESET_TOLERANCE_MS): boolean =>
+  a === null || b === null ? a === b : Math.abs(a - b) <= toleranceMs;
+
+export interface QuotaActivity {
+  fixedActive: number;
+  helperActive: number;
+}
+
+/** Public numeric-only time series; never contains login or host identity. */
+export interface QuotaHistorySampleV2 {
+  at: number;
+  usedPercent: number;
+  resetsAt: number | null;
+  limitReached?: true;
+  activity?: QuotaActivity;
+}
+
+export interface QuotaHistoryWindowSummary {
+  sampleCount: number;
+  firstAt: number | null;
+  lastAt: number | null;
+  minUsedPercent: number | null;
+  maxUsedPercent: number | null;
+}
+
+/** Inclusive time range, optionally scoped to one reset epoch (including untimed buckets). */
+export function queryQuotaHistory(
+  samples: readonly QuotaHistorySampleV2[],
+  options: { since?: number; until?: number; resetsAt?: number | null; resetToleranceMs?: number } = {},
+): QuotaHistorySampleV2[] {
+  return samples.filter((s) => s.at >= (options.since ?? -Infinity) && s.at <= (options.until ?? Infinity)
+    && (options.resetsAt === undefined || sameReset(s.resetsAt, options.resetsAt, options.resetToleranceMs)))
+    .map((s) => ({ ...s, ...(s.activity && { activity: { ...s.activity } }) }));
+}
+
+export function summarizeQuotaHistory(samples: readonly QuotaHistorySampleV2[]): QuotaHistoryWindowSummary {
+  return {
+    sampleCount: samples.length,
+    firstAt: samples.length ? Math.min(...samples.map((s) => s.at)) : null,
+    lastAt: samples.length ? Math.max(...samples.map((s) => s.at)) : null,
+    minUsedPercent: samples.length ? Math.min(...samples.map((s) => s.usedPercent)) : null,
+    maxUsedPercent: samples.length ? Math.max(...samples.map((s) => s.usedPercent)) : null,
+  };
+}
 
 /**
  * Where one window ends up if it keeps burning at the rate of the last
@@ -144,7 +187,7 @@ export function projectQuota(
   samples: readonly QuotaSample[], resetsAt: number, now: number, lookback: (typeof PROJECTION_LOOKBACKS)[number],
 ): QuotaProjection | undefined {
   const recent = samples
-    .filter(([at, , reset]) => at <= now && at >= now - lookback.ms && sameReset(reset, resetsAt))
+    .filter(([at, , reset]) => at <= now && at >= now - lookback.ms && reset !== null && sameReset(reset, resetsAt))
     .sort((a, b) => a[0] - b[0]);
   let from = 0;
   for (let i = 1; i < recent.length; i++) if (recent[i][1] < recent[i - 1][1]) from = i;

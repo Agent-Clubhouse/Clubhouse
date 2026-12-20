@@ -4,7 +4,7 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
  * What each CLI says about its plan limits (#2671, docs/helper-auto-routing.md).
  * Read-only: a token-free handshake and one question, never a prompt, and only
  * on demand, when Settings > Smart selection, routing, a phone page, or a live
- * limit report asks. There is no polling.
+ * limit report asks, and on a gentle cadence while local work is active.
  *
  * Per provider, for the one login each CLI has in the local environment: one shared
  * read at a time, kept for {@link QUOTA_CACHE_MS}, with {@link QUOTA_FAILURE_BACKOFF_MS}
@@ -42,12 +42,13 @@ import { helperAutoCooldown, helperQuotaRead } from '../telemetry/feature-events
 import { recordQuotaSample } from '../telemetry/helper-usage';
 import { isLoginRequiredError } from './agent-runtime/login-error';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
-import { _resetQuotaPacingForTesting, observeQuotaPacingSample } from './helper-quota-pacing';
+import { _resetQuotaPacingForTesting, observeQuotaPacingSample, setQuotaPacingPersistence } from './helper-quota-pacing';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
 import { exhaustedPoolText, mixedPoolSummary } from './provider-quota-summary';
+import { QuotaSampler, type QuotaSamplerSession } from './quota-sampler';
 import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
@@ -304,7 +305,9 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       helperQuotaRead(providerId, projected.state, true);
       observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
       recordQuotaSample(providerId, projected);
-      recordQuotaHistory(providerId, entry.windows, now);
+      recordQuotaHistory(providerId, entry.windows, now, {
+        activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
+      });
       if (reading.kind === 'windows') {
         emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
       }
@@ -734,8 +737,9 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
  * found out of quota or logged out. That helper isn't moved or retried: this only
  * tells Auto about future starts. Returns the unsubscribe function.
  */
-export function watchSessionQuota(): () => void {
-  return onChatEvent((event) => {
+export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}): () => void {
+  const stopSampler = options.backgroundSampling ? startBackgroundQuotaSampler() : undefined;
+  const unwatch = onChatEvent((event) => {
     if (event.type === 'error') {
       const data = event.data as { code?: string; message?: string; willRetry?: boolean };
       const code = data.code ?? '';
@@ -783,7 +787,9 @@ export function watchSessionQuota(): () => void {
       const providerId = registration.orchestrator;
       const entry = entryFor(providerId);
       if (mergeSessionLimits(entry, limits, now)) {
-        recordQuotaHistory(providerId, entry.windows, now);
+        recordQuotaHistory(providerId, entry.windows, now, {
+          activity: backgroundSampler ? (window) => backgroundSampler?.activityFor(providerId, window, entry.windows) : undefined,
+        });
         emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'session_event', now });
       }
       if (planLimitReached && getProvider(providerId as OrchestratorId)?.readPlanQuota
@@ -800,6 +806,71 @@ export function watchSessionQuota(): () => void {
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
     }
   });
+  return () => { unwatch(); stopSampler?.(); };
+}
+
+let backgroundSampler: QuotaSampler | undefined;
+
+/** Lazy lifecycle wiring avoids loading agent/config consumers before app initialization. */
+function startBackgroundQuotaSampler(): () => void {
+  let disposed = false;
+  let stop: (() => void) | undefined;
+  void Promise.all([
+    import('./app-event-bus'), import('./app-event-sources'), import('./agent-config'),
+    import('./agent-runtime'), import('./orchestrator-settings'), import('../../shared/providers/descriptors'), import('electron'), import('./quota-history'),
+  ]).then(([bus, sources, configs, runtimes, settings, descriptors, { app }, history]) => {
+    if (disposed || backgroundSampler) return;
+    setQuotaPacingPersistence({ load: history.readQuotaPacingCohorts, save: history.recordQuotaPacingCohorts });
+    const idle = new Set<string>();
+    const activeSessions = (): QuotaSamplerSession[] => {
+      const sessions: QuotaSamplerSession[] = [];
+      for (const [id, reg] of agentRegistry.getAllRegistrations()) {
+        if (idle.has(id)) continue;
+        const runtime = runtimes.getAgentRuntime(id);
+        const state = runtime?.getTurnState?.() ?? runtime?.getState();
+        if (state === 'idle' || state === 'sleeping' || state === 'error') continue;
+        const known = sources.knownAgent(id);
+        const config = configs.peekCachedDurableConfig(reg.projectPath, id);
+        const model = config?.model;
+        sessions.push({ provider: reg.orchestrator, helper: !!(known?.parentAgentId || known?.controllerHelper || config?.parentAgentId),
+          ...(model && model !== 'default' && { model }) });
+      }
+      return sessions;
+    };
+    const sampler = new QuotaSampler({
+      activeSessions,
+      enabledReaders: () => settings.getSettings().enabled.filter((id) => descriptors.providerDescriptor(id)?.helperRouting.quota === 'reader'
+        && !!getProvider(id as OrchestratorId)?.readPlanQuota),
+      readQuota: (provider) => readProviderQuota(provider, { budgetMs: QUOTA_READ_BUDGET_MS }),
+      onActivityChanged: (changed) => {
+        const offApp = bus.onAppEvent((event) => {
+          if (event.type === 'turn.started' || event.type === 'agent.awake') { idle.delete(event.agentId); changed(); }
+          else if (event.type === 'turn.ended' || event.type === 'agent.asleep' || event.type === 'agent.deleted') { idle.add(event.agentId); changed(); }
+        });
+        const offChat = onChatEvent((event) => {
+          if (event.type !== 'session_state') return;
+          if (event.data.state === 'idle' || event.data.state === 'sleeping' || event.data.state === 'error') idle.add(event.agentId);
+          else idle.delete(event.agentId);
+          changed();
+        });
+        const offRegistry = agentRegistry.onAuthChange(() => changed());
+        return () => { offApp(); offChat(); offRegistry(); idle.clear(); };
+      },
+      reportError: (err) => appLog('core:usage', 'warn', 'Background quota sampling failed', {
+        meta: { error: err instanceof Error ? err.name : 'unknown' },
+      }),
+    });
+    const cleanup = () => { sampler.dispose(); if (backgroundSampler === sampler) backgroundSampler = undefined; app.removeListener('before-quit', cleanup); };
+    stop = cleanup;
+    backgroundSampler = sampler;
+    sampler.start();
+    app.once('before-quit', cleanup);
+  }).catch((err: unknown) => {
+    // telemetry-exempt: logged; on-demand quota reads continue without a sampler.
+    stop?.();
+    appLog('core:usage', 'warn', 'Could not start background quota sampler', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
+  });
+  return () => { disposed = true; stop?.(); };
 }
 
 /** For testing. */
