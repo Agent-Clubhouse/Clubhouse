@@ -50,6 +50,16 @@ async function prepare(): Promise<string> {
     }
     await fs.writeFile(target, output);
   }
+  const constants = await fs.readFile(path.join(dir, 'src/shared/ipc-channels.js'), 'utf8');
+  await fs.writeFile(path.join(dir, 'unregistered-ipc-probe.js'), `
+    const {ipcRenderer}=require('electron');
+    const {AGENT_ARTIFACT_IPC}=(()=>{const exports={};${constants}\nreturn exports;})();
+    const prefix='--agent-artifact-proof-generation=';
+    const generation=process.argv.find(arg=>arg.startsWith(prefix)).slice(prefix.length);
+    ipcRenderer.invoke(AGENT_ARTIFACT_IPC.DATA,{generation,operation:{op:'get',key:'wrong-webcontents'}}).then(
+      ()=>ipcRenderer.send('agent-artifact-proof-spoof-result',false),
+      ()=>ipcRenderer.send('agent-artifact-proof-spoof-result',true));
+  `);
   return dir;
 }
 
@@ -191,6 +201,30 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.
         return { sandbox: prefs.sandbox, contextIsolation: prefs.contextIsolation, webSecurity: prefs.webSecurity, nodeIntegration: prefs.nodeIntegration, isolated: child.getOSProcessId() !== state.ownerPid };
       });
       expect(prefs).toEqual({ sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false, isolated: true });
+      const spoofed = await app.electronApp.evaluate(async ({ BrowserWindow, ipcMain }, preload) => {
+        const state = (globalThis as any).__agentArtifactProof;
+        const providerBefore = state.providerCalls, callsBefore = state.calls;
+        // Give the unrelated sender the live generation deliberately: WebContents identity must deny it.
+        const attacker = new BrowserWindow({ show: false, webPreferences: { preload, sandbox: true,
+          contextIsolation: true, nodeIntegration: false, partition: 'agent-artifact-proof-attacker-' + process.getBuiltinModule('crypto').randomUUID(),
+          additionalArguments: ['--agent-artifact-proof-generation=' + state.view.documentGeneration] } });
+        let listener: (event: Electron.IpcMainEvent, denied: boolean) => void;
+        const reply = new Promise<boolean>(resolve => {
+          listener = (event, denied) => { if (event.sender === attacker.webContents) resolve(denied); };
+          ipcMain.on('agent-artifact-proof-spoof-result', listener);
+        });
+        try {
+          await attacker.loadURL('data:text/html,unrelated sender');
+          const denied = await reply;
+          return { denied, providerUntouched: state.providerCalls === providerBefore,
+            nativeInvokeObserved: state.calls === callsBefore + 1 && state.event.sender === attacker.webContents,
+            differentSender: attacker.webContents !== state.view.guest.webContents,
+            registeredGuestLive: !state.view.guest.isDestroyed() };
+        } finally { ipcMain.off('agent-artifact-proof-spoof-result', listener); attacker.destroy(); }
+      }, path.join(compiled, 'unregistered-ipc-probe.js'));
+      expect(spoofed).toEqual({ denied: true, providerUntouched: true, nativeInvokeObserved: true,
+        differentSender: true, registeredGuestLive: true });
+      notes.push({ remote, unrelatedNativeIpc: spoofed });
       expect(await guest(app.electronApp, `(async()=>{await clubhouse.data.set('x',{ok:true});const value=await clubhouse.data.get('x');const keys=await clubhouse.data.list();await clubhouse.data.delete('x');return {value,keys,deleted:await clubhouse.data.get('x')}})()`)).toEqual({ value: { ok: true }, keys: ['x'], deleted: null });
       const forged = await app.electronApp.evaluate(async () => {
         const state = (globalThis as any).__agentArtifactProof;
