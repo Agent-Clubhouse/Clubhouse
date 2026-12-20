@@ -296,7 +296,7 @@ export function blindHelperEvalRollup(
   rollup: HelperEvalRollupSummary,
   blinding: ScribeBlindingSession,
 ): BlindedHelperEvalRollupBucket[] {
-  return rollup.buckets.map((bucket) => ({
+  return rollup.buckets.map((bucket): BlindedHelperEvalRollupBucket => ({
     candidateLabel: blinding.aliasFor({
       provider: bucket.provider,
       model: bucket.model,
@@ -304,7 +304,7 @@ export function blindHelperEvalRollup(
     }),
     taskProfile: bucket.taskProfile,
     difficulty: bucket.difficulty,
-    effort: null,
+    effort: null as null,
     mappingRevision: bucket.mappingRevision,
     sampleCount: bucket.sampleCount,
     completedCount: bucket.completedCount,

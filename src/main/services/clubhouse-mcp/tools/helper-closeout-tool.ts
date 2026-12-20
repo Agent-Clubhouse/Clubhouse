@@ -107,7 +107,7 @@ function parseReviewFeedback(raw: unknown): { ok: true; value?: HelperCloseoutRe
     rounds = obj.rounds;
   }
   const notes = parseStringList(obj.notes, 'reviewFeedback.notes');
-  if (!notes.ok) return notes;
+  if (notes.ok === false) return { ok: false, error: notes.error };
   return {
     ok: true,
     value: {
@@ -138,13 +138,13 @@ function parseCloseoutArgs(
     return { ok: false, error: `summary must be at most ${HELPER_CLOSEOUT_MAX_SUMMARY_CHARS} characters.` };
   }
   const artifacts = parseArtifacts(args.artifacts);
-  if (!artifacts.ok) return artifacts;
+  if (artifacts.ok === false) return { ok: false, error: artifacts.error };
   const learnings = parseStringList(args.learnings, 'learnings');
-  if (!learnings.ok) return learnings;
+  if (learnings.ok === false) return { ok: false, error: learnings.error };
   const gotchas = parseStringList(args.gotchas, 'gotchas');
-  if (!gotchas.ok) return gotchas;
+  if (gotchas.ok === false) return { ok: false, error: gotchas.error };
   const reviewFeedback = parseReviewFeedback(args.reviewFeedback);
-  if (!reviewFeedback.ok) return reviewFeedback;
+  if (reviewFeedback.ok === false) return { ok: false, error: reviewFeedback.error };
 
   return {
     ok: true,
@@ -232,7 +232,7 @@ export async function writeHelperCloseoutTool(
     return textError('Helper closeouts can only be written locally by the helper or its direct parent.');
   }
   const parsed = parseCloseoutArgs(args);
-  if (!parsed.ok) return textError(parsed.error);
+  if (parsed.ok === false) return textError(parsed.error);
 
   const registration = agentRegistry.get(callerId);
   if (!registration) {
@@ -240,7 +240,7 @@ export async function writeHelperCloseoutTool(
   }
 
   const auth = await resolveAuthorizedCloseoutTarget(callerId, registration.projectPath, parsed.helperRef);
-  if (!auth.ok) return textError(auth.error);
+  if (auth.ok === false) return textError(auth.error);
 
   try {
     const result = await getHelperEvalsStore().writeCloseout(auth.target.id, parsed.input);

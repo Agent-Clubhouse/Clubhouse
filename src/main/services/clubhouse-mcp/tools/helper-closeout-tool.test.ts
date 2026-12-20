@@ -61,7 +61,7 @@ import {
   listToolGrants,
   _resetForTesting,
 } from '../tool-registry';
-import { setMcpCaller, setMcpCallerScribe, _resetMcpCallGateForTesting } from '../mcp-call-gate';
+import { setMcpCaller, _resetMcpCallGateForTesting } from '../mcp-call-gate';
 import { setDispatcherChatAgent, _resetDispatcherGateForTesting } from '../dispatcher-gate';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { registerHelperCloseoutTool } from './helper-closeout-tool';
@@ -211,8 +211,7 @@ describe('write_helper_closeout MCP tool (#5937 Phase 2)', () => {
     expect(hasDefaultKeyword(closeoutTool?.inputSchema)).toBe(false);
 
     // Scribe helpers and Dispatcher chat must not see write_helper_closeout.
-    setMcpCaller('scribe-1', '/proj', {});
-    setMcpCallerScribe('scribe-1', true);
+    setMcpCaller('scribe-1', '/proj', { scribe: true });
     expect(getScopedToolList('scribe-1').map((t) => t.name)).not.toContain('write_helper_closeout');
 
     setMcpCaller('disp-chat', '/proj', {});
