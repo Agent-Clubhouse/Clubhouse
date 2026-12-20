@@ -80,6 +80,10 @@ export interface AutoBurnInput {
   effectiveFiveHourUsedBp?: number;
   /** True when any congruent matched shared-pool peer reported a hard provider limit reached. */
   peerLimitReached?: boolean;
+  /** Active fixed sessions (local + matched peers). Used to distinguish known-zero fixed overhead from unknown baseline. */
+  activeFixedCount?: number;
+  /** True when fixed activity occurred without a fixed-only baseline; prevents substituting 0 for unknown fixed burn. */
+  unknownFixedBaseline?: boolean;
   localFixedRateBpPerHr: number | null;
   localHelperRateBpPerHr: number | null;
   localResidualRateBpPerHr: number | null;
@@ -316,13 +320,20 @@ function buildBurnPacingReceipt(
   const resetsAtMs = c.weekly?.resetsAtMs;
   const leftMs = typeof resetsAtMs === 'number' && Number.isFinite(resetsAtMs) ? resetsAtMs - now : undefined;
   const hasValidWindow = leftMs !== undefined && leftMs > 0 && leftMs <= AUTO_WEEK_MS;
+  const hasKnownZeroFixed = bf.combinedFixedRateBpPerHr === null
+    && bf.activeFixedCount === 0
+    && bf.unknownFixedBaseline !== true;
+  const hasKnownFixedRate = (bf.combinedFixedRateBpPerHr !== null && Number.isFinite(bf.combinedFixedRateBpPerHr))
+    || hasKnownZeroFixed;
   const isQualified = bf.confidence === 'qualified'
+    && bf.unknownFixedBaseline !== true
+    && hasKnownFixedRate
     && hasValidWindow
     && bf.combinedTotalRateBpPerHr !== null
     && Number.isFinite(bf.combinedTotalRateBpPerHr);
 
   const base: AutoBurnPacingReceipt = {
-    confidence: bf.confidence,
+    confidence: isQualified ? 'qualified' : 'insufficient',
     usedForRanking: false,
     pool: bf.pool,
     effectiveUsedBp: effectiveWeeklyUsedBp,
@@ -348,9 +359,7 @@ function buildBurnPacingReceipt(
 
   const hoursLeft = leftMs! / 3_600_000;
   const fixedRate = bf.combinedFixedRateBpPerHr;
-  const projectedFixedRaw = fixedRate !== null && Number.isFinite(fixedRate)
-    ? Math.max(0, Math.round(fixedRate * hoursLeft))
-    : 0;
+  const projectedFixedRaw = fixedRate !== null ? Math.max(0, Math.round(fixedRate * hoursLeft)) : 0;
   const projectedFixedToResetBp = Math.min(usableWeeklyBp, projectedFixedRaw);
   const steerableHeadroomBp = Math.max(0, usableWeeklyBp - projectedFixedToResetBp);
   const demotedNoSteerableHeadroom = steerableHeadroomBp <= 0;

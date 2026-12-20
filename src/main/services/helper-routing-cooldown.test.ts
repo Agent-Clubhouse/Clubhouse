@@ -95,6 +95,7 @@ vi.mock('./log-service', () => ({
 
 vi.mock('./quota-history', () => ({
   recordQuotaHistory: () => undefined,
+  quotaHistoryV2: () => ({}),
 }));
 
 vi.mock('../telemetry/feature-events', () => ({

@@ -582,13 +582,18 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   const options: AutoOption[] = [];
   const poolSkips: PoolSkip[] = [];
   const cooldownCleared: Record<string, QuotaCooldownClearReason> = {};
-  const sharedPoolsRefresh = Object.keys(getSharedQuotaPools()).length > 0
-    ? import('./quota-forecast-host').then((host) => host.refreshSharedPeerForecasts(Date.now())).catch((err: unknown) => {
-      // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
-      appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', { meta: { error: errorType(err) } });
-    })
-    : Promise.resolve();
-  await Promise.all([sharedPoolsRefresh, ...AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
+  // Never await remote peer forecast I/O on the local Auto start critical path:
+  // kick off a single-flight background refresh with failure backoff while Auto
+  // consumes the synchronous in-memory cache (degrading immediately to partial).
+  if (Object.keys(getSharedQuotaPools()).length > 0) {
+    void import('./quota-forecast-host')
+      .then((host) => host.refreshSharedPeerForecasts(Date.now()))
+      .catch((err: unknown) => {
+        // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
+        appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', { meta: { error: errorType(err) } });
+      });
+  }
+  await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));
     if (policySkip) { skipped[provider] = policySkip; return; }
@@ -614,7 +619,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
-  }))]);
+  }));
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
@@ -968,7 +973,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     const burnForecast = !o.untried && weeklyUsedBp !== undefined && o.quota.state !== 'unknown'
       ? (() => {
         const windowKey = weeklyHistoryKeyFor(o, modelGroup);
-        const samples = quotaHistoryV2(o.provider)[windowKey] ?? [];
+        const samples = typeof quotaHistoryV2 === 'function' ? quotaHistoryV2(o.provider)[windowKey] ?? [] : [];
         const localCounts = peekLocalActivePoolCounts(o.provider, modelGroup, o.quota);
         const localBurn = computeBurnDecomposition({
           provider: o.provider,
@@ -1002,6 +1007,8 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
           effectiveUsedBp: aggregated.effectiveUsedBp,
           ...(aggregated.effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp: aggregated.effectiveFiveHourUsedBp }),
           ...(aggregated.peerLimitReached && { peerLimitReached: true }),
+          activeFixedCount: aggregated.activeFixedCount,
+          ...(aggregated.unknownFixedBaseline && { unknownFixedBaseline: true }),
           localFixedRateBpPerHr: aggregated.localFixedRateBpPerHr,
           localHelperRateBpPerHr: aggregated.localHelperRateBpPerHr,
           localResidualRateBpPerHr: aggregated.localResidualRateBpPerHr,

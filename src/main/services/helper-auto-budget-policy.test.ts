@@ -327,6 +327,40 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
     const result = decide([a, b], { usePacing: true });
     expect(result).toMatchObject({ ok: true, key: B, reason: 'lower_load', tie: { byLoad: true } });
   });
+
+  it('never substitutes 0 for an unknown fixed baseline when active fixed consumers lack fixed-only history', () => {
+    const aUnknownFixed = withBurn(candidate(A, 60, 48), {
+      confidence: 'qualified',
+      activeFixedCount: 1,
+      unknownFixedBaseline: true,
+      localFixedRateBpPerHr: null,
+      combinedFixedRateBpPerHr: null,
+      localTotalRateBpPerHr: 120,
+      combinedTotalRateBpPerHr: 120,
+    });
+    const bKnown = withBurn(candidate(B, 20, 120), {
+      confidence: 'qualified',
+      activeFixedCount: 0,
+      localFixedRateBpPerHr: null,
+      combinedFixedRateBpPerHr: null,
+      localTotalRateBpPerHr: 30,
+      combinedTotalRateBpPerHr: 30,
+    });
+    // A has unknown fixed baseline -> steerableHeadroomBp stays null (not 0-substituted!) and ranking falls back cleanly.
+    const result = decide([aUnknownFixed, bKnown], { usePacing: true });
+    expect(result.evaluations[0].burnPacing).toMatchObject({
+      confidence: 'insufficient',
+      usedForRanking: false,
+      projectedFixedToResetBp: null,
+      steerableHeadroomBp: null,
+    });
+    // B explicitly has activeFixedCount: 0 -> known zero fixed overhead, steerableHeadroomBp === usableWeeklyBp.
+    expect(result.evaluations[1].burnPacing).toMatchObject({
+      confidence: 'qualified',
+      projectedFixedToResetBp: 0,
+      steerableHeadroomBp: 7000,
+    });
+  });
 });
 
 it('provider rules cannot bypass observed or predicted reserves', () => {

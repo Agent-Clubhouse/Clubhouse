@@ -126,6 +126,8 @@ export const BURN_RATE_MAX_BP_PER_HR = 100_000;
 export const PEER_FORECAST_MAX_AGE_MS = 15 * 60_000;
 /** Minimum interval between lazy peer forecast refreshes while local Auto schedules helpers. */
 export const PEER_FORECAST_REFRESH_MS = 5 * 60_000;
+/** Backoff interval after a failed/rejected peer forecast probe before retrying that peer (zero timers). */
+export const PEER_FORECAST_FAILURE_BACKOFF_MS = 60_000;
 /** Bounded response size for `POST /api/v1/network/quota-forecast` (32 KiB). */
 export const PEER_FORECAST_MAX_RESPONSE_BYTES = 32 * 1024;
 /** Per-peer rate limit for `POST /api/v1/network/quota-forecast`. */

@@ -204,6 +204,33 @@ describe('computeBurnDecomposition (#5935 Phase 2)', () => {
     expect(stale.confidence).toBe('insufficient');
     expect(stale.totalRateBpPerHr).toBeNull();
   });
+
+  it('keeps burn decomposition insufficient with null rates when all intervals are mixed (fixedActive > 0 && helperActive > 0) with no fixed-only baseline', () => {
+    const allMixed: QuotaHistorySampleV2[] = [
+      sample(-3 * HOUR, 10, RESET, { fixedActive: 1, helperActive: 1 }),
+      sample(-2 * HOUR, 13, RESET, { fixedActive: 1, helperActive: 1 }),
+      sample(-1 * HOUR, 16, RESET, { fixedActive: 1, helperActive: 1 }),
+      sample(0, 19, RESET, { fixedActive: 1, helperActive: 1 }),
+    ];
+    const result = computeBurnDecomposition({
+      provider: 'claude-code',
+      pool: 'default',
+      windowKey: 'weekly',
+      now: NOW,
+      usedBp: 1900,
+      ceilingBp: 9000,
+      resetsAtMs: RESET,
+      samples: allMixed,
+      activeFixedCount: 1,
+      activeHelperCount: 1,
+    });
+    expect(result.confidence).toBe('insufficient');
+    expect(result.fixedRateBpPerHr).toBeNull();
+    expect(result.helperRateBpPerHr).toBeNull();
+    expect(result.totalRateBpPerHr).toBeNull();
+    expect(result.fixedIntervalCount).toBe(0);
+    expect(result.helperIntervalCount).toBe(3);
+  });
 });
 
 describe('parseAnnexQuotaForecastSnapshot & fail-closed peer congruence (#5935 Phase 2)', () => {
@@ -312,6 +339,50 @@ describe('parseAnnexQuotaForecastSnapshot & fail-closed peer congruence (#5935 P
       peer: { machine: PEER_B, status: 'fresh', snapshot: snapshot(PEER_B, [peerPool({ calibrationPlan: 'max' })]) },
       now: NOW,
     })).toEqual({ ok: false, reason: 'plan_mismatch' });
+
+    // Asymmetric calibrationPlan (one side known, other side null/'unknown') fails closed:
+    for (const peerPlan of [null, 'unknown'] as const) {
+      expect(evaluatePeerPoolCongruence({
+        local,
+        localCalibrationPlan: 'pro',
+        peer: { machine: PEER_B, status: 'fresh', snapshot: snapshot(PEER_B, [peerPool({ calibrationPlan: peerPlan })]) },
+        now: NOW,
+      })).toEqual({ ok: false, reason: 'plan_mismatch' });
+    }
+    for (const localPlan of [null, 'unknown'] as const) {
+      expect(evaluatePeerPoolCongruence({
+        local,
+        localCalibrationPlan: localPlan,
+        peer: { machine: PEER_B, status: 'fresh', snapshot: snapshot(PEER_B, [peerPool({ calibrationPlan: 'pro' })]) },
+        now: NOW,
+      })).toEqual({ ok: false, reason: 'plan_mismatch' });
+    }
+    // Both unknown/null (providers that never report plan names) still pass plan congruence:
+    expect(evaluatePeerPoolCongruence({
+      local,
+      localCalibrationPlan: null,
+      peer: { machine: PEER_B, status: 'fresh', snapshot: snapshot(PEER_B, [peerPool({ calibrationPlan: null })]) },
+      now: NOW,
+    }).ok).toBe(true);
+
+    // Matched peer with active fixed sessions but unknown fixed rate marks combined forecast insufficient:
+    const peerUnknownFixed = aggregateLocalAndPeerForecasts({
+      local,
+      localCalibrationPlan: 'pro',
+      configuredPeers: [{
+        machine: PEER_B,
+        status: 'fresh',
+        snapshot: snapshot(PEER_B, [peerPool({ activeFixedCount: 1, fixedRateBpPerHr: null })]),
+      }],
+      now: NOW,
+    });
+    expect(peerUnknownFixed).toMatchObject({
+      confidence: 'insufficient',
+      unknownFixedBaseline: true,
+      combinedFixedRateBpPerHr: null,
+      combinedTotalRateBpPerHr: null,
+      matchedPeerCount: 1,
+    });
 
     expect(evaluatePeerPoolCongruence({
       local,

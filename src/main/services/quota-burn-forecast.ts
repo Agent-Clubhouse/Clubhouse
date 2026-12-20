@@ -167,9 +167,14 @@ export function computeBurnDecomposition(input: BurnDecompositionInput): Provide
   const helperIntervals = intervals.filter((iv) => iv.kind === 'helper_active');
   const idleIntervals = intervals.filter((iv) => iv.kind === 'idle_clubhouse');
   const residualPositiveIntervals = idleIntervals.filter((iv) => iv.deltaBp > 0);
+  // Fixed consumers present now or in any interval without fixed-only baseline evidence
+  // mean fixed vs. steerable burn cannot be separated; never substitute 0 for unknown fixed burn.
+  const hasFixedPresence = activeFixedCount > 0 || intervals.some((iv) => iv.fixedActive > 0);
+  const unknownFixedBaseline = hasFixedPresence && fixedIntervals.length === 0;
 
   const qualified: BurnConfidence = (
-    intervals.length >= BURN_RATE_MIN_INTERVALS
+    !unknownFixedBaseline
+    && intervals.length >= BURN_RATE_MIN_INTERVALS
     && coveredDurationMs >= BURN_RATE_MIN_SPAN_MS
     && sampleSpanMs >= BURN_RATE_MIN_SPAN_MS
     && newestValidEnd !== null
@@ -315,7 +320,9 @@ export function evaluatePeerPoolCongruence(args: {
 
   const localPlanKnown = typeof localCalibrationPlan === 'string' && localCalibrationPlan.length > 0 && localCalibrationPlan !== 'unknown';
   const peerPlanKnown = typeof entry.calibrationPlan === 'string' && entry.calibrationPlan.length > 0 && entry.calibrationPlan !== 'unknown';
-  if (localPlanKnown && peerPlanKnown && localCalibrationPlan !== entry.calibrationPlan) {
+  // Fail closed whenever either side knows its plan and the other side differs or is unknown;
+  // only allow both-unknown for providers that never report calibration plan names.
+  if (localPlanKnown !== peerPlanKnown || (localPlanKnown && peerPlanKnown && localCalibrationPlan !== entry.calibrationPlan)) {
     return { ok: false, reason: 'plan_mismatch' };
   }
 
@@ -336,6 +343,8 @@ export interface AggregatedBurnForecast {
   effectiveUsedBp: number;
   effectiveFiveHourUsedBp?: number;
   peerLimitReached: boolean;
+  activeFixedCount: number;
+  unknownFixedBaseline: boolean;
   localFixedRateBpPerHr: number | null;
   localHelperRateBpPerHr: number | null;
   localResidualRateBpPerHr: number | null;
@@ -372,6 +381,8 @@ export function aggregateLocalAndPeerForecasts(args: {
   let peerLimitReached = false;
   let fixedSum = local.fixedRateBpPerHr ?? 0;
   let hasFixedRate = local.fixedRateBpPerHr !== null;
+  let combinedActiveFixedCount = local.activeFixedCount;
+  let unknownFixedBaseline = local.activeFixedCount > 0 && local.fixedRateBpPerHr === null;
   let combinedActiveHelperLoad = local.activeHelperCount;
   let maxTotalRate = local.totalRateBpPerHr;
   let matchedPeerCount = 0;
@@ -413,9 +424,12 @@ export function aggregateLocalAndPeerForecasts(args: {
       }
     }
 
+    combinedActiveFixedCount += matched.activeFixedCount;
     if (matched.fixedRateBpPerHr !== null) {
       fixedSum += matched.fixedRateBpPerHr;
       hasFixedRate = true;
+    } else if (matched.activeFixedCount > 0) {
+      unknownFixedBaseline = true;
     }
     combinedActiveHelperLoad += matched.activeHelperCount;
 
@@ -424,8 +438,11 @@ export function aggregateLocalAndPeerForecasts(args: {
     }
   }
 
-  const combinedFixedRateBpPerHr = hasFixedRate ? clampRate(fixedSum) : null;
-  const combinedTotalRateBpPerHr = local.confidence === 'qualified' && maxTotalRate !== null
+  const confidence: BurnConfidence = local.confidence === 'qualified' && !unknownFixedBaseline
+    ? 'qualified'
+    : 'insufficient';
+  const combinedFixedRateBpPerHr = !unknownFixedBaseline && hasFixedRate ? clampRate(fixedSum) : null;
+  const combinedTotalRateBpPerHr = confidence === 'qualified' && maxTotalRate !== null
     ? clampRate(Math.max(maxTotalRate, combinedFixedRateBpPerHr ?? 0))
     : null;
   const peerCoverage: PeerCoverage = configuredPeers.length === 0
@@ -436,10 +453,12 @@ export function aggregateLocalAndPeerForecasts(args: {
 
   return {
     pool: local.pool,
-    confidence: local.confidence,
+    confidence,
     effectiveUsedBp,
     ...(effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp }),
     peerLimitReached,
+    activeFixedCount: combinedActiveFixedCount,
+    unknownFixedBaseline,
     localFixedRateBpPerHr: local.fixedRateBpPerHr,
     localHelperRateBpPerHr: local.helperRateBpPerHr,
     localResidualRateBpPerHr: local.residualRateBpPerHr,

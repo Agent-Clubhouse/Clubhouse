@@ -16,6 +16,7 @@ import {
   type QuotaView,
 } from '../../shared/helper-routing';
 import {
+  PEER_FORECAST_FAILURE_BACKOFF_MS,
   PEER_FORECAST_MAX_AGE_MS,
   PEER_FORECAST_MAX_POOLS,
   PEER_FORECAST_MAX_RESPONSE_BYTES,
@@ -297,6 +298,8 @@ interface CachedPeerSnapshot {
 
 const peerCache = new Map<string, CachedPeerSnapshot>();
 const peerInflight = new Map<string, Promise<void>>();
+/** Timestamp of last failed/invalid probe per peer for bounded failure backoff (zero timers). */
+const peerFailureBackoff = new Map<string, number>();
 
 function evictStaleCache(now: number): void {
   for (const [machine, entry] of peerCache) {
@@ -304,6 +307,19 @@ function evictStaleCache(now: number): void {
       peerCache.delete(machine);
     }
   }
+  for (const [machine, failedAtMs] of peerFailureBackoff) {
+    if (now < failedAtMs || now - failedAtMs >= PEER_FORECAST_FAILURE_BACKOFF_MS) {
+      peerFailureBackoff.delete(machine);
+    }
+  }
+}
+
+function recordPeerFailure(machine: string, now: number): void {
+  if (peerFailureBackoff.size >= MAX_CACHED_PEERS && !peerFailureBackoff.has(machine)) {
+    const oldest = peerFailureBackoff.keys().next().value;
+    if (oldest !== undefined) peerFailureBackoff.delete(oldest);
+  }
+  peerFailureBackoff.set(machine, now);
 }
 
 function desktopMemberSet(): Set<string> {
@@ -318,9 +334,10 @@ function desktopMemberSet(): Set<string> {
 
 /**
  * Lazily refresh in-memory peer quota forecast snapshots for explicitly opted-in
- * `sharedQuotaPools` peers on a gentle 5-minute cadence. Performs zero work when
- * `sharedQuotaPools` is empty (the default) and degrades cleanly on offline or
- * unnegotiated peers without throwing.
+ * `sharedQuotaPools` peers on a gentle 5-minute cadence with single-flight
+ * coalescing and timestamp-based 60s failure backoff (zero timers). Callers on
+ * the Auto start critical path trigger this asynchronously without awaiting so a
+ * slow or hanging peer never stalls local starts.
  */
 export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void> {
   const sharedPools = getSharedQuotaPools();
@@ -335,6 +352,11 @@ export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void
     if (!members.has(machine)) continue;
     if (!canReachMachine(machine)) continue;
     if (!peerAgreedFeature(machine, 'quota-forecasts')) continue;
+
+    const failedAtMs = peerFailureBackoff.get(machine);
+    if (failedAtMs !== undefined && now >= failedAtMs && now - failedAtMs < PEER_FORECAST_FAILURE_BACKOFF_MS) {
+      continue;
+    }
 
     const cached = peerCache.get(machine);
     if (cached && now >= cached.fetchedAtMs && now - cached.fetchedAtMs < PEER_FORECAST_REFRESH_MS
@@ -356,16 +378,24 @@ export async function refreshSharedPeerForecasts(now = Date.now()): Promise<void
           {},
           { maxResponseBytes: PEER_FORECAST_MAX_RESPONSE_BYTES },
         );
-        if (response.status !== 200) return;
+        if (response.status !== 200) {
+          recordPeerFailure(machine, now);
+          return;
+        }
         const parsed = parseAnnexQuotaForecastSnapshot(response.body);
-        if (parsed.machine !== machine) return;
+        if (parsed.machine !== machine) {
+          recordPeerFailure(machine, now);
+          return;
+        }
         if (peerCache.size >= MAX_CACHED_PEERS && !peerCache.has(machine)) {
           const oldest = peerCache.keys().next().value;
           if (oldest !== undefined) peerCache.delete(oldest);
         }
+        peerFailureBackoff.delete(machine);
         peerCache.set(machine, { fetchedAtMs: now, snapshot: parsed });
       } catch (err) {
-        // telemetry-exempt: logged; offline/unresponsive peer degrades cleanly to partial coverage.
+        // telemetry-exempt: logged; offline/unresponsive peer degrades cleanly to partial coverage with backoff.
+        recordPeerFailure(machine, now);
         appLog('core:usage', 'warn', 'Could not read peer quota forecast', {
           meta: { error: err instanceof Error ? err.name : 'unknown' },
         });
@@ -420,6 +450,7 @@ export function _resetQuotaForecastHostForTesting(): void {
   inboundRates.clear();
   peerCache.clear();
   peerInflight.clear();
+  peerFailureBackoff.clear();
 }
 
 setQuotaForecastHostBridge({

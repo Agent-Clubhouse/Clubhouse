@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PEER_FORECAST_MAX_AGE_MS, PEER_FORECAST_MAX_RESPONSE_BYTES, PEER_FORECAST_RATE_LIMIT } from '../../shared/helper-quota-pacing';
+import { PEER_FORECAST_FAILURE_BACKOFF_MS, PEER_FORECAST_MAX_AGE_MS, PEER_FORECAST_MAX_RESPONSE_BYTES, PEER_FORECAST_RATE_LIMIT } from '../../shared/helper-quota-pacing';
 import type { QuotaView } from '../../shared/helper-routing';
 import type { QuotaHistorySampleV2 } from '../../shared/quota-pace';
 
@@ -201,15 +201,50 @@ describe('quota-forecast-host (#5935 Phase 2)', () => {
     ]);
   });
 
-  it('rejects a peer response whose machine fingerprint does not match the probed peer', async () => {
+  it('rejects a peer response whose machine fingerprint does not match the probed peer and applies failure backoff', async () => {
     state.sharedPools = { [PEER_MACHINE]: ['claude-code'] };
     state.post.mockResolvedValue({
       status: 200,
       body: { version: 1, machine: LOCAL_MACHINE, generatedAtMs: NOW, pools: [] },
     });
     await refreshSharedPeerForecasts(NOW);
+    expect(state.post).toHaveBeenCalledTimes(1);
     expect(readCachedPeerForecastsForProvider('claude-code', NOW)).toEqual([
       { machine: PEER_MACHINE, status: 'stale' },
     ]);
+
+    // Within failure backoff window (60s), repeated refreshes do not re-probe the failing peer.
+    await refreshSharedPeerForecasts(NOW + PEER_FORECAST_FAILURE_BACKOFF_MS - 1_000);
+    expect(state.post).toHaveBeenCalledTimes(1);
+
+    // Once backoff expires, peer is retried cleanly.
+    state.post.mockResolvedValueOnce({
+      status: 200,
+      body: { version: 1, machine: PEER_MACHINE, generatedAtMs: NOW + PEER_FORECAST_FAILURE_BACKOFF_MS, pools: [] },
+    });
+    await refreshSharedPeerForecasts(NOW + PEER_FORECAST_FAILURE_BACKOFF_MS);
+    expect(state.post).toHaveBeenCalledTimes(2);
+    expect(readCachedPeerForecastsForProvider('claude-code', NOW + PEER_FORECAST_FAILURE_BACKOFF_MS)[0].status).toBe('fresh');
+  });
+
+  it('coalesces hanging peer refreshes via single-flight while synchronous cache reads return partial/stale immediately', async () => {
+    state.sharedPools = { [PEER_MACHINE]: ['claude-code'] };
+    let resolveProbe!: (value: unknown) => void;
+    state.post.mockImplementation(() => new Promise((resolve) => { resolveProbe = resolve; }));
+
+    const p1 = refreshSharedPeerForecasts(NOW);
+    const p2 = refreshSharedPeerForecasts(NOW + 500);
+    // Synchronous cache lookup returns immediately without awaiting the hanging peer.
+    expect(readCachedPeerForecastsForProvider('claude-code', NOW)).toEqual([
+      { machine: PEER_MACHINE, status: 'stale' },
+    ]);
+    expect(state.post).toHaveBeenCalledTimes(1);
+
+    resolveProbe({ status: 503, body: { error: 'quota_forecast_unavailable' } });
+    await Promise.all([p1, p2]);
+
+    // 503 failure also activates bounded failure backoff.
+    await refreshSharedPeerForecasts(NOW + 10_000);
+    expect(state.post).toHaveBeenCalledTimes(1);
   });
 });
