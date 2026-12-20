@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Action } from '../../../shared/actions';
-import type { EngineState } from './engine';
+import type { Action, ActionStepResult } from '../../../shared/actions';
+import { ActionsEngine, type EngineState } from './engine';
 
 const stores = vi.hoisted(() => new Map<string, { atomic?: boolean; onLoad?: (r: { raw: string } | { error: unknown }) => void }>());
 const backup = vi.hoisted(() => vi.fn());
@@ -20,6 +20,51 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 import { createRunHistory, purgeStoredGroupProjectActions, sanitizeActions, settleInterruptedRuns, storedGroupProjectActions } from './actions-store';
 
 describe('actions store', () => {
+  it('persists stopped queues immediately and settles the in-flight run on reload (#4437)', async () => {
+    const now = new Date(2026, 10, 9, 8, 0).getTime();
+    const history = createRunHistory(() => now);
+    const action: Action = {
+      id: 'shutdown', name: 'Morning', owner: { kind: 'user' }, enabled: true,
+      trigger: { kind: 'schedule', preset: 'weekdays', cron: '0 9 * * 1-5', missed: 'each' },
+      steps: [{ kind: 'notify', text: 'hi' }], overlap: 'skip', createdAt: now, updatedAt: now,
+    };
+    let release!: () => void;
+    const steps = vi.fn((step: Action['steps'][number]) => new Promise<ActionStepResult>((resolve) => {
+      release = () => resolve({ kind: step.kind, outcome: 'done', detail: 'ok' });
+    }));
+    let id = 0;
+    const engine = new ActionsEngine({
+      clock: { now: () => now, setTimeout: () => 1, clearTimeout: () => {} },
+      storage: {
+        load: () => ({ actions: [action], state: { nextAt: { [action.id]: new Date(2026, 10, 4, 9, 0).getTime() }, waits: [] } }),
+        saveActions: () => {}, saveState: () => {},
+      },
+      history,
+      facts: { agentExists: () => false, isRunning: () => false, agentName: () => undefined, agentProjectId: () => undefined, projectName: () => undefined, projectIdForPath: () => undefined, repoOwner: () => ({}) },
+      rights: { checkStep: () => null, checkSource: () => null, maxActions: () => null },
+      steps: { run: steps }, newId: () => String(++id),
+    });
+    engine.start();
+    expect(steps).toHaveBeenCalledTimes(1);
+    save.mockClear();
+    engine.stop();
+    // No timer advance: stop starts the write synchronously. flush joins that write.
+    expect(save).toHaveBeenCalledWith('action-history.json', expect.anything());
+    await history.flush();
+    const written = save.mock.calls.find(([file]) => file === 'action-history.json')![1];
+    expect(migrations.get('action-history.json')!(JSON.parse(JSON.stringify(written)))).toMatchObject({
+      runs: { shutdown: [
+        { outcome: 'cancelled', reason: 'Clubhouse closed before it finished' },
+        { outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+        { outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+      ] },
+    });
+    release();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(steps).toHaveBeenCalledTimes(1);
+    await history.flush();
+  });
+
   it('purges a group’s Actions and pending state durably, including when replayed before startup', async () => {
     const group = { id: 'a', name: 'Group action', owner: { kind: 'group_project', groupProjectId: 'gp1' } };
     const other = { id: 'b', name: 'Other', owner: { kind: 'group_project', groupProjectId: 'gp2' } };
