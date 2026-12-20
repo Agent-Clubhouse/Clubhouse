@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { panelBrowserOwner, panelBrowserTargetId } from './panel-browser';
+import { panelBrowserOwner, panelBrowserTargetId, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from './panel-browser';
 
 describe('panel Browser identity', () => {
+  it.each(['panel-browser:', 'panel-browser:A:T:extra', 'panel-browser:A:T'])('reserves the whole panel namespace %s', id => {
+    expect(isReservedPanelBrowserTargetId(id)).toBe(true);
+  });
+  it('parses only fully valid panel identities', () => {
+    expect(parsePanelBrowserTargetId('panel-browser:A:T')).toEqual({ agentId: 'A', tabId: 'T' });
+    expect(parsePanelBrowserTargetId('panel-browser:A:T:extra')).toBeNull();
+    expect(parsePanelBrowserTargetId('panel-browser:')).toBeNull();
+    expect(isReservedPanelBrowserTargetId('widget-1')).toBe(false);
+  });
   it('encodes ownership in a deterministic reserved namespace', () => {
     const target = panelBrowserTargetId('agent-1', 'tab_2');
     expect(target).toBe('panel-browser:agent-1:tab_2');

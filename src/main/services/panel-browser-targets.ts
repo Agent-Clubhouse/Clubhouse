@@ -1,7 +1,7 @@
 import { webContents } from 'electron';
 import { panelBrowserTargetId, type PanelBrowserState, type RegisterPanelBrowserTab } from '../../shared/panel-browser';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
-import { registerWebview, unregisterWebview, setBrowserTakenOver, onBrowserActivity } from './clubhouse-mcp/tools/browser-tools';
+import { registerOwnedPanelWebview, unregisterOwnedPanelWebview, setBrowserTakenOver, onBrowserActivity } from './clubhouse-mcp/tools/browser-tools';
 import { registerPersistedBindingSource } from './persisted-bindings';
 import { agentRegistry } from './agent-registry';
 
@@ -19,7 +19,7 @@ export function unregisterPanelBrowserTab(agentId: string, tabId: string): void 
   if (!target) return;
   targets.delete(id);
   target.dispose();
-  unregisterWebview(id);
+  unregisterOwnedPanelWebview(id);
   bindingManager.unbind(agentId, id);
   emit();
 }
@@ -34,7 +34,7 @@ export function registerPanelBrowserTab(request: RegisterPanelBrowserTab): Panel
     if (target.webContentsId === webContentsId && target.state.targetId !== targetId) throw new Error('Browser guest already belongs to another tab');
   }
   unregisterPanelBrowserTab(agentId, tabId);
-  if (!registerWebview(targetId, webContentsId)) throw new Error('Panel Browser webview registration refused');
+  if (!registerOwnedPanelWebview(targetId, webContentsId)) throw new Error('Panel Browser webview registration refused');
   const wc = webContents.fromId(webContentsId)!;
   const destroyed = () => unregisterPanelBrowserTab(agentId, tabId);
   const state: PanelBrowserState = { agentId, tabId, targetId, label: label ?? 'Browser', driving: false, takenOver: false, lastActionAt: 0 };
@@ -55,12 +55,15 @@ export function setPanelBrowserTakeOver(agentId: string, tabId: string, takenOve
 }
 /** Install once with the host IPC surface; all tabs remain session scoped. */
 let started = false;
+let stopSource: (() => void) | undefined;
+let stopActivity: (() => void) | undefined;
+let stopAuth: (() => void) | undefined;
 export function startPanelBrowserTargets(): void {
   if (started) return;
   started = true;
-  registerPersistedBindingSource({ id: 'panel-browser', prune: true, readOnlyCollect: true, collect: async () =>
+  stopSource = registerPersistedBindingSource({ id: 'panel-browser', prune: true, readOnlyCollect: true, collect: async () =>
     [...targets.values()].map(({ state }) => ({ agentId: state.agentId, targetId: state.targetId, targetKind: 'browser' as const, label: state.label })) });
-  onBrowserActivity((id, driving, activity) => {
+  stopActivity = onBrowserActivity((id, driving, activity) => {
     const target = targets.get(id);
     if (!target) return;
     if (driving) target.active.add(activity);
@@ -69,5 +72,18 @@ export function startPanelBrowserTargets(): void {
     if (driving) target.state.lastActionAt = Date.now();
     emit();
   });
-  agentRegistry.onAuthChange(id => { if (!agentRegistry.get(id)) unregisterPanelBrowserAgent(id); });
+  stopAuth = agentRegistry.onAuthChange(id => { if (!agentRegistry.get(id)) unregisterPanelBrowserAgent(id); });
+}
+
+/** Reset this module before resetting its browser/binding dependencies. */
+export function _resetPanelBrowserTargetsForTesting(): void {
+  listeners.clear();
+  stopActivity?.();
+  stopAuth?.();
+  stopSource?.();
+  stopActivity = undefined;
+  stopAuth = undefined;
+  stopSource = undefined;
+  for (const { state } of [...targets.values()]) unregisterPanelBrowserTab(state.agentId, state.tabId);
+  started = false;
 }

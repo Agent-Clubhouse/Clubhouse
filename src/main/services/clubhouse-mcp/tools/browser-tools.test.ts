@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -30,7 +30,7 @@ vi.mock('electron', () => {
   const mainWindowWc = { id: 1, debugger: mockDebugger, on: vi.fn(), getType: () => 'window', isDestroyed: () => false, session: defaultSession };
   // A webview outside the Browser's session.
   const otherSessionWc = { id: 7, debugger: mockDebugger, on: vi.fn(), getType: () => 'webview', isDestroyed: () => false, session: defaultSession };
-  const byId: Record<number, unknown> = { 42: mockWc, 1: mainWindowWc, 7: otherSessionWc, 8: { ...mockWc, isDestroyed: () => true } };
+  const byId: Record<number, unknown> = { 42: mockWc, 43: { ...mockWc, id: 43, loadURL: vi.fn() }, 1: mainWindowWc, 7: otherSessionWc, 8: { ...mockWc, isDestroyed: () => true } };
   return {
     app: { getPath: () => '/tmp/clubhouse-test' },
     BrowserWindow: { getAllWindows: () => [] },
@@ -57,7 +57,7 @@ vi.mock('../../agent-registry', () => ({
 
 vi.mock('../../browser-evaluate-approval', () => ({ requestBrowserEvaluateApproval: vi.fn() }));
 
-import { registerPanelBrowserTab, unregisterPanelBrowserAgent, setPanelBrowserTakeOver, listPanelBrowserState, startPanelBrowserTargets, onPanelBrowserStateChanged } from '../../panel-browser-targets';
+import { registerPanelBrowserTab, unregisterPanelBrowserAgent, setPanelBrowserTakeOver, listPanelBrowserState, startPanelBrowserTargets, onPanelBrowserStateChanged, _resetPanelBrowserTargetsForTesting } from '../../panel-browser-targets';
 import * as agentGrantsStore from '../../agent-grants-store';
 import { rebuildPersistedBindings } from '../../persisted-bindings';
 import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval';
@@ -68,6 +68,9 @@ import {
   registerWebview,
   unregisterWebview,
   isSafeExpression,
+  isBrowserTakenOver,
+  registerOwnedPanelWebview,
+  unregisterOwnedPanelWebview,
   _resetForTesting as resetBrowserTools,
 } from './browser-tools';
 import { getScopedToolList, callTool, _resetForTesting as resetTools } from '../tool-registry';
@@ -84,8 +87,9 @@ function getMockDebugger() {
 }
 
 describe('BrowserTools', () => {
+  afterEach(() => { _resetPanelBrowserTargetsForTesting(); });
   beforeEach(() => {
-    unregisterPanelBrowserAgent('panel-owner');
+    _resetPanelBrowserTargetsForTesting();
     resetTools();
     resetBrowserTools();
     _resetGrantRequestsForTesting();
@@ -1034,6 +1038,50 @@ describe('BrowserTools', () => {
   });
   describe('Panel Browser zero-wire targets', () => {
     beforeEach(() => { startPanelBrowserTargets(); });
+    it.each(['panel-browser:panel-owner:tab-1', 'panel-browser:malformed:extra:part'])('reserves legacy registration namespace %s without changing the paused owned tab', async legacyId => {
+      const state = registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
+      setPanelBrowserTakeOver('panel-owner', 'tab-1', true);
+      const replacement = webContents.fromId(43)!;
+      vi.mocked(replacement.loadURL).mockClear();
+      expect(registerWebview(legacyId, 43)).toBe(false);
+      const { appLog } = await import('../../log-service');
+      expect(appLog).toHaveBeenCalledWith('core:security', 'warn', 'Browser webview registration refused', { meta: { widgetId: legacyId, webContentsId: 43, reason: 'reserved-panel-target' } });
+      unregisterWebview(legacyId);
+      expect(isBrowserTakenOver(state.targetId)).toBe(true);
+      expect(listPanelBrowserState()[0].takenOver).toBe(true);
+      const tool = getScopedToolList('panel-owner').find(t => t.name.endsWith('__navigate'))!;
+      const paused = await callTool('panel-owner', tool.name, { url: 'https://example.com' });
+      expect(JSON.stringify(paused)).toContain('User has taken over');
+      expect(replacement.loadURL).not.toHaveBeenCalled();
+      setPanelBrowserTakeOver('panel-owner', 'tab-1', false);
+      expect((await callTool('panel-owner', tool.name, { url: 'https://example.com' })).isError).toBeFalsy();
+      expect(getMockWc().loadURL).toHaveBeenCalledWith('https://example.com');
+      expect(replacement.loadURL).not.toHaveBeenCalled();
+    });
+    it('requires a fully parsed identity for the internal owned-tab entry points', () => {
+      registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
+      setPanelBrowserTakeOver('panel-owner', 'tab-1', true);
+      for (const id of ['widget-1', 'panel-browser:', 'panel-browser:panel-owner:tab-1:extra']) {
+        expect(registerOwnedPanelWebview(id, 43)).toBe(false);
+        unregisterOwnedPanelWebview(id);
+      }
+      expect(isBrowserTakenOver('panel-browser:panel-owner:tab-1')).toBe(true);
+    });
+    it('resets targets and subscriptions together and allows a clean restart', async () => {
+      registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
+      setPanelBrowserTakeOver('panel-owner', 'tab-1', true);
+      const staleListener = vi.fn();
+      onPanelBrowserStateChanged(staleListener);
+      _resetPanelBrowserTargetsForTesting();
+      expect(listPanelBrowserState()).toEqual([]);
+      expect(bindingManager.getBindingsForAgent('panel-owner')).toEqual([]);
+      expect(isBrowserTakenOver('panel-browser:panel-owner:tab-1')).toBe(false);
+      startPanelBrowserTargets();
+      registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
+      const tool = getScopedToolList('panel-owner').find(t => t.name.endsWith('__navigate'))!;
+      expect((await callTool('panel-owner', tool.name, { url: 'https://example.com' })).isError).toBeFalsy();
+      expect(staleListener).not.toHaveBeenCalled();
+    });
     it('binds only its owner, survives rebuilds, drives and pauses without a canvas wire', async () => {
       const state = registerPanelBrowserTab({ agentId: 'panel-owner', tabId: 'tab-1', webContentsId: 42 });
       expect(bindingManager.getBindingsForAgent('panel-owner').map(b => b.targetId)).toEqual([state.targetId]);

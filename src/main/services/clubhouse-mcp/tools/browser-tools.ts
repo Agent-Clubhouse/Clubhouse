@@ -11,7 +11,7 @@ import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval'
 import { callerGrants } from '../grant-check';
 import { BROWSER_WEBVIEW_PARTITION } from '../../../../shared/browser-partition';
 import { bindingManager } from '../binding-manager';
-import { panelBrowserOwner } from '../../../../shared/panel-browser';
+import { panelBrowserOwner, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from '../../../../shared/panel-browser';
 import type { McpCommandDefinition } from '../mcp-adapter';
 import { mcpAdapter } from '../mcp-adapter';
 import type { McpToolResult } from '../types';
@@ -105,9 +105,23 @@ function notReadyMessage(widgetId: string): string {
 }
 
 export function registerWebview(widgetId: string, webContentsId: number): boolean {
+  if (isReservedPanelBrowserTargetId(widgetId)) {
+    appLog('core:security', 'warn', 'Browser webview registration refused', { meta: { widgetId, webContentsId, reason: 'reserved-panel-target' } });
+    return false;
+  }
+  return registerValidatedWebview(widgetId, webContentsId);
+}
+
+/** Main-only owned-tab entry point; never expose through legacy canvas IPC. */
+export function registerOwnedPanelWebview(targetId: string, webContentsId: number): boolean {
+  if (parsePanelBrowserTargetId(targetId) === null) return false;
+  return registerValidatedWebview(targetId, webContentsId);
+}
+
+function registerValidatedWebview(widgetId: string, webContentsId: number): boolean {
   const refuse = (reason: string): false => {
     // Drop any earlier registration too, so a refused id never leaves a stale target.
-    unregisterWebview(widgetId);
+    unregisterRegisteredWebview(widgetId);
     refusedRegistrations.set(widgetId, reason);
     appLog('core:security', 'warn', 'Browser webview registration refused', { meta: { widgetId, webContentsId, reason } });
     return false;
@@ -118,7 +132,7 @@ export function registerWebview(widgetId: string, webContentsId: number): boolea
   if (wc.getType() !== 'webview') return refuse('not-a-webview');
   if (wc.session !== session.fromPartition(BROWSER_WEBVIEW_PARTITION)) return refuse('wrong-session');
   refusedRegistrations.delete(widgetId);
-  if (webviewRegistry.has(widgetId) && webviewRegistry.get(widgetId) !== webContentsId) unregisterWebview(widgetId);
+  if (webviewRegistry.has(widgetId) && webviewRegistry.get(widgetId) !== webContentsId) unregisterRegisteredWebview(widgetId);
   webviewRegistry.set(widgetId, webContentsId);
   if (!targetEpochs.has(widgetId)) targetEpochs.set(widgetId, {});
   appLog('core:mcp', 'debug', 'Webview registered', { meta: { widgetId, webContentsId } });
@@ -126,6 +140,17 @@ export function registerWebview(widgetId: string, webContentsId: number): boolea
 }
 
 export function unregisterWebview(widgetId: string): void {
+  if (isReservedPanelBrowserTargetId(widgetId)) return;
+  unregisterRegisteredWebview(widgetId);
+}
+
+/** Main-only counterpart to owned-tab registration. */
+export function unregisterOwnedPanelWebview(targetId: string): void {
+  if (parsePanelBrowserTargetId(targetId) === null) return;
+  unregisterRegisteredWebview(targetId);
+}
+
+function unregisterRegisteredWebview(widgetId: string): void {
   for (const invalidate of pendingEvaluations.get(widgetId) ?? []) invalidate();
   const wcId = webviewRegistry.get(widgetId);
   if (wcId !== undefined) {
