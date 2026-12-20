@@ -117,8 +117,10 @@ afterEach(async () => {
   // stop clears their maps/timers. Clearing those maps does not join promises.
   connected = false;
   try {
-    await syncDirectionsOutcome(OTHER);
-    await flushOutbox(OTHER);
+    const [syncResult] = await Promise.allSettled([syncDirectionsOutcome(OTHER)]);
+    const [flushResult] = await Promise.allSettled([flushOutbox(OTHER)]);
+    if (syncResult.status === 'rejected') throw syncResult.reason;
+    if (flushResult.status === 'rejected') throw flushResult.reason;
   } finally {
     stop();
     vi.restoreAllMocks();
