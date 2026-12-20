@@ -19,10 +19,13 @@ export function legacyPluginTabs(plugins: Record<string, PluginRegistryEntry>, p
   });
 }
 export function useLegacyPluginTabs(projectId: string | null): LegacyPluginTab[] {
-  const store = usePluginStore();
+  const plugins = usePluginStore(s => s.plugins);
+  const projectEnabled = usePluginStore(s => s.projectEnabled);
+  const appEnabled = usePluginStore(s => s.appEnabled);
+  const modules = usePluginStore(s => s.modules);
   const activeHostId = useUIStore(s => s.activeHostId);
   const hostId = (projectId ? parseNamespacedId(projectId)?.satelliteId : null) ?? activeHostId;
   const matches = useRemoteProjectStore(s => hostId ? s.pluginMatchState[hostId] : undefined);
-  return legacyPluginTabs(store.plugins, projectId ? store.projectEnabled[projectId] ?? [] : [], store.appEnabled)
-    .filter(tab => !!store.modules[tab.id] && (!hostId || hostId === 'local' || matches?.some(match => match.id === tab.id && match.status === 'matched' && match.annexEnabled)));
+  return legacyPluginTabs(plugins, projectId ? projectEnabled[projectId] ?? [] : [], appEnabled)
+    .filter(tab => !!modules[tab.id] && (!hostId || hostId === 'local' || matches?.some(match => match.id === tab.id && match.status === 'matched' && match.annexEnabled)));
 }
