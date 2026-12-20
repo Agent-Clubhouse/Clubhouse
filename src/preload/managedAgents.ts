@@ -1,6 +1,7 @@
 import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type {
+  InertManagedPartSummary,
   ManagedAgentSetup,
   ManagedAgentStatus,
   ManagedConvertPreview,
@@ -13,8 +14,12 @@ import type {
   ManagedPersonaCopiesRemoval,
   ManagedPlainChoice,
   ManagedPlainPreview,
+  ManagedPluginDiscoveryResult,
+  ManagedPluginImportPreview,
+  ManagedPluginInspection,
   ManagedPreview,
   ManagedResult,
+  ManagedSetupProjectionPreview,
   ManagedTemplate,
   ManagedTemplateChange,
   ManagedTemplatePushTarget,
@@ -116,6 +121,21 @@ const managed = {
     ipcRenderer.on(IPC.MANAGED.CHANGED, handler);
     return () => { ipcRenderer.removeListener(IPC.MANAGED.CHANGED, handler); };
   },
+  /** Managed plugins (#6004 Phase 1): list imported plugins in the library. */
+  listPlugins: () => call<InertManagedPartSummary[]>(IPC.MANAGED.LIST_PLUGINS),
+  /** Safe metadata & constituent inspection for one imported managed plugin. */
+  inspectPlugin: (id: string) => call<ManagedPluginInspection>(IPC.MANAGED.INSPECT_PLUGIN, id),
+  /** Discover plugin candidates in registered project sources (inert, read-only). */
+  discoverPlugins: (projectPath?: string) => call<ManagedPluginDiscoveryResult[]>(IPC.MANAGED.DISCOVER_PLUGINS, projectPath),
+  /** Preview importing a discovered plugin candidate as an independent disabled copy. */
+  previewPluginImport: (projectPath: string, candidateId: string, name?: string) =>
+    call<ManagedPluginImportPreview>(IPC.MANAGED.PREVIEW_PLUGIN_IMPORT, projectPath, candidateId, name),
+  /** Import a discovered plugin candidate as an independent disabled copy. */
+  importPlugin: (projectPath: string, candidateId: string, name: string) =>
+    call<InertManagedPartSummary>(IPC.MANAGED.IMPORT_PLUGIN, projectPath, candidateId, name),
+  /** Live canonical plugin projection & Antigravity 24,000-byte UTF-8 budget preview. */
+  previewSetup: (input: { setup: SetupInput; provider?: string; projectPath?: string; agentId?: string }) =>
+    call<ManagedSetupProjectionPreview>(IPC.MANAGED.PREVIEW_SETUP, input),
 };
 
 export const managedAgents = { managed };

@@ -7,20 +7,23 @@ import {
   type ManagedAgentSetup,
   type ManagedPartKind,
   type ManagedPartSummary,
+  type ManagedPluginSelection,
   type ManagedPreview,
   type ManagedSettingsRow,
   type ManagedTemplateSettings,
 } from '../../../shared/managed-agents-types';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { Toggle } from '../../components/Toggle';
 import { BlockList, type BuilderAgent } from './BlockList';
 import { LibraryPanel, PartToggleList } from './LibraryPanel';
 import { PartDialog } from './PartDialog';
+import { AntigravityBudgetBanner, PluginProjectionDiagnostics, PluginSelectionSection } from './PluginBuilderSection';
 import { ProjectPartsSection } from './ProjectParts';
 import { DroppedEnvNote } from './parts-ui';
-import { ManagedUiError, errorText, managed, unwrap, useManagedParts } from './managedApi';
+import { ManagedUiError, errorText, managed, unwrap, useManagedParts, useSetupProjectionPreview } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 
-export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'preview';
+export type BuilderTab = 'instructions' | 'skills' | 'mcp' | 'plugins' | 'preview';
 export type SetupDraft = Omit<ManagedAgentSetup, 'version'>;
 
 export type BuilderTarget =
@@ -30,6 +33,8 @@ export type BuilderTarget =
     value: SetupDraft;
     onChange: (next: SetupDraft) => void;
     agentName?: string;
+    /** Optional target provider id (e.g. template CLI) for live Antigravity byte-budget previews. */
+    provider?: string;
     /** New agent: the project and settings Preview renders the draft with. */
     preview?: { projectPath: string; settings: ManagedTemplateSettings };
   };
@@ -70,7 +75,13 @@ export function useBuilderSetup(target: BuilderTarget): {
     void unwrap(managed().getSetup(projectPath, agentId))
       .then((s) => {
         if (mine !== seq.current) return;
-        setLoaded(s ? { blocks: s.blocks, skills: s.skills, mcps: s.mcps, ...(s.templateId && { templateId: s.templateId }) } : null);
+        setLoaded(s ? {
+          blocks: s.blocks,
+          skills: s.skills,
+          mcps: s.mcps,
+          ...(s.plugins && s.plugins.length > 0 && { plugins: s.plugins }),
+          ...(s.templateId && { templateId: s.templateId }),
+        } : null);
         setError(null);
         setSaveFailure((f) => f && { ...f, showing: 'saved' });
       })
@@ -145,12 +156,32 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const agentName = agent?.agentName ?? (target.kind === 'draft' ? target.agentName : undefined);
   // The project whose repository parts are offered: the agent's, or a New agent's. A template has none.
   const projectPath = agent?.projectPath ?? (target.kind === 'draft' ? target.preview?.projectPath : undefined);
+  const targetProvider = target.kind === 'draft'
+    ? (target.preview?.settings.orchestrator ?? target.provider)
+    : undefined;
+  const isAntigravity = targetProvider === ANTIGRAVITY_PROVIDER_ID;
+  const hasPlugins = (setup?.plugins?.length ?? 0) > 0;
+  const shouldPreviewProjection = !!setup && (tab === 'plugins' || isAntigravity || hasPlugins);
+  const projectionPreview = useSetupProjectionPreview(
+    shouldPreviewProjection && setup
+      ? {
+          setup,
+          ...(targetProvider && { provider: targetProvider }),
+          ...(projectPath && { projectPath }),
+          ...(agent && { agentId: agent.agentId }),
+        }
+      : null,
+    shouldPreviewProjection,
+  );
 
   if (!setup) {
     return <p className="text-[13px] text-ctp-overlay1 py-3">{error ?? 'Loading…'}</p>;
   }
 
   const update = (kind: ManagedPartKind, ids: string[]) => { void save({ ...setup, [listKey(kind)]: ids }); };
+  const updatePlugins = (plugins: ManagedPluginSelection[]) => {
+    void save({ ...setup, plugins });
+  };
   const skillParts = skills.value;
   const toggle = (kind: ManagedPartKind, id: string, on: boolean) => {
     // The Clubhouse MCP part is always on (saveSetup adds it back anyway).
@@ -233,6 +264,9 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
       {(error || actionError) && <p role="alert" className="text-xs text-ctp-error">{error ?? actionError}</p>}
       {saveFailure?.showing === 'edit' && error && <p className="text-xs text-ctp-warning">These values may not be saved.</p>}
       {(tab === 'instructions' || tab === 'skills' || tab === 'mcp') && repoParts(tab === 'instructions' ? 'block' : tab === 'skills' ? 'skill' : 'mcp')}
+      {tab === 'instructions' && (isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
+        <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} />
+      )}
       {tab === 'instructions' && (
         <div className="flex flex-col gap-4 min-w-0">
           <BlockList
@@ -295,6 +329,15 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
           onNew={() => setDialog({ kind: 'mcp' })}
         />
       )}
+      {tab === 'plugins' && (
+        <PluginSelectionSection
+          selections={setup.plugins ?? []}
+          onChange={updatePlugins}
+          projection={projectionPreview.value?.pluginProjection}
+          antigravityBudget={projectionPreview.value?.antigravityBudget}
+          showAntigravityBudget={isAntigravity || !!(projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)}
+        />
+      )}
       {tab === 'preview' && agent && <PreviewPane agent={agent} setup={target.kind === 'draft' ? setup : undefined} />}
       {tab === 'preview' && !agent && target.kind === 'draft' && target.preview && (
         <PreviewPane draft={{ projectPath: target.preview.projectPath, name: agentName ?? '', setup, settings: target.preview.settings }} />
@@ -331,7 +374,16 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
     let cancelled = false;
     const load = () => {
       const request = draft
-        ? managed().previewDraft(draft.projectPath, { name: draft.name, setup: { blocks: draft.setup.blocks, skills: draft.setup.skills, mcps: draft.setup.mcps }, settings: draft.settings })
+        ? managed().previewDraft(draft.projectPath, {
+            name: draft.name,
+            setup: {
+              blocks: draft.setup.blocks,
+              skills: draft.setup.skills,
+              mcps: draft.setup.mcps,
+              ...(draft.setup.plugins !== undefined && { plugins: draft.setup.plugins }),
+            },
+            settings: draft.settings,
+          })
         : agent ? managed().preview(agent.projectPath, agent.agentId, setup) : null;
       if (!request) return;
       void unwrap(request)
@@ -350,6 +402,8 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
   const runningText = running ? (showWildcards ? running.rawInstructions : running.instructions) : '';
   return (
     <div className="flex flex-col gap-4" data-testid="managed-preview">
+      <AntigravityBudgetBanner budget={preview.antigravityBudget} testId="managed-preview-antigravity-budget" />
+      <PluginProjectionDiagnostics projection={preview.pluginProjection} nativePreflight={preview.nativeInputPreflight} />
       <section>
         <div className="flex items-center gap-2 mb-1">
           <h3 className="text-[13px] font-semibold text-ctp-text">Instructions <span className="font-normal text-xs text-ctp-overlay1">{preview.blocks.length} blocks, {text ? lines.length : 0} lines</span></h3>
@@ -416,6 +470,19 @@ export function PreviewPane({ agent, setup, draft }: { agent?: BuilderAgent; set
           )}
         </section>
       </div>
+      {preview.pluginProjection && preview.pluginProjection.plugins.length > 0 && (
+        <section data-testid="managed-preview-plugins">
+          <h3 className="text-[13px] font-semibold text-ctp-text mb-1">Managed plugins</h3>
+          <ul className="flex flex-col gap-1 text-xs">
+            {preview.pluginProjection.plugins.map((pl) => (
+              <li key={pl.id} className="text-ctp-text">
+                <span className="font-medium">{pl.name}</span>{' '}
+                <span className="text-ctp-overlay1">r{pl.revision} · {pl.enabled ? (pl.blocked ? 'Blocked' : 'Enabled') : 'Disabled'}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {preview.missing.length > 0 && <p className="text-xs text-ctp-warning">{preview.missing.length} part{preview.missing.length === 1 ? '' : 's'} in this setup no longer exist and are skipped.</p>}
       <OutsideTheSetup preview={preview} />
     </div>

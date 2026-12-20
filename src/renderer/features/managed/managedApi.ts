@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  InertManagedPartSummary,
   ManagedAgentSetup,
   ManagedAgentStatus,
   ManagedErrorCode,
@@ -12,6 +13,7 @@ import type {
   ManagedPartSummary,
   ManagedPersonaCopies,
   ManagedResult,
+  ManagedSetupProjectionPreview,
   ManagedTemplate,
   ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
@@ -84,6 +86,24 @@ function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, sub
 
 export function useManagedParts(kind: ManagedPartKind, enabled = true) {
   return useLive<ManagedPartSummary[]>(() => unwrap(managed().listParts(kind)), [kind], enabled);
+}
+
+/** Imported managed plugins in the library (#6004 Phase 1), refetched when managed state changes. */
+export function useManagedPlugins(enabled = true) {
+  return useLive<InertManagedPartSummary[]>(() => unwrap(managed().listPlugins()), [], enabled);
+}
+
+/** Live canonical plugin projection and Antigravity 24,000-byte UTF-8 budget preview (#6004). */
+export function useSetupProjectionPreview(
+  input: { setup: Omit<ManagedAgentSetup, 'version'>; provider?: string; projectPath?: string; agentId?: string } | null,
+  enabled = true,
+) {
+  const key = input ? JSON.stringify(input) : '';
+  return useLive<ManagedSetupProjectionPreview | null>(
+    () => (input ? unwrap(managed().previewSetup(input)) : Promise.resolve(null)),
+    [key],
+    enabled && !!input,
+  );
 }
 
 /** What a project's repository offers under .clubhouse/parts/, read again whenever parts change. */

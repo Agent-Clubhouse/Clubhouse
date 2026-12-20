@@ -199,7 +199,15 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
     };
     if (isManagedAgent && builderTarget) {
       content.instructions = <ManagedBuilder target={builderTarget} tab="instructions" />;
-      content.skills = <ManagedBuilder target={builderTarget} tab="skills" />;
+      content.skills = (
+        <div className="flex flex-col gap-6">
+          <ManagedBuilder target={builderTarget} tab="skills" />
+          <section aria-label="Managed plugins" className="pt-4 border-t border-surface-0">
+            <h3 className="text-[13px] font-semibold text-ctp-text mb-2">Managed plugins</h3>
+            <ManagedBuilder target={builderTarget} tab="plugins" />
+          </section>
+        </div>
+      );
       content.mcp = <ManagedBuilder target={builderTarget} tab="mcp" />;
     }
     // Every page stays mounted and only the selected one shows, so edits held
@@ -225,6 +233,9 @@ const LocalAgentSettingsView = memo(function LocalAgentSettingsView({ agent }: P
         </ClassicSection>
         <ClassicSection page="mcp" title="MCP servers" sub={builderNote ?? 'Sign-in comes from your environment'}>
           <ManagedBuilder target={builderTarget} tab="mcp" />
+        </ClassicSection>
+        <ClassicSection page="skills" title="Managed plugins" sub={builderNote ?? 'Skills and always-on rules delivered; scoped rules, MCPs and hooks stay inert'}>
+          <ManagedBuilder target={builderTarget} tab="plugins" />
         </ClassicSection>
         {general}
         {grantsSection}
