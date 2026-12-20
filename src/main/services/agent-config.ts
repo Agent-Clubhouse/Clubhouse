@@ -53,7 +53,7 @@ import {
   isDispatcherHelpersPath,
   isDispatcherPath,
 } from './dispatcher/dispatcher-paths';
-import { CLUBHOUSE_MCP_PART_ID, type ManagedAgentSetup, type ManagedMigration, type ManagedMigrationFailure } from '../../shared/managed-agents-types';
+import { CLUBHOUSE_MCP_PART_ID, managedPluginSelections, type ManagedAgentSetup, type ManagedMigration, type ManagedMigrationFailure } from '../../shared/managed-agents-types';
 import { noteManagedSettingsChanged } from './managed-agents/changed-notice';
 import { forgetDelivery } from './managed-agents/delivery-records';
 import { removeAgentChatMedia } from './agent-runtime/chat-media-retention';
@@ -5830,12 +5830,17 @@ async function setManagedSetupInner(projectPath: string, agentId: string, setup:
   const persistenceBefore = precondition?.persistence ? cloneAgent(agent) : undefined;
   const managedBefore = managedAuditFields(agent);
   if (setup) {
+    if (setup.version !== 1 && setup.version !== 2) throw new Error('Managed setup version is unsupported.');
+    if (agent.managed && agent.managed.version !== 1 && agent.managed.version !== 2) throw new Error('Saved managed setup version is unsupported.');
+    if (agent.managed?.plugins?.length && setup.plugins === undefined) throw new Error('Explicitly preserve or clear managed plugin selections.');
+    const plugins = managedPluginSelections(setup.plugins);
     // Switched once, by hand or on its own: never switched automatically again, even after Stop managing (D59).
     if (!agent.managed && !agent.switchedToManagedAt) agent.switchedToManagedAt = new Date().toISOString();
     // The Clubhouse MCP part is in every managed setup and can't be left out: the Clubhouse MCP always runs.
     const mcps = setup.mcps.includes(CLUBHOUSE_MCP_PART_ID) ? [...setup.mcps] : [CLUBHOUSE_MCP_PART_ID, ...setup.mcps];
     agent.managed = {
-      version: 1, blocks: [...setup.blocks], skills: [...setup.skills], mcps,
+      version: plugins.length ? 2 : 1, blocks: [...setup.blocks], skills: [...setup.skills], mcps,
+      ...(plugins.length ? { plugins } : {}),
       ...(setup.templateId ? { templateId: setup.templateId } : {}),
       // Bookkeeping for Details (D90, D91): what start_helper changed, and who saved it when.
       ...(setup.helperChanges ? { helperChanges: { added: [...setup.helperChanges.added], removed: [...setup.helperChanges.removed] } } : {}),
