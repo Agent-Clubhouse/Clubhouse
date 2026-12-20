@@ -8,7 +8,7 @@ import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixture
 vi.mock('../telemetry/local-control', () => ({ getLogDir: () => '/nonexistent-log-dir' }));
 vi.mock('./log-settings', () => ({ getSettings: () => ({ enabled: true, namespaces: {}, minLogLevel: 'info' }) }));
 vi.mock('./provider-quota', () => ({ readProviderQuota: vi.fn(), forceProviderQuota: vi.fn(), peekQuotaWindowTimes: vi.fn(() => ({})) }));
-vi.mock('./quota-history', () => ({ quotaHistory: vi.fn(() => ({})) }));
+vi.mock('./quota-history', () => ({ quotaHistory: vi.fn(() => ({})), quotaHistoryV2: vi.fn(() => ({})) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { forceProviderQuota, readProviderQuota } from './provider-quota';
@@ -141,5 +141,56 @@ describe('readUsageSummary', () => {
     expect(summary.providers.find((p) => p.id === 'codex-cli')?.usage).toMatchObject({ turns: 1, input: 3 });
     expect(summary.roles).toEqual([expect.objectContaining({ role: 'helper', turns: 1 })]);
     expect(await readUsageRecords(dir, '2026-11-24')).toHaveLength(1);
+  });
+
+  it('attaches provider-scoped role attribution without copying global totals', async () => {
+    fs.writeFileSync(path.join(dir, 'telemetry-roles.jsonl'), [
+      line({ agentId: 'a', sessionId: 's', turnId: 't1', provider: 'codex-cli', role: 'helper', input: 100, output: 10 }),
+      line({ agentId: 'b', sessionId: 's', turnId: 't2', provider: 'codex-cli', role: 'orchestrator', input: 50, output: 5 }),
+      line({ agentId: 'c', sessionId: 's', turnId: 't3', provider: 'claude-code', role: 'dispatcher', input: 20, output: 2 }),
+    ].join('\n') + '\n');
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => quota), linesRecorded: true });
+    const byId = Object.fromEntries(summary.providers.map((p) => [p.id, p]));
+
+    expect(byId['codex-cli'].roles).toEqual([
+      expect.objectContaining({ role: 'helper', turns: 1, input: 100, output: 10 }),
+      expect.objectContaining({ role: 'orchestrator', turns: 1, input: 50, output: 5 }),
+    ]);
+    expect(byId['claude-code'].roles).toEqual([
+      expect.objectContaining({ role: 'dispatcher', turns: 1, input: 20, output: 2 }),
+    ]);
+    // Providers with no logged turns get an honest empty list, never global totals.
+    expect(byId['copilot-cli'].roles).toEqual([]);
+    expect(byId['antigravity-cli'].roles).toEqual([]);
+    expect(summary.roles.map((r) => r.role)).toEqual(['dispatcher', 'helper', 'orchestrator']);
+  });
+
+  it('attaches detached, bounded 15-day quotaHistory series for reader providers and omits empty or unknown ones', async () => {
+    const reset1 = NOW - 2 * 86_400_000;
+    const reset2 = NOW + 5 * 86_400_000;
+    const sourceSamples = [
+      { at: NOW - 4 * 86_400_000, usedPercent: 30, resetsAt: reset1, activity: { fixedActive: 1, helperActive: 0 } },
+      { at: NOW - 3 * 86_400_000, usedPercent: 85, resetsAt: reset1, activity: { fixedActive: 1, helperActive: 2 } },
+      { at: NOW - 86_400_000, usedPercent: 15, resetsAt: reset2 },
+      { at: NOW, usedPercent: 40, resetsAt: reset2 },
+    ];
+    const historyV2 = vi.fn((id: string) => (id === 'codex-cli' ? { weekly: sourceSamples } : {}));
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => quota), historyV2: historyV2 as never, linesRecorded: true });
+    const byId = Object.fromEntries(summary.providers.map((p) => [p.id, p]));
+
+    expect(byId['codex-cli'].quotaHistory).toEqual([
+      {
+        windowKey: 'weekly',
+        label: 'Weekly',
+        samples: sourceSamples,
+      },
+    ]);
+    // Detached copy: mutating the source array does not mutate the summary.
+    sourceSamples[0].usedPercent = 99;
+    expect(byId['codex-cli'].quotaHistory![0].samples[0].usedPercent).toBe(30);
+    // Providers with empty history or quotaKind 'unknown' omit quotaHistory.
+    expect(byId['claude-code']).not.toHaveProperty('quotaHistory');
+    expect(byId['copilot-cli']).not.toHaveProperty('quotaHistory');
+    expect(historyV2).not.toHaveBeenCalledWith('copilot-cli', expect.anything());
   });
 });
