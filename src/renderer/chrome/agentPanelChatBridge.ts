@@ -1,12 +1,12 @@
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import type { FileEvent, FilesAPI } from '../../shared/plugin-types';
-import type { AgentHookEvent } from '../../shared/types';
+import type { Agent, AgentHookEvent } from '../../shared/types';
 import type { ChatEvent } from '../../shared/chat';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
 import { namespacedAgentId, namespacedProjectId, useRemoteProjectStore } from '../stores/remoteProjectStore';
-import { onRemoteChatEvent, useAnnexClientStore } from '../stores/annexClientStore';
+import { onRemoteChatEvent, useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
 import { useChatStore, type ToolCallItem } from '../stores/chatStore';
 import { remoteFiles } from '../plugins/remote-files';
 import { tel } from '../telemetry';
@@ -268,21 +268,21 @@ export const usePanelChatBridge = create<{ references: Record<string, PanelChatR
 
 /** The composer is given its routing id; recover the full identity instead of using the active agent. */
 export function usePanelChatReferences(agentId?: string) {
-  useAgentStore(s => s.agents);
-  useRemoteProjectStore(s => s.remoteAgents);
-  useAnnexClientStore(s => s.satellites);
-  const scope = agentId ? composerPanelScope(agentId) : null;
+  const agents = useAgentStore(s => s.agents);
+  const remoteAgents = useRemoteProjectStore(s => s.remoteAgents);
+  const satellites = useAnnexClientStore(s => s.satellites);
+  const scope = agentId ? composerPanelScope(agentId, agents ?? {}, remoteAgents ?? {}, satellites ?? []) : null;
   const key = scope ? panelScopeKey(scope) : '';
   const references = usePanelChatBridge(s => s.references[key] ?? EMPTY_REFERENCES);
   return { references, remove: (ids: string[]) => usePanelChatBridge.getState().remove(key, ids) };
 }
 
-function composerPanelScope(agentId: string): AgentPanelScope | null {
-  const local = useAgentStore.getState().agents[agentId];
+function composerPanelScope(agentId: string, agents: Record<string, Agent>, remoteAgents: Record<string, Agent>, satellites: readonly SatelliteConnection[]): AgentPanelScope | null {
+  const local = agents[agentId];
   if (local && !agentId.startsWith('remote||')) return { hostId: 'local', projectId: local.projectId, agentId };
-  const remote = useRemoteProjectStore.getState().remoteAgents[agentId];
+  const remote = remoteAgents[agentId];
   if (!remote) return null;
-  for (const host of useAnnexClientStore.getState().satellites) {
+  for (const host of satellites) {
     if (!host.fingerprint || !remote.projectId) continue;
     const prefix = `remote||${host.id}||`;
     if (agentId.startsWith(prefix) && remote.projectId.startsWith(prefix)) return {
