@@ -1,0 +1,83 @@
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('electron', () => ({ app: {}, BrowserWindow: vi.fn(), ipcMain: {}, session: {}, webContents: {} }));
+import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, agentArtifactCsp, authorizeAgentArtifact, type ArtifactAuthorization } from './agent-artifact-sandbox';
+import { artifactJson, artifactOperation, artifactKey } from './agent-artifact/validation';
+import type { IpcMainInvokeEvent } from 'electron';
+
+const binding = { hostId: 'host', pairingIncarnation: 'pair', projectId: 'project', agentId: 'agent', artifactId: 'artifact', immutableVersion: '1', clearGeneration: 0 };
+const entries = () => [{ name: 'index.html', bytes: Buffer.from('<script src="app.js"></script>') }, { name: 'app.js', bytes: Buffer.from('window.loaded=true') }, { name: 'data.json', bytes: Buffer.from('{"ok":true}') }];
+
+describe('agent artifact sealed opaque profile', () => {
+  it('serves only copied admitted bytes under a fresh authority for every binding/version', async () => {
+    const input = entries(), manifest = new AgentArtifactManifest(binding, input);
+    input[1].bytes.fill(0);
+    expect(await manifest.response(new Request(manifest.origin + '/app.js'), false).text()).toBe('window.loaded=true');
+    for (const immutableVersion of ['1', '2']) {
+      const other = new AgentArtifactManifest({ ...binding, immutableVersion }, entries());
+      expect(other.origin).not.toBe(manifest.origin);
+      expect(manifest.response(new Request(other.origin + '/data.json'), true).status).toBe(403);
+    }
+    for (const path of ['/other.js', '/app.js?x=1', '/%61pp.js', '/App.js']) expect(manifest.response(new Request(manifest.origin + path), false).status).toBe(403);
+    expect(manifest.response(new Request(manifest.origin + '/app.js', { method: 'POST' }), true).status).toBe(403);
+    for (const name of ['Cookie', 'Authorization']) expect(manifest.response(new Request(manifest.origin + '/app.js', { headers: { [name]: 'secret' } }), true).status).toBe(403);
+  });
+  it('bounds and rejects path aliases, executable MIME fallbacks, collisions and oversized manifests', () => {
+    for (const name of ['../app.js', 'folder//app.js', '%2fapp.js', 'app.js.', 'app.svg', 'other.html', 'a:b.js', 'a\\b.js']) expect(() => new AgentArtifactManifest(binding, [...entries(), { name, bytes: Buffer.from('x') }])).toThrow();
+    expect(() => new AgentArtifactManifest(binding, [...entries(), { name: 'APP.js', bytes: Buffer.from('x') }])).toThrow();
+    expect(() => new AgentArtifactManifest(binding, Array.from({ length: 501 }, (_, i) => ({ name: `${i}.js`, bytes: Buffer.from('x') })))).toThrow();
+    expect(() => new AgentArtifactManifest(binding, [{ name: 'index.html', bytes: Buffer.alloc(32 * 1024 * 1024 + 1) }])).toThrow();
+  });
+  it.each([false, true])('uses exact credentialless headers and first-token hash guard (remote=%s)', async (remote) => {
+    const manifest = new AgentArtifactManifest(binding, entries());
+    const response = manifest.response(new Request(manifest.origin + '/index.html'), remote);
+    const csp = response.headers.get('content-security-policy')!;
+    expect(csp).toBe(agentArtifactCsp(remote));
+    expect(csp).toContain("sandbox allow-scripts");
+    expect(csp).not.toMatch(/allow-same-origin|unsafe-inline|unsafe-eval/);
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('access-control-allow-origin')).toBe('null');
+    expect(response.headers.has('access-control-allow-credentials')).toBe(false);
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect((await response.text()).startsWith('<!doctype html><script>' + AGENT_ARTIFACT_GUARD + '</script>')).toBe(true);
+  });
+});
+
+describe('agent artifact native document authorization', () => {
+  const make = () => {
+    const frame = { parent: null, url: 'https://view.agent-artifact.invalid/index.html' };
+    const guest = { mainFrame: frame, isDestroyed: () => false };
+    const authorization = { guest, frame, url: frame.url, documentGeneration: 'host-generation', live: true } as unknown as ArtifactAuthorization;
+    const event = { sender: guest, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    return { authorization, event };
+  };
+  it('accepts exactly the mounted native main frame and current generation', () => {
+    const { authorization, event } = make();
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(true);
+    for (const generation of ['old', null, { documentGeneration: 'host-generation' }]) expect(authorizeAgentArtifact(authorization, event, generation)).toBe(false);
+    expect(authorizeAgentArtifact({ ...authorization, live: false }, event, 'host-generation')).toBe(false);
+  });
+  it('rejects spoofed WebContents, same-URL subframes, replaced frames and detached guests', () => {
+    const { authorization, event } = make();
+    expect(authorizeAgentArtifact(authorization, { ...event, sender: {} as IpcMainInvokeEvent['sender'] }, 'host-generation')).toBe(false);
+    expect(authorizeAgentArtifact(authorization, { ...event, senderFrame: { ...authorization.frame, parent: authorization.frame } as IpcMainInvokeEvent['senderFrame'] }, 'host-generation')).toBe(false);
+    expect(authorizeAgentArtifact(authorization, { ...event, senderFrame: null }, 'host-generation')).toBe(false);
+    Object.defineProperty(authorization.guest, 'mainFrame', { value: {} });
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
+  });
+});
+
+describe('closed bounded data operations', () => {
+  it('accepts the five operations and rejects target IDs/generic actions', () => {
+    for (const value of [{ op: 'get', key: 'x' }, { op: 'set', key: 'x', value: [1, null, true] }, { op: 'delete', key: 'x' }, { op: 'list', prefix: '' }, { op: 'subscribe' }, { op: 'unsubscribe' }]) expect(() => artifactOperation(value)).not.toThrow();
+    for (const value of [{ op: 'get', key: 'x', artifactId: 'other' }, { op: 'send-chat' }, { op: 'consent' }, { op: 'set', key: 'x' }, { op: 'list' }]) expect(() => artifactOperation(value)).toThrow();
+  });
+  it('rejects multibyte key overflow, accessors, prototype keys, depth, cycles, nodes and non-JSON values', () => {
+    for (const key of ['__proto__', 'constructor', 'prototype', 'é'.repeat(129), '']) expect(() => artifactKey(key)).toThrow();
+    const cyclic: unknown[] = []; cyclic.push(cyclic);
+    let deep: unknown = null; for (let i = 0; i < 34; i++) deep = [deep];
+    const getter = vi.fn();
+    for (const value of [Infinity, undefined, () => {}, new Date(), new Uint8Array(1), cyclic, deep, Array(16385).fill(1), Array(1000000), 'x'.repeat(262145), Object.defineProperty({}, 'value', { get: getter, enumerable: true }), JSON.parse('{"nested":{"__proto__":1}}')]) expect(() => artifactJson(value)).toThrow();
+    expect(getter).not.toHaveBeenCalled();
+  });
+});
