@@ -1,4 +1,9 @@
 export const IPC = {
+  PANEL_BROWSER: {
+    REGISTER_TAB: 'panel-browser:register-tab', UNREGISTER_TAB: 'panel-browser:unregister-tab',
+    UNREGISTER_AGENT: 'panel-browser:unregister-agent', SET_TAKE_OVER: 'panel-browser:set-take-over',
+    LIST_STATE: 'panel-browser:list-state', STATE_CHANGED: 'panel-browser:state-changed',
+  },
   MCP_INSTALL: {
     LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
     ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
