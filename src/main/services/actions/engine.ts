@@ -183,6 +183,12 @@ export interface EngineFacts {
   isDispatcherOwnedAgent?(agentId: string): boolean;
 }
 
+/** An immutable materialized summary and, only for pending text, its final input fence. */
+export interface StallDeliverySummary {
+  readonly summary: string;
+  readonly admission?: () => boolean;
+}
+
 export interface StepContext {
   action: Action;
   runId: string;
@@ -193,9 +199,9 @@ export interface StepContext {
   /** What set the run off. An event's detail ("web is pushed (main)") goes into messages. */
   trigger?: ActionRunTrigger;
   /** Re-read and authorize immediately before delivery. Never copied into run history. */
-  stallSummary?: () => Promise<string>;
-  /** Refuse a materialized pending summary after its source authority or request changes. */
-  stallAdmission?: () => boolean;
+  stallSummary?: () => Promise<StallDeliverySummary>;
+  /** Remote transports cannot retain a source fence: send only these non-interactive details. */
+  stallGenericSummary?: string;
   deliveryChanged?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void;
 }
 
@@ -1690,10 +1696,9 @@ export class ActionsEngine {
     this.fire(action, trigger, wait.chain);
   }
 
-  private async stallSummary(owner: ActionOwner, agentId: string, summary: string, protect: (admission: () => boolean) => void): Promise<string> {
-    protect(() => true); // A generic alert contains no pending interaction text.
+  private async stallSummary(owner: ActionOwner, agentId: string, summary: string): Promise<StallDeliverySummary> {
     const allowed = () => this.started && this.canReadAgent(owner, agentId) && this.deps.facts.isWaiting?.(agentId) === true;
-    if (!allowed()) return summary;
+    if (!allowed()) return { summary };
     const sourceCurrent = this.deps.facts.stallAdmission?.(agentId) ?? (() => true);
     const cached = this.waitingSummaries.get(agentId);
     let pending: StallPendingSummary | undefined;
@@ -1703,18 +1708,18 @@ export class ActionsEngine {
       // telemetry-exempt: a transcript failure keeps the generic alert and still-waiting cached fallback.
     }
     // The transcript read may cross a permission change or a resolved question.
-    if (!allowed() || !sourceCurrent()) return summary;
+    if (!allowed() || !sourceCurrent()) return { summary };
     pending ??= this.waitingSummaries.get(agentId);
     const question = pending?.pendingQuestion?.questions[0];
     const permission = pending?.pendingPermission;
-    if (question || permission) protect(() => allowed() && sourceCurrent() && this.waitingSummaries.get(agentId) === cached);
+    const admission = question || permission ? () => allowed() && sourceCurrent() && this.waitingSummaries.get(agentId) === cached : undefined;
     if (question) {
       summary += ` Pending question: ${question.header ? `${stallText(question.header, 200)}: ` : ''}${stallText(question.prompt, 1000)}`;
       if (question.options?.length) summary += ` Options: ${question.options.slice(0, 4).map((option) => stallText(option.label, 200)).join(' | ')}`;
     } else if (permission) {
       summary += ` Pending permission: ${stallText(permission.title, 300, true)}${permission.detail ? ` — ${stallText(permission.detail, 600, true)}` : ''}`;
     }
-    return stallText(summary, MAX_ALERT_SUMMARY_CHARS);
+    return { summary: stallText(summary, MAX_ALERT_SUMMARY_CHARS), ...(admission && { admission }) };
   }
 
   /**
@@ -2058,11 +2063,10 @@ export class ActionsEngine {
       };
       try {
         const stall = this.stallDeliveries.get(trigger);
-        let admission = () => true;
         result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
           ...(stall && {
-            stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary, (check) => { admission = check; }),
-            stallAdmission: () => admission(),
+            stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary),
+            stallGenericSummary: stall.summary,
           }),
         });
       } catch (err) {

@@ -118,7 +118,7 @@ describe('messages to the Dispatcher (#3037)', () => {
   });
 
   describe('Actions pending-summary input fences (#5508)', () => {
-    async function pendingAction(source: 'agent' | 'project') {
+    async function pendingAction(source: 'agent' | 'project', includePending = true) {
       let readable = true;
       let waiting = true;
       let now = 10_000;
@@ -133,7 +133,7 @@ describe('messages to the Dispatcher (#3037)', () => {
           agentExists: () => true, isRunning: () => true, isWaiting: () => waiting,
           agentName: (id) => id, agentProjectId: () => 'project', projectName: () => 'Project',
           projectIdForPath: () => 'project', repoOwner: () => ({}),
-          pendingStallSummary: async () => ({ pendingQuestion: { questions: [{ prompt: 'private pending question', multiSelect: false, allowFreeText: true }] } }),
+          pendingStallSummary: async () => includePending ? { pendingQuestion: { questions: [{ prompt: 'private pending question', multiSelect: false, allowFreeText: true }] } } : {},
         },
         rights: {
           checkSource: (_owner, trigger) => trigger.kind === 'event' && trigger.source.kind === 'agent' && !readable ? 'agent.read revoked' : null,
@@ -149,13 +149,13 @@ describe('messages to the Dispatcher (#3037)', () => {
       now += 1000;
       tick();
       const context = await captured;
-      const text = await context.stallSummary!();
-      const admission = context.stallAdmission!;
-      const stillAllowed = () => { if (!admission()) throw new Error('Pending interaction no longer readable or waiting'); };
+      const { summary: text, admission } = await context.stallSummary!();
+      const stillAllowed = () => { if (!admission?.()) throw new Error('Pending interaction no longer readable or waiting'); };
       return {
         engine, admission, stillAllowed,
-        request: request({ fromAction: true, text, routed: [{ fromClubhouse: true, text }], admission,
-          wakeBeforeSend: true, messageOptions: { stillAllowed, delivery: 'queued', clientQueue: true, restartQueue: true } }),
+        request: request({ fromAction: true, text, routed: [{ fromClubhouse: true, text }],
+          ...(admission && { admission, wakeBeforeSend: true as const, messageOptions: { stillAllowed, delivery: 'queued' as const, clientQueue: true as const, restartQueue: true as const } }),
+        }),
         revoke: () => { readable = false; }, resolve: () => { waiting = false; },
       };
     }
@@ -202,6 +202,18 @@ describe('messages to the Dispatcher (#3037)', () => {
       try {
         await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: false });
         expect(system.spawnAgent).not.toHaveBeenCalled();
+        expect(mocks.sendMessage).not.toHaveBeenCalled();
+      } finally { action.engine.stop(); }
+    });
+
+    it('delivers a generic stall to a sleeping Dispatcher as its ordinary wake mission', async () => {
+      const action = await pendingAction('project', false);
+      try {
+        expect(action.request).not.toHaveProperty('admission');
+        expect(action.request).not.toHaveProperty('wakeBeforeSend');
+        expect(action.request).not.toHaveProperty('messageOptions');
+        await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: true, woke: true });
+        expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ mission: expect.stringContaining('watched (watched) has been quiet') }));
         expect(mocks.sendMessage).not.toHaveBeenCalled();
       } finally { action.engine.stop(); }
     });

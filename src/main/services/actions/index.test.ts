@@ -420,6 +420,36 @@ describe('stall alert delivery (#5508)', () => {
     expect(request.admission()).toBe(false);
     expect(() => request.messageOptions.stillAllowed()).toThrow('pending interaction');
   });
+
+  it.each(['agent.idle', 'agent.waiting'] as const)('keeps generic %s wakes to a sleeping Dispatcher on ordinary mission delivery', async (event) => {
+    h.known.set('lead', { projectPath: 'project-folder', name: 'Builder' });
+    h.running.add('lead');
+    h.chatState = event === 'agent.waiting' ? 'waiting_input' : 'running';
+    h.transcript = [];
+    createAction({ trigger: { ...waitTrigger, event, source: { kind: 'agent', agentId: 'lead' } }, steps: [{ kind: 'wake', agentId: 'disp', prompt: 'Triage' }] }, { kind: 'user' });
+    if (event === 'agent.idle') publishAppEvent({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(h.running.has('disp')).toBe(false);
+    const request = vi.mocked(h.deliver).mock.calls[0][0];
+    expect(request.text).toContain('Builder (lead) has been quiet for 30m');
+    expect(request).not.toHaveProperty('wakeBeforeSend');
+    expect(request).not.toHaveProperty('admission');
+    expect(request).not.toHaveProperty('messageOptions');
+  });
+
+  it('drops guarded delivery mode when an app gate refreshes pending details to a generic alert', async () => {
+    h.chatState = 'waiting_input';
+    h.transcript = [questionEvent()];
+    setAppActionGate('Upkeep', async () => { h.chatState = 'running'; return { send: 'Triage' }; });
+    ensureAppAction('Upkeep', { trigger: waitTrigger, steps: [{ kind: 'wake', agentId: 'disp', prompt: 'Original' }] });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    const request = vi.mocked(h.deliver).mock.calls[0][0];
+    expect(request.text).toContain('quiet for 30m');
+    expect(request.text).not.toContain('Pending question');
+    expect(request).not.toHaveProperty('wakeBeforeSend');
+    expect(request).not.toHaveProperty('admission');
+    expect(request).not.toHaveProperty('messageOptions');
+  });
 });
 
 it('excludes both Dispatcher identities, owned helper ancestry, and all scribe pass helpers from any-agent turn batches', async () => {

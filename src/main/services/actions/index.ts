@@ -68,7 +68,7 @@ import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservat
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
-import { actionMessage, createStepRunner, type DispatcherStepDelivery } from './steps';
+import { actionMessage, createStepRunner, guardedMessageOptions, type DispatcherStepDelivery } from './steps';
 import { ActionPresence } from './presence';
 import { devicePresenceOnline } from '../annex-device-presence';
 import { listDevices } from '../annex-devices';
@@ -282,6 +282,7 @@ export function setAppActionGate(name: string, gate: AppActionGate | null): void
  */
 async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{ delivered: true; woke: boolean; delivery?: MessageDelivery } | { delivered: false; text: string; skipped?: boolean }> {
   let { text, routed } = req;
+  let admission = req.stallAdmission;
   const gate = req.owner.kind === 'app' ? appGates.get(req.actionName) : undefined;
   if (gate) {
     let decision: Awaited<ReturnType<AppActionGate>>;
@@ -293,13 +294,16 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       throw err;
     }
     if ('skip' in decision) return { delivered: false, skipped: true, text: decision.skip };
-    ({ text, routed } = actionMessage(req.actionName, decision.send, req.stallSummary ? await req.stallSummary() : undefined, !!req.stallSummary));
+    const stall = req.stallSummary ? await req.stallSummary() : undefined;
+    admission = stall?.admission;
+    ({ text, routed } = actionMessage(req.actionName, decision.send, stall?.summary, !!stall));
   }
   const background = req.owner.kind === 'app' || req.owner.kind === 'dispatcher';
   const inboxId = dispatcherInboxId(req.targetId);
   if (background) noteDispatcherBackgroundWork(inboxId);
   // Dispatcher delivery owns beforeInput; retain the source fence as stillAllowed too.
-  const { beforeInput: _beforeInput, ...messageOptions } = req.messageOptions ?? {};
+  const options = guardedMessageOptions(req.messageOptions, admission);
+  const { beforeInput: _beforeInput, ...messageOptions } = options ?? {};
   try {
     const delivery = await deliverToDispatcher({
       senderId: req.senderId,
@@ -312,8 +316,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       toolName: 'action',
       args: { actionId: req.actionId },
       fromAction: true,
-      ...(req.stallAdmission && { admission: req.stallAdmission, wakeBeforeSend: true }),
-      ...(req.messageOptions && { messageOptions }),
+      ...(admission && { admission, wakeBeforeSend: true }),
+      ...(options && { messageOptions }),
     });
     if (background && !delivery.delivered) clearDispatcherBackgroundWork(inboxId);
     return delivery;
