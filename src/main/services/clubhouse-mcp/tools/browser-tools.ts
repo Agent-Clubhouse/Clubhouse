@@ -11,6 +11,8 @@ import { requestBrowserEvaluateApproval } from '../../browser-evaluate-approval'
 import { callerGrants } from '../grant-check';
 import { BROWSER_WEBVIEW_PARTITION } from '../../../../shared/browser-partition';
 import { bindingManager } from '../binding-manager';
+import { panelBrowserOwner, isReservedPanelBrowserTargetId, parsePanelBrowserTargetId } from '../../../../shared/panel-browser';
+import type { McpCommandDefinition } from '../mcp-adapter';
 import { mcpAdapter } from '../mcp-adapter';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
@@ -53,6 +55,46 @@ const attachedDebuggers = new Map<number, boolean>();
 const executionContexts = new Map<number, Map<number, { uniqueId: string; frameId: string }>>();
 const pendingEvaluations = new Map<string, Set<() => void>>();
 
+export const BROWSER_TAKEN_OVER_MESSAGE = 'User has taken over this Browser tab; agent control is paused until Hand back.';
+const takenOverTargets = new Set<string>();
+const targetEpochs = new Map<string, object>();
+const interruptedEpochs = new WeakSet<object>();
+const activityListeners = new Set<(targetId: string, driving: boolean, activity: symbol) => void>();
+export function onBrowserActivity(listener: (targetId: string, driving: boolean, activity: symbol) => void): () => void {
+  activityListeners.add(listener);
+  return () => { activityListeners.delete(listener); };
+}
+export function isBrowserTakenOver(targetId: string): boolean { return takenOverTargets.has(targetId); }
+export function setBrowserTakenOver(targetId: string, takenOver: boolean): void {
+  if (takenOver) {
+    takenOverTargets.add(targetId);
+    const epoch = targetEpochs.get(targetId);
+    if (epoch) interruptedEpochs.add(epoch);
+    targetEpochs.set(targetId, {});
+    for (const invalidate of pendingEvaluations.get(targetId) ?? []) invalidate();
+  } else takenOverTargets.delete(targetId);
+}
+function assertBrowserControl(targetId: string): void {
+  if (isBrowserTakenOver(targetId)) throw new Error(BROWSER_TAKEN_OVER_MESSAGE);
+}
+function registerBrowserCommand(def: McpCommandDefinition): void {
+  mcpAdapter.registerMcpCommand({ ...def, handler: async (targetId, agentId, args) => {
+    assertAgentBoundToWidget(agentId, targetId);
+    if (isBrowserTakenOver(targetId)) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
+    const epoch = targetEpochs.get(targetId);
+    const paused = () => isBrowserTakenOver(targetId) || (epoch !== undefined && interruptedEpochs.has(epoch));
+    const activity = Symbol();
+    for (const listener of activityListeners) listener(targetId, true, activity);
+    try {
+      const result = await def.handler(targetId, agentId, args);
+      return paused() ? errorResult(BROWSER_TAKEN_OVER_MESSAGE) : result;
+    } catch (err) {
+      if (paused()) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
+      throw err;
+    } finally { for (const listener of activityListeners) listener(targetId, false, activity); }
+  } });
+}
+
 /** Console log buffer per webContentsId. */
 const consoleBuffers = new Map<number, Array<{ level: string; text: string; timestamp: number }>>();
 const MAX_CONSOLE_ENTRIES = 500;
@@ -74,9 +116,23 @@ function notReadyMessage(widgetId: string): string {
 }
 
 export function registerWebview(widgetId: string, webContentsId: number): boolean {
+  if (isReservedPanelBrowserTargetId(widgetId)) {
+    appLog('core:security', 'warn', 'Browser webview registration refused', { meta: { widgetId, webContentsId, reason: 'reserved-panel-target' } });
+    return false;
+  }
+  return registerValidatedWebview(widgetId, webContentsId);
+}
+
+/** Main-only owned-tab entry point; never expose through legacy canvas IPC. */
+export function registerOwnedPanelWebview(targetId: string, webContentsId: number): boolean {
+  if (parsePanelBrowserTargetId(targetId) === null) return false;
+  return registerValidatedWebview(targetId, webContentsId);
+}
+
+function registerValidatedWebview(widgetId: string, webContentsId: number): boolean {
   const refuse = (reason: string): false => {
     // Drop any earlier registration too, so a refused id never leaves a stale target.
-    unregisterWebview(widgetId);
+    unregisterRegisteredWebview(widgetId);
     refusedRegistrations.set(widgetId, reason);
     appLog('core:security', 'warn', 'Browser webview registration refused', { meta: { widgetId, webContentsId, reason } });
     return false;
@@ -87,13 +143,25 @@ export function registerWebview(widgetId: string, webContentsId: number): boolea
   if (wc.getType() !== 'webview') return refuse('not-a-webview');
   if (wc.session !== session.fromPartition(BROWSER_WEBVIEW_PARTITION)) return refuse('wrong-session');
   refusedRegistrations.delete(widgetId);
-  if (webviewRegistry.has(widgetId) && webviewRegistry.get(widgetId) !== webContentsId) unregisterWebview(widgetId);
+  if (webviewRegistry.has(widgetId) && webviewRegistry.get(widgetId) !== webContentsId) unregisterRegisteredWebview(widgetId);
   webviewRegistry.set(widgetId, webContentsId);
+  if (!targetEpochs.has(widgetId)) targetEpochs.set(widgetId, {});
   appLog('core:mcp', 'debug', 'Webview registered', { meta: { widgetId, webContentsId } });
   return true;
 }
 
 export function unregisterWebview(widgetId: string): void {
+  if (isReservedPanelBrowserTargetId(widgetId)) return;
+  unregisterRegisteredWebview(widgetId);
+}
+
+/** Main-only counterpart to owned-tab registration. */
+export function unregisterOwnedPanelWebview(targetId: string): void {
+  if (parsePanelBrowserTargetId(targetId) === null) return;
+  unregisterRegisteredWebview(targetId);
+}
+
+function unregisterRegisteredWebview(widgetId: string): void {
   for (const invalidate of pendingEvaluations.get(widgetId) ?? []) invalidate();
   const wcId = webviewRegistry.get(widgetId);
   if (wcId !== undefined) {
@@ -101,6 +169,9 @@ export function unregisterWebview(widgetId: string): void {
     consoleBuffers.delete(wcId);
   }
   webviewRegistry.delete(widgetId);
+  refusedRegistrations.delete(widgetId);
+  targetEpochs.delete(widgetId);
+  takenOverTargets.delete(widgetId);
 }
 
 function getWebContents(widgetId: string): Electron.WebContents | null {
@@ -117,7 +188,23 @@ function getWebContents(widgetId: string): Electron.WebContents | null {
       meta: { widgetId, webContentsId: wcId },
     });
   }
-  return wc;
+  if (!wc) return null;
+  const epoch = targetEpochs.get(widgetId);
+  const check = () => {
+    assertBrowserControl(widgetId);
+    if (epoch !== targetEpochs.get(widgetId)) throw new Error('Browser control changed; retry the request');
+  };
+  const debuggerProxy = new Proxy(wc.debugger, { get(target, property) {
+    const value = Reflect.get(target, property);
+    if (typeof value !== 'function') return value;
+    return (...args: unknown[]) => { if (property === 'sendCommand' || property === 'attach') check(); return Reflect.apply(value, target, args); };
+  } });
+  return new Proxy(wc, { get(target, property) {
+    if (property === 'debugger') return debuggerProxy;
+    const value = Reflect.get(target, property);
+    if (typeof value !== 'function') return value;
+    return (...args: unknown[]) => { if (property === 'loadURL' || property === 'capturePage') check(); return Reflect.apply(value, target, args); };
+  } });
 }
 
 async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
@@ -172,7 +259,9 @@ async function ensureDebuggerAttached(wc: Electron.WebContents): Promise<void> {
     await wc.debugger.sendCommand('Runtime.enable');
     await wc.debugger.sendCommand('DOM.enable');
   } catch (err) {
-    try { wc.debugger.detach(); } catch { /* already detached */ }
+    try { wc.debugger.detach(); } catch {
+      // telemetry-exempt: Detaching an already detached debugger is harmless cleanup.
+    }
     attachedDebuggers.delete(wcId);
     executionContexts.delete(wcId);
     appLog('core:mcp', 'error', 'Failed to attach debugger', {
@@ -187,7 +276,9 @@ function detachDebugger(wcId: number): void {
   try {
     const wc = webContents.fromId(wcId);
     if (wc) wc.debugger.detach();
-  } catch { /* already detached */ }
+  } catch {
+      // telemetry-exempt: Detaching an already detached debugger is harmless cleanup.
+    }
   attachedDebuggers.delete(wcId);
   executionContexts.delete(wcId);
 }
@@ -202,6 +293,7 @@ function errorResult(text: string): McpToolResult {
 
 /** Verify the agent has an active binding to the target widget. */
 function assertAgentBoundToWidget(agentId: string, widgetId: string): void {
+  if (widgetId.startsWith('panel-browser:') && panelBrowserOwner(widgetId) !== agentId) throw new Error('Panel Browser belongs to another agent');
   const bindings = bindingManager.getBindingsForAgent(agentId);
   const hasBrowserBinding = bindings.some(
     b => b.targetKind === 'browser' && b.targetId === widgetId,
@@ -218,6 +310,8 @@ function assertAgentBoundToWidget(agentId: string, widgetId: string): void {
 export function _resetForTesting(): void {
   for (const callbacks of pendingEvaluations.values()) for (const invalidate of callbacks) invalidate();
   pendingEvaluations.clear();
+  takenOverTargets.clear();
+  targetEpochs.clear();
   executionContexts.clear();
   webviewRegistry.clear();
   refusedRegistrations.clear();
@@ -228,7 +322,7 @@ export function _resetForTesting(): void {
 /** Register all browser widget tool templates. */
 export function registerBrowserTools(): void {
   // browser__<id>__navigate
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.navigate',
     category: 'browser',
     label: 'Navigate',
@@ -254,13 +348,14 @@ export function registerBrowserTools(): void {
       await wc.loadURL(url);
       return textResult(`Navigated to ${url}`);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Navigation failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__screenshot
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.screenshot',
     category: 'browser',
     label: 'Screenshot',
@@ -287,13 +382,14 @@ export function registerBrowserTools(): void {
         }],
       };
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Screenshot failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__get_console
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.get_console',
     category: 'browser',
     label: 'Get Console',
@@ -319,7 +415,7 @@ export function registerBrowserTools(): void {
   });
 
   // browser__<id>__click
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.click',
     category: 'browser',
     label: 'Click',
@@ -360,13 +456,14 @@ export function registerBrowserTools(): void {
 
       return textResult(`Clicked element: ${selector}`);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Click failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__type
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.type',
     category: 'browser',
     label: 'Type',
@@ -408,13 +505,14 @@ export function registerBrowserTools(): void {
 
       return textResult(`Typed "${text}" into ${selector}`);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Type failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__evaluate
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.evaluate',
     category: 'browser',
     label: 'Evaluate JavaScript',
@@ -450,7 +548,7 @@ export function registerBrowserTools(): void {
         if (!context) return errorResult('Browser page context is unavailable. Try again when the page is ready.');
         uniqueContextId = context.uniqueId;
         const current = () => !wc.isDestroyed() && webviewRegistry.get(targetId) === wc.id
-          && webContents.fromId(wc.id) === wc && wc.getURL() === url
+          && webContents.fromId(wc.id)?.id === wc.id && wc.getURL() === url
           && attachedDebuggers.get(wc.id) === true
           && [...(executionContexts.get(wc.id)?.values() ?? [])].some((c) => c.uniqueId === context.uniqueId)
           && agentRegistry.get(agentId) === registration && registration.nonce === nonce
@@ -512,13 +610,14 @@ export function registerBrowserTools(): void {
       }
       return textResult(value);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Evaluate failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__get_page_content
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.get_page_content',
     category: 'browser',
     label: 'Get Page Content',
@@ -554,13 +653,14 @@ export function registerBrowserTools(): void {
       }
       return textResult(content);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Failed to get content: ${err instanceof Error ? err.message : String(err)}`);
     }
     },
   });
 
   // browser__<id>__get_accessibility_tree
-  mcpAdapter.registerMcpCommand({
+  registerBrowserCommand({
     id: 'browser.get_accessibility_tree',
     category: 'browser',
     label: 'Get Accessibility Tree',
@@ -589,6 +689,7 @@ export function registerBrowserTools(): void {
       }
       return textResult(content);
     } catch (err) {
+      // telemetry-exempt: Return the failure to the MCP caller; page details may be private.
       return errorResult(`Failed to get accessibility tree: ${err instanceof Error ? err.message : String(err)}`);
     }
     },

@@ -12,6 +12,7 @@ import { nativeWakeGrantReceiver } from '../services/annex-agent-wake-grants';
  * IPC handlers for MCP binding management.
  */
 
+import { isReservedPanelBrowserTargetId } from '../../shared/panel-browser';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { federationBindingSource, learnFederationController, localFederationController, watchFederation } from '../services/dispatcher-federation';
 import { getDispatcherPresence, onDispatcherPresenceChanged, watchDispatcherPresence } from '../services/dispatcher-presence';
@@ -454,6 +455,7 @@ export function registerMcpBindingHandlers(): void {
   ipcMain.handle(IPC.MCP_BINDING.REGISTER_WEBVIEW, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (_event, widgetId, webContentsId) => {
+      if (isReservedPanelBrowserTargetId(widgetId as string)) return false;
       return registerWebview(widgetId as string, parseInt(webContentsId as string, 10));
     }, IPC.MCP_BINDING.REGISTER_WEBVIEW,
   ));
@@ -461,6 +463,7 @@ export function registerMcpBindingHandlers(): void {
   ipcMain.handle(IPC.MCP_BINDING.UNREGISTER_WEBVIEW, withHostValidatedArgs(
     [stringArg()],
     (_event, widgetId) => {
+      if (isReservedPanelBrowserTargetId(widgetId as string)) return;
       unregisterWebview(widgetId as string);
     }, IPC.MCP_BINDING.UNREGISTER_WEBVIEW,
   ));

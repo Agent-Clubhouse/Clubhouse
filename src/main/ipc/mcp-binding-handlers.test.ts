@@ -756,6 +756,11 @@ describe('GET_AGENT_CONNECTION', () => {
 // ── Webview Registration ────────────────────────────────────────────────
 
 describe('REGISTER_WEBVIEW', () => {
+  it.each(['panel-browser:A:T', 'panel-browser:', 'panel-browser:A:T:extra'])('rejects reserved panel target %s before the canvas service can mutate it', id => {
+    expect(getHandler(IPC.MCP_BINDING.REGISTER_WEBVIEW)(fakeEvent, id, '43')).toBe(false);
+    expect(registerWebview).not.toHaveBeenCalled();
+    expect(unregisterWebview).not.toHaveBeenCalled();
+  });
   it('registers webview with parsed webContentsId', () => {
     const handler = getHandler(IPC.MCP_BINDING.REGISTER_WEBVIEW);
     handler(fakeEvent, 'widget-1', '42');
@@ -775,6 +780,11 @@ describe('REGISTER_WEBVIEW', () => {
 });
 
 describe('UNREGISTER_WEBVIEW', () => {
+  it.each(['panel-browser:A:T', 'panel-browser:', 'panel-browser:A:T:extra'])('ignores reserved panel target %s before the canvas service can clear it', id => {
+    getHandler(IPC.MCP_BINDING.UNREGISTER_WEBVIEW)(fakeEvent, id);
+    expect(unregisterWebview).not.toHaveBeenCalled();
+    expect(registerWebview).not.toHaveBeenCalled();
+  });
   it('unregisters webview', () => {
     const handler = getHandler(IPC.MCP_BINDING.UNREGISTER_WEBVIEW);
     handler(fakeEvent, 'widget-1');
