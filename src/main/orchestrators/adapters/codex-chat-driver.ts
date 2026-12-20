@@ -1,3 +1,4 @@
+import { tel } from '../../telemetry/facade';
 import { codexLevelSettings } from '../../../shared/codex-policy-settings';
 import { assertExecutionPolicy, hasExecutionPolicy, supportsIndependentCodexPolicy } from '../../../shared/execution-policy';
 import { LogRedactor, redactSpawnArgs } from '../../../shared/log-redaction';
@@ -217,6 +218,7 @@ export class CodexChatDriver implements ChatDriver {
       const info = await client.start();
       return { handshakeOk: true, cliVersion: parseCodexVersion(info?.userAgent), capabilities: CODEX_CHAT_CAPABILITIES };
     } catch (err) {
+      // telemetry-exempt: probe failures are surfaced in the returned handshake result.
       const message = err instanceof Error ? err.message : String(err);
       const missingNode = err instanceof ProcessExitedError && isMissingNodeExit(err.code, client.getStderr());
       const spawnError = err instanceof Error && 'code' in err
@@ -711,6 +713,7 @@ class CodexChatSession implements ChatDriverSession {
       const res = await this.client.request('model/list', {}, { timeoutMs: MODEL_LIST_TIMEOUT_MS });
       return (res?.data ?? []).filter((m) => !m.hidden);
     } catch (err) {
+      tel.exception(Object.assign(new Error('codex_model_list_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log?.('warn', 'Codex model/list failed; no model menu', { error: err instanceof Error ? err.message : String(err) });
       return [];
     }
