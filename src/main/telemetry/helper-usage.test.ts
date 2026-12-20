@@ -847,3 +847,48 @@ describe('budget', () => {
     expect(local).toHaveLength(HELPER_TELEMETRY_LIMITS.maxEventsPerHour + 1);
   });
 });
+
+describe('burnPacing ledger persistence (#5935 Phase 2)', () => {
+  it('propagates valid burnPacing from recordHelperDecision through bind, flush, and reload while dropping malformed receipts', async () => {
+    const ledgerFile = path.join(dir, 'ledger.json');
+    const burnPacing = {
+      confidence: 'qualified' as const,
+      usedForRanking: true,
+      pool: 'default',
+      effectiveUsedBp: 4200,
+      effectiveFiveHourUsedBp: 1500,
+      usableWeeklyBp: 4800,
+      localFixedRateBpPerHr: 50,
+      localHelperRateBpPerHr: 90,
+      localResidualRateBpPerHr: null,
+      localTotalRateBpPerHr: 140,
+      combinedFixedRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 140,
+      combinedActiveHelperLoad: 1,
+      projectedFixedToResetBp: 1200,
+      steerableHeadroomBp: 3600,
+      projectedUsedAtResetBp: 7560,
+      projectedSurplusBp: 1440,
+      projectedOvershootBp: 0,
+      coastScoreBp: -2674,
+      peerCoverage: 'local_only' as const,
+      matchedPeerCount: 0,
+    };
+
+    const unbound = decision({ decisionId: 'dec-burn-bind', helperId: undefined, burnPacing });
+    recordHelperDecision(unbound);
+    bindHelperDecision('dec-burn-bind', 'helper-burn-1');
+
+    // Malformed burnPacing (extra unknown key) is stripped rather than failing decision recording.
+    const badReceipt = { ...burnPacing, leakedEmail: 'user@example.com' } as unknown as typeof burnPacing;
+    recordHelperDecision(decision({ decisionId: 'dec-burn-bad', helperId: 'helper-burn-bad', burnPacing: badReceipt }));
+
+    await ledger.flushLedger();
+    ledger.configureLedger({ file: ledgerFile, now: () => now });
+
+    expect(ledger.getEntry('helper-burn-1')?.burnPacing).toEqual(burnPacing);
+    expect(ledger.getEntry('helper-burn-bad')).toBeDefined();
+    expect(ledger.getEntry('helper-burn-bad')?.burnPacing).toBeUndefined();
+    expect(exported).toEqual([]);
+  });
+});

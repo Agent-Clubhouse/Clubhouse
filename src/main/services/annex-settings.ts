@@ -1,6 +1,8 @@
 import * as os from 'os';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import type { AnnexSettings } from '../../shared/types';
+import { isMachineFingerprint } from '../../shared/agent-address';
+import { normalizeSharedQuotaPools, type SharedQuotaPoolsSetting } from '../../shared/helper-quota-pacing';
 
 const defaults: AnnexSettings = {
   enableServer: false,
@@ -19,8 +21,9 @@ export function settingsFromPrimary(raw: Readonly<Record<string, unknown>> | 'mi
   return migrateSettings({ ...defaults, ...(raw === 'missing' ? {} : raw) });
 }
 
-/** Migrate legacy `enabled` field to `enableServer` + `enableClient`. */
+/** Migrate legacy `enabled` field to `enableServer` + `enableClient` and normalize opt-in fields. */
 function migrateSettings(settings: AnnexSettings): AnnexSettings {
+  let result = settings;
   if (settings.enabled !== undefined) {
     const migrated = { ...settings };
     // Legacy `enabled: true` → enable both server and client (preserves old behavior)
@@ -28,9 +31,16 @@ function migrateSettings(settings: AnnexSettings): AnnexSettings {
     migrated.enableServer = !!settings.enabled;
     migrated.enableClient = !!settings.enabled;
     delete migrated.enabled;
-    return migrated;
+    result = migrated;
   }
-  return settings;
+  if (result.sharedQuotaPools !== undefined) {
+    const normalized = normalizeSharedQuotaPools(result.sharedQuotaPools);
+    const cleaned = { ...result };
+    if (Object.keys(normalized).length > 0) cleaned.sharedQuotaPools = normalized;
+    else delete cleaned.sharedQuotaPools;
+    result = cleaned;
+  }
+  return result;
 }
 
 /** Cache-only status read. A cold read must not invoke load/recovery/temp cleanup. */
@@ -62,6 +72,54 @@ export async function updateSettings(change: (current: AnnexSettings) => AnnexSe
 /** Whether Annex Network is on for this machine (#3061). On unless turned off. */
 export function networkEnabled(settings: AnnexSettings = getSettings()): boolean {
   return settings.networkEnabled !== false;
+}
+
+/**
+ * Explicit opt-in per-peer/per-provider shared quota pool map (#5935).
+ * Default is empty (unshared): distinct accounts are never auto-merged.
+ */
+export function getSharedQuotaPools(settings: AnnexSettings = getSettings()): SharedQuotaPoolsSetting {
+  return normalizeSharedQuotaPools(settings.sharedQuotaPools);
+}
+
+/** Sorted lowercase fingerprints of paired peers explicitly opted in for `provider`. */
+export function sharedQuotaPeersForProvider(provider: string, settings: AnnexSettings = getSettings()): string[] {
+  const pools = getSharedQuotaPools(settings);
+  const peers: string[] = [];
+  for (const machine of Object.keys(pools)) {
+    if (Object.prototype.hasOwnProperty.call(pools, machine) && pools[machine].includes(provider)) {
+      peers.push(machine);
+    }
+  }
+  return peers.sort();
+}
+
+/** Toggle explicit opt-in shared-pool forecasting for one paired computer and provider. */
+export async function setSharedQuotaPool(
+  machineFingerprint: string,
+  provider: string,
+  shared: boolean,
+  precondition?: SettingsCommitPrecondition,
+): Promise<AnnexSettings> {
+  const machine = machineFingerprint.trim().toLowerCase();
+  if (!isMachineFingerprint(machine)) throw new Error('Invalid machine fingerprint.');
+  const normalizedCheck = normalizeSharedQuotaPools({ [machine]: [provider] });
+  if (!Object.prototype.hasOwnProperty.call(normalizedCheck, machine)) {
+    throw new Error('Invalid quota provider.');
+  }
+  return updateSettings((current) => {
+    const nextPools: SharedQuotaPoolsSetting = { ...getSharedQuotaPools(current) };
+    const existing = Object.prototype.hasOwnProperty.call(nextPools, machine) ? [...nextPools[machine]] : [];
+    const updated = shared
+      ? [...new Set([...existing, provider])].sort()
+      : existing.filter((p) => p !== provider);
+    if (updated.length > 0) nextPools[machine] = updated;
+    else delete nextPools[machine];
+    const next: AnnexSettings = { ...current };
+    if (Object.keys(nextPools).length > 0) next.sharedQuotaPools = nextPools;
+    else delete next.sharedQuotaPools;
+    return next;
+  }, precondition);
 }
 
 /** Ports the Annex servers last bound, so a phone's remembered pairing survives a relaunch. */

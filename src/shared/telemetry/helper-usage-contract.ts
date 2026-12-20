@@ -1,5 +1,5 @@
 import type { AutoBudgetReceipt, AutoBudgetRules } from '../helper-auto-budget';
-import type { AutoPacingReceipt } from '../helper-quota-pacing';
+import type { AutoBurnPacingReceipt, AutoPacingReceipt } from '../helper-quota-pacing';
 import type { PressureDecision } from '../helper-burn-pressure';
 /**
  * The contract between helper routing and helper usage telemetry (#2747,
@@ -138,6 +138,8 @@ export interface DecisionCandidate {
   autoBudget?: AutoBudgetReceipt;
   /** Decision-time pacing snapshot from 5-hour/weekly quota ratio or weekly-only schedule. */
   pacing?: AutoPacingReceipt;
+  /** Decision-time burn-rate decomposition and coast-to-reset pacing receipt (#5935). */
+  burnPacing?: AutoBurnPacingReceipt;
 }
 
 export const DECISION_TIE_REASONS = ['none', 'lower_load', 'rotation', 'registration_order', 'sticky', 'other'] as const;
@@ -161,6 +163,8 @@ export const MAPPING_KINDS = ['custom', 'builtin', 'mixed', 'none'] as const;
 export interface HelperDecisionRecord {
   /** Local-only immutable aggregate remaining-pressure receipt. */
   pressure?: PressureDecision;
+  /** Local-only replayable burn-rate decomposition and coast-to-reset pacing receipt (#5935). */
+  burnPacing?: AutoBurnPacingReceipt;
   /** UUID v4 (`newDecisionId()` in main/telemetry/helper-usage.ts). Immutable, and the reservation id too. */
   decisionId: string;
   decidedAtMs: number;

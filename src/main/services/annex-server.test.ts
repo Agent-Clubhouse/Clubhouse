@@ -105,6 +105,7 @@ import { readMobileChatContent } from './annex-chat-content';
 import { readSentFile } from './agent-runtime/chat-sent-files';
 import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
+import { receiveQuotaForecastProbe } from './quota-forecast-host';
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import type { AnnexSettings } from '../../shared/types';
 import * as projectStateStore from './project-state-store';
@@ -3149,6 +3150,29 @@ describe('annex-server', () => {
     vi.mocked(annexPeers.listPeers).mockReturnValue([{ ...member, kind: 'phone' }]);
     expect((await request(port, 'POST', route, {})).status).toBe(403);
     expect(receiveCapacityProbe).toHaveBeenCalledTimes(2);
+    asUnpaired();
+    expect((await request(port, 'POST', route, {})).status).toBe(401);
+  });
+
+  it('serves quota forecasts only to pinned desktop network members, without reflecting errors (#5935)', async () => {
+    const member = { ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const };
+    vi.mocked(annexPeers.getPeer).mockReturnValue(member);
+    vi.mocked(annexPeers.listPeers).mockReturnValue([member]);
+    const snapshot = { version: 1 as const, machine: member.fingerprint.toLowerCase(), generatedAtMs: Date.now(), pools: [] };
+    vi.mocked(receiveQuotaForecastProbe).mockResolvedValue(snapshot);
+    const { port } = await startAndPair();
+    const route = '/api/v1/network/quota-forecast';
+    const response = await request(port, 'POST', route, {});
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual(snapshot);
+    expect(receiveQuotaForecastProbe).toHaveBeenCalledWith(member.fingerprint.toLowerCase(), {});
+    vi.mocked(receiveQuotaForecastProbe).mockRejectedValueOnce(new Error('private-account-detail'));
+    const failed = await request(port, 'POST', route, {});
+    expect(failed.status).toBe(503);
+    expect(JSON.parse(failed.body)).toEqual({ error: 'quota_forecast_unavailable' });
+    vi.mocked(annexPeers.listPeers).mockReturnValue([{ ...member, kind: 'phone' }]);
+    expect((await request(port, 'POST', route, {})).status).toBe(403);
+    expect(receiveQuotaForecastProbe).toHaveBeenCalledTimes(2);
     asUnpaired();
     expect((await request(port, 'POST', route, {})).status).toBe(401);
   });

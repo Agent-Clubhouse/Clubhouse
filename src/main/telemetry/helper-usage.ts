@@ -23,6 +23,7 @@ import { observePressure } from '../services/helper-burn-pressure';
  *   starts cannot crowd out other signals.
  */
 import { randomUUID } from 'crypto';
+import { readAutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEvent, ChatEventDataMap } from '../../shared/chat/events';
 import { antigravityAutoQuota, type QuotaView, type QuotaWindowView } from '../../shared/helper-routing';
@@ -201,6 +202,7 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
   guarded(() => {
     let forecast: BurnForecast | undefined;
     const calibration = readBurnCalibrationIdentity(rec.calibration);
+    const burnPacing = readAutoBurnPacingReceipt(rec.burnPacing);
     if (rec.outcome === 'chosen') {
       const decision: PendingDecision = {
         decisionId: rec.decisionId,
@@ -213,6 +215,7 @@ export function recordHelperDecision(rec: HelperDecisionRecord): void {
         difficulty: rec.resolved.difficulty,
         mappingRevision: rec.mappingRevision,
         ...(rec.pressure && { pressure: structuredClone(rec.pressure) }),
+        ...(burnPacing && { burnPacing: structuredClone(burnPacing) }),
         ...(calibration && { calibration }),
         ...(rec.calibrationIdentityReason && { calibrationIdentityReason: rec.calibrationIdentityReason }),
         mappingFingerprint: rec.mappingFingerprint,

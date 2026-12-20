@@ -25,6 +25,7 @@ vi.mock('../group-project-network', () => ({
   groupWriteIncarnation: vi.fn(() => 'test-group-write'),
 }));
 vi.mock('../handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
+vi.mock('../quota-forecast-host', () => ({ receiveQuotaForecastProbe: vi.fn() }));
 vi.mock('../handoff-host', () => ({ receiveNetworkHandoff: vi.fn(), receiveHandoffTransfer: vi.fn() }));
 vi.mock('../group-project-host', async () =>
   (await import('../__tests__/group-project-host-passthrough')).passthroughHostModule());

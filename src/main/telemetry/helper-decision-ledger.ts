@@ -1,4 +1,5 @@
 import type { PressureDecision, PressureOutcome } from '../../shared/helper-burn-pressure';
+import { readAutoBurnPacingReceipt, type AutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { readPressure, readPressureOutcome } from '../services/helper-burn-pressure';
 /**
  * The join between a helper and the routing decision that started it (#2747).
@@ -61,6 +62,7 @@ export interface LedgerEntry {
   taskProfile?: HelperTaskProfile;
   pressure?: PressureDecision;
   pressureOutcome?: PressureOutcome;
+  burnPacing?: AutoBurnPacingReceipt;
   forecast?: BurnForecast;
   forecastRun?: ForecastRun;
   burnObservation?: BurnObservation;
@@ -115,6 +117,7 @@ function readEntry(v: unknown): LedgerEntry | undefined {
   if (!textOrNull(e.mappingRevision) || !textOrNull(e.mappingFingerprint)) return undefined;
   const pressure = readPressure(e.pressure);
   const pressureOutcome = readPressureOutcome(e.pressureOutcome);
+  const burnPacing = readAutoBurnPacingReceipt(e.burnPacing);
   const forecast = readBurnForecast(e.forecast);
   const calibration = readBurnCalibrationIdentity(e.calibration);
   const identityReason = HELPER_CALIBRATION_IDENTITY_REASONS.find((reason) => reason === e.calibrationIdentityReason);
@@ -133,6 +136,7 @@ function readEntry(v: unknown): LedgerEntry | undefined {
     ...(e.spawnInferred === true && { spawnInferred: true }),
     ...(HELPER_TASK_PROFILES.includes(e.taskProfile as never) && { taskProfile: e.taskProfile as HelperTaskProfile }),
     ...(pressure && { pressure, pressureOutcome: pressureOutcome ?? { atMs: now(), availableAtMs: now(), attribution: 'subscription_group_with_unknown_residual' as const, reason: 'restart' as const, windows: [] } }),
+    ...(burnPacing && { burnPacing }),
     ...(forecast && { forecast, burnObservation: observation ?? { atMs: now(), attribution: 'whole_login_unknown' as const, reason: 'restart' as const } }),
     ...(forecastRun?.endedMs !== undefined ? { forecastRun }
       : (forecastRun || e.spawn === undefined || e.spawn === 'started' || e.spawn === 'orphaned') ? {
