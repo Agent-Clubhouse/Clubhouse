@@ -496,4 +496,80 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     const preflight = screen.getByTestId('managed-native-preflight');
     expect(preflight.textContent).toContain('Native hook configuration in .claude/settings.json blocks start.');
   });
+
+  it('retains pluginDraft on save failure, clears on Discard, disables inputs while saving, and guards target switch', async () => {
+    vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: [] });
+    vi.spyOn(m(), 'listPlugins').mockResolvedValue({ ok: true, value: [samplePluginSummary()] });
+    vi.spyOn(m(), 'getSetup').mockResolvedValue({
+      ok: true,
+      value: { version: 1, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+    });
+    vi.spyOn(m(), 'previewSetup').mockResolvedValue({
+      ok: true,
+      value: {
+        pluginProjection: {
+          target: { provider: BUILTIN_PROVIDER_IDS[0], runtime: 'terminal', platform: 'darwin', adapterVersion: 1 },
+          executionPlanDigest: { version: 1, algorithm: 'sha256', sha256: '5'.repeat(64) },
+          blocked: false,
+          reasons: [],
+          plugins: [{ id: 'plugin-alpha', name: 'Alpha Bundle', revision: 1, bundleSha256: 'f'.repeat(64), enabled: true, excludedConstituents: [], blocked: false }],
+          constituents: [],
+          inertConstituents: [{
+            pluginId: 'plugin-alpha',
+            constituentKey: 'hook:pre-tool',
+            kind: 'hook',
+            excluded: false,
+            reason: 'hook_execution_disabled',
+            message: 'Bundled hook is strictly inert in Phase 1B.',
+          }],
+        },
+        antigravityBudget: makeBudgetPreview(120, false).antigravityBudget,
+        blocked: false,
+      },
+    });
+
+    type SaveResult = { ok: true; value: { version: 2; blocks: string[]; skills: string[]; mcps: string[] } }
+      | { ok: false; code: 'not_permitted'; message: string };
+    let resolvePending: ((value: SaveResult) => void) | null = null;
+    const saveSpy = vi.spyOn(m(), 'saveSetup')
+      .mockResolvedValueOnce({ ok: false, code: 'not_permitted', message: 'Save refused by host.' })
+      .mockImplementationOnce(() => new Promise<SaveResult>((resolve) => { resolvePending = resolve; }));
+
+    const agentA = { projectPath: '/repo/demo', agentId: 'agent-a', agentName: 'Ada' };
+    const agentB = { projectPath: '/repo/demo', agentId: 'agent-b', agentName: 'Grace' };
+    const { rerender } = render(<ManagedBuilder target={{ kind: 'agent', agent: agentA }} tab="plugins" />);
+
+    // 1. Toggle ON and fail save -> pluginDraft stays intact and error banner appears.
+    fireEvent.click(await screen.findByTestId('managed-plugin-toggle-plugin-alpha'));
+    fireEvent.click(await screen.findByTestId('managed-plugins-save'));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('managed-save-failure')).toBeTruthy();
+    expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
+
+    // 2. Discard clears pluginDraft and hides draft actions.
+    fireEvent.click(screen.getByTestId('managed-plugins-discard'));
+    expect(screen.queryByTestId('managed-plugins-draft-actions')).toBeNull();
+
+    // 3. Start a deferred save: toggle and exclusion checkbox are disabled while saving.
+    fireEvent.click(screen.getByTestId('managed-plugin-toggle-plugin-alpha'));
+    await screen.findByTestId('managed-plugin-inert-plugin-alpha');
+    fireEvent.click(screen.getByTestId('managed-plugins-save'));
+
+    expect((screen.getByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement).disabled).toBe(true);
+    const inertBox = screen.getByTestId('managed-plugin-inert-plugin-alpha');
+    expect((within(inertBox).getByRole('checkbox', { name: 'Exclude inert hook hook:pre-tool' }) as HTMLInputElement).disabled).toBe(true);
+
+    // 4. Switch to agentB while agentA's save is still pending: new target is not stuck saving,
+    // and resolving agentA's save later does not wipe agentB's new draft.
+    rerender(<ManagedBuilder target={{ kind: 'agent', agent: agentB }} tab="plugins" />);
+    const toggleB = await screen.findByTestId('managed-plugin-toggle-plugin-alpha') as HTMLButtonElement;
+    expect(toggleB.disabled).toBe(false);
+
+    fireEvent.click(toggleB);
+    expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
+
+    resolvePending!({ ok: true, value: { version: 2, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] } });
+    await Promise.resolve();
+    expect(screen.getByTestId('managed-plugins-draft-actions')).toBeTruthy();
+  });
 });

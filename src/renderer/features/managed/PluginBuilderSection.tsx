@@ -67,32 +67,6 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
           ))}
         </ul>
       )}
-
-      {onSave && draftDirty && (
-        <div className="flex items-center gap-2 pt-1" data-testid="managed-plugins-draft-actions">
-          <Button
-            kind="primary"
-            onClick={onSave}
-            disabled={disabled || saving || !canSave}
-            data-testid="managed-plugins-save"
-          >
-            {saving ? 'Saving…' : 'Save plugin changes'}
-          </Button>
-          {onDiscard && (
-            <Button
-              kind="quiet"
-              onClick={onDiscard}
-              disabled={disabled || saving}
-              data-testid="managed-plugins-discard"
-            >
-              Discard
-            </Button>
-          )}
-          <span className="text-xs text-ctp-overlay1">
-            {canSave ? 'Unsaved plugin selection changes.' : 'Resolve blocked items above before saving.'}
-          </span>
-        </div>
-      )}
     </div>
   );
 }
@@ -252,7 +226,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                 <div className="flex items-center gap-3">
                   <Toggle
                     checked={isOn}
-                    disabled={disabled}
+                    disabled={disabled || saving}
                     onChange={(next) => togglePlugin(plugin, next)}
                     aria-label={`Use plugin ${plugin.name}`}
                     data-testid={`managed-plugin-toggle-${plugin.id}`}
@@ -281,7 +255,7 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                           type="checkbox"
                           className="mt-0.5"
                           checked={sel?.excludedConstituents.includes(item.constituentKey) ?? false}
-                          disabled={disabled}
+                          disabled={disabled || saving}
                           onChange={(e) => toggleExclusion(plugin.id, item.constituentKey, e.target.checked)}
                           aria-label={`Exclude inert ${item.kind} ${item.constituentKey}`}
                         />

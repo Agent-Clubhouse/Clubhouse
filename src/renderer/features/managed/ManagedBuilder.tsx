@@ -160,7 +160,15 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const [savingPlugins, setSavingPlugins] = useState(false);
   const agent = target.kind === 'agent' ? target.agent : undefined;
   const agentName = agent?.agentName ?? (target.kind === 'draft' ? target.agentName : undefined);
-  useEffect(() => { setPluginDraft(null); }, [agent?.projectPath, agent?.agentId]);
+  const pluginTargetKey = agent ? `${agent.projectPath}\0${agent.agentId}` : '';
+  const pluginTargetRef = useRef(pluginTargetKey);
+  pluginTargetRef.current = pluginTargetKey;
+  const pluginDraftSeq = useRef(0);
+  useEffect(() => {
+    pluginDraftSeq.current++;
+    setPluginDraft(null);
+    setSavingPlugins(false);
+  }, [pluginTargetKey]);
   // The project whose repository parts are offered: the agent's, or a New agent's. A template has none.
   const projectPath = agent?.projectPath ?? (target.kind === 'draft' ? target.preview?.projectPath : undefined);
   const targetProvider = target.kind === 'draft'
@@ -199,17 +207,25 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
   const update = (kind: ManagedPartKind, ids: string[]) => { void save({ ...setup, [listKey(kind)]: ids }); };
   const updatePlugins = (plugins: ManagedPluginSelection[]) => {
     if (target.kind === 'agent') {
+      pluginDraftSeq.current++;
       setPluginDraft(plugins);
       return;
     }
     void save({ ...setup, plugins });
   };
+  const discardPluginDraft = () => {
+    pluginDraftSeq.current++;
+    setPluginDraft(null);
+  };
   const commitPluginDraft = async () => {
     if (target.kind !== 'agent' || pluginDraft === null || savingPlugins) return;
+    const submittedTarget = pluginTargetKey;
+    const submittedSeq = pluginDraftSeq.current;
     setSavingPlugins(true);
     const ok = await save({ ...setup, plugins: pluginDraft });
+    if (pluginTargetRef.current !== submittedTarget) return;
     setSavingPlugins(false);
-    if (ok) setPluginDraft(null);
+    if (ok && pluginDraftSeq.current === submittedSeq) setPluginDraft(null);
   };
   const skillParts = skills.value;
   const toggle = (kind: ManagedPartKind, id: string, on: boolean) => {
@@ -369,7 +385,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
           saving={savingPlugins}
           canSave={!pluginSaveBlocked}
           onSave={target.kind === 'agent' ? () => void commitPluginDraft() : undefined}
-          onDiscard={target.kind === 'agent' ? () => setPluginDraft(null) : undefined}
+          onDiscard={target.kind === 'agent' ? discardPluginDraft : undefined}
         />
       )}
       {tab === 'preview' && agent && <PreviewPane agent={agent} setup={target.kind === 'draft' ? setup : undefined} />}
