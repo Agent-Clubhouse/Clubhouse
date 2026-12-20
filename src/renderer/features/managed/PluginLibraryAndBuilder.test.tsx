@@ -414,7 +414,7 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
       }],
     });
 
-    const previewSpy = vi.spyOn(m(), 'previewSetup').mockResolvedValueOnce({
+    const previewSpy = vi.spyOn(m(), 'previewSetup').mockResolvedValue({
       ok: true,
       value: makeBudgetPreview(24000, false),
     });
@@ -423,13 +423,15 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     const editBtn = await screen.findByRole('button', { name: 'Edit Antigravity Template' });
     fireEvent.click(editBtn);
 
-    const okBanner = await screen.findByTestId('template-antigravity-budget');
-    expect(okBanner.textContent).toContain('24,000 / 24,000 bytes (UTF-8)');
-    expect(okBanner.textContent).toContain('Within limit');
+    await waitFor(() => {
+      const okBanner = screen.getByTestId('template-antigravity-budget');
+      expect(okBanner.textContent).toContain('24,000 / 24,000 bytes (UTF-8)');
+      expect(okBanner.textContent).toContain('Within limit');
+    });
     expect((screen.getByTestId('managed-template-save') as HTMLButtonElement).disabled).toBe(false);
     unmount();
 
-    previewSpy.mockResolvedValueOnce({
+    previewSpy.mockResolvedValue({
       ok: true,
       value: makeBudgetPreview(24001, true),
     });
@@ -437,9 +439,11 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     render(<TemplatesSettingsView />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Antigravity Template' }));
 
-    const overBanner = await screen.findByTestId('template-antigravity-budget');
-    expect(overBanner.textContent).toContain('24,001 / 24,000 bytes (UTF-8)');
-    expect(overBanner.textContent).toContain('Exceeds Antigravity limit by 1 byte');
+    await waitFor(() => {
+      const overBanner = screen.getByTestId('template-antigravity-budget');
+      expect(overBanner.textContent).toContain('24,001 / 24,000 bytes (UTF-8)');
+      expect(overBanner.textContent).toContain('Exceeds Antigravity limit by 1 byte');
+    });
     expect(screen.getByTestId('template-antigravity-budget-remediation').textContent).toContain('Clubhouse never cuts text to fit');
     expect((screen.getByTestId('managed-template-save') as HTMLButtonElement).disabled).toBe(true);
   });

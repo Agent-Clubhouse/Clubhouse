@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('../services/managed-agents/restart-status', () => ({ readRestartStatus: h.readRestart }));
 vi.mock('electron', () => ({
+  app: { isPackaged: false, getPath: () => '/tmp/clubhouse-test-home' },
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } },
 }));
@@ -29,7 +30,7 @@ vi.mock('../services/managed-agents/agents', () => ({ applyManagedSettings: vi.f
 vi.mock('../services/managed-agents/auto-migrate', () => ({ withSwitchLock: vi.fn() }));
 vi.mock('../services/managed-agents/delivery', () => ({ previewManagedSetup: vi.fn() }));
 vi.mock('../services/agent-config', () => ({ getDurableConfig: h.getDurableConfig }));
-vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn() }));
+vi.mock('../services/agent-system', () => ({ resolveOrchestrator: vi.fn(async () => undefined) }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 
@@ -130,7 +131,7 @@ describe('PREVIEW_SETUP exact wildcard expansion (#6004 Phase 1B-2)', () => {
       agentId: 'ag-1',
     }) as { ok: boolean; value: { antigravityBudget: { bytes: number; fits: boolean; estimated: boolean }; blocked: boolean } };
 
-    expect(res.ok).toBe(true);
+    expect(res).toMatchObject({ ok: true });
     expect(res.value.antigravityBudget.estimated).toBe(false);
     expect(res.value.antigravityBudget.bytes).toBeGreaterThan(24000);
     expect(res.value.antigravityBudget.fits).toBe(false);
@@ -142,7 +143,7 @@ describe('PREVIEW_SETUP exact wildcard expansion (#6004 Phase 1B-2)', () => {
       provider: ANTIGRAVITY_PROVIDER_ID,
     }) as { ok: boolean; value: { antigravityBudget: { bytes: number; fits: boolean; estimated: boolean }; blocked: boolean } };
 
-    expect(tplRes.ok).toBe(true);
+    expect(tplRes).toMatchObject({ ok: true });
     expect(tplRes.value.antigravityBudget.estimated).toBe(true);
     expect(tplRes.value.antigravityBudget.bytes).toBeLessThanOrEqual(24000);
     expect(tplRes.value.antigravityBudget.fits).toBe(true);

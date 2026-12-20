@@ -41,16 +41,16 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
           {formatBytes(budget.bytes)} / {formatBytes(budget.maxBytes)} bytes (UTF-8)
         </span>
         {budget.fits ? (
-          <span className="px-1.5 py-0.5 rounded text-[11px] bg-ctp-success/15 text-ctp-success">
+          <span className="px-1.5 py-0.5 rounded text-xs bg-ctp-success/15 text-ctp-success">
             Within limit
           </span>
         ) : (
-          <span className="px-1.5 py-0.5 rounded text-[11px] bg-ctp-error/20 text-ctp-error font-medium">
+          <span className="px-1.5 py-0.5 rounded text-xs bg-ctp-error/20 text-ctp-error font-medium">
             Exceeds Antigravity limit by {formatBytes(overBy)} byte{overBy === 1 ? '' : 's'}
           </span>
         )}
         {budget.estimated && (
-          <span className="text-[11px] text-ctp-overlay1">(template estimate; wildcards expand per agent)</span>
+          <span className="text-xs text-ctp-overlay1">(template estimate; wildcards expand per agent)</span>
         )}
       </div>
       {!budget.fits && (
@@ -59,7 +59,7 @@ export function AntigravityBudgetBanner({ budget, testId = 'antigravity-budget-b
         </p>
       )}
       {budget.contributions.length > 0 && (
-        <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ctp-overlay1">
+        <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ctp-overlay1">
           {budget.contributions.map((c) => (
             <li key={`${c.source}:${c.id}`} className="font-mono">
               {c.name}: {formatBytes(c.bytes)} B
@@ -261,10 +261,10 @@ export function PluginSelectionSection({ selections, onChange, projection, antig
                         />
                         <span className="flex-1 min-w-0">
                           <span className="font-mono text-ctp-text">{item.constituentKey}</span>{' '}
-                          <span className="px-1 py-0.5 rounded text-[10px] bg-ctp-warning/15 text-ctp-warning">
+                          <span className="px-1 py-0.5 rounded text-xs bg-ctp-warning/15 text-ctp-warning">
                             Inert {item.kind}
                           </span>
-                          <span className="block text-[11px] text-ctp-subtext0">{item.message}</span>
+                          <span className="block text-xs text-ctp-subtext0">{item.message}</span>
                         </span>
                       </label>
                     ))}

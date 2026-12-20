@@ -45,11 +45,11 @@ function ConstituentGroup({ title, items, inert, testId }: {
       <div className="flex items-center gap-2">
         <h5 className="text-xs font-medium text-ctp-subtext1">{title}</h5>
         {inert ? (
-          <span className="px-1.5 py-0.5 rounded text-[11px] bg-ctp-warning/15 text-ctp-warning border border-ctp-warning/30">
+          <span className="px-1.5 py-0.5 rounded text-xs bg-ctp-warning/15 text-ctp-warning border border-ctp-warning/30">
             Inert / Not activated in Phase 1
           </span>
         ) : (
-          <span className="px-1.5 py-0.5 rounded text-[11px] bg-ctp-success/15 text-ctp-success border border-ctp-success/30">
+          <span className="px-1.5 py-0.5 rounded text-xs bg-ctp-success/15 text-ctp-success border border-ctp-success/30">
             Active in Phase 1
           </span>
         )}
@@ -63,13 +63,13 @@ function ConstituentGroup({ title, items, inert, testId }: {
               {c.activation && <span className="text-ctp-overlay1">trigger: {c.activation}</span>}
               {c.serverKey && <span className="text-ctp-overlay1 font-mono">server: {c.serverKey} ({c.transport ?? 'stdio'})</span>}
               {c.sourceEvent && <span className="text-ctp-overlay1 font-mono">event: {c.sourceEvent}</span>}
-              <span className="ml-auto font-mono text-[11px] text-ctp-overlay1 flex-shrink-0">r{c.revision} · {shortDigest(c.sha256)}</span>
+              <span className="ml-auto font-mono text-xs text-ctp-overlay1 flex-shrink-0">r{c.revision} · {shortDigest(c.sha256)}</span>
             </div>
             {c.exclusionReason && (
-              <p className="text-[11px] text-ctp-warning" data-testid={`plugin-constituent-reason-${c.key}`}>{c.exclusionReason}</p>
+              <p className="text-xs text-ctp-warning" data-testid={`plugin-constituent-reason-${c.key}`}>{c.exclusionReason}</p>
             )}
             {c.corrupt && c.corruptMessage && (
-              <p className="text-[11px] text-ctp-error">{c.corruptMessage}</p>
+              <p className="text-xs text-ctp-error">{c.corruptMessage}</p>
             )}
           </li>
         ))}
@@ -104,7 +104,7 @@ export function PluginInspectionDetail({ plugin }: { plugin: InertManagedPartSum
     <div data-testid="managed-plugin-detail" className="flex flex-col gap-3 px-3 pt-1 pb-3">
       {detail.description && <p className="text-xs text-ctp-subtext0">{detail.description}</p>}
 
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <span data-testid="plugin-immutable-badge" className="px-1.5 py-0.5 rounded bg-surface-1 text-ctp-subtext1 border border-surface-2">
           Immutable snapshot · r{detail.revision}
         </span>
