@@ -7,7 +7,7 @@ import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun } from '..
 import { createStepRunner, type StepDeps } from './steps';
 import { createGrantRights } from './rights';
 import type { Grant } from '../../../shared/agent-grants';
-import { sanitizeActions } from './actions-store';
+import { sanitizeActions, settleInterruptedRuns } from './actions-store';
 import { backgroundActionSpecs, UPKEEP_IDLE_ACTION } from '../dispatcher/dispatcher-background-plan';
 import type { AgentSleepInfo } from '../../../shared/types';
 import {
@@ -146,6 +146,301 @@ function setup(opts: Setup = {}) {
 const notify: ActionStep = { kind: 'notify', text: 'hi' };
 const weekdays9 = { kind: 'schedule', preset: 'weekdays', cron: '0 9 * * 1-5', missed: 'skip' } as const;
 const user = { kind: 'user' } as const;
+
+describe('queued runs at shutdown (#4437)', () => {
+  it('settles three missed runs as interrupted and cancelled before starting on reload', async () => {
+    const releases: Array<() => void> = [];
+    const historyFlush = vi.fn(async () => {});
+    const action: Action = {
+      id: 'catch-up', name: 'Morning', owner: user, enabled: true,
+      trigger: { ...weekdays9, missed: 'each' }, steps: [notify], overlap: 'skip',
+      createdAt: 0, updatedAt: 0,
+    };
+    const h = setup({
+      actions: [action],
+      state: { nextAt: { [action.id]: new Date(2026, 10, 4, 9, 0).getTime() }, waits: [] },
+      historyFlush,
+      stepImpl: (step) => new Promise((resolve) => releases.push(() => resolve({ kind: step.kind, outcome: 'done', detail: 'ok' }))),
+    });
+    h.engine.start();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'running' }]);
+
+    h.engine.stop();
+    const stopped = h.history(action.id);
+    expect(stopped).toHaveLength(3);
+    expect(stopped.map((run) => run.trigger.kind)).toEqual(['catch_up', 'catch_up', 'catch_up']);
+    expect(stopped.map((run) => new Date(run.trigger.at).getDate())).toEqual([4, 5, 6]);
+    expect(settleInterruptedRuns(JSON.parse(JSON.stringify(stopped)), START)).toMatchObject([
+      { outcome: 'cancelled', reason: 'Clubhouse closed before it finished' },
+      { outcome: 'cancelled', reason: 'Clubhouse closed before it started', steps: [] },
+      { outcome: 'cancelled', reason: 'Clubhouse closed before it started', steps: [] },
+    ]);
+    expect(historyFlush).toHaveBeenCalledTimes(1);
+    h.engine.stop();
+    expect(h.history(action.id)).toEqual(stopped);
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(2);
+
+    releases.shift()?.();
+    await flush();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+    expect(h.history(action.id).slice(1)).toEqual(stopped.slice(1));
+  });
+
+  it('cancels every action queue under its returned run ids, keeping app runs hidden', async () => {
+    const releases: Array<() => void> = [];
+    const h = setup({
+      stepImpl: (step) => new Promise((resolve) => releases.push(() => resolve({ kind: step.kind, outcome: 'done', detail: 'ok' }))),
+    });
+    h.engine.start();
+    const actions = [user, user, { kind: 'app' } as const].map((owner) =>
+      h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, owner));
+    const queuedIds = actions.map((action) => {
+      h.engine.runNow(action.id);
+      return [h.engine.runNow(action.id), h.engine.runNow(action.id)];
+    });
+    const alone = h.engine.create({ trigger: weekdays9, steps: [notify] }, user);
+    h.engine.runNow(alone.id);
+    const idle = h.engine.create({ trigger: weekdays9, steps: [notify] }, user);
+    h.engine.stop();
+    for (const [index, action] of actions.entries()) {
+      expect(h.history(action.id).filter((run) => run.outcome === 'cancelled').map((run) => run.id))
+        .toEqual(action.owner.kind === 'app' ? [] : queuedIds[index]);
+    }
+    expect(h.history(alone.id)).toMatchObject([{ outcome: 'running' }]);
+    expect(h.history(idle.id)).toEqual([]);
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
+    h.engine.stop();
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
+    for (const release of releases) release();
+    await flush();
+    expect(h.stepCalls).toHaveLength(4);
+  });
+
+  it('cancels a queued handoff selected just before stop, without starting its step', async () => {
+    const historyFlush = vi.fn(async () => {});
+    const h = setup({ historyFlush });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
+      if (observation.type === 'run' && observation.outcome === 'done') {
+        // runOnce selects its follower before execute resumes across its await.
+        queueMicrotask(() => h.engine.stop());
+      }
+    });
+    h.engine.runNow(action.id);
+    const queuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(action.id)).toMatchObject([
+      { outcome: 'done' },
+      { id: queuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+    ]);
+    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('keeps a selected pre-stop handoff cancelled even if start() runs immediately after stop()', async () => {
+    const historyFlush = vi.fn(async () => {});
+    const h = setup({ historyFlush });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
+      if (observation.type === 'run' && observation.outcome === 'done') {
+        queueMicrotask(() => {
+          h.engine.stop();
+          h.engine.start();
+        });
+      }
+    });
+    h.engine.runNow(action.id);
+    const queuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(action.id)).toMatchObject([
+      { outcome: 'done' },
+      { id: queuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+    ]);
+    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('allows manual runNow and queued followers before start() has ever been called', async () => {
+    const h = setup();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    const firstId = h.engine.runNow(action.id);
+    const secondId = h.engine.runNow(action.id);
+    await flush();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: secondId, outcome: 'done' },
+    ]);
+  });
+
+  it('runs a post-restart queued run after an in-flight pre-stop leader finishes', async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    const h = setup({
+      stepImpl: (step) => {
+        calls++;
+        if (calls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve({ kind: step.kind, outcome: 'done', detail: 'ok' });
+          });
+        }
+        return Promise.resolve({ kind: step.kind, outcome: 'done', detail: 'ok' });
+      },
+    });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    const firstId = h.engine.runNow(action.id);
+    const preStopQueuedId = h.engine.runNow(action.id);
+    h.engine.stop();
+    h.engine.start();
+    const postRestartId = h.engine.runNow(action.id);
+    releaseFirst();
+    await flush();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: preStopQueuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+      { id: postRestartId, outcome: 'done' },
+    ]);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('drains a post-restart queued run admitted during a stale pre-stop handoff', async () => {
+    const historyFlush = vi.fn(async () => {});
+    const h = setup({ historyFlush });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    let postRestartId = '';
+    let triggered = false;
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
+      if (!triggered && observation.type === 'run' && observation.outcome === 'done') {
+        triggered = true;
+        queueMicrotask(() => {
+          h.engine.stop();
+          h.engine.start();
+          postRestartId = h.engine.runNow(action.id);
+        });
+      }
+    });
+    const firstId = h.engine.runNow(action.id);
+    const preStopQueuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(postRestartId).toBeTruthy();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: preStopQueuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+      { id: postRestartId, outcome: 'done' },
+    ]);
+    expect(historyFlush).toHaveBeenCalledTimes(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('drains a post-restart run enqueued by a microtask during stale shutdown cancellation', async () => {
+    const h = setup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    let postRestartId = '';
+    let stopped = false;
+    let restarted = false;
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
+      if (!stopped && observation.type === 'run' && observation.outcome === 'done') {
+        stopped = true;
+        queueMicrotask(() => h.engine.stop());
+      } else if (!restarted && observation.type === 'run' && observation.reasonCode === 'shutdown') {
+        restarted = true;
+        queueMicrotask(() => {
+          h.engine.start();
+          postRestartId = h.engine.runNow(action.id);
+        });
+      }
+    });
+    const firstId = h.engine.runNow(action.id);
+    const preStopQueuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(postRestartId).toBeTruthy();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: preStopQueuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+      { id: postRestartId, outcome: 'done' },
+    ]);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
+  it('drains a run synchronously enqueued by an observer during a non-recursive nextQueued branch and bounds re-entrancy', async () => {
+    const h = setup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    // Exhaust MAX_RUNS_PER_HOUR - 1 starts so the next run hits the cap and any queued follower hits hourly_limit.
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      h.engine.runNow(action.id);
+      await flush();
+    }
+    let reentered = false;
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
+      if (!reentered && observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
+        reentered = true;
+        h.engine.runNow(action.id);
+      }
+    });
+    h.engine.runNow(action.id);
+    h.engine.runNow(action.id);
+    await flush();
+    expect(reentered).toBe(true);
+    const skipped = h.history(action.id).filter((run) => run.outcome === 'skipped');
+    expect(skipped).toHaveLength(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+
+    // Pathological unconditional re-entry terminates deterministically without hanging.
+    const h2 = setup();
+    h2.engine.start();
+    const a2 = h2.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      h2.engine.runNow(a2.id);
+      await flush();
+    }
+    let reentries = 0;
+    vi.mocked(h2.hooks.observe).mockImplementation((observation) => {
+      if (observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
+        reentries++;
+        h2.engine.runNow(a2.id);
+      }
+    });
+    h2.engine.runNow(a2.id);
+    h2.engine.runNow(a2.id);
+    await flush();
+    expect(reentries).toBe(MAX_QUEUED_RUNS + 1);
+    expect(h2.engine.isRunning(a2.id)).toBe(false);
+  });
+
+  it.each(['turned_off', 'deleted'] as const)('does not recancel a queue already dropped as %s', async (reason) => {
+    let release!: () => void;
+    const h = setup({ stepImpl: (step) => new Promise((resolve) => {
+      release = () => resolve({ kind: step.kind, outcome: 'done', detail: 'ok' });
+    }) });
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    h.engine.runNow(action.id);
+    const queuedId = h.engine.runNow(action.id);
+    if (reason === 'deleted') h.engine.remove(action.id);
+    else h.engine.setEnabled(action.id, false);
+    const before = h.history(action.id);
+    if (reason === 'turned_off') expect(before.find((run) => run.id === queuedId)?.outcome).toBe('cancelled');
+    h.engine.stop();
+    expect(h.history(action.id)).toEqual(before);
+    expect(vi.mocked(h.hooks.observe).mock.calls.some(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toBe(false);
+    release();
+    await flush();
+    expect(h.stepCalls).toHaveLength(1);
+  });
+});
 
 describe('the hourly run limit (#4437)', () => {
   it('still holds after a restart, and forgets starts more than an hour old', async () => {
