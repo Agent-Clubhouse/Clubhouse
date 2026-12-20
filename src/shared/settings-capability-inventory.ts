@@ -6,6 +6,15 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "stage": "read-catalog-and-definition-foundation",
   "evidenceTest": "src/main/services/settings-capability-inventory.test.ts",
   "genericReadContract": {"service":"src/main/services/settings-read-service.ts","tools":["list_settings","read_settings"],"schema":"src/main/services/clubhouse-mcp/tools/settings-read-tools.ts","registration":"src/main/services/clubhouse-mcp/tools/register-all.ts","authority":"Own agent/project/app defaults; app.system and wider scope Dispatcher only. Remote targeting uses agent.read, project.read and settings.app.read grants as declared in the tool schema.","provenance":"SettingValue: effective and source; detail adds stored. Missing/unreadable/default/app/project/agent distinctions are resolved by the pinned reader, not by this inventory.","mutation":"No generic settings mutation tool is declared by this contract. Specialized mutation coverage awaits per-field review.","concurrency":"Read-only pagination; no snapshot transaction or revision guarantee.","audit":"Read-only; does not claim mutation-audit participation.","acceptance":"Static source/schema evidence only; live desktop/phone/paired-host/provider acceptance deferred."},
+  "agentArtifactProofFoundation": {
+    "issue": 5998,
+    "disposition": "proof-only-local-sandbox-foundation",
+    "channels": ["agent-artifact-document", "agent-artifact-data", "agent-artifact-delta"],
+    "authority": "Native registered guest WebContents, active main frame and document generation only. No app startup/UI/tools/Annex registration, settings mutation, consent method or remote/product access.",
+    "settings": "none: neither persisted setting nor generic reader; zero new unclassified settings debt",
+    "parity": "host-only in src/shared/remote-parity-inventory.ts; constants in src/shared/ipc-channels.ts",
+    "acceptance": "Combined Electron 45.5.0 hosted proof and independent security review required; product rendering remains unavailable."
+  },
   "genericDiscovery": {"schemaVersion":1,"optIn":"list_settings schema_version:1","wireContract":"src/shared/settings-discovery.ts","evidenceTest":"src/shared/settings-discovery.test.ts","coverage":"existing generic read catalog only; specialized capabilities remain unclassified"},
   "genericKeys": [
     {"id":"agent.identity.name","owner":"agent","section":"agent.identity","label":"name","readerSha256":"fd8a7c1beca89a97aa78011f519c0321c918a65c32b364c3549b6bc857f2aa5d","disposition":"generic-read-classified","valueContract":"Reader expression is pinned; type/default/inheritance and specialized mutation joins await field review."},
@@ -324,6 +333,11 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
+    {"file":"src/shared/ipc-channels.ts","sha256":"df9006319404cf4a2f51238dc4f80f8ba4cc7135e6407d2e6db43cdba96825b3"},
+    {"file":"src/shared/remote-parity-inventory.ts","sha256":"538abb6798a3b30eb363be40a2a07c8011633d6d53b620ab90684c40c1064ac3"},
+    {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"d0f91c7daca3757a84a9068ef5de707924d91f279e9ce2b1c1f1929e7def010e"},
+    {"file":"src/main/services/agent-artifact/validation.ts","sha256":"6372008fdd5aa973baf3468057607e3a138f2b15ba7ff2a1f938a8faa7a95a29"},
+    {"file":"src/preload/agent-artifact-data.ts","sha256":"5cfbe2c4f690a77a585119b4e977a1c878251796245ae84e4a732d8c36f68081"},
     {"file":"src/main/telemetry/control.ts","sha256":"0941dcf8d9598cab5cf73d90137cc5b0fc34beb58ab749b253e8e44ba31a9006"},
     {"file":"src/main/services/settings-store.ts","sha256":"18a1c4651ec9ec68751bc6134f00aeb3fab9840410825de2d868ce82dedba481"},
     {"file":"src/main/telemetry/secret-store.ts","sha256":"b6d44887ceedcb8f9184d0eec78cc304d6acefde54300846739a644a2d471862"},

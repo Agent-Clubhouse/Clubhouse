@@ -57,6 +57,29 @@ describe('agent artifact native document authorization', () => {
     for (const generation of ['old', null, { documentGeneration: 'host-generation' }]) expect(authorizeAgentArtifact(authorization, event, generation)).toBe(false);
     expect(authorizeAgentArtifact({ ...authorization, live: false }, event, 'host-generation')).toBe(false);
   });
+  it('rejects a registered subframe even if a stale binding accidentally points at that frame', () => {
+    const { authorization, event } = make();
+    const subframe = { parent: authorization.frame, url: authorization.url } as ArtifactAuthorization['frame'];
+    // Sender and senderFrame match this binding: only the current native main-frame check can refuse it.
+    expect(authorizeAgentArtifact({ ...authorization, frame: subframe }, { ...event, senderFrame: subframe }, 'host-generation')).toBe(false);
+    // Exercise the parent check independently, even with a falsely rebound mainFrame property.
+    Object.defineProperty(authorization.guest, 'mainFrame', { value: subframe });
+    expect(authorizeAgentArtifact({ ...authorization, frame: subframe }, { ...event, senderFrame: subframe }, 'host-generation')).toBe(false);
+  });
+  it('rejects previously accepted events after revocation, guest destruction, URL replacement or native detachment', () => {
+    const { authorization, event } = make();
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(true);
+    authorization.live = false;
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
+    authorization.live = true;
+    Object.defineProperty(authorization.guest, 'isDestroyed', { value: () => true, configurable: true });
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
+    Object.defineProperty(authorization.guest, 'isDestroyed', { value: () => false });
+    Object.defineProperty(authorization.frame, 'url', { value: 'https://replaced.agent-artifact.invalid/index.html', configurable: true });
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
+    Object.defineProperty(authorization.frame, 'url', { get: () => { throw new Error('Detached native frame'); } });
+    expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
+  });
   it('rejects spoofed WebContents, same-URL subframes, replaced frames and detached guests', () => {
     const { authorization, event } = make();
     expect(authorizeAgentArtifact(authorization, { ...event, sender: {} as IpcMainInvokeEvent['sender'] }, 'host-generation')).toBe(false);

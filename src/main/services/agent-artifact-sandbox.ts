@@ -1,4 +1,5 @@
 /** #5998 §1.3 proof foundation. Deliberately not registered with product UI/MCP/Annex. */
+import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 import { app, BrowserWindow, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network';
@@ -62,7 +63,7 @@ export class AgentArtifactManifest {
     for (const entry of entries) {
       const parts = entry.name.split('/');
       const extension = entry.name.split('.').pop() || '';
-      if (entry.name.length > 240 || parts.length > 16 || parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || /[. ]$/.test(part)) || names.has(entry.name.toLowerCase()) || !Object.hasOwn(mimeTypes, extension) || (extension === 'html' && entry.name !== 'index.html')) throw new Error('agent-artifact:manifest');
+      if (entry.name.length > 240 || parts.length > 16 || parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) || /[. ]$/.test(part)) || names.has(entry.name.toLowerCase()) || !Object.prototype.hasOwnProperty.call(mimeTypes, extension) || (extension === 'html' && entry.name !== 'index.html')) throw new Error('agent-artifact:manifest');
       names.add(entry.name.toLowerCase());
       total += entry.bytes.byteLength;
       if (total > 32 * 1024 * 1024) throw new Error('agent-artifact:manifest');
@@ -114,16 +115,16 @@ let installed = false;
 function installBridge(): void {
   if (installed) return;
   installed = true;
-  ipcMain.on('agent-artifact-document', (event) => {
-    const guest = guests.get(event.sender.id);
+  ipcMain.on(AGENT_ARTIFACT_IPC.DOCUMENT, (event) => {
+    const guest = event.sender.isDestroyed() ? undefined : guests.get(event.sender.id);
     if (guest && event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === guest.authorization.url) guest.authorization.frame = event.senderFrame;
     event.returnValue = guest && authorizeAgentArtifact(guest.authorization, event, guest.authorization.documentGeneration) ? guest.authorization.documentGeneration : null;
   });
-  ipcMain.handle('agent-artifact-data', async (event, input: unknown) => {
-    const guest = guests.get(event.sender.id);
+  ipcMain.handle(AGENT_ARTIFACT_IPC.DATA, async (event, input: unknown) => {
+    const guest = event.sender.isDestroyed() ? undefined : guests.get(event.sender.id);
     if (!guest || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('agent-artifact:denied');
     const envelope = input as Record<string, unknown>;
-    if (Object.keys(envelope).length !== 2 || !Object.hasOwn(envelope, 'operation') || !Object.hasOwn(envelope, 'generation') || !authorizeAgentArtifact(guest.authorization, event, envelope.generation)) throw new Error('agent-artifact:denied');
+    if (Object.keys(envelope).length !== 2 || !Object.prototype.hasOwnProperty.call(envelope, 'operation') || !Object.prototype.hasOwnProperty.call(envelope, 'generation') || !authorizeAgentArtifact(guest.authorization, event, envelope.generation)) throw new Error('agent-artifact:denied');
     if (Date.now() - guest.began >= 1000) { guest.began = Date.now(); guest.count = 0; }
     if (++guest.count > 64 || guest.pending >= 8) throw new Error('agent-artifact:rate');
     artifactOperation(envelope.operation);
@@ -347,6 +348,7 @@ export async function openAgentArtifactSandbox(options: {
         if (!exclusive() || !live()) { await close(); throw new Error('agent-artifact:isolation'); }
       },
       notify: (revision) => {
+        if (!live() || child.isDestroyed()) return;
         const state = guests.get(child.id);
         if (!Number.isSafeInteger(revision) || revision < 0 || !state?.subscribed || !state.authorization.live || !live()) return;
         // Revision-only reset notification: no data/event object or full-store fanout.
@@ -354,7 +356,7 @@ export async function openAgentArtifactSandbox(options: {
         state.notification = Math.max(state.notification || 0, revision);
         if (!scheduled) setImmediate(() => {
           const latest = state.notification; state.notification = undefined;
-          if (latest !== undefined && state.subscribed && live() && guests.get(child.id) === state && state.authorization.live) state.authorization.frame.send('agent-artifact-delta', { generation: state.authorization.documentGeneration, revision: latest });
+          if (latest !== undefined && state.subscribed && live() && guests.get(child.id) === state && state.authorization.live) state.authorization.frame.send(AGENT_ARTIFACT_IPC.DELTA, { generation: state.authorization.documentGeneration, revision: latest });
         });
       },
       close,

@@ -42,8 +42,8 @@ export function artifactOperation(input: unknown): asserts input is ArtifactOper
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('agent-artifact:envelope');
   const value = input as Record<string, unknown>;
   const fields = value.op === 'set' ? ['op', 'key', 'value'] : value.op === 'get' || value.op === 'delete' ? ['op', 'key'] : value.op === 'list' ? ['op', 'prefix'] : value.op === 'subscribe' || value.op === 'unsubscribe' ? ['op'] : [];
-  if (!fields.length || fields.length !== Object.keys(value).length || fields.some((key) => !Object.hasOwn(value, key))) throw new Error('agent-artifact:envelope');
-  if (Object.hasOwn(value, 'key')) artifactKey(value.key);
+  if (!fields.length || fields.length !== Object.keys(value).length || fields.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error('agent-artifact:envelope');
+  if (Object.prototype.hasOwnProperty.call(value, 'key')) artifactKey(value.key);
   if (value.op === 'list') artifactKey(value.prefix, true);
   if (value.op === 'set') artifactJson(value.value);
 }

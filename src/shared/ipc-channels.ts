@@ -1,4 +1,10 @@
+/** #5998 proof-only local sandbox foundation; no product/startup/remote registration. */
+export const AGENT_ARTIFACT_IPC = {
+  DOCUMENT: 'agent-artifact-document', DATA: 'agent-artifact-data', DELTA: 'agent-artifact-delta',
+} as const;
+
 export const IPC = {
+  AGENT_ARTIFACT: AGENT_ARTIFACT_IPC,
   MCP_INSTALL: {
     LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
     ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
