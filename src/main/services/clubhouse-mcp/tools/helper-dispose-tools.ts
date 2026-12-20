@@ -34,6 +34,7 @@ import { recordDisposeRequest } from '../../helper-dispose-requests';
 import { listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import * as projectStore from '../../project-store';
 import { appLog } from '../../log-service';
+import { captureHelperEval } from '../../helper-evals-store';
 import { recordHelperDisposed } from '../../../telemetry/helper-usage';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { findMainWindow } from '../../../ipc/window-handlers';
@@ -222,6 +223,7 @@ async function handOffLocked(
       note,
       ...(landingCommit !== undefined ? { landingCommit } : {}),
     });
+    captureHelperEval((store) => store.handoff(helper.id, handoff, helper.branch));
     appLog('core:orchestration', 'info', 'Helper handed off', {
       meta: { orchestratorId: callerId, helperId: helper.id, how, ...(landingCommit ? { landingCommit } : {}) },
     });
@@ -365,10 +367,11 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
 
     // Disposed: recorded before anything else can fail. agent-config already released any Auto reservation.
     recordHelperDisposed(helper.id);
-    await refreshRenderer(helperPath);
     // Report what the re-check after the stop found: that is what was lost.
     const final = result.checks ?? checks;
     const forced = force && workAtRisk(final);
+    captureHelperEval((store) => store.dispose(helper.id, forced, final));
+    await refreshRenderer(helperPath);
     appLog('core:orchestration', 'info', 'Helper disposed by its orchestrator', {
       meta: { orchestratorId: callerId, helperId: helper.id, forced },
     });

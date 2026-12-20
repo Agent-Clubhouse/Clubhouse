@@ -76,7 +76,7 @@ import { appLog } from '../../log-service';
 import { IPC } from '../../../../shared/ipc-channels';
 import { AGENT_COLORS } from '../../../../shared/name-generator';
 import { isDisposedAgent, isEffortValue } from '../../../../shared/agent-helpers';
-import { HELPER_DIFFICULTIES, isHelperDifficulty, type HelperAutoView, type HelperContextStatus, type HelperRouting, type HelperStartWarning } from '../../../../shared/helper-routing';
+import { HELPER_DIFFICULTIES, isHelperDifficulty, type HelperAutoView, type HelperDifficulty, type HelperContextStatus, type HelperRouting, type HelperStartWarning } from '../../../../shared/helper-routing';
 import {
   ACCESS_LEVELS,
   CROSS_PROJECT_OFF_MESSAGE,
@@ -114,6 +114,7 @@ import { noteRerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
 import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
+import { captureHelperEval } from '../../helper-evals-store';
 import { recordHelperDecision, recordHelperReuse, recordHelperSpawnResult } from '../../../telemetry/helper-usage';
 import type { HelperSpawnResult } from '../../../../shared/telemetry/helper-usage-contract';
 import { classifyStartFailure, noteProviderFailure, providerStartWarning } from '../../provider-quota';
@@ -225,6 +226,8 @@ export async function nameOfProject(projects: readonly Project[], projectPath: s
 /** The project (or isolated controller-helper store) a helper is created in. */
 interface TargetProject {
   path: string;
+  /** Device-local eval metadata; never a filesystem path. */
+  projectId?: string | null;
   name: string;
   /** Not the orchestrator's own project. */
   cross: boolean;
@@ -249,7 +252,7 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
   const projects = await projectStore.list();
   if (isDispatcherCoordinatorPath(homePath)) {
     const storePath = getDispatcherHelpersPath();
-    if (!ref) return { path: storePath, name: 'Dispatcher', cross: false, controllerHelper: true };
+    if (!ref) return { path: storePath, projectId: null, name: 'Dispatcher', cross: false, controllerHelper: true };
     const lower = ref.toLowerCase();
     const byPath = projects.filter((p) => samePath(p.path, ref));
     const byName = projects.filter((p) => p.name.toLowerCase() === lower || p.displayName?.toLowerCase() === lower);
@@ -263,9 +266,9 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
     if (!(await isCrossProjectAllowed(homePath, orchestratorId))) throw new HelperToolError(CROSS_PROJECT_OFF_MESSAGE);
     const targetGit = await findGitCommonDir(target.path);
     if (!targetGit) throw new HelperToolError(`${name} is not a git repository, so a helper can't get a worktree there.`);
-    return { path: storePath, name, cross: true, controllerHelper: true, targetProjectPath: target.path };
+    return { path: storePath, projectId: target.id, name, cross: true, controllerHelper: true, targetProjectPath: target.path };
   }
-  const home: TargetProject = { path: homePath, name: await nameOfProject(projects, homePath), cross: false };
+  const home: TargetProject = { path: homePath, projectId: projects.find((p) => samePath(p.path, homePath))?.id ?? null, name: await nameOfProject(projects, homePath), cross: false };
   if (!ref) return home;
 
   const lower = ref.toLowerCase();
@@ -288,7 +291,7 @@ async function resolveTargetProject(homePath: string, orchestratorId: string, re
     throw new HelperToolError(
       `${name} is in the same git repository as your project. Start the helper without project to give it a worktree of this repository.`);
   }
-  return { path: target.path, name, cross: true };
+  return { path: target.path, projectId: target.id, name, cross: true };
 }
 
 // ── Messages to agents ───────────────────────────────────────────────────
@@ -657,6 +660,7 @@ async function finishHelperStart(
       `Helper "${helperName}" (${helperId}) was created but failed to start: ${reason} Its task is saved: wake_helper delivers it.`);
   } finally {
     clearHelperSpawning(helperId);
+    captureHelperEval((store) => store.spawn(helperId, result));
     if (decisionId) {
       // A started helper stays reserved until a count sees it live: see helper-auto-state.
       settleAutoDecision(decisionId, result);
@@ -1042,6 +1046,14 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
 
     const { agentId: helperId, config, done } = started;
+    captureHelperEval((store) => store.start({
+      helperId, parentAgentId: orchestratorId, projectId: target.projectId ?? null, crossProject: target.cross,
+      task, taskProfile: args.taskProfile as HelperTaskProfile | undefined,
+      difficulty: (difficulty as HelperDifficulty | undefined) ?? decision.requested.difficulty,
+      templateId: managedHelper.templateId,
+      addedParts: managedHelper.helperChanges.added, removedParts: managedHelper.helperChanges.removed,
+      accessLevel: launch.access, decision,
+    }));
     markHelperSpawning(helperId, orchestratorId);
     // Keep the pending task and requested access beside its main-only lineage before
     // worktree creation starts so concurrent human Access edits are never overwritten
@@ -1060,6 +1072,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
       clearHelperSpawning(helperId); abandonDecision();
+      captureHelperEval((store) => store.spawn(helperId, 'creation_refused'));
       return refused(`Could not save ${name}'s task: ${errorText(err)}`);
     }
     // The helper's row now counts it, and an Auto reservation names it, so it is counted once.
@@ -1551,7 +1564,11 @@ export async function rerouteAutoHelperOnWake(options: {
   });
 
   if (result.action === 'rerouted') {
-    if (result.decision) recordHelperDecision({ ...result.decision, helperId: helper.id });
+    if (result.decision) {
+      recordHelperDecision({ ...result.decision, helperId: helper.id });
+      const decision = result.decision;
+      captureHelperEval((store) => store.reroute(helper.id, decision));
+    }
     helperRouted(result.routing);
     // A prompt soon after this wake tells the parent at once (#5235).
     if (result.cliChanged && helper.orchestrator) {
@@ -1650,6 +1667,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
 
   // Claimed before anything is awaited, so a parallel wake (or a start) can't spawn it too.
   markHelperSpawning(helper.id, helper.parentAgentId ?? agentId);
+  captureHelperEval((store) => store.wake(helper.id));
   spawnFailures.delete(helper.id);
   const fromCaller = message ? `[FROM:${caller.config.name}] ${message}` : undefined;
   // A task start_helper never got to deliver goes first (#2227 restart recovery).
@@ -1779,6 +1797,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     throw new HelperToolError(`Could not wake ${helper.name}: ${reason}`);
   } finally {
     clearHelperSpawning(helper.id);
+    captureHelperEval((store) => store.spawn(helper.id, wakeResult));
     if (reroute.decisionId) {
       await settleAutoHelperWake({
         decisionId: reroute.decisionId,
