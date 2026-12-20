@@ -19,6 +19,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
+import type { AntigravityByteBudgetContribution, AntigravityByteBudgetPreview } from '../../../shared/managed-agents-types';
 import { appLog } from '../log-service';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
 
@@ -177,6 +178,40 @@ function formatBytes(n: number): string {
   return n.toLocaleString('en-US');
 }
 
+/**
+ * Pure UTF-8 byte-budget check for Antigravity's per-file AGENTS.md limit
+ * (#5893, #6004). Does not touch the filesystem, so templates, saves, creates,
+ * provider moves and previews all evaluate the exact same byte count.
+ */
+export function evaluateAntigravityInstructionsBudget(
+  renderedInstructions: string,
+  contributions: AntigravityByteBudgetContribution[] = [],
+  options: { estimated?: boolean } = {},
+): AntigravityByteBudgetPreview {
+  const bytes = Buffer.byteLength(renderedInstructions, 'utf8');
+  const maxBytes = ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES;
+  const fits = bytes <= maxBytes;
+  return {
+    file: ANTIGRAVITY_PATHS.instructions,
+    bytes,
+    maxBytes,
+    remainingBytes: maxBytes - bytes,
+    fits,
+    estimated: options.estimated === true,
+    status: fits ? 'within_per_file_limit_aggregate_unverified' : 'exceeds_per_file_limit',
+    contributions,
+  };
+}
+
+/** Actionable refusal text when rendered Antigravity instructions exceed 24,000 UTF-8 bytes. */
+export function antigravityInstructionsTooLargeMessage(bytes: number, context: 'start' | 'save' = 'start'): string {
+  const outcome = context === 'start'
+    ? 'Nothing was written and the agent did not start.'
+    : 'Nothing was saved.';
+  return `${ANTIGRAVITY_PATHS.instructions} would be ${formatBytes(bytes)} bytes, over Antigravity's ${formatBytes(ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES)}-byte per-file limit. `
+    + `${outcome} Shorten the agent's instruction blocks or always-on plugin rules in its builder. Clubhouse never cuts text to fit.`;
+}
+
 export interface AntigravityInstructionsPlan {
   file: string;
   /** The whole file to write, or null when it already is exactly this. */
@@ -197,11 +232,10 @@ export interface AntigravityInstructionsPlan {
 export async function planAntigravityInstructions(worktree: string, instructions: string): Promise<AntigravityInstructionsPlan> {
   const file = instructionsPath(worktree);
   const existing = await readOwnFile(file);
+  const bytes = Buffer.byteLength(instructions, 'utf8');
   const next = Buffer.from(instructions, 'utf-8');
-  if (next.length > ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES) {
-    throw new ManagedStartRefused('antigravity_instructions_too_large',
-      `${ANTIGRAVITY_PATHS.instructions} would be ${formatBytes(next.length)} bytes, over Antigravity's ${formatBytes(ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES)}-byte per-file limit. `
-      + 'Nothing was written and the agent did not start. Shorten the agent\'s instruction blocks in its builder. Clubhouse never cuts text to fit.');
+  if (bytes > ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES) {
+    throw new ManagedStartRefused('antigravity_instructions_too_large', antigravityInstructionsTooLargeMessage(bytes, 'start'));
   }
   const receipt: AntigravityInstructionsReceipt = {
     file: ANTIGRAVITY_PATHS.instructions, bytes: next.length, maxBytes: ANTIGRAVITY_INSTRUCTIONS_MAX_BYTES, status: 'within_per_file_limit_aggregate_unverified',

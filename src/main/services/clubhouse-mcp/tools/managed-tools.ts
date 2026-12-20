@@ -46,7 +46,7 @@ import { isDispatcherAgent } from '../dispatcher-gate';
 import { isCrossProjectEnabled } from '../orchestration-gate';
 import { optionalBoolean, optionalString, requireString } from './validation';
 import { canonicalHash } from '../../asset-catalog/canonical-hash';
-import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
+import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, managedPluginSelections, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedPluginSelection, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
 import { capToHolder, checkToolGrant } from '../grant-check';
@@ -466,8 +466,31 @@ function refusalFacts(name: string, result: AgentDeleteResult): Record<string, u
 const S = { type: 'string' } as const;
 const IDS = { type: 'array', items: { type: 'string' } } as const;
 const OBJ = { type: 'object' } as const;
+const PLUGIN_SELECTIONS = {
+  type: 'array',
+  description: 'Ordered managed plugin selections: each item has id, enabled (boolean), and excludedConstituents (array of constituent keys). Omit to preserve existing plugin selections; default when creating is empty.',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'Managed plugin catalog id.' },
+      enabled: { type: 'boolean', description: 'Whether the plugin is active through the canonical projection plan.' },
+      excludedConstituents: { type: 'array', items: { type: 'string' }, description: 'Explicit constituent keys to exclude (required for inert scoped rules, hooks, and bundled MCPs before enabling).' },
+    },
+    required: ['id', 'enabled', 'excludedConstituents'],
+  },
+} as const;
 const PROJECT = { type: 'string', description: 'Project name or path, from list_projects.' } as const;
 const AGENT = { type: 'string', description: 'Agent id or name, from list_agents.' } as const;
+
+function pluginSelectionsArg(args: Record<string, unknown>, fallback?: ManagedPluginSelection[]): ManagedPluginSelection[] | undefined {
+  if (args.plugins === undefined) return fallback ? fallback.map((p) => ({ ...p, excludedConstituents: [...p.excludedConstituents] })) : undefined;
+  try {
+    return managedPluginSelections(args.plugins);
+  } catch {
+    // telemetry-exempt: structural argument validation error returned to caller
+    throw new ArgError('plugins must be an array of { id, enabled, excludedConstituents } plugin selections.');
+  }
+}
 
 export function registerManagedTools(): void {
   registerDeleteAgentsTool();
@@ -670,10 +693,10 @@ export function registerManagedTools(): void {
     });
 
   tool('set_agent_setup', { ...SETUP_GRANT, askHandledByTool: true },
-    'Replace a managed agent\'s parts: blocks in the order it reads them, skills and MCP servers. The Clubhouse MCP part always stays in the setup. Setup edits on unconnected agents ask first by default. This tool does not change model, CLI or context. Applies at its next start; use restart_agent for a running one.',
-    { project: PROJECT, agent: AGENT, blocks: IDS, skills: IDS, mcps: IDS, ...REMOTE_MANAGEMENT_PROPERTIES }, ['project', 'agent', 'blocks', 'skills', 'mcps'],
+    'Replace a managed agent\'s parts: blocks in the order it reads them, skills, MCP servers, and optional ordered managed plugin selections. The Clubhouse MCP part always stays in the setup. Omitting plugins preserves saved plugin selections. Setup edits on unconnected agents ask first by default. This tool does not change model, CLI or context. Applies at its next start; use restart_agent for a running one.',
+    { project: PROJECT, agent: AGENT, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, ...REMOTE_MANAGEMENT_PROPERTIES }, ['project', 'agent', 'blocks', 'skills', 'mcps'],
     async (callerId, args) => {
-      if (Object.keys(args).some((key) => !['project', 'agent', 'blocks', 'skills', 'mcps'].includes(key))) {
+      if (Object.keys(args).some((key) => !['project', 'agent', 'blocks', 'skills', 'mcps', 'plugins'].includes(key))) {
         throw new ArgError('set_agent_setup changes parts only. Model, CLI and context controls require an existing connection and their separate tools.');
       }
       const resolveTarget = async () => {
@@ -741,7 +764,8 @@ export function registerManagedTools(): void {
       };
       const current = await svc().getSetup(pinned.project.path, pinned.config.id);
       if (!current) throw new ArgError(`${pinned.config.name} isn't Clubhouse managed.`);
-      const next = { ...current, blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') };
+      const plugins = pluginSelectionsArg(args, current.plugins);
+      const next = { ...current, ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') };
       const saved = await asDispatcher(callerId, () => svc().saveSetup(pinned.project.path, pinned.config.id, next, { precondition }));
       // Leaving the Clubhouse part out is ignored: saveSetup keeps it, and the result says so.
       return json(keptClubhousePart(next.mcps, saved));
@@ -767,7 +791,7 @@ export function registerManagedTools(): void {
     });
 
   tool('preview_agent_setup', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },
-    'The exact result a managed agent gets at its next start: instruction text with each block\'s lines, skills and where they go, MCP servers.',
+    'The exact result a managed agent gets at its next start: instruction text with each block\'s lines, skills and where they go, MCP servers, canonical plugin projection plan (including inert diagnostics), Antigravity 24,000-byte UTF-8 budget preview, and native executable-input preflight findings.',
     { project: PROJECT, agent: AGENT }, ['project', 'agent'],
     async (_c, args) => {
       const t = await resolveAgent(args);
@@ -799,14 +823,15 @@ export function registerManagedTools(): void {
 
   tool('save_agent_template', { actions: ['template.write'], target: 'library' },
     'Create a custom template (name required), or edit one by id. Editing an id keeps every field you leave out as saved; settings, when given, replaces the template\'s settings as a whole. Editing changes future agents only; use push_agent_template to apply it to agents made from it. settings: orchestrator, model, effort, contextWindow (an exact CLI/model Context choice id from list_models, null for CLI default; saved for next start, not proof of activation), access (plan, ask, auto_edit, auto or full_access), orchestration {...}, idleSleep (minutes or "never"), helperTemplateId, sandbox (read-only, workspace-write, danger-full-access) and approvalPolicy (untrusted, on-request, never) for Codex. These are independent, apply next start and must be supported on the target host; they never grant Clubhouse permissions. Editing while omitting these two axes preserves their saved overrides; explicit null resets an axis.',
-    { id: S, name: S, description: S, blocks: IDS, skills: IDS, mcps: IDS, settings: OBJ }, [],
+    { id: S, name: S, description: S, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, settings: OBJ }, [],
     async (callerId, args) => {
       const id = optionalString(args, 'id');
       if (!id) {
         const settings = settingsArg(args);
+        const plugins = pluginSelectionsArg(args);
         const input = {
           name: requireString(args, 'name'), description: optionalString(args, 'description') ?? '',
-          setup: { blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') },
+          setup: { ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') },
           settings: settings ? sentSettings(settings, undefined) : {},
         };
         return json(keptClubhousePart(input.setup.mcps, shownTemplate(await asDispatcher(callerId, () => svc().saveTemplate(input)))));
@@ -814,11 +839,13 @@ export function registerManagedTools(): void {
       // An edit merges what the call gave into the saved template.
       const current = await svc().getTemplate(id);
       const settings = settingsArg(args, current.settings);
+      const plugins = pluginSelectionsArg(args, current.setup.plugins);
       const input = {
         id,
         name: optionalString(args, 'name') ?? current.name,
         description: optionalString(args, 'description') ?? current.description,
         setup: {
+          ...(plugins !== undefined && { plugins }),
           blocks: idListOr(args, 'blocks', current.setup.blocks),
           skills: idListOr(args, 'skills', current.setup.skills),
           mcps: idListOr(args, 'mcps', current.setup.mcps),
@@ -955,7 +982,7 @@ export function registerManagedTools(): void {
   describeCallsForAsk('create_managed_agent', (args) => `Create ${String(args.name)} in ${String(args.project)}.${args.connectToDispatcher === true ? ' Connect only that new agent to the Dispatcher controller in both directions. Each direction can read, message and wake, with clear and compact off. Existing user switches stay as they are.' : ''}`);
   tool('create_managed_agent', CREATE_GRANTS.map((g) => ({ ...g, askHandledByTool: true })),
     'Create a durable agent, asleep. connectToDispatcher: true asks for the separate connection.bootstrap permission on only this new agent, Ask first by default. Once connected, its generated wake_agent and send_message tools become available. Without it, ask the user to enable Connect to Dispatcher; an unconnected agent cannot be woken or messaged here. Both connection directions start with read, message and wake on, clear and compact off. Retrying the same connected creation in this app session returns its receipt, not another agent. By default it is Clubhouse managed, from a template or a full setup, in its own worktree (or folder). Explicit settings override the template field by field; omitted settings inherit it. The CLI is settings.orchestrator and its model is settings.model, not top-level arguments or settings.provider. With no CLI in either, the project CLI then the app default applies. managed: false makes a plain agent instead, in its own worktree, that reads its own files; it takes settings but no template or parts. settings.orchestration.connectToDispatcher is not accepted. An explicit sandbox or approval policy is checked with the resulting other axis; an unverified host default requires authority for its broadest possible policy.',
-    { ...REMOTE_MANAGEMENT_PROPERTIES, project: PROJECT, importId: { type: 'string', description: 'For an imported project, its owned import receipt id. Mandatory exact effective-choice human review; persistent no-duplicate creation/recovery link. Omit for unrelated projects.' }, name: S, color: S, connectToDispatcher: { type: 'boolean', description: 'Connect only the agent created by this call, with separate approval. Default false.' }, managed: { type: 'boolean', description: 'false for a plain (unmanaged) agent. Default true.' }, templateId: S, blocks: IDS, skills: IDS, mcps: IDS, settings: {
+    { ...REMOTE_MANAGEMENT_PROPERTIES, project: PROJECT, importId: { type: 'string', description: 'For an imported project, its owned import receipt id. Mandatory exact effective-choice human review; persistent no-duplicate creation/recovery link. Omit for unrelated projects.' }, name: S, color: S, connectToDispatcher: { type: 'boolean', description: 'Connect only the agent created by this call, with separate approval. Default false.' }, managed: { type: 'boolean', description: 'false for a plain (unmanaged) agent. Default true.' }, templateId: S, blocks: IDS, skills: IDS, mcps: IDS, plugins: PLUGIN_SELECTIONS, settings: {
       type: 'object',
       description: 'Explicit settings override the template field by field. Confirm the CLI, model, access and orchestration with the user before creation.',
       properties: {
@@ -987,17 +1014,18 @@ export function registerManagedTools(): void {
         const imported = await projectImportService.projectForAgent(callerId, importId);
         if (imported.id !== project.id || imported.path !== project.path) throw new ImportError('project_changed', 'Use the real project registered by your import receipt. No agent was created.');
       }
-      const hasSetup = ['blocks', 'skills', 'mcps'].some((k) => args[k] !== undefined);
+      const hasSetup = ['blocks', 'skills', 'mcps', 'plugins'].some((k) => args[k] !== undefined);
       const plain = optionalBoolean(args, 'managed') === false;
       if (importId && plain) throw new ArgError('Imported-agent creation uses the managed builder so repository setup is not adopted. Choose a managed template or build from scratch.');
-      if (plain && (hasSetup || args.templateId !== undefined)) throw new ArgError('A plain agent has no template or parts. Leave out templateId, blocks, skills and mcps, or leave out managed: false.');
+      if (plain && (hasSetup || args.templateId !== undefined)) throw new ArgError('A plain agent has no template or parts. Leave out templateId, blocks, skills, mcps and plugins, or leave out managed: false.');
+      const plugins = pluginSelectionsArg(args);
       const input = {
         name: requireString(args, 'name'),
         color: optionalString(args, 'color') ?? 'indigo',
         deferDispatcherConnection: true as const,
         ...(plain && { managed: false as const }),
         templateId: optionalString(args, 'templateId'),
-        ...(hasSetup && { setup: { blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') } }),
+        ...(hasSetup && { setup: { ...(plugins !== undefined && { plugins }), blocks: idList(args, 'blocks'), skills: idList(args, 'skills'), mcps: idList(args, 'mcps') } }),
         settings,
       };
       // A template's Clubhouse permissions pass only as far as the caller holds them (#2971, fixed rule 2),

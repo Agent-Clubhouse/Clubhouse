@@ -16,6 +16,12 @@ export type ManagedStartRefusedCode =
   | 'antigravity_codex_backup_failed'
   /** A write failed after the checks passed, so the folder may hold part of this start's setup. */
   | 'antigravity_delivery_incomplete'
+  /** The managed skills folder (or an ancestor/skill/manifest inside it) is a symbolic link or junction. */
+  | 'skills_path_unsafe'
+  /** An enabled managed plugin has unresolved blocking diagnostics (inert hooks/MCPs/scoped rules, collisions, corrupt child or scope). */
+  | 'plugin_projection_blocked'
+  /** Ambient loose/native executable inputs in the worktree could not be safely isolated before launch or resume. */
+  | 'native_input_unisolated'
   /** Other Antigravity refusals, such as the MCP and hooks config checks. */
   | `antigravity_${string}`;
 
