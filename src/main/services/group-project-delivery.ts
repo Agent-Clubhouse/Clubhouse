@@ -437,8 +437,13 @@ function isLead(gp: GroupProject, agentId: string): boolean {
   return roleModeOf(agentId, gp.id, 'lead') !== 'off';
 }
 
+/** Sender labels carry no authority; only bootstrap provenance and the reserved topic do. */
+function isHousekeepingBulletinMessage(message: BulletinMessage): boolean {
+  return message.housekeeping === true || message.topic === 'system';
+}
+
 async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void> {
-  if (message.sender === 'system' || message.topic === 'system') return;
+  if (isHousekeepingBulletinMessage(message)) return;
   if (!isValidPostId(message.id)) {
     appLog('core:group-project', 'warn', 'Skipped group project notice for invalid message id', { meta: { groupProjectId: gp.id } });
     return;
@@ -1121,7 +1126,7 @@ function onConnected(agentId: string): void {
             groupProjectHost.inboxFor(gp.id, member.name, member.address), groupProjectMentionMembers(gp.id),
           ]);
           const subscriptions = memberSubscriptions(membership, member.address, inbox);
-          const candidates = posts.filter((m) => isValidPostId(m.id) && m.seq !== undefined && m.seq > cursor && m.sender !== 'system' && m.topic !== 'system')
+          const candidates = posts.filter((m) => isValidPostId(m.id) && m.seq !== undefined && m.seq > cursor && !isHousekeepingBulletinMessage(m))
             .map((m) => ({ ...m, urgent: false, mentioned: resolveMentions(m.body, mentionMembers).addresses.has(member.address) }))
             .filter((m) => !isOwnPost(m, state, gp) && (subscriptions.has(m.topic) || m.mentioned || isLead(gp, member.address)));
           const unfencedIds = candidates.length > 0

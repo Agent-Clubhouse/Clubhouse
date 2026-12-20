@@ -283,7 +283,8 @@ export function readSyncRequest(raw: unknown): SyncRequest {
 function readMessage(m: unknown): BulletinMessage {
   if (!isRecord(m) || !isValidPostId(m.id) || !isString(m.sender) || !isString(m.topic) || !isString(m.body) || !isString(m.timestamp)
     || (m.seq !== undefined && !Number.isSafeInteger(m.seq))) fail('message');
-  return { id: m.id, ...(m.urgent === true && { urgent: true }), ...(typeof m.senderAddress === 'string' && { senderAddress: m.senderAddress }), sender: m.sender, topic: m.topic, body: m.body, timestamp: m.timestamp, ...(m.seq !== undefined && { seq: m.seq as number }) };
+  // Only authenticated host snapshots carry provenance; readOp never accepts it from a writer.
+  return { id: m.id, ...(typeof m.housekeeping === 'boolean' && { housekeeping: m.housekeeping }), ...(m.urgent === true && { urgent: true }), ...(typeof m.senderAddress === 'string' && { senderAddress: m.senderAddress }), sender: m.sender, topic: m.topic, body: m.body, timestamp: m.timestamp, ...(m.seq !== undefined && { seq: m.seq as number }) };
 }
 
 function readSnapshot(raw: unknown, host: string): ReplicaSnapshot {
@@ -394,6 +395,7 @@ function readOp(raw: unknown): WriteOp {
   if (!isRecord(raw) || !isString(raw.op)) fail('write');
   switch (raw.op) {
     case 'post':
+      // Allowlist authored fields: ignore housekeeping even if a remote caller supplies it.
       if (!isString(raw.sender) || !isString(raw.topic) || !isString(raw.body)) fail('write');
       if (raw.urgent !== undefined && typeof raw.urgent !== 'boolean') fail('write');
       return { op: 'post', sender: raw.sender, topic: raw.topic, body: raw.body, ...(raw.urgent === true && { urgent: true }) };

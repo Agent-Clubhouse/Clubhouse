@@ -97,6 +97,33 @@ function resolveSince(lookup: string | Map<string, string> | null, topic: string
   return Number.isNaN(time) ? 0 : time;
 }
 
+// This capability is module-private: public postMessage callers cannot choose provenance.
+const POST_HOUSEKEEPING = Symbol('postHousekeeping');
+const PROJECT_CHANNEL_BODIES = {
+  general: 'general — broad announcements and introductions. Keep traffic low; prefer scoped work channels for focused coordination.',
+  control: 'control — coordination channel. Use it to point other agents at specific work channels (e.g. "follow #fix-login-bug").',
+};
+const INBOX_BODY_SUFFIX = '. Other agents post here for direct, async messages. New posts send notices; read this channel when notified.';
+
+/** Recognize only an unmarked first seed on a protected legacy channel. Never rewrite its sender. */
+function markLegacyHousekeeping(topics: Map<string, BulletinMessage[]>, protectedTopics: Set<string>): boolean {
+  let changed = false;
+  for (const [topic, messages] of topics) {
+    const first = messages[0];
+    if (!protectedTopics.has(topic) || !first || first.housekeeping !== undefined || first.sender !== 'system' || first.senderAddress || typeof first.body !== 'string') continue;
+    const projectSeed = (topic === 'general' || topic === 'control') && first.body === PROJECT_CHANNEL_BODIES[topic];
+    const inboxName = first.body.startsWith('Inbox channel for ') && first.body.endsWith(INBOX_BODY_SUFFIX)
+      ? first.body.slice('Inbox channel for '.length, -INBOX_BODY_SUFFIX.length) : undefined;
+    const base = inboxName !== undefined ? inboxChannelName(inboxName) : undefined;
+    const inboxSeed = base !== undefined && (topic === base || topic.startsWith(`${base}-`));
+    if (projectSeed || inboxSeed) {
+      messages[0] = { ...first, housekeeping: true };
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 class BulletinBoard {
   private projectId: string;
   private topics = new Map<string, BulletinMessage[]>();
@@ -213,6 +240,7 @@ class BulletinBoard {
             if (isProtected) protectedTopics.add(topic);
             else protectedTopics.delete(topic);
           }
+          if (markLegacyHousekeeping(topics, protectedTopics)) migrated = true;
           this.topics = topics;
           this.protectedTopics = protectedTopics;
           this.preservedInvalidMessages = preservedInvalidMessages;
@@ -299,6 +327,15 @@ class BulletinBoard {
 
   /** Post a message to a topic. `seq` is the host's sequence number for the post (#3356). */
   async postMessage(sender: string, topic: string, body: string, seq?: number, id?: string, senderAddress?: string, urgent?: boolean): Promise<BulletinMessage> {
+    // Extra input properties are never spread into a persisted message.
+    return this.appendMessage(sender, topic, body, false, seq, id, senderAddress, urgent);
+  }
+
+  async [POST_HOUSEKEEPING](topic: string, body: string, seq?: number): Promise<BulletinMessage> {
+    return this.appendMessage('system', topic, body, true, seq);
+  }
+
+  private async appendMessage(sender: string, topic: string, body: string, housekeeping: boolean, seq?: number, id?: string, senderAddress?: string, urgent?: boolean): Promise<BulletinMessage> {
     await this.ensureLoaded();
 
     if (Buffer.byteLength(body, 'utf-8') > MAX_BODY_BYTES) {
@@ -322,6 +359,7 @@ class BulletinBoard {
     const nextId = id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`;
     const message: BulletinMessage = {
       id: nextId,
+      housekeeping,
       sender,
       ...(senderAddress && { senderAddress }),
       ...(urgent && { urgent: true }),
@@ -588,6 +626,7 @@ class BulletinBoard {
     this.topics = topics;
     this.preservedInvalidMessages.clear();
     this.protectedTopics = new Set(board.protectedTopics.map(normalizeChannelName));
+    markLegacyHousekeeping(this.topics, this.protectedTopics);
     this.inboxOwners = new Map(Object.entries(board.inboxOwners).map(([c, o]) => [normalizeChannelName(c), o]));
     this.markDirty();
     return { missing, ...(invalidReason && { invalidReason }) };
@@ -919,12 +958,9 @@ export async function ensureProjectChannels(projectId: string, seq?: number): Pr
   const board = getBulletinBoard(projectId);
   for (const name of PROJECT_CHANNELS) {
     if (!(await board.hasTopic(name))) {
-      await board.postMessage(
-        'system',
+      await board[POST_HOUSEKEEPING](
         name,
-        name === 'general'
-          ? 'general — broad announcements and introductions. Keep traffic low; prefer scoped work channels for focused coordination.'
-          : 'control — coordination channel. Use it to point other agents at specific work channels (e.g. "follow #fix-login-bug").',
+        PROJECT_CHANNEL_BODIES[name],
         seq,
       );
     }
@@ -976,10 +1012,9 @@ export async function ensureInboxChannel(projectId: string, agentName: string, a
   const name = await resolveInboxChannel(projectId, agentName, address);
   if (address && (await board.inboxOwner(name)) !== address) await board.claimInbox(name, address);
   if (!(await board.hasTopic(name))) {
-    await board.postMessage(
-      'system',
+    await board[POST_HOUSEKEEPING](
       name,
-      `Inbox channel for ${agentName}. Other agents post here for direct, async messages. New posts send notices; read this channel when notified.`,
+      `Inbox channel for ${agentName}${INBOX_BODY_SUFFIX}`,
       seq,
     );
   }

@@ -1052,3 +1052,49 @@ it('reads only a bounded sequence page even when timestamps run backwards', asyn
   expect((await board.getRecentMessagesBySeq(3)).map((m) => m.seq)).toEqual([58, 59, 60]);
   expect(await board.getRecentMessagesBySeq(0)).toEqual([]);
 });
+
+describe('persisted housekeeping provenance (#3771)', () => {
+  beforeEach(() => { store.clear(); _resetAllBoardsForTesting(); });
+  afterEach(() => { _resetAllBoardsForTesting(); });
+
+  it('persists bootstrap provenance and keeps authored system names, even for exact seed text', async () => {
+    await ensureProjectChannels('gp_provenance', 1);
+    await ensureInboxChannel('gp_provenance', 'system', undefined, 1);
+    const board = getBulletinBoard('gp_provenance');
+    const seeds = await board.getAllMessages();
+    expect(seeds).toHaveLength(3);
+    expect(seeds.every((m) => m.housekeeping === true)).toBe(true);
+    const authored = await board.postMessage('system', 'general', seeds[0].body, 2);
+    expect(authored.housekeeping).toBe(false);
+    await board.flush();
+    _resetAllBoardsForTesting();
+    const loaded = await getBulletinBoard('gp_provenance').getAllMessages();
+    expect(loaded.find((m) => m.id === authored.id)).toEqual(authored);
+    expect(loaded.filter((m) => m.housekeeping === true)).toHaveLength(3);
+    expect(loaded.every((m) => m.sender === 'system')).toBe(true);
+  });
+
+  it('recognizes protected legacy first seeds without changing senders or later authored posts', async () => {
+    await ensureProjectChannels('gp_legacy', 5);
+    await ensureInboxChannel('gp_legacy', 'system', undefined, 5);
+    const board = getBulletinBoard('gp_legacy');
+    const seeds = await board.getAllMessages();
+    const agent = await board.postMessage('system', 'general', 'authored before upgrade', 6, undefined, 'system');
+    const person = await board.postMessage('system', 'inbox-system', 'person before upgrade', 7);
+    await board.flush();
+    const file = path.join('/tmp/test-clubhouse', '.clubhouse-dev', 'group-projects', 'gp_legacy', 'bulletin.json');
+    // Reproduce the pre-patch on-disk shape: no provenance on any message.
+    const legacy = JSON.parse(store.get(file)!) as { topics: Record<string, import('../../shared/group-project-types').BulletinMessage[]> };
+    for (const messages of Object.values(legacy.topics)) for (const message of messages) delete message.housekeeping;
+    store.set(file, JSON.stringify(legacy));
+    _resetAllBoardsForTesting();
+    const reloaded = getBulletinBoard('gp_legacy');
+    const messages = await reloaded.getAllMessages();
+    expect(messages.filter((m) => m.housekeeping === true).map((m) => m.id).sort()).toEqual(seeds.map((m) => m.id).sort());
+    expect(messages.find((m) => m.id === agent.id)).toEqual({ ...agent, housekeeping: undefined });
+    expect(messages.find((m) => m.id === person.id)).toEqual({ ...person, housekeeping: undefined });
+    expect(messages.every((m) => m.sender === 'system')).toBe(true);
+    await reloaded.flush();
+    expect(store.get(file)).toContain('"housekeeping": true');
+  });
+});

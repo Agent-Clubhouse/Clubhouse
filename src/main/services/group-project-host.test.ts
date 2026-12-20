@@ -920,3 +920,14 @@ it('announces only confirmed departures, preserving scope-only omissions', async
     expect(changes.at(-1)?.departed).toEqual(['other']);
   } finally { stop(); }
 });
+
+it('cannot set housekeeping through public post options for person or agent authors (#3771)', async () => {
+  const gp = await groupProjectHost.create('Provenance');
+  for (const author of [{ label: 'user' }, { agentId: 'system', label: 'system' }]) {
+    const untrustedOptions = { author, housekeeping: true };
+    const message = await groupProjectHost.post(gp.id, 'system', 'general', 'authored', untrustedOptions);
+    expect(message).toMatchObject({ sender: 'system', housekeeping: false });
+    await restart();
+    expect(await groupProjectHost.getMessage(gp.id, message.id)).toMatchObject({ sender: 'system', housekeeping: false });
+  }
+});
