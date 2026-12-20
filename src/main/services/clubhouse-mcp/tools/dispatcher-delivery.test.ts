@@ -197,8 +197,12 @@ describe('messages to the Dispatcher (#3037)', () => {
 
     it('does not pass pending text into a sleeping Dispatcher mission and fences wake configuration I/O', async () => {
       const action = await pendingAction('project');
-      const original = vi.mocked(mocks.getDurableConfig).getMockImplementation()!;
-      vi.mocked(mocks.getDurableConfig).mockImplementation(async (...args) => { const config = await original(...args); action.resolve(); return config; });
+      mocks.getDurableConfig.mockImplementationOnce(async (dir: string, id: string) => {
+        action.resolve();
+        return dir === DISPATCHER_PATH && id === 'disp'
+          ? { id: 'disp', name: 'Dispatcher', model: 'sonnet', orchestrator: 'claude-code', freeAgentMode: true, lastSessionId: 's-1' }
+          : null;
+      });
       try {
         await expect(deliverToDispatcher(action.request)).resolves.toMatchObject({ delivered: false });
         expect(system.spawnAgent).not.toHaveBeenCalled();
