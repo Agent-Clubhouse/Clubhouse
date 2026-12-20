@@ -388,7 +388,9 @@ function enterTomlHeaderTable(root: TomlTableNode, segments: string[], arrayTabl
       cur.children.set(seg, next);
       cur = next;
     } else if (existing.kind === 'table') {
-      if (existing.dotted) return { ok: false, reason: `cannot define TOML table under dotted key "${seg}"` };
+      // TOML v1.0.0 allows defining a new subtable (e.g. `[profiles.work.features]`)
+      // beneath an ancestor table created via dotted keys (`work.model = "gpt-5"`),
+      // while still forbidding redefining the dotted table itself at the leaf below.
       cur = existing;
     } else if (existing.kind === 'array_of_tables') {
       cur = existing.items[existing.items.length - 1];

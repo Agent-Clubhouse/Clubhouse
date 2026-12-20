@@ -327,9 +327,9 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/main/services/agent-config.ts","sha256":"c3e144ef426672db6e28bbe83bc80e8ff1d6ec8543c2a5cb8c4ece90c8f06809"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
-    {"file":"src/main/services/managed-agents/delivery.ts","sha256":"d8fbb422f1b7714cf4bb6661092428a39eef9d51695b295d506d9be52cc480d4"},
+    {"file":"src/main/services/managed-agents/delivery.ts","sha256":"854827bb8456a2eab7d04e64aa66d74a3946c13404c55020698315105f788b49"},
     {"file":"src/main/services/managed-agents/projection.ts","sha256":"18481c6dd1a32a4b86db67c9dfaaff4a7673a0bc3d059206a188028c97862958"},
-    {"file":"src/main/services/managed-agents/native-preflight.ts","sha256":"412c2e65f901ad50e653a3bcc5339b2e79c924f0c65d30bf014793da23cd9052"},
+    {"file":"src/main/services/managed-agents/native-preflight.ts","sha256":"c8aace0c15b063d95ee05c20e2abdec0a7886e2cc2cd72ecf613d475dd34b6b9"},
 
     {"file":"src/main/services/asset-catalog/canonical-hash.ts","sha256":"36212902ecc2dbb2d9732f04e6c93629aafa5a0876103efaf1ba9932612eaf0a"},
     {"file":"src/main/services/asset-catalog/validation.ts","sha256":"6bb787559976ec7680a66dbbbb413feade2f7ba730023b6521d942efc6172050"},

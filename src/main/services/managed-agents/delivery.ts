@@ -768,13 +768,15 @@ const skillsLinkRefused = (detail?: string) => new ManagedStartRefused(
  * and handle-based `writeFile` / `chmod`.
  *
  * Node.js `fs` does not expose kernel `openat2(RESOLVE_NO_SYMLINKS)` or
- * dirfd-relative `openat`/`unlinkat`. To close the ancestor-swap window before
- * any payload bytes or mode bits are written, this verifies `handle.stat()`
- * (plain regular file, `nlink === 1`), re-verifies every ancestor directory
- * identity from `worktree` through `root` and `dir` down to `parent` plus
- * `realpath(parent)` containment, and confirms `lstat(target)` matches the
- * opened file descriptor BEFORE calling `handle.writeFile(...)` or
- * `handle.chmod(...)`.
+ * dirfd-relative `openat`/`unlinkat`, so a concurrent adversary racing between
+ * consecutive user-space syscalls remains outside Node.js's syscall boundary.
+ * Within that boundary, this defense enforces leaf `O_NOFOLLOW`, verifies
+ * `handle.stat()` (plain regular file, `nlink === 1`), re-verifies every
+ * ancestor directory identity from `worktree` through `root` and `dir` down to
+ * `parent` plus `realpath(parent)` containment, and confirms `lstat(target)`
+ * matches the opened file descriptor before writing any payload bytes or
+ * changing mode bits (stopping symlinked manifests, static symlinks, and
+ * mid-delivery ancestor swaps before payload bytes or mode changes).
  */
 async function writeSkillFileNoFollow(
   worktree: string,

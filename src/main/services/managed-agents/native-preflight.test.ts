@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({ home: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => h.home } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
-import { createAssetCatalogStore } from '../asset-catalog/store';
+import { createAssetCatalogStore, type AssetCatalogStore } from '../asset-catalog/store';
 import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-audit';
 import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
@@ -41,6 +41,7 @@ let root: string;
 let project: string;
 let wt: string;
 let backupRoot: string;
+let catalog: AssetCatalogStore;
 let service: ManagedAgentsService;
 let agent: DurableAgentConfig;
 
@@ -117,8 +118,9 @@ beforeEach(() => {
   fs.mkdirSync(wt, { recursive: true });
   h.home = path.join(root, 'home');
   _resetSettingsAuditForTesting(false);
+  catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
   service = createManagedAgentsService({
-    catalog: createAssetCatalogStore({ dir: path.join(root, 'catalog') }),
+    catalog,
     state: createManagedStateStore(path.join(root, 'managed')),
     listProjects: async () => [{ id: 'p1', path: project, name: 'Project 1' }],
     listAgents: async () => [agent],
@@ -357,23 +359,31 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
   });
 
   it('admits receipt-backed previously owned Antigravity MCP entries during removal/update on plugin-bearing setups while rejecting tampered ones (#6004 P2 #3)', async () => {
-    const pluginDir = path.join(root, 'agy-plugin-src');
-    fs.mkdirSync(path.join(pluginDir, '.claude-plugin'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'agy-pack', version: '1.0.0' }));
-    fs.mkdirSync(path.join(pluginDir, 'rules'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'rules', 'always.md'), 'Always verify.');
-    const preview = await user(() => service.previewImportAsset({
-      source: { kind: 'path', path: pluginDir },
-      library: 'app',
-      kind: 'plugin',
-      name: 'AGY Pack',
+    const ruleEntry = await user(() => catalog.createAsset({
+      kind: 'rule',
+      name: 'agy-pack-always',
+      source: { kind: 'managed-plugin-import', format: 'clubhouse', sourceKey: 'src-agy-1' },
+      payload: {
+        content: 'Always verify.',
+        sourceLocation: 'rules/always.md',
+        originalTrigger: 'always',
+        activation: 'always',
+      },
     }));
-    const imported = await user(() => service.importAsset({
-      source: { kind: 'path', path: pluginDir },
-      library: 'app',
+    const hash = 'd'.repeat(64);
+    const pluginEntry = await user(() => catalog.createAsset({
       kind: 'plugin',
       name: 'AGY Pack',
-      confirmToken: preview.confirmToken,
+      source: { kind: 'managed-plugin-import', format: 'clubhouse', sourceKey: 'src-agy-1' },
+      payload: {
+        schemaVersion: 1,
+        scope: { kind: 'app' },
+        description: 'AGY Pack bundle',
+        constituents: [{ key: 'always', kind: 'rule', assetId: ruleEntry.id, revision: 1, sha256: ruleEntry.revisions[0].contentHash }],
+        inventoryFiles: [],
+        bundleSha256: hash,
+        provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'src-agy-1', manifestSha256: hash, sourceSnapshotSha256: hash },
+      },
     }));
     const docs = await user(() => service.createPart({
       name: 'Docs',
@@ -385,7 +395,7 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       blocks: [],
       skills: [],
       mcps: [CLUBHOUSE_MCP_PART_ID, docs.id],
-      plugins: [{ id: imported.part.id, enabled: true, excludedConstituents: [] }],
+      plugins: [{ id: pluginEntry.id, enabled: true, excludedConstituents: [] }],
     };
 
     // Initial delivery writes `docs` with a committed ownership receipt.
@@ -468,12 +478,13 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       '[features]\na = 1\n[features]\nb = 2\n',
       'inline = { x = 1, x = 2 }\n',
       'a.b = 1\n[a]\nc = 2\n',
+      '[profiles]\nwork.model = "gpt-5"\n[profiles.work]\nother = true\n',
     ]) {
       writeRel('.codex/config.toml', malicious);
       await expect(enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
       expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).toThrow();
     }
-    // Valid benign TOML (strings, numbers, booleans, dates, arrays, inline tables — even mentioning "mcp_servers" in a string!) passes.
+    // Valid benign TOML — including a new child subtable beneath a dotted-key ancestor!
     writeRel('.codex/config.toml', [
       'model = "o3"',
       'retries = 3',
@@ -484,10 +495,14 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       '[features]',
       'note = "mentions mcp_servers safely"',
       'nested = { ok = true, tags = ["a", "b"] }',
+      '[profiles]',
+      'work.model = "gpt-5"',
+      '[profiles.work.features]',
+      'shell_tool = true',
     ].join('\n') + '\n');
     expect(scanTomlRootKeys(fs.readFileSync(path.join(wt, '.codex/config.toml'), 'utf-8'))).toEqual({
       ok: true,
-      rootKeys: ['model', 'retries', 'hex_flag', 'ratio', 'enabled', 'created', 'features'],
+      rootKeys: ['model', 'retries', 'hex_flag', 'ratio', 'enabled', 'created', 'features', 'profiles'],
     });
     expect((await enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).status).toBe('clean');
     expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
