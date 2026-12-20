@@ -155,6 +155,7 @@ export function fileReceiptStore(storeFile: () => string): ReceiptStore {
       const parsed: unknown = JSON.parse(await fsp.readFile(target, 'utf-8'));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
     } catch (err) {
+      // telemetry-exempt: missing ownership is expected; other read failures are surfaced below.
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return {};
     }
     // An unreadable store proves nothing: refuse rather than act without ownership.
@@ -204,7 +205,10 @@ type Target = { ok: true; root: ObjectNode; obj?: ObjectNode } | { ok: false; re
 function targetOf(text: string, container: string | null): Target {
   let root: JsoncNode;
   try { root = parseJsonc(text); }
-  catch { return { ok: false, reason: 'the file is not valid JSON' }; }
+  catch {
+    // telemetry-exempt: invalid user configuration is returned to the caller.
+    return { ok: false, reason: 'the file is not valid JSON' };
+  }
   if (root.kind !== 'object') return { ok: false, reason: 'the top level is not an object' };
   if (container === null) return { ok: true, root, obj: root };
   const member = memberOf(root, container);
@@ -462,6 +466,7 @@ async function swapFile(
         outcome = 'done';
       }
     } catch (err) {
+      // telemetry-exempt: the failure is retained and surfaced after restoration.
       failure = err;
       outcome = 'conflict';
     }
@@ -472,7 +477,10 @@ async function swapFile(
     // Put the moved bytes back unless something new took the path meanwhile.
     let restored: 'done' | 'conflict' | 'failed';
     try { restored = await linkOrConflict(aside, file); }
-    catch { restored = 'failed'; }
+    catch {
+      // telemetry-exempt: restoration failure is surfaced as a concurrent edit below.
+      restored = 'failed';
+    }
     if (restored !== 'done') {
       throw new AntigravityWorkspaceError('concurrent_edit', `${relFile} changed or could not be written while Clubhouse edited it; the earlier contents are kept at ${aside}.`);
     }
@@ -644,7 +652,10 @@ export async function insertOwnedMember(
   options: FileOptions = {},
 ): Promise<{ file: string; created: boolean }> {
   try { JSON.parse(member.valueJsonText); }
-  catch { fail(relFile, 'unparsable', 'the value Clubhouse would write is not JSON'); }
+  catch {
+    // telemetry-exempt: invalid input is surfaced to the caller by fail.
+    fail(relFile, 'unparsable', 'the value Clubhouse would write is not JSON');
+  }
   if (member.valueJsonText.includes('\n')) fail(relFile, 'unparsable', 'the value Clubhouse writes must be one line');
   const slot = slotOf(member.container, member.key);
   const line = memberLine(member.key, member.valueJsonText);
