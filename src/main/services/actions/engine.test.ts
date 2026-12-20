@@ -179,7 +179,7 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(historyFlush).toHaveBeenCalledTimes(1);
     h.engine.stop();
     expect(h.history(action.id)).toEqual(stopped);
-    expect(h.hooks.observe.mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(2);
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(2);
 
     releases.shift()?.();
     await flush();
@@ -210,9 +210,9 @@ describe('queued runs at shutdown (#4437)', () => {
     }
     expect(h.history(alone.id)).toMatchObject([{ outcome: 'running' }]);
     expect(h.history(idle.id)).toEqual([]);
-    expect(h.hooks.observe.mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
     h.engine.stop();
-    expect(h.hooks.observe.mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
+    expect(vi.mocked(h.hooks.observe).mock.calls.filter(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toHaveLength(6);
     for (const release of releases) release();
     await flush();
     expect(h.stepCalls).toHaveLength(4);
@@ -223,7 +223,7 @@ describe('queued runs at shutdown (#4437)', () => {
     const h = setup({ historyFlush });
     h.engine.start();
     const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
-    h.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (observation.type === 'run' && observation.outcome === 'done') {
         // runOnce selects its follower before execute resumes across its await.
         queueMicrotask(() => h.engine.stop());
@@ -246,7 +246,7 @@ describe('queued runs at shutdown (#4437)', () => {
     const h = setup({ historyFlush });
     h.engine.start();
     const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
-    h.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (observation.type === 'run' && observation.outcome === 'done') {
         queueMicrotask(() => {
           h.engine.stop();
@@ -318,7 +318,7 @@ describe('queued runs at shutdown (#4437)', () => {
     const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
     let postRestartId = '';
     let triggered = false;
-    h.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (!triggered && observation.type === 'run' && observation.outcome === 'done') {
         triggered = true;
         queueMicrotask(() => {
@@ -349,7 +349,7 @@ describe('queued runs at shutdown (#4437)', () => {
     let postRestartId = '';
     let stopped = false;
     let restarted = false;
-    h.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (!stopped && observation.type === 'run' && observation.outcome === 'done') {
         stopped = true;
         queueMicrotask(() => h.engine.stop());
@@ -384,7 +384,7 @@ describe('queued runs at shutdown (#4437)', () => {
       await flush();
     }
     let reentered = false;
-    h.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h.hooks.observe).mockImplementation((observation) => {
       if (!reentered && observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
         reentered = true;
         h.engine.runNow(action.id);
@@ -407,7 +407,7 @@ describe('queued runs at shutdown (#4437)', () => {
       await flush();
     }
     let reentries = 0;
-    h2.hooks.observe.mockImplementation((observation) => {
+    vi.mocked(h2.hooks.observe).mockImplementation((observation) => {
       if (observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
         reentries++;
         h2.engine.runNow(a2.id);
@@ -435,7 +435,7 @@ describe('queued runs at shutdown (#4437)', () => {
     if (reason === 'turned_off') expect(before.find((run) => run.id === queuedId)?.outcome).toBe('cancelled');
     h.engine.stop();
     expect(h.history(action.id)).toEqual(before);
-    expect(h.hooks.observe.mock.calls.some(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toBe(false);
+    expect(vi.mocked(h.hooks.observe).mock.calls.some(([o]) => o.type === 'run' && o.reasonCode === 'shutdown')).toBe(false);
     release();
     await flush();
     expect(h.stepCalls).toHaveLength(1);
