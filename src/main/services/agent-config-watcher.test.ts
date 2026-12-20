@@ -321,6 +321,142 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
         await writing;
       }
     });
+
+    it.each(['dirty', 'flushed'] as const)('refuses a stale cold write when an intervening %s edit lands during the disk await', async (mode) => {
+      await initializeDurableProject(projectPath);
+      let reached!: () => void;
+      let resume!: () => void;
+      const reading = new Promise<void>(resolve => { reached = resolve; });
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      const exists = fsUtils.pathExists;
+      let paused = false;
+      vi.spyOn(fsUtils, 'pathExists').mockImplementation(async (file) => {
+        if (file === agentsFile && !paused) {
+          paused = true;
+          reached();
+          await held;
+        }
+        return exists(file);
+      });
+      const writing = updateDurableConfig(projectPath, agent('first').id, { model: 'cold-write' }, async () => {
+        clearAgentConfigCache(projectPath);
+      });
+      try {
+        await reading;
+        await initializeDurableProject(projectPath);
+        await renameDurable(projectPath, agent('first').id, 'renamed');
+        if (mode === 'flushed') await flushAgentConfig(projectPath);
+        resume();
+        await expect(writing).rejects.toThrow(/changed while reloading/i);
+        await persisted([{ ...agent('first'), name: 'renamed' }]);
+      } finally {
+        resume();
+        await Promise.allSettled([writing]);
+      }
+    });
+
+    it('refuses the losing concurrent cold write instead of overwriting the winner', async () => {
+      fs.writeFileSync(agentsFile, JSON.stringify([agent('first'), second()]));
+      await initializeDurableProject(projectPath);
+      let entered1!: () => void;
+      let release1!: () => void;
+      let release2!: () => void;
+      const before1 = new Promise<void>(resolve => { entered1 = resolve; });
+      const gate1 = new Promise<void>(resolve => { release1 = resolve; });
+      const gate2 = new Promise<void>(resolve => { release2 = resolve; });
+      let read1!: () => void;
+      let read2!: () => void;
+      let resume1!: () => void;
+      let resume2!: () => void;
+      const atRead1 = new Promise<void>(resolve => { read1 = resolve; });
+      const atRead2 = new Promise<void>(resolve => { read2 = resolve; });
+      const hold1 = new Promise<void>(resolve => { resume1 = resolve; });
+      const hold2 = new Promise<void>(resolve => { resume2 = resolve; });
+      const exists = fsUtils.pathExists;
+      let coldReads = 0;
+      let pauseColdReads = false;
+      vi.spyOn(fsUtils, 'pathExists').mockImplementation(async (file) => {
+        if (file === agentsFile && pauseColdReads) {
+          coldReads++;
+          if (coldReads === 1) {
+            read1();
+            await hold1;
+          } else if (coldReads === 2) {
+            read2();
+            await hold2;
+          }
+        }
+        return exists(file);
+      });
+      const writing1 = updateDurableConfig(projectPath, agent('first').id, { model: 'winner' }, async () => {
+        entered1();
+        await gate1;
+      });
+      let writing2: Promise<void> | undefined;
+      try {
+        await before1;
+        // Reinstall a distinct cached array so the second cold writer holds an independent list.
+        clearAgentConfigCache(projectPath);
+        await initializeDurableProject(projectPath);
+        let entered2!: () => void;
+        const before2 = new Promise<void>(resolve => { entered2 = resolve; });
+        writing2 = updateDurableConfig(projectPath, second().id, { model: 'loser' }, async () => {
+          entered2();
+          await gate2;
+        });
+        await before2;
+        clearAgentConfigCache(projectPath);
+        pauseColdReads = true;
+        release1();
+        await atRead1;
+        release2();
+        await atRead2;
+        resume1();
+        await writing1;
+        resume2();
+        await expect(writing2).rejects.toThrow(/changed while reloading/i);
+        await persisted([{ ...agent('first'), model: 'winner' }, second()]);
+      } finally {
+        release1();
+        release2();
+        resume1();
+        resume2();
+        await Promise.allSettled(writing2 ? [writing1, writing2] : [writing1]);
+      }
+    });
+
+    it('refuses a cold write when an external watcher change lands during the disk await', async () => {
+      await initializeDurableProject(projectPath);
+      let reached!: () => void;
+      let resume!: () => void;
+      const reading = new Promise<void>(resolve => { reached = resolve; });
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      const exists = fsUtils.pathExists;
+      let paused = false;
+      vi.spyOn(fsUtils, 'pathExists').mockImplementation(async (file) => {
+        if (file === agentsFile && !paused) {
+          paused = true;
+          reached();
+          await held;
+        }
+        return exists(file);
+      });
+      const writing = updateDurableConfig(projectPath, agent('first').id, { model: 'cold-write' }, async () => {
+        clearAgentConfigCache(projectPath);
+      });
+      try {
+        await reading;
+        await initializeDurableProject(projectPath);
+        saveByHand('external-during-cold-await');
+        watchers.at(-1)!.fire('change', 'agents.json');
+        resume();
+        await expect(writing).rejects.toThrow(/changed while reloading/i);
+        await persisted([agent('external-during-cold-await')]);
+      } finally {
+        resume();
+        await Promise.allSettled([writing]);
+      }
+    });
   });
 
   it('stays open across its own events, so a second hand edit is still seen', async () => {
@@ -508,4 +644,34 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
       off();
     }
   });
+});
+
+it('bounds retained dropped baselines to 128 projects and falls back to a cold disk read for evicted projects (#4403)', async () => {
+  const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-agent-watcher-evict-'));
+  let pathExistsSpy: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    await listDurable(projectPath);
+    await updateDurableConfig(projectPath, agent('first').id, { model: 'after-eviction' }, async () => {
+      watchers[0].fire('change', 'agents.json');
+      expect(peekCachedDurableConfig(projectPath, agent('first').id)).toBeNull();
+      for (let i = 0; i < 128; i++) {
+        const extraProject = path.join(extraRoot, `project-${i}`);
+        fs.mkdirSync(path.join(extraProject, '.clubhouse'), { recursive: true });
+        fs.writeFileSync(
+          path.join(extraProject, '.clubhouse', 'agents.json'),
+          JSON.stringify([{ ...agent('first'), id: `durable_evict_${i}` }]),
+        );
+        await listDurable(extraProject);
+        watchers.at(-1)!.fire('change', 'agents.json');
+      }
+      pathExistsSpy = vi.spyOn(fsUtils, 'pathExists');
+    });
+    expect(pathExistsSpy).toHaveBeenCalledWith(agentsFile);
+    await flushAgentConfig(projectPath);
+    expect(JSON.parse(fs.readFileSync(agentsFile, 'utf8'))).toEqual([{ ...agent('first'), model: 'after-eviction' }]);
+  } finally {
+    clearAgentConfigCache();
+    await settle();
+    removeTestTempDirSync(extraRoot);
+  }
 });

@@ -457,6 +457,16 @@ const configCache = new Map<string, CacheEntry>();
 // projects are never read again. Evicted entries use the guarded cold read.
 const MAX_DROPPED_BASELINES = 128;
 const droppedBaselines = new Map<string, Pick<CacheEntry, 'baselineAgents' | 'diskSnapshot'>>();
+// Cold writes await readAgentsFromDisk before installing or updating a cache entry.
+// Track active per-project cold writes so an intervening write, watcher change, or
+// cache drop/clear invalidates the stale caller list instead of overwriting edits.
+const inFlightColdWrites = new Set<{ projectPath: string; invalidated: boolean }>();
+
+function invalidateColdWrites(projectPath?: string): void {
+  for (const op of inFlightColdWrites) {
+    if (!projectPath || op.projectPath === projectPath) op.invalidated = true;
+  }
+}
 
 /**
  * A project's agents.json watcher. It stays open across its own events and
@@ -1262,6 +1272,7 @@ function onAgentsFileChanged(projectPath: string): void {
     if (watched) watched.lastSelfWrite = null;
     dropCacheEntry(projectPath, entry);
   }
+  invalidateColdWrites(projectPath);
   notifyAgentConfigChanged(projectPath);
 }
 
@@ -1567,6 +1578,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       // reassignment from the cache before it is persisted.
       entry.revision++;
       entry.dirty = true;
+      invalidateColdWrites(projectPath);
       scheduleFlush(projectPath, entry);
       if (await copyIconsForReassignedAgents(reassignment.reassigned)) {
         entry.revision++;
@@ -1588,13 +1600,27 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
     // A write may arrive before any read (or after explicit cache cleanup).
     // Reuse the normal reader's missing-file and corrupt/unreadable-file rules;
     // never infer saved state from the already-mutated caller-owned list.
-    const disk = await readAgentsFromDisk(projectPath);
+    const coldWrite = { projectPath, invalidated: false };
+    inFlightColdWrites.add(coldWrite);
+    let disk: Awaited<ReturnType<typeof readAgentsFromDisk>>;
+    try {
+      disk = await readAgentsFromDisk(projectPath);
+    } finally {
+      inFlightColdWrites.delete(coldWrite);
+    }
     baseline = { baselineAgents: cloneAgents(disk.agents), diskSnapshot: JSON.stringify(disk.agents) };
     // A reader/writer may have installed an entry while disk I/O was pending.
     entry = configCache.get(projectPath);
     assertAgentMutationAuthority();
     remote?.check();
     writePrecondition?.check();
+    if (
+      coldWrite.invalidated
+      || droppedBaselines.has(projectPath)
+      || (entry && (entry.revision > 0 || entry.dirty || entry.pendingFlush !== null || JSON.stringify(entry.agents) !== baseline.diskSnapshot))
+    ) {
+      throw new Error('Agent configuration changed while reloading disk baseline; retry the operation');
+    }
   }
   if (!entry) {
     entry = {
@@ -1631,6 +1657,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   if (entry.identity) syncAgentIdClaims(entry.identity, agents);
   entry.revision++;
   entry.dirty = true;
+  invalidateColdWrites(projectPath);
   recordAgentFieldWriters(entry, persistence, written, remote);
   try { accepted?.(); } catch { /* telemetry-exempt: a private observer cannot reinterpret accepted native cache state. */ }
   if (!deferFlush) scheduleFlush(projectPath, entry);
@@ -1771,6 +1798,7 @@ export async function flushAllAgentConfigs(): Promise<void> {
 
 /** Drop one project's cache entry and its pending flush timer. Its watcher stays open. */
 function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
+  invalidateColdWrites(projectPath);
   if (!entry.dirty && !entry.pendingFlush) {
     droppedBaselines.delete(projectPath);
     droppedBaselines.set(projectPath, {
@@ -1795,6 +1823,7 @@ function dropCacheEntry(projectPath: string, entry: CacheEntry): void {
  * dropCacheEntry instead, so the watcher stays open (#2729).
  */
 export function clearAgentConfigCache(projectPath?: string): void {
+  invalidateColdWrites(projectPath);
   configGeneration++;
   const entries = projectPath ? [configCache.get(projectPath)].filter((entry): entry is CacheEntry => !!entry) : configCache.values();
   for (const entry of entries) {
