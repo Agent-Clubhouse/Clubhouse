@@ -340,12 +340,15 @@ describe('membership turned off while a received direction waits for the store',
       await eventually(() => expect(queued).toBe(true));
       state.onRead = () => {};
       flip();
-    } finally {
+    } catch (error) {
       state.onRead = () => {};
+      throw error;
+    } finally {
       release();
       // A failed assertion must still release the store lock and settle both
       // operations before teardown or the next test touches the same stores.
       await Promise.allSettled([blocker, running]);
+      state.onRead = () => {};
     }
     await blocker;
     return running;
