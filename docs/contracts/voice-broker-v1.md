@@ -132,6 +132,20 @@ answer is byte for byte what it was. An unknown token is ignored, never
 refused. A `capabilities` that isn't an array of short strings is a
 `bad_request`.
 
+- `replace_own`: on a fresh 1:1 `POST /session` (no `resumeOf` or `group`),
+  the caller permits replacing its own active 1:1 calls, including starts in
+  flight. Ownership requires the same device **and pairing incarnation**.
+  Another binding, group leg, handed-over group call, desktop call, voice
+  sample, or foreign reservation still means `409 busy`. Authorization,
+  disclosure, host availability, replay and start rate checks run first.
+  The new backend is created and attached before a live target ends with
+  `replaced`; failure before that leaves the live call untouched. An
+  in-flight target is cancelled before the new backend is created. This is
+  a fresh call: new chain, greeting, and `resumed: false`; it does not give
+  the replaced call a resume descendant. A target already saying goodbye
+  ends as `hangup`, preserving the person's hang-up. Ownership and group
+  adoption are checked again after setup waits and immediately before ending
+  the target; a call adopted by a group while setup waits is retained.
 - `provider_reason`: the caller can show the provider reason (§3 and
   [§10](#catalog)). Without it:
   - the catalog says `calls_from_devices_off` with `providerAvailable:
@@ -233,7 +247,7 @@ On the wire each one is the paired event connection's envelope,
     flag or the host setting was turned off; the key is missing; the
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
-  - `replaced`: a resume took over.
+  - `replaced`: a resume or an own-call replacement took over.
 - `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
   Dispatcher was asked to act, and waits for the caller's verdict
   (`POST …/group/delegation`, [§2](#routes)).
@@ -264,13 +278,45 @@ On the wire each one is the paired event connection's envelope,
   - the person hasn't hung it up by voice: once its goodbye has begun it
     reads `session_gone` ([§9a](#drain));
   - each session can be resumed at most once (`resume_refused`,
-    `already_resumed`);
+    `already_resumed`), except for the unconfirmed orphan recovery below;
   - at most 5 resumes per chain (`resume_refused`, `chain_cap`);
   - its own rate limit;
   - replay checks still apply.
   
   An unknown id and another caller's id take one code path with the same
   answer and the same work (tested by settle turn and dependency calls).
+- **Unconfirmed orphan recovery** requires no new wire fields. A 1:1
+  session is unconfirmed until its first valid heartbeat (`lastSeq > 0`).
+  For a lost resume answer (S1 replaced by unconfirmed S2), `DELETE /session/S1`
+  follows same-binding `replaced` / `resumedBy` links and hangs up S2,
+  returning `200 {ended: true}`. A retry with `resumeOf: S1` may instead
+  replace S2, continuing S2's chain depth. Walks are bounded and still obey
+  the five-resume chain cap. Confirmed descendants, other devices/pairings,
+  group legs and handed-over calls cannot be recovered this way: stale
+  DELETE returns `410 session_gone`; stale resume returns `already_resumed`
+  only to its owner. DELETE can also cancel an own 1:1 start in flight.
+- **Fresh recovery without `replace_own`**: a fresh 1:1 start may supersede
+  only own live 1:1 calls that have never received a heartbeat and have
+  been live for at least 5 s (`VOICE_BROKER_UNCONFIRMED_REPLACE_MS`). Before
+  5 s, a synchronous double start still gets `409 busy`; confirmed calls
+  still get `409 busy`. This uses the same attach-before-replace path and
+  all the same authorization, replay, rate and reservation checks. The
+  unconfirmed condition is checked again after backend creation/attachment:
+  a newly confirmed target stays live (`busy` for fresh recovery, or
+  `resume_refused` with `already_resumed` for descendant recovery). Explicit
+  `replace_own` may still replace a confirmed own 1:1 call.
+- **HTTP abandonment**: a start request whose response closes before it
+  finishes is cancelled with an AbortSignal while starting. Cancellation
+  is checked after every awaited setup step, before replacing the previous
+  live call and before going live. If the successful answer was passed to
+  `end()` but the socket closes before `finish`, the new call is hung up;
+  successful `finish` removes the abandonment listener. Reverse responses
+  that finish synchronously retain their existing publication checks. A
+  request's `aborted` event or reverse dispatch cancellation also cancels
+  setup immediately, even while its response remains open. A normal request
+  close after the whole body was read does not cancel the start. Setup
+  rechecks the admission and publication witness before replacing a target
+  as well as checking cancellation.
 - **Incarnation** means the PAIRING incarnation. It changes on re-pair or
   revoke, not on a reconnect, so a network switch keeps the session.
 
@@ -342,6 +388,12 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   connection counts as media activity: a transcript delta, a mode change,
   a usage report, speech start or a delegation. GPT-Live in standby sends
   none.
+- **Unconfirmed 1:1 sessions** (not group legs or handed-over group calls)
+  end with `hangup` on the first recheck more than 25 s after going live if
+  no valid heartbeat has arrived (`VOICE_BROKER_UNCONFIRMED_SILENCE_MS`).
+  Backend greeting, mode and other media events cannot prolong this window.
+  This allows the caller's immediate, 10 s and 20 s heartbeat opportunities.
+  After the first valid heartbeat, the existing 60 s rule below applies.
 - The host ends the call with `hangup` when there has been **no ping for
   60 s AND no media activity for 60 s**. It checks every 15 s, so the end
   comes within 75 s.
@@ -629,13 +681,14 @@ a group call. Wire shapes don't change.
     person's non-blank words and delegations count, and a speech start
     alone or blank words never reset it. Unlike a 1:1 call, the
     Dispatchers' answers don't count there.
-- The silence hang-up (§7) is unchanged.
+- The confirmed-session silence hang-up (§7) is unchanged; unconfirmed
+  orphan recovery uses its shorter first-heartbeat window.
 - `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
   start (`VOICE_BROKER_NO_LIFETIME_S`). A phone works out the time left from
   its own clock, so this keeps it far above the 86400 it hides a limit at;
   nothing on the host clamps it. A resume no longer inherits it.
-- `resumeOf` is refused only for the existing reasons. There is no chain
-  cap, so `reason: 'expired'` now means only "past the resume window".
+- `resumeOf` keeps the five-resume chain cap and the unconfirmed recovery
+  guards in §5. `reason: 'expired'` means past the resume window.
 - `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
   it for the backend's own session time, the quiet ends and a group call's
   own cap.

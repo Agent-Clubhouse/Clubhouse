@@ -4,6 +4,8 @@
  * dependency is mocked to fail, so a test passes only on what it injects.
  */
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { answerVoiceRoute, createVoiceStartAbortController, VOICE_ROUTES } from './annex-voice-routes';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => false, isRemoteVoiceCallsAllowed: () => false, resolveVoiceKey: () => null }));
@@ -17,6 +19,7 @@ import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_END_REASONS, VOICE_BROKER_NO_LIFETIME_S, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_REFUSAL_TEXT, VOICE_BROKER_SESSION_ID,
   VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
+  VOICE_BROKER_UNCONFIRMED_REPLACE_MS, VOICE_BROKER_UNCONFIRMED_SILENCE_MS,
   type VoiceBrokerEvent,
 } from '../../shared/voice-broker';
 import { GROUP_DELEGATION_DECLINED } from './voice/group/group-instructions';
@@ -172,9 +175,9 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     newSessionId: () => `vb_${(++ids).toString(16).padStart(32, '0')}`,
     callLog: callLog.log,
     ...over,
-    // The silence timeout and the quiet end are off unless a test sets them, so time can pass in the other
-    // tests without pings or words.
-    limits: { silenceMs: Number.MAX_SAFE_INTEGER, quietEndMs: Number.MAX_SAFE_INTEGER, ...over.limits },
+    // Silence, first-heartbeat expiry and quiet end are off unless a test sets them, so unrelated
+    // tests can advance time without pings or words.
+    limits: { silenceMs: Number.MAX_SAFE_INTEGER, unconfirmedSilenceMs: Number.MAX_SAFE_INTEGER, quietEndMs: Number.MAX_SAFE_INTEGER, ...over.limits },
   });
   return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog, reservation };
 }
@@ -943,10 +946,11 @@ describe('resume after a network switch', () => {
     expect(codeOf(await env.broker.start(PHONE, startBody({ resumeOf: sessionId })))).toBe('session_gone');
   });
 
-  it('resumes each session at most once', async () => {
+  it('does not resume a confirmed replacement twice', async () => {
     const env = setup();
     const a = await okStart(env);
-    await okStart(env, PHONE, { resumeOf: a.sessionId });
+    const resumed = await okStart(env, PHONE, { resumeOf: a.sessionId });
+    env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId: resumed.sessionId, seq: 1 });
     expect(await env.broker.start(PHONE, startBody({ resumeOf: a.sessionId }))).toEqual({
       status: 409, body: { code: 'resume_refused', message: VOICE_BROKER_REFUSAL_TEXT.resume_refused, reason: 'already_resumed' },
     });
@@ -965,7 +969,8 @@ describe('resume after a network switch', () => {
   it('logs resume refusals by code and reason only: never an id', async () => {
     const env = setup();
     const a = await okStart(env);
-    await okStart(env, PHONE, { resumeOf: a.sessionId });
+    const resumed = await okStart(env, PHONE, { resumeOf: a.sessionId });
+    env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId: resumed.sessionId, seq: 1 });
     vi.mocked(appLog).mockClear();
     await env.broker.start(PHONE, startBody({ resumeOf: a.sessionId }));
     await env.broker.start(OTHER_PHONE, startBody({ resumeOf: a.sessionId }));
@@ -2322,6 +2327,14 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
   });
 
+  it('replace_own preserves a goodbye as hangup and keeps it non-resumable', async () => {
+    const { env, sessionId } = await saidBye();
+    const next = await okStart(env, PHONE, { capabilities: ['replace_own'] });
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId, reason: 'hangup' });
+    expect(codeOf(await env.broker.start(PHONE, startBody({ resumeOf: sessionId })))).toBe('session_gone');
+    expect(env.broker.liveSessionIds()).toEqual([next.sessionId]);
+  });
+
   it('asks first while a request waits on its answer, and says goodbye only after a yes', async () => {
     const env = setup({}, true);
     const { sessionId } = await okStart(env);
@@ -2838,6 +2851,54 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
     expect(g.listenerCount()).toBe(0);
   });
 
+  it.each([
+    ['replace_own', 'create'], ['replace_own', 'attach'],
+    ['unconfirmed fresh', 'create'], ['unconfirmed fresh', 'attach'],
+    ['descendant resume', 'create'], ['descendant resume', 'attach'],
+    ['direct resume', 'create'], ['direct resume', 'attach'],
+  ] as const)('%s refuses safely when the target is adopted by a group during %s', async (kind, stage) => {
+    const { g, env, sessionId: ancestor } = await upgraded();
+    const targetId = kind === 'descendant resume' ? (await okStart(env, PHONE, { resumeOf: ancestor })).sessionId : ancestor;
+    const target = env.sessions[env.sessions.length - 1];
+    if (kind === 'unconfirmed fresh') clock.now += VOICE_BROKER_UNCONFIRMED_REPLACE_MS;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const made = new FakeVoiceSession('incoming', 'v=0');
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await wait; return made; });
+    else { made.attachImpl = () => wait; env.create.mockResolvedValueOnce(made); }
+    const resume = kind === 'descendant resume' || kind === 'direct resume';
+    const extra = resume ? { resumeOf: ancestor } : kind === 'replace_own' ? { capabilities: ['replace_own'] } : {};
+    const pending = env.broker.start(PHONE, startBody(extra));
+    await flush();
+    expect(await add(env, g, targetId)).toMatchObject({ status: 200 });
+    expect(g.handed()?.session).toBe(target);
+    const afterAdoption = env.events.length;
+    release();
+    expect(await pending).toMatchObject({ status: resume ? 410 : 409, body: { code: resume ? 'session_gone' : 'busy' } });
+    expect(made.closeCalls).toBe(1);
+    expect(target.isClosed).toBe(false);
+    expect(env.broker.liveSessionIds()).toEqual([targetId]);
+    expect(g.port.snapshot()?.state).toBe('active');
+    expect(g.port.endAll).not.toHaveBeenCalled();
+    expect(env.events.slice(afterAdoption).filter((e) => e.event.type === 'voice.ended')).toEqual([]);
+    expect(env.reservation.call).toBe(true);
+    expect(env.reservation.reserveCall).toHaveBeenCalledTimes(1);
+    await g.end();
+    await flush();
+    expect(env.reservation.call).toBe(false);
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('replace_own and zero-wire recovery never replace a handed-over group call', async () => {
+    const { g, env, sessionId } = await upgraded();
+    await add(env, g, sessionId);
+    clock.now += VOICE_BROKER_UNCONFIRMED_REPLACE_MS;
+    expect(await env.broker.start(PHONE, startBody({ capabilities: ['replace_own'] }))).toMatchObject({ status: 409, body: { code: 'busy' } });
+    expect(await env.broker.start(PHONE, startBody())).toMatchObject({ status: 409, body: { code: 'busy' } });
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    expect(g.port.endAll).not.toHaveBeenCalled();
+  });
+
   it('the phone hanging up ends the group call; a handed-over call can\'t be resumed', async () => {
     const { g, env, sessionId } = await upgraded();
     await add(env, g, sessionId);
@@ -3179,4 +3240,405 @@ it('keeps the original voice device admission after the call request has ended',
     original.pairingIncarnation = 'replacement-pairing'; admitted = true;
     expect(() => release!()).toThrow('original voice device');
   } finally { await env.broker.dispose(); }
+});
+
+describe('own-call and unconfirmed-orphan recovery (#5980)', () => {
+  const replace = { capabilities: ['replace_own'] };
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+  const confirm = (env: Env, sessionId: string) => env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId, seq: 1 });
+
+  it('replaces an own confirmed live call as a fresh chain, with a greeting', async () => {
+    const made: FakeVoiceSession[] = [];
+    const create = vi.fn(async () => { const s = new FakeVoiceSession(); made.push(s); return s; });
+    const env = setup({ backend: fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO) });
+    const first = await okStart(env);
+    confirm(env, first.sessionId);
+    const next = await okStart(env, PHONE, replace);
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: first.sessionId, reason: 'replaced' });
+    expect(made[0].isClosed).toBe(true);
+    expect(made[1].startPrompts).toEqual([CALL_GREETING_TRIGGER]);
+    expect(env.callLog.log.begin).toHaveBeenLastCalledWith(next.sessionId, expect.objectContaining({ chainId: next.sessionId }));
+    expect(vi.mocked(appLog)).toHaveBeenLastCalledWith(expect.any(String), 'info', 'Phone voice session started', { meta: { resumed: false } });
+    expect(env.reservation.reserveCall).toHaveBeenCalledTimes(1);
+    expect(codeOf(await env.broker.start(PHONE, startBody({ resumeOf: first.sessionId })))).toBe('session_gone');
+    await env.broker.hangUp(PHONE, { sessionId: next.sessionId });
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it.each(['create', 'attach'] as const)('cancels an own starting call waiting on %s without racing live or releasing the shared slot', async (stage) => {
+    const env = setup();
+    const gate = deferred<void>();
+    const abandoned = new FakeVoiceSession();
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await gate.promise; return abandoned; });
+    else {
+      abandoned.attachImpl = () => gate.promise;
+      env.create.mockResolvedValueOnce(abandoned);
+    }
+    const pending = env.broker.start(PHONE, startBody());
+    await flush();
+    const next = await okStart(env, PHONE, replace);
+    expect(env.reservation.call).toBe(true);
+    gate.resolve();
+    expect(codeOf(await pending)).toBe('failed');
+    expect(abandoned.isClosed).toBe(true);
+    expect(env.broker.liveSessionIds()).toEqual([next.sessionId]);
+    expect(env.reservation.reserveCall).toHaveBeenCalledTimes(1);
+    await env.broker.hangUp(PHONE, { sessionId: next.sessionId });
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it.each([OTHER_PHONE, REPAIRED])('never replaces another binding', async (caller) => {
+    const env = setup();
+    const first = await okStart(env);
+    env.auth.set(`${caller.deviceId}/${caller.pairingIncarnation}`, 'ok');
+    expect(await env.broker.start(caller, startBody(replace))).toMatchObject({ status: 409, body: { code: 'busy' } });
+    expect(env.broker.liveSessionIds()).toEqual([first.sessionId]);
+    expect(env.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['desktop', 'sample', 'foreign reservation', 'group leg'] as const)('never bypasses %s busy', async (kind) => {
+    const env = setup({ groupCallsAllowed: () => true });
+    if (kind === 'foreign reservation') env.reservation.call = true;
+    else if (kind === 'group leg') await okStart(env, PHONE, { group: { version: 1, callId: 'group-1' } });
+    else {
+      await okStart(env);
+      if (kind === 'desktop') env.flags.desktop = true;
+      if (kind === 'sample') env.reservation.sample = true;
+    }
+    expect(await env.broker.start(PHONE, startBody(replace))).toMatchObject({ status: 409, body: { code: 'busy' } });
+  });
+
+  it.each(['authorization', 'disclosure', 'host availability'] as const)('checks %s before own replacement', async (gate) => {
+    const env = setup();
+    const first = await okStart(env);
+    if (gate === 'authorization') env.auth.set('phone-a/pair-1', 'not_allowed');
+    if (gate === 'host availability') env.flags.voice = false;
+    const result = await env.broker.start(PHONE, startBody({ ...replace, ...(gate === 'disclosure' ? { disclosureVersion: 0 } : {}) }));
+    expect(codeOf(result)).toBe(gate === 'authorization' ? 'not_allowed' : gate === 'disclosure' ? 'disclosure_required' : 'voice_off');
+    expect(env.broker.liveSessionIds()).toEqual([first.sessionId]);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(env.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replace a live call until the new backend is attached', async () => {
+    const env = setup();
+    const old = await okStart(env);
+    const gate = deferred<void>();
+    const made = new FakeVoiceSession();
+    made.attachImpl = () => gate.promise;
+    env.create.mockResolvedValueOnce(made);
+    const pending = env.broker.start(PHONE, startBody(replace));
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([old.sessionId]);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(ended(env)).toEqual([]);
+    gate.resolve();
+    expect((await pending).status).toBe(200);
+    expect(env.sessions[0].isClosed).toBe(true);
+  });
+
+  it('checks replay and rate limits before replacing anything', async () => {
+    const env = setup({ limits: { startsPerMinute: 2 } });
+    const body = startBody(replace);
+    const first = await env.broker.start(PHONE, body);
+    expect(await env.broker.start(PHONE, body)).toMatchObject({ status: 409, body: { code: 'replayed' } });
+    expect(env.broker.liveSessionIds()).toEqual([(first.body as { sessionId: string }).sessionId]);
+    const next = await okStart(env, PHONE, replace);
+    expect(await env.broker.start(PHONE, startBody(replace))).toMatchObject({ status: 429, body: { code: 'rate_limited' } });
+    expect(env.broker.liveSessionIds()).toEqual([next.sessionId]);
+  });
+
+  it('keeps the live call untouched when replacement creation fails', async () => {
+    const env = setup();
+    const first = await okStart(env);
+    env.create.mockRejectedValueOnce(new Error('test failure'));
+    expect(codeOf(await env.broker.start(PHONE, startBody(replace)))).toBe('failed');
+    expect(env.broker.liveSessionIds()).toEqual([first.sessionId]);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(ended(env)).toEqual([]);
+    expect(env.reservation.call).toBe(true);
+  });
+
+  it('keeps the live call untouched when replacement attachment fails', async () => {
+    const env = setup();
+    const old = await okStart(env);
+    const made = new FakeVoiceSession('failed_attach', 'v=0', async () => { throw new Error('test failure'); });
+    env.create.mockResolvedValueOnce(made);
+    expect(codeOf(await env.broker.start(PHONE, startBody(replace)))).toBe('failed');
+    expect(made.isClosed).toBe(true);
+    expect(env.broker.liveSessionIds()).toEqual([old.sessionId]);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(ended(env)).toEqual([]);
+    expect(env.reservation.call).toBe(true);
+  });
+
+  it('DELETE of S1 ends its unconfirmed S2 whose resume response was lost', async () => {
+    const env = setup();
+    const s1 = await okStart(env);
+    const s2 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    expect(await env.broker.hangUp(PHONE, { sessionId: s1.sessionId })).toEqual({ status: 200, body: { ended: true } });
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: s2.sessionId, reason: 'hangup' });
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it('a retry of resumeOf S1 supersedes unconfirmed S2 and walks multiple replaced descendants', async () => {
+    const env = setup({ limits: { resumesPerMinute: 10 } });
+    const s1 = await okStart(env);
+    const s2 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    const s3 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    const s4 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    expect(env.broker.liveSessionIds()).toEqual([s4.sessionId]);
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: s2.sessionId, reason: 'replaced' });
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: s3.sessionId, reason: 'replaced' });
+    expect(env.callLog.log.begin).toHaveBeenLastCalledWith(s4.sessionId, expect.objectContaining({ chainId: s1.sessionId }));
+    expect(await env.broker.hangUp(PHONE, { sessionId: s1.sessionId })).toMatchObject({ status: 200 });
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('bounds retries through an ancestor by the descendant chain depth', async () => {
+    const env = setup({ limits: { resumesPerChain: 2 } });
+    const s1 = await okStart(env);
+    await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    const last = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    expect(await env.broker.start(PHONE, startBody({ resumeOf: s1.sessionId }))).toMatchObject({ status: 409, body: { code: 'resume_refused', reason: 'chain_cap' } });
+    expect(env.broker.liveSessionIds()).toEqual([last.sessionId]);
+  });
+
+  it('requires the full 5s before a zero-wire fresh start supersedes an unconfirmed resume', async () => {
+    const env = setup({ limits: { startsPerMinute: 10 } });
+    const s1 = await okStart(env);
+    const s2 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+    clock.now += VOICE_BROKER_UNCONFIRMED_REPLACE_MS - 1;
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+    clock.now++;
+    const next = await okStart(env);
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: s2.sessionId, reason: 'replaced' });
+    expect(env.callLog.log.begin).toHaveBeenLastCalledWith(next.sessionId, expect.objectContaining({ chainId: next.sessionId }));
+  });
+
+  it('confirmed S2 is protected from stale DELETE, stale resumeOf and zero-wire replacement', async () => {
+    const env = setup();
+    const s1 = await okStart(env);
+    const s2 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    confirm(env, s2.sessionId);
+    clock.now += VOICE_BROKER_UNCONFIRMED_REPLACE_MS;
+    expect(await env.broker.hangUp(PHONE, { sessionId: s1.sessionId })).toMatchObject({ status: 410, body: { code: 'session_gone' } });
+    expect(await env.broker.start(PHONE, startBody({ resumeOf: s1.sessionId }))).toMatchObject({ status: 409, body: { code: 'resume_refused', reason: 'already_resumed' } });
+    expect(await env.broker.start(PHONE, startBody())).toMatchObject({ status: 409, body: { code: 'busy' } });
+    expect(env.broker.liveSessionIds()).toEqual([s2.sessionId]);
+  });
+
+  it.each([OTHER_PHONE, REPAIRED])('does not disclose or end an unconfirmed descendant to another binding', async (caller) => {
+    const env = setup();
+    const s1 = await okStart(env);
+    const s2 = await okStart(env, PHONE, { resumeOf: s1.sessionId });
+    env.auth.set(`${caller.deviceId}/${caller.pairingIncarnation}`, 'ok');
+    expect(await env.broker.hangUp(caller, { sessionId: s1.sessionId })).toMatchObject({ status: 410, body: { code: 'session_gone' } });
+    expect(await env.broker.start(caller, startBody({ resumeOf: s1.sessionId }))).toMatchObject({ status: 410, body: { code: 'session_gone' } });
+    expect(env.broker.liveSessionIds()).toEqual([s2.sessionId]);
+  });
+
+  it.each([false, true])('recheck ignores backend media for unconfirmed expiry; confirmed=%s', async (confirmed) => {
+    const env = setup({ limits: { unconfirmedSilenceMs: VOICE_BROKER_UNCONFIRMED_SILENCE_MS, silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    if (confirmed) confirm(env, sessionId);
+    clock.now += VOICE_BROKER_UNCONFIRMED_SILENCE_MS;
+    env.sessions[0].mode('active');
+    await env.broker.recheck();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    clock.now++;
+    env.sessions[0].mode('active');
+    await env.broker.recheck();
+    expect(env.broker.liveSessionIds()).toEqual(confirmed ? [sessionId] : []);
+    if (!confirmed) expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId, reason: 'hangup' });
+    else {
+      clock.now += 60_001;
+      await env.broker.recheck();
+      expect(env.broker.liveSessionIds()).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['unconfirmed fresh', 'create'], ['unconfirmed fresh', 'attach'],
+    ['descendant resume', 'create'], ['descendant resume', 'attach'],
+    ['replace_own', 'create'], ['replace_own', 'attach'],
+  ] as const)('%s rechecks heartbeat confirmation after %s', async (kind, stage) => {
+    const env = setup();
+    const ancestor = await okStart(env);
+    const targetId = kind === 'descendant resume'
+      ? (await okStart(env, PHONE, { resumeOf: ancestor.sessionId })).sessionId : ancestor.sessionId;
+    const target = env.sessions[env.sessions.length - 1];
+    if (kind === 'unconfirmed fresh') clock.now += VOICE_BROKER_UNCONFIRMED_REPLACE_MS;
+    const wait = deferred<void>();
+    const made = new FakeVoiceSession('incoming', 'v=0');
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await wait.promise; return made; });
+    else { made.attachImpl = () => wait.promise; env.create.mockResolvedValueOnce(made); }
+    const extra = kind === 'descendant resume' ? { resumeOf: ancestor.sessionId } : kind === 'replace_own' ? replace : {};
+    const pending = env.broker.start(PHONE, startBody(extra));
+    await flush();
+    confirm(env, targetId);
+    const beforeRelease = ended(env).length;
+    wait.resolve();
+    const result = await pending;
+    if (kind === 'replace_own') {
+      expect(result.status).toBe(200);
+      expect(target.isClosed).toBe(true);
+      await env.broker.hangUp(PHONE, { sessionId: (result.body as { sessionId: string }).sessionId });
+    } else {
+      expect(result).toMatchObject({ status: 409, body: kind === 'descendant resume'
+        ? { code: 'resume_refused', reason: 'already_resumed' } : { code: 'busy' } });
+      expect(made.closeCalls).toBe(1);
+      expect(target.isClosed).toBe(false);
+      expect(env.broker.liveSessionIds()).toEqual([targetId]);
+      expect(ended(env)).toHaveLength(beforeRelease);
+      expect(env.reservation.call).toBe(true);
+      // failStart must restore the descendant's resumedBy claim; a direct resume still works.
+      const next = await okStart(env, PHONE, { resumeOf: targetId });
+      await env.broker.hangUp(PHONE, { sessionId: next.sessionId });
+    }
+    expect(env.reservation.call).toBe(false);
+    expect(env.reservation.reserveCall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['create', 'attach'] as const)('a retired publication witness during %s preserves the old call', async (stage) => {
+    const env = setup();
+    const old = await okStart(env);
+    const wait = deferred<void>();
+    const made = new FakeVoiceSession('incoming', 'v=0');
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await wait.promise; return made; });
+    else { made.attachImpl = () => wait.promise; env.create.mockResolvedValueOnce(made); }
+    let current = true;
+    const pending = env.broker.start(PHONE, startBody({ resumeOf: old.sessionId }), {
+      assertCurrent: () => { if (!current) throw new Error('retired_publication'); },
+    });
+    await flush();
+    current = false;
+    wait.resolve();
+    expect(await pending).toMatchObject({ status: 502, body: { code: 'failed' } });
+    expect(made.closeCalls).toBe(1);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(env.broker.liveSessionIds()).toEqual([old.sessionId]);
+    expect(ended(env)).toEqual([]);
+    const next = await okStart(env, PHONE, { resumeOf: old.sessionId });
+    await env.broker.hangUp(PHONE, { sessionId: next.sessionId });
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it.each(['create', 'attach'] as const)('reverse request abort during %s cancels setup while its response remains open', async (stage) => {
+    const env = setup();
+    const old = await okStart(env);
+    const wait = deferred<void>();
+    const made = new FakeVoiceSession('incoming', 'v=0');
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await wait.promise; return made; });
+    else { made.attachImpl = () => wait.promise; env.create.mockResolvedValueOnce(made); }
+    const req = Object.assign(new EventEmitter(), { complete: true, destroyed: false, aborted: false });
+    const res = Object.assign(new EventEmitter(), { destroyed: false, writableFinished: false });
+    const abort = createVoiceStartAbortController(req, res);
+    const body = startBody({ resumeOf: old.sessionId });
+    const pending = answerVoiceRoute(() => env.broker, PHONE, 'start', '/api/v1/mobile/voice/session',
+      '/api/v1/mobile/voice/session'.match(VOICE_ROUTES.start.pattern)!, body, () => true, abort.signal);
+    await flush();
+    req.aborted = true;
+    req.emit('aborted');
+    req.destroyed = true;
+    expect(abort.signal.aborted).toBe(true);
+    expect(res.destroyed).toBe(false);
+    wait.resolve();
+    expect(await pending).toMatchObject({ status: 502, body: { code: 'failed' } });
+    abort.dispose();
+    expect(made.closeCalls).toBe(1);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(env.broker.liveSessionIds()).toEqual([old.sessionId]);
+    expect(ended(env)).toEqual([]);
+    const next = await okStart(env, PHONE, { resumeOf: old.sessionId });
+    await env.broker.hangUp(PHONE, { sessionId: next.sessionId });
+    expect(env.reservation.call).toBe(false);
+    expect(req.listenerCount('aborted')).toBe(0);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it('fails closed for an already aborted request before creating or reserving anything', async () => {
+    const env = setup();
+    const ac = new AbortController();
+    ac.abort();
+    expect(codeOf(await env.broker.start(PHONE, startBody(), { signal: ac.signal }))).toBe('failed');
+    expect(env.create).not.toHaveBeenCalled();
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it.each([
+    ['create', 'resume'], ['attach', 'resume'], ['create', 'fresh'], ['attach', 'fresh'],
+  ] as const)('an abort during %s cleans up the %s replacement and preserves the old live call', async (stage, kind) => {
+    const env = setup();
+    const old = await okStart(env);
+    const gate = deferred<void>();
+    const made = new FakeVoiceSession();
+    if (stage === 'create') env.create.mockImplementationOnce(async () => { await gate.promise; return made; });
+    else { made.attachImpl = () => gate.promise; env.create.mockResolvedValueOnce(made); }
+    const ac = new AbortController();
+    const off = vi.spyOn(ac.signal, 'removeEventListener');
+    const pending = env.broker.start(PHONE, startBody(kind === 'resume' ? { resumeOf: old.sessionId } : replace), { signal: ac.signal });
+    await flush();
+    ac.abort();
+    gate.resolve();
+    expect(codeOf(await pending)).toBe('failed');
+    expect(made.isClosed).toBe(true);
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(env.broker.liveSessionIds()).toEqual([old.sessionId]);
+    expect(env.reservation.call).toBe(true);
+    expect(off).toHaveBeenCalledWith('abort', expect.any(Function));
+    // The aborted resume did not consume the old call's one successful resume.
+    await okStart(env, PHONE, { resumeOf: old.sessionId });
+  });
+
+  it('DELETE of an ancestor cancels an unconfirmed descendant still starting while old cleanup drains', async () => {
+    const env = setup();
+    const old = await okStart(env);
+    const gate = deferred<void>();
+    env.bridges[0].stop = () => gate.promise;
+    const pending = env.broker.start(PHONE, startBody({ resumeOf: old.sessionId }));
+    await flush();
+    expect(ended(env)).toContainEqual({ type: 'voice.ended', sessionId: old.sessionId, reason: 'replaced' });
+    expect(await env.broker.hangUp(PHONE, { sessionId: old.sessionId })).toEqual({ status: 200, body: { ended: true } });
+    gate.resolve();
+    expect(codeOf(await pending)).toBe('failed');
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.sessions.every((s) => s.isClosed)).toBe(true);
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it('measures unconfirmed age from going live, not from a slow creation', async () => {
+    const env = setup({ limits: { unconfirmedSilenceMs: VOICE_BROKER_UNCONFIRMED_SILENCE_MS } });
+    const gate = deferred<FakeVoiceSession>();
+    env.create.mockImplementationOnce(() => gate.promise);
+    const pending = env.broker.start(PHONE, startBody());
+    clock.now += 60_000;
+    gate.resolve(new FakeVoiceSession());
+    const result = await pending;
+    expect(result.status).toBe(200);
+    await env.broker.recheck();
+    expect(env.broker.liveSessionIds()).toHaveLength(1);
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+  });
+
+  it('DELETE cancels an own starting session', async () => {
+    const env = setup();
+    const gate = deferred<FakeVoiceSession>();
+    env.create.mockImplementationOnce(() => gate.promise);
+    const pending = env.broker.start(PHONE, startBody());
+    // newSessionId is deterministic; no response was needed to know this fixture's own id.
+    const sessionId = `vb_${ids.toString(16).padStart(32, '0')}`;
+    expect(await env.broker.hangUp(PHONE, { sessionId })).toEqual({ status: 200, body: { ended: true } });
+    const made = new FakeVoiceSession();
+    gate.resolve(made);
+    expect(codeOf(await pending)).toBe('failed');
+    expect(made.isClosed).toBe(true);
+    expect(env.reservation.call).toBe(false);
+  });
 });

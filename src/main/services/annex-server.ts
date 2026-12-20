@@ -349,7 +349,7 @@ import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-t
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
-import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, createVoiceStartAbortController, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
 import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
 import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
@@ -666,22 +666,27 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
       }
       const recheck = ctx.reauthorize();
       if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
-      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return; }
+      try { body = JSON.parse(raw); } catch {
+        // telemetry-exempt: malformed input receives the fixed bad_request refusal.
+        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
+      }
     } else {
       ctx.req.resume();
     }
-    const broker = await loadVoiceBroker();
-    // The body and the first load can take a while: the admission is checked again before the broker is asked,
-    // and once more before its answer goes out.
-    if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
-    const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
-    if (answer.status !== 200) refusedWith(answer);
-    // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
-    // ended) is hung up here: the caller never got its id. A 200 answer replaced by a refusal at the
-    // write (the admission or publication witness ended) is logged as that refusal, once.
-    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
-      answer.status === 200 ? startRefused : undefined);
-    if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
+    const startAbort = kind === 'start' ? createVoiceStartAbortController(ctx.req, ctx.res, ctx.signal) : undefined;
+    try {
+      const broker = await loadVoiceBroker();
+      // The body and the first load can take a while: admission is checked again before the broker starts.
+      if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
+      const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted, startAbort?.signal, current);
+      if (answer.status !== 200) refusedWith(answer);
+      const onAbandoned = (): void => { appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } }); };
+      const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
+        answer.status === 200 ? startRefused : undefined, onAbandoned);
+      if (published.abandoned) onAbandoned();
+    } finally {
+      startAbort?.dispose();
+    }
   };
   // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
   // publication witness, is checked again at the control send, and is never kept for a replay.
@@ -3801,6 +3806,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
 }
 
 type AnnexRouteContext = {
+  /** Reverse request cancellation, independent of the response deadline. */
+  signal?: AbortSignal;
   /** Original recovery scope captured before reverse dispatch's async work. */
   assertRecoveryCurrent?: () => void;
   req: http.IncomingMessage;
@@ -11826,11 +11833,13 @@ function reverseIncomingMessage(request: ControlHttpRequest, body: Buffer, ctx: 
   const socket = { remoteAddress: ctx.remoteAddress, encrypted: false };
   const req = Object.assign(new Readable({ read() { /* the body is pushed whole */ } }), {
     method: request.method, url: request.path, headers, httpVersion: '1.1', socket, connection: socket,
+    // The control frame already contains the whole request, even after Readable auto-destroys on end.
+    complete: true, aborted: false,
   });
   if (body.length) req.push(body);
   req.push(null);
   // The requester stopped waiting (cancelled, or the connection went): the handler sees its request close, as a direct one would.
-  const onAbort = () => { req.emit('aborted'); req.destroy(); };
+  const onAbort = () => { req.aborted = true; req.emit('aborted'); req.destroy(); };
   if (ctx.signal.aborted) onAbort();
   else ctx.signal.addEventListener('abort', onAbort, { once: true });
   reverseRequestLiveness.set(req as unknown as http.IncomingMessage, () => ctx.linkOpen() && !ctx.signal.aborted && !ctx.deadline.aborted);
@@ -11883,7 +11892,7 @@ async function dispatchReverseRequest(principal: AnnexPrincipal, request: Contro
   const operations: Array<Promise<unknown>> = [];
   const trackOperation = (operation: Promise<unknown>) => { operations.push(operation); };
   const routeContext: AnnexRouteContext = {
-    req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation,
+    req, res: serverRes, url, method, requireMtls, principal, reauthorize: reauthorizeNow, mobilePrincipal: principal.fingerprint, trackOperation, signal: ctx.signal,
     ...(assertRecoveryCurrent && { assertRecoveryCurrent }),
   };
   await withRemoteParent(restTraceparent(req.headers.traceparent, true), () =>

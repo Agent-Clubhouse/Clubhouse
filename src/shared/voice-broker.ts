@@ -30,6 +30,11 @@ export const VOICE_BROKER_CLIENT_SESSION_ID = /^[A-Za-z0-9_-]{16,64}$/;
 /** The broker's session ids: `vb_` and 32 lowercase hex digits. */
 export const VOICE_BROKER_SESSION_ID = /^vb_[0-9a-f]{32}$/;
 
+/** An unconfirmed own 1:1 call may be replaced by a fresh start after this delay. */
+export const VOICE_BROKER_UNCONFIRMED_REPLACE_MS = 5_000;
+/** An unconfirmed 1:1 call expires after this delay, regardless of backend media events. */
+export const VOICE_BROKER_UNCONFIRMED_SILENCE_MS = 25_000;
+
 /** POST …/session. */
 export interface VoiceBrokerStartRequest {
   offerSdp: string;
@@ -45,6 +50,7 @@ export interface VoiceBrokerStartRequest {
   /**
    * What this caller understands beyond the base contract. Optional; absent means none. Unknown tokens are
    * ignored. `provider_reason`: it can show `provider_unsupported_for_paired_calls`.
+   * `replace_own`: a fresh 1:1 start may supersede this binding's own 1:1 call.
    */
   capabilities?: VoiceBrokerCapability[];
   /**
@@ -84,7 +90,7 @@ export const VOICE_BROKER_GROUP_CALL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  * The capability tokens a caller may send (POST /session body, or `?capabilities=` on the catalog).
  * `group_call`: the catalog adds `availability.group`.
  */
-export const VOICE_BROKER_CAPABILITIES = ['provider_reason', 'group_call'] as const;
+export const VOICE_BROKER_CAPABILITIES = ['provider_reason', 'replace_own', 'group_call'] as const;
 export type VoiceBrokerCapability = (typeof VOICE_BROKER_CAPABILITIES)[number];
 
 export interface VoiceBrokerStartAnswer {

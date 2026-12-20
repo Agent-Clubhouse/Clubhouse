@@ -66,6 +66,7 @@ import {
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
   VOICE_BROKER_CURSOR_MAX_CHARS, VOICE_BROKER_CURSOR_TTL_MS, VOICE_BROKER_END_REASONS, VOICE_BROKER_PAGE_MAX_BYTES, VOICE_BROKER_PAGE_MAX_TURNS,
+  VOICE_BROKER_UNCONFIRMED_REPLACE_MS, VOICE_BROKER_UNCONFIRMED_SILENCE_MS,
   VOICE_BROKER_NO_LIFETIME_S, VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
   VOICE_BROKER_GROUP_CALL_ID, VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS,
   type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
@@ -129,6 +130,10 @@ export interface VoiceBrokerLimits {
   replayMemory: number;
   /** No ping from the caller and no media activity this long ends the call (hangup). */
   silenceMs: number;
+  /** Minimum age for a fresh start to replace an own call with no heartbeat. */
+  unconfirmedReplaceMs: number;
+  /** Maximum time live without a first heartbeat, regardless of backend events. */
+  unconfirmedSilenceMs: number;
   /**
    * A 1:1 call with no real activity this long ends (lifetime_cap): the
    * person's words, a delegation, or the Dispatcher's reply to them. Provider
@@ -153,6 +158,8 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   recheckMs: 15_000,
   replayMemory: 10_000,
   silenceMs: VOICE_BROKER_SILENCE_MS,
+  unconfirmedReplaceMs: VOICE_BROKER_UNCONFIRMED_REPLACE_MS,
+  unconfirmedSilenceMs: VOICE_BROKER_UNCONFIRMED_SILENCE_MS,
   quietEndMs: VOICE_STANDBY_END_MINUTES * 60_000,
   cleanupMs: 5_000,
 });
@@ -258,7 +265,7 @@ export interface AnnexVoiceBrokerDeps {
 
 export interface AnnexVoiceBroker {
   /** POST /api/v1/mobile/voice/session */
-  start(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>>;
+  start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>>;
   /** PUT /api/v1/mobile/voice/session/{id}/offer, with the path's id as body.sessionId. */
   renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>>;
   /** DELETE /api/v1/mobile/voice/session/{id}, with the path's id as body.sessionId. */
@@ -334,6 +341,9 @@ interface Call {
   id: string;
   caller: VoiceBrokerCaller;
   state: 'starting' | 'live' | 'ended';
+  /** Creation time while starting; reset to the time it became live. */
+  startedAt: number;
+  liveAt: number;
   /** When a start was cancelled before it went live: what it answers. */
   cancelled: VoiceBrokerRefusalCode | null;
   /** Resumes before this one in its chain. */
@@ -408,7 +418,7 @@ interface Call {
 }
 
 class Refused extends Error {
-  constructor(readonly code: VoiceBrokerRefusalCode) {
+  constructor(readonly code: VoiceBrokerRefusalCode, readonly reason?: VoiceBrokerResumeReason) {
     super(code);
     this.name = 'VoiceBrokerRefused';
   }
@@ -459,6 +469,7 @@ interface StartBody {
   resumeOf: string | null;
   /** The caller said it can show the provider reason (the `provider_reason` capability). */
   providerReason: boolean;
+  replaceOwn: boolean;
   /** A group leg, with its catch-up, and whether the offer of the floor is on for it (§21). */
   group: { callId: string; catchUp: string; offerFloor: boolean } | null;
 }
@@ -494,10 +505,12 @@ function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
     resumeOf = v.resumeOf;
   }
   let providerReason = false;
+  let replaceOwn = false;
   if (v.capabilities !== undefined) {
     const list = v.capabilities;
     if (!Array.isArray(list) || list.length > 16 || !list.every((c) => typeof c === 'string' && c.length <= 64)) return 'bad_request';
     providerReason = namesProviderReason(list);
+    replaceOwn = list.includes('replace_own' satisfies VoiceBrokerCapability);
   }
   let group: StartBody['group'] = null;
   if (v.group !== undefined) {
@@ -505,7 +518,7 @@ function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
     if (parsed === 'bad_request') return 'bad_request';
     group = parsed;
   }
-  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf, providerReason, group };
+  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf, providerReason, replaceOwn, group };
 }
 
 /** Start attempts per device, in a sliding hour. */
@@ -818,6 +831,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Group calls turned off here: this computer's group legs end; its own 1:1 calls go on.
       else if (call.group && !groupCallsAllowed()) await end(call, 'revoked', 'group_calls_off');
       else if (auth !== 'ok') await end(call, 'revoked', auth);
+      else if (call.state === 'live' && !call.group && !call.handedOver && call.lastSeq === 0 && at - call.liveAt > limits.unconfirmedSilenceMs) await end(call, 'hangup', 'failed', 'quiet');
       // The caller went quiet (no ping) and so did the media: it was terminated. A suspended caller with a live call keeps it.
       else if (call.state === 'live' && at - call.lastPing > limits.silenceMs && at - call.lastMedia > limits.silenceMs) await end(call, 'hangup', 'failed', 'quiet');
     }
@@ -915,6 +929,21 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     usedClientIds.set(deviceId, ids);
   }
 
+  /** Follow only this binding's replaced chain, bounded even if bookkeeping ever contains a cycle. */
+  function unconfirmedDescendant(caller: VoiceBrokerCaller, call: Call): Call | null {
+    const visited = new Set<string>();
+    let current: Call | undefined = call;
+    while (current && !visited.has(current.id) && visited.size <= limits.resumesPerChain + 1) {
+      visited.add(current.id);
+      if (!sameBinding(current.caller, caller) || current.group || current.handedOver) return null;
+      if (current.state !== 'ended' || current.endReason !== 'replaced' || !current.resumedBy) return null;
+      current = calls.get(current.resumedBy);
+      if (!current || !sameBinding(current.caller, caller) || current.group || current.handedOver) return null;
+      if (current.state === 'live' || current.state === 'starting') return current.lastSeq === 0 ? current : null;
+    }
+    return null;
+  }
+
   /**
    * The old call a resume replaces, checked against every resume guard; or
    * the refusal. Unknown, another device's and another pairing's sessions
@@ -927,7 +956,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (!old || old.state === 'starting' || !sameBinding(old.caller, caller)) return { code: 'session_gone' };
     // Handed over to a group call: the group call has its session; it is never picked up again as a 1:1 call.
     if (old.handedOver) return { code: 'session_gone' };
-    if (old.resumedBy !== null) return { code: 'resume_refused', reason: 'already_resumed' };
+    if (old.resumedBy !== null) {
+      const descendant = unconfirmedDescendant(caller, old);
+      if (descendant) {
+        if (descendant.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
+        return descendant;
+      }
+      return { code: 'resume_refused', reason: 'already_resumed' };
+    }
     if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
     // Past the window, it has expired: an ended call is forgotten after it.
     if (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs) return { code: 'session_gone', reason: 'expired' };
@@ -936,10 +972,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     return old;
   }
 
-  async function start(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+  async function start(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
     forgetOld();
     const denied = authorize(caller);
     if (denied) return voiceBrokerRefusal(denied);
+    if (options?.signal?.aborted) return voiceBrokerRefusal('failed');
     const parsed = parseStart(body);
     if (typeof parsed === 'string') return voiceBrokerRefusal(parsed);
     if (parsed.disclosureVersion !== VOICE_DISCLOSURE_VERSION) return voiceBrokerRefusal('disclosure_required');
@@ -950,6 +987,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
     let old: Call | null = null;
+    let recoveringDescendant = false;
     if (parsed.resumeOf !== null) {
       const found = resumable(caller, parsed.resumeOf);
       if ('code' in found) {
@@ -959,6 +997,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // A resume keeps what the call was: a group leg resumes only as a group leg, and a 1:1 call only as one.
       if (found.group !== (parsed.group !== null)) return voiceBrokerRefusal('session_gone');
       old = found;
+      recoveringDescendant = old.id !== parsed.resumeOf;
       const retryAfter = resumes.take(caller.deviceId, now());
       if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
     } else {
@@ -967,7 +1006,12 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     }
     // A resume doesn't wait on the call it replaces; anything else on this Mac is busy: a desktop call, a
     // voice sample playing or draining, or a call reservation that isn't the broker's.
-    const others = active().filter((c) => c !== old);
+    const candidates = active();
+    const replaceTargets = parsed.resumeOf === null && parsed.group === null && candidates.every((c) =>
+      sameBinding(c.caller, caller) && !c.group && !c.handedOver &&
+      (parsed.replaceOwn || (c.state === 'live' && c.lastSeq === 0 && now() - c.liveAt >= limits.unconfirmedReplaceMs)))
+      ? candidates : [];
+    const others = candidates.filter((c) => c !== old && !replaceTargets.includes(c));
     if (others.length > 0 || desktopBusy() || reservation.sampleReserved() || (!held && reservation.callReserved())) return voiceBrokerRefusal('busy');
     rememberClientId(caller.deviceId, parsed.clientSessionId);
 
@@ -976,6 +1020,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       id,
       caller: { deviceId: caller.deviceId, pairingIncarnation: caller.pairingIncarnation },
       state: 'starting',
+      startedAt: now(),
+      liveAt: 0,
       cancelled: null,
       chainDepth: old ? old.chainDepth + 1 : 0,
       resumedBy: null,
@@ -1020,6 +1066,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     calls.set(call.id, call);
     notifyVoiceBusyChanged();
     if (old) old.resumedBy = call.id;
+    const signal = options?.signal;
+    const onAbort = (): void => { if (call.state === 'starting') call.cancelled ??= 'failed'; };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     let backend: VoiceBackend | null = null;
     let session: VoiceBackendSession | null = null;
@@ -1031,6 +1080,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
      */
     const failStart = async (err: unknown): Promise<ReturnType<typeof voiceBrokerRefusal>> => {
       // The bookkeeping first, before any diagnostics: the call is no longer tracked or busy, whatever happens next.
+      signal?.removeEventListener('abort', onAbort);
       call.state = 'ended';
       call.endedAt = now();
       call.endReason = 'provider_error';
@@ -1058,7 +1108,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       } finally {
         letGo(call);
       }
-      return voiceBrokerRefusal(code);
+      return voiceBrokerRefusal(code, err instanceof Refused ? { reason: err.reason } : {});
     };
     /**
      * After EVERY await, before anything more is made: an unpair, revoke,
@@ -1068,6 +1118,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
      * below (the one failed-start path) closes what was.
      */
     const stillWanted = (): void => {
+      try { options?.assertCurrent?.(); } catch {
+        // telemetry-exempt: a retired admission or publication witness becomes a fixed failed refusal.
+        throw new Refused('failed');
+      }
+      if (signal?.aborted) throw new Refused('failed');
       if (disposed) throw new Refused(call.cancelled ?? 'failed');
       if (call.cancelled) throw new Refused(call.cancelled);
       const denied = authorize(call.caller);
@@ -1075,13 +1130,24 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
       if (host) throw new Refused(host);
       if (parsed.group && !groupCallsAllowed()) throw new Refused('group_calls_off');
+      // A group may adopt the target while setup awaits. Never tear down that adopted call.
+      // A group leg may still resume as a group leg, as required by the existing contract.
+      if (old && (old.handedOver || old.group !== (parsed.group !== null))) throw new Refused('session_gone');
+      if (recoveringDescendant && old && old.lastSeq > 0) throw new Refused('resume_refused', 'already_resumed');
+      for (const target of replaceTargets) {
+        if (target.handedOver || target.group) throw new Refused('busy');
+        if (!parsed.replaceOwn && target.lastSeq > 0) throw new Refused('busy');
+      }
       // The person hung up by voice while this resume was starting: it doesn't bring the call back.
       if (old?.endCall?.isEnding) throw new Refused('session_gone');
     };
     try {
+      stillWanted();
       backend = deps.backend ?? selectedVoiceBackend();
       // D1(a): fail closed before create() so no Azure credential or network call is ever attempted.
       if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused(parsed.providerReason ? 'provider_unsupported_for_paired_calls' : 'failed');
+      // Prevent an in-flight own start from ever racing live after this replacement.
+      for (const target of replaceTargets) if (target.state === 'starting') target.cancelled ??= 'failed';
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: parsed.group
@@ -1098,7 +1164,15 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       stillWanted();
       if (session.isClosed) throw new Refused('failed');
       // The replaced call ends first, so the Dispatcher chat has one voice at a time.
-      if (old) await end(old, 'replaced');
+      if (old) {
+        stillWanted();
+        await end(old, 'replaced');
+      }
+      for (const target of replaceTargets) {
+        stillWanted();
+        if (target.endCall?.isEnding) await end(target, 'hangup', 'failed', 'voice');
+        else await end(target, 'replaced');
+      }
       // The last await before this call goes live: from here to `live` nothing waits.
       stillWanted();
       if (session.isClosed) throw new Refused('failed');
@@ -1185,9 +1259,13 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.offs.push(offAsks);
       // A group call is still the phone's call: what waits on the person keeps being told (§9i stops only the transcript).
       call.keepAtHandover = [offAsks];
+      stillWanted();
     } catch (err) {
       return failStart(err);
     }
+    signal?.removeEventListener('abort', onAbort);
+    call.liveAt = now();
+    call.startedAt = call.liveAt;
     call.state = 'live';
     notifyVoiceBusyChanged();
     // Fire the one-shot opening greeting on a fresh phone call only (never on resume or standby).
@@ -1661,7 +1739,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (denied) return voiceBrokerRefusal(denied);
     const v = plainObject(body);
     if (!v || !hasKeys(v, ['sessionId']) || !isSessionId(v.sessionId)) return voiceBrokerRefusal('bad_request');
-    const call = liveCallFor(caller, v.sessionId);
+    const owned = calls.get(v.sessionId);
+    const call = liveCallFor(caller, v.sessionId) ?? (owned && sameBinding(owned.caller, caller)
+      ? (owned.state === 'starting' && !owned.group && !owned.handedOver ? owned : unconfirmedDescendant(caller, owned)) : null);
     if (!call) return voiceBrokerRefusal('session_gone');
     await end(call, 'hangup', 'failed', 'caller');
     return { status: 200, body: { ended: true } };
@@ -1918,8 +1998,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   /** Every start is tracked until it settles. */
-  function trackedStart(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
-    const running = start(caller, body);
+  function trackedStart(caller: VoiceBrokerCaller, body: unknown, options?: { signal?: AbortSignal; assertCurrent?: () => void }): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+    const running = start(caller, body, options);
     startsInFlight.add(running);
     // telemetry-exempt: only the bookkeeping is chained here; the caller gets the start's own outcome.
     void running.finally(() => { startsInFlight.delete(running); }).catch((): void => undefined);

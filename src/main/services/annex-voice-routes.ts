@@ -65,10 +65,45 @@ export function voiceAdmissionAssertion(admitted: () => boolean): () => void {
 interface VoiceAnswerResponse {
   readonly destroyed: boolean;
   readonly writableEnded: boolean;
+  readonly writableFinished?: boolean;
+  once?(event: 'close' | 'finish', listener: () => void): unknown;
+  off?(event: 'close' | 'finish', listener: () => void): unknown;
   readonly headersSent: boolean;
   statusCode: number;
   setHeader(name: string, value: string): unknown;
   end(body: string): unknown;
+}
+
+/** The request state relevant to cancellation; completed request closes are normal. */
+interface VoiceStartRequest {
+  readonly aborted?: boolean;
+  readonly destroyed?: boolean;
+  readonly complete?: boolean;
+  once?(event: 'aborted', listener: () => void): unknown;
+  off?(event: 'aborted', listener: () => void): unknown;
+}
+
+/** Wire direct and reverse request cancellation without treating a fully read body's close as an abort. */
+export function createVoiceStartAbortController(
+  req: VoiceStartRequest,
+  res: Pick<VoiceAnswerResponse, 'destroyed' | 'writableFinished' | 'once' | 'off'>,
+  signal?: AbortSignal,
+): { signal: AbortSignal; dispose: () => void } {
+  const ac = new AbortController();
+  const onAbort = (): void => { ac.abort(); };
+  const onClose = (): void => { if (!res.writableFinished) onAbort(); };
+  req.once?.('aborted', onAbort);
+  res.once?.('close', onClose);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (req.aborted || (req.destroyed && !req.complete) || res.destroyed || signal?.aborted) onAbort();
+  return {
+    signal: ac.signal,
+    dispose: () => {
+      req.off?.('aborted', onAbort);
+      res.off?.('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
 }
 
 /**
@@ -87,7 +122,10 @@ export function writeVoiceAnswer(
 ): boolean {
   if (res.writableEnded || res.destroyed) return false;
   let current = true;
-  try { assertCurrent(); } catch { current = false; }
+  try { assertCurrent(); } catch {
+    // telemetry-exempt: the fixed refusal below reports a retired admission without its raw failure.
+    current = false;
+  }
   const out = current ? answer : notPairedAnswer();
   const serialized = JSON.stringify(out.body);
   if (typeof serialized !== 'string') throw new Error('voice_answer_unavailable');
@@ -108,7 +146,7 @@ export function writeVoiceAnswer(
   }
   if (res.destroyed) return false;
   res.end(serialized);
-  return true;
+  return !res.destroyed;
 }
 
 /**
@@ -125,8 +163,24 @@ export async function publishVoiceAnswer(
   caller: VoiceBrokerCaller,
   kind: VoiceRouteKind,
   onRefused?: (status: number, code: string) => void,
+  onAbandoned?: () => void,
 ): Promise<{ written: boolean; abandoned: boolean }> {
-  if (writeVoiceAnswer(res, answer, assertCurrent, onRefused)) return { written: true, abandoned: false };
+  if (writeVoiceAnswer(res, answer, assertCurrent, onRefused)) {
+    if (kind === 'start' && answer.status === 200 && !res.writableFinished && typeof res.once === 'function') {
+      let finished = false;
+      const cleanup = (): void => { res.off?.('close', onClose); res.off?.('finish', onFinish); };
+      const onFinish = (): void => { finished = true; cleanup(); };
+      const onClose = (): void => {
+        cleanup();
+        if (!finished && !res.writableFinished) {
+          void abandonUnpublishedStart(broker, caller, kind, answer).then((abandoned) => { if (abandoned) onAbandoned?.(); });
+        }
+      };
+      res.once('close', onClose);
+      res.once('finish', onFinish);
+    }
+    return { written: true, abandoned: false };
+  }
   return { written: false, abandoned: await abandonUnpublishedStart(broker, caller, kind, answer) };
 }
 
@@ -154,9 +208,11 @@ export async function answerVoiceRoute(
   match: RegExpMatchArray,
   body?: unknown,
   stillAdmitted: () => boolean = () => true,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
 ): Promise<VoiceHttpAnswer> {
   if (!caller) return notPairedAnswer();
-  const answer = await brokerAnswer(broker, caller, kind, url, match, body);
+  const answer = await brokerAnswer(broker, caller, kind, url, match, body, signal, assertCurrent);
   // The broker's answer can wait on disk (a transcript, a summary). If the caller's admission ended
   // meanwhile (unpaired, paired again, Annex turned off), nothing it read goes out, and a call it
   // started is hung up: the caller never learns its id.
@@ -196,11 +252,13 @@ async function brokerAnswer(
   url: string,
   match: RegExpMatchArray,
   body?: unknown,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
 ): Promise<VoiceHttpAnswer> {
   // The path id is passed on as it is: the broker answers an id that isn't one of its own as session_gone.
   const sessionId = match[1];
   switch (kind) {
-    case 'start': return answerOf(await broker().start(caller, body));
+    case 'start': return answerOf(await broker().start(caller, body, signal || assertCurrent ? { ...(signal && { signal }), ...(assertCurrent && { assertCurrent }) } : undefined));
     case 'renegotiate': {
       const fields = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
       return answerOf(await broker().renegotiate(caller, { sessionId, offerSdp: fields.offerSdp }));
