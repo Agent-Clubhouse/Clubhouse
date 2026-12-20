@@ -1,6 +1,65 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QuotaSampler, QUOTA_SAMPLE_INTERVAL_MS, type QuotaSamplerSession } from './quota-sampler';
-import type { QuotaWindow } from '../../shared/helper-routing';
+import type { PlanQuotaReading, QuotaWindow } from '../../shared/helper-routing';
+import type { AgentRuntime, ChatEvent } from '../../shared/chat';
+import type { QuotaActivity } from '../../shared/quota-pace';
+import type { TerminalScreenActivity } from './pty-manager';
+import type { AppEvent } from './app-event-bus';
+import { watchSessionQuota, _resetProviderQuotaForTesting } from './provider-quota';
+import { setQuotaPacingPersistence } from './helper-quota-pacing';
+
+// Exercise the production provider-quota adapter; only its external session/probe sources are replaced.
+const adapter = vi.hoisted(() => ({
+  registrations: new Map<string, { projectPath: string; orchestrator: string; runtime: 'pty' | 'chat' | 'headless' }>(),
+  runtimes: new Map<string, Partial<AgentRuntime>>(),
+  screens: new Map<string, TerminalScreenActivity>(),
+  hookTimes: new Map<string, number>(),
+  headless: new Set<string>(),
+  pids: new Set<string>(),
+  controls: [] as ChatEvent[],
+  screenListeners: new Set<(id: string) => void>(),
+  appListeners: new Set<(event: AppEvent) => void>(),
+  chatListeners: new Set<(event: ChatEvent) => void>(),
+  authListeners: new Set<() => void>(),
+  tags: [] as Array<Array<{ group: string | undefined; activity: QuotaActivity | undefined }>>,
+  read: vi.fn(async (): Promise<PlanQuotaReading> => ({ kind: 'windows', windows: [] })),
+  log: vi.fn(),
+}));
+vi.mock('../orchestrators', () => ({ getProvider: (id: string) => id === 'antigravity-cli' ? { readPlanQuota: () => adapter.read() } : undefined }));
+vi.mock('./log-service', () => ({ appLog: (...args: unknown[]) => adapter.log(...args) }));
+vi.mock('../telemetry/feature-events', () => ({ helperQuotaRead: () => {}, helperAutoCooldown: () => {} }));
+vi.mock('../telemetry/helper-usage', () => ({ recordQuotaSample: () => {} }));
+vi.mock('./agent-registry', () => ({ agentRegistry: {
+  get: (id: string) => adapter.registrations.get(id),
+  getAllRegistrations: () => new Map(adapter.registrations),
+  onAuthChange: (listener: () => void) => { adapter.authListeners.add(listener); return () => { adapter.authListeners.delete(listener); }; },
+} }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => adapter.runtimes.get(id) }));
+vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: (listener: (event: ChatEvent) => void) => {
+  adapter.chatListeners.add(listener); return () => { adapter.chatListeners.delete(listener); };
+} }));
+vi.mock('./app-event-bus', () => ({
+  onAppEvent: (listener: (event: AppEvent) => void) => { adapter.appListeners.add(listener); return () => { adapter.appListeners.delete(listener); }; },
+  hookTurnActivity: (id: string) => adapter.hookTimes.get(id),
+}));
+vi.mock('./app-event-sources', () => ({ knownAgent: () => undefined }));
+vi.mock('./agent-config', () => ({ peekCachedDurableConfig: () => ({ model: 'gemini-3-pro' }) }));
+vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['antigravity-cli'] }) }));
+vi.mock('./headless-manager', () => ({ isHeadless: (id: string) => adapter.headless.has(id), hasPid: (id: string) => adapter.pids.has(id) }));
+vi.mock('./pty-manager', () => ({
+  getTerminalScreenActivity: (id: string) => adapter.screens.get(id),
+  onTerminalScreenActivity: (listener: (id: string) => void) => { adapter.screenListeners.add(listener); return () => { adapter.screenListeners.delete(listener); }; },
+}));
+vi.mock('./quota-history', () => ({
+  readQuotaPacingCohorts: () => [], recordQuotaPacingCohorts: () => {},
+  recordQuotaHistory: (_provider: string, windows: QuotaWindow[], _now: number, options: { activity?: (window: QuotaWindow) => QuotaActivity | undefined }) => {
+    adapter.tags.push(windows.map((window) => ({ group: window.group, activity: options.activity?.(window) })));
+  },
+}));
+vi.mock('electron', async (original) => {
+  const real = await original<typeof import('electron')>();
+  return { ...real, app: { ...real.app, once: () => {}, removeListener: () => {} } };
+});
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(1_800_000_000_000); });
 afterEach(() => { vi.useRealTimers(); });
@@ -124,5 +183,119 @@ describe('activity-gated quota sampler', () => {
     expect(f.sampler.activityFor('antigravity-cli', buckets[1], buckets)).toEqual({ fixedActive: 0, helperActive: 1 });
     f.activity([{ provider: 'antigravity-cli', helper: false }]);
     expect(f.sampler.activityFor('antigravity-cli', buckets[0], buckets)).toBeUndefined();
+  });
+});
+
+
+describe('production quota sampler adapter', () => {
+  let stop: (() => void) | undefined;
+  beforeEach(() => {
+    adapter.registrations.clear(); adapter.runtimes.clear(); adapter.screens.clear(); adapter.hookTimes.clear();
+    adapter.headless.clear(); adapter.pids.clear(); adapter.controls = []; adapter.tags = [];
+    adapter.read.mockReset().mockResolvedValue({ kind: 'windows', windows: [] });
+    adapter.log.mockReset();
+    _resetProviderQuotaForTesting();
+  });
+  afterEach(() => {
+    stop?.(); stop = undefined;
+    setQuotaPacingPersistence(undefined);
+    expect(adapter.screenListeners.size).toBe(0);
+    expect(adapter.appListeners.size).toBe(0);
+    expect(adapter.chatListeners.size).toBe(0);
+    expect(adapter.authListeners.size).toBe(0);
+  });
+  const register = (runtime: 'pty' | 'chat' | 'headless') => adapter.registrations.set('agent', { projectPath: '/project', orchestrator: 'antigravity-cli', runtime });
+  const screen = (state: TerminalScreenActivity['state']) => {
+    adapter.screens.set('agent', { state, timestamp: Date.now() });
+    for (const listener of adapter.screenListeners) listener('agent');
+  };
+  const terminal = (state: 'running' | 'unknown') => adapter.runtimes.set('agent', {
+    isRunning: () => true, getState: () => 'idle', getTurnState: () => state,
+  });
+  const boot = async () => {
+    stop = watchSessionQuota({ backgroundSampling: true });
+    await vi.dynamicImportSettled();
+    expect(adapter.screenListeners.size).toBe(1);
+    expect(adapter.log).not.toHaveBeenCalled();
+  };
+
+  it('never polls a hookless terminal idle at its prompt, or infers work from unknown turn state', async () => {
+    register('pty'); terminal('unknown'); screen('idle');
+    await boot();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3 * QUOTA_SAMPLE_INTERVAL_MS);
+    expect(adapter.read).not.toHaveBeenCalled();
+    adapter.screens.clear(); // Unknown screen plus unknown hooks is still not positive activity evidence.
+    for (const listener of adapter.authListeners) listener();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not treat a missing chat or terminal runtime as active', async () => {
+    register('chat');
+    await boot();
+    expect(vi.getTimerCount()).toBe(0);
+    register('pty'); screen('working');
+    await vi.advanceTimersByTimeAsync(QUOTA_SAMPLE_INTERVAL_MS);
+    expect(adapter.read).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['unknown', 'running'] as const)('disarms immediately on screen-idle even when the terminal turn state remains %s', async (state) => {
+    register('pty'); terminal(state); screen('working');
+    await boot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.read).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+    screen('idle');
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3 * QUOTA_SAMPLE_INTERVAL_MS);
+    expect(adapter.read).toHaveBeenCalledOnce();
+  });
+
+  it('requires explicit headless process liveness when no runtime is present', async () => {
+    register('headless');
+    await boot();
+    expect(vi.getTimerCount()).toBe(0);
+    adapter.headless.add('agent');
+    for (const listener of adapter.authListeners) listener();
+    expect(vi.getTimerCount()).toBe(0);
+    adapter.pids.add('agent');
+    for (const listener of adapter.authListeners) listener();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.read).toHaveBeenCalledOnce();
+    adapter.headless.delete('agent');
+    for (const listener of adapter.authListeners) listener();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['claude-sonnet-4-5', 'unrecognized-live-model', null])('uses the live model %s reported during an in-flight read instead of the saved Gemini model', async (model) => {
+    register('chat');
+    adapter.controls = [{ type: 'session_info', data: { model: 'gemini-3-pro' } } as ChatEvent];
+    adapter.runtimes.set('agent', { isRunning: () => true, getState: () => 'running', getSessionControlEvents: () => adapter.controls });
+    let finish!: (reading: PlanQuotaReading) => void;
+    adapter.read.mockImplementationOnce(() => new Promise<PlanQuotaReading>((resolve) => { finish = resolve; }));
+    await boot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.read).toHaveBeenCalledOnce();
+    // The runtime retains these current-session reports; the saved config stays Gemini.
+    adapter.controls.push(model === null ? { type: 'session_info', data: { model: null } } as ChatEvent
+      : { type: 'model_changed', data: { modelId: model } } as ChatEvent);
+    finish({ kind: 'windows', windows: ['Gemini Models', 'Claude Models'].map((group) => ({
+      name: 'agy_bucket', group, bucket: 'Weekly limit', window: 'weekly', usedPercent: 10, asOf: Date.now(),
+    })) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.tags).toEqual([[
+      { group: 'Gemini Models', activity: model === 'claude-sonnet-4-5' ? { fixedActive: 0, helperActive: 0 } : undefined },
+      { group: 'Claude Models', activity: model === 'claude-sonnet-4-5' ? { fixedActive: 1, helperActive: 0 } : undefined },
+    ]]);
+  });
+
+  it('falls back to the saved model only before the live session has reported a model', async () => {
+    register('chat');
+    adapter.runtimes.set('agent', { isRunning: () => true, getState: () => 'running', getSessionControlEvents: () => [] });
+    adapter.read.mockResolvedValue({ kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 10, asOf: Date.now() }] });
+    await boot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.tags).toEqual([[{ group: 'Gemini Models', activity: { fixedActive: 1, helperActive: 0 } }]]);
   });
 });

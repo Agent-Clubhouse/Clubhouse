@@ -818,7 +818,8 @@ function startBackgroundQuotaSampler(): () => void {
   void Promise.all([
     import('./app-event-bus'), import('./app-event-sources'), import('./agent-config'),
     import('./agent-runtime'), import('./orchestrator-settings'), import('../../shared/providers/descriptors'), import('electron'), import('./quota-history'),
-  ]).then(([bus, sources, configs, runtimes, settings, descriptors, { app }, history]) => {
+    import('./pty-manager'), import('./headless-manager'),
+  ]).then(([bus, sources, configs, runtimes, settings, descriptors, { app }, history, terminals, headless]) => {
     if (disposed || backgroundSampler) return;
     setQuotaPacingPersistence({ load: history.readQuotaPacingCohorts, save: history.recordQuotaPacingCohorts });
     const idle = new Set<string>();
@@ -828,10 +829,27 @@ function startBackgroundQuotaSampler(): () => void {
         if (idle.has(id)) continue;
         const runtime = runtimes.getAgentRuntime(id);
         const state = runtime?.getTurnState?.() ?? runtime?.getState();
-        if (state === 'idle' || state === 'sleeping' || state === 'error') continue;
+        if (reg.runtime === 'headless') {
+          if (!headless.isHeadless(id) || !headless.hasPid(id)) continue;
+        } else if (reg.runtime === 'pty') {
+          if (!runtime?.isRunning()) continue;
+          const screen = terminals.getTerminalScreenActivity(id);
+          const hookAt = bus.hookTurnActivity(id);
+          // A newer settled screen can end a turn even on a CLI with no Stop hook.
+          // Unknown/missing turn state alone never proves terminal activity.
+          if (screen && (hookAt === undefined || screen.timestamp >= hookAt)) {
+            if (screen.state === 'idle') continue;
+          } else if (state !== 'running' && state !== 'starting' && state !== 'waiting_permission' && state !== 'waiting_input') continue;
+        } else if (state !== 'running' && state !== 'starting' && state !== 'waiting_permission' && state !== 'waiting_input') continue;
         const known = sources.knownAgent(id);
         const config = configs.peekCachedDurableConfig(reg.projectPath, id);
-        const model = config?.model;
+        let liveModel: string | null | undefined;
+        for (const event of runtime?.getSessionControlEvents?.() ?? []) {
+          if ((event.type === 'session_started' || event.type === 'session_info') && event.data.model !== undefined) liveModel = event.data.model;
+          else if (event.type === 'model_changed') liveModel = event.data.modelId;
+        }
+        // null/default/unrecognized live reports deliberately suppress a stale saved pool.
+        const model = liveModel !== undefined ? liveModel : config?.model;
         sessions.push({ provider: reg.orchestrator, helper: !!(known?.parentAgentId || known?.controllerHelper || config?.parentAgentId),
           ...(model && model !== 'default' && { model }) });
       }
@@ -853,8 +871,14 @@ function startBackgroundQuotaSampler(): () => void {
           else idle.delete(event.agentId);
           changed();
         });
+        const offScreen = terminals.onTerminalScreenActivity((id) => {
+          if (agentRegistry.get(id)?.runtime !== 'pty') return;
+          if (terminals.getTerminalScreenActivity(id)?.state === 'idle') idle.add(id);
+          else idle.delete(id);
+          changed();
+        });
         const offRegistry = agentRegistry.onAuthChange(() => changed());
-        return () => { offApp(); offChat(); offRegistry(); idle.clear(); };
+        return () => { offApp(); offChat(); offScreen(); offRegistry(); idle.clear(); };
       },
       reportError: (err) => appLog('core:usage', 'warn', 'Background quota sampling failed', {
         meta: { error: err instanceof Error ? err.name : 'unknown' },
