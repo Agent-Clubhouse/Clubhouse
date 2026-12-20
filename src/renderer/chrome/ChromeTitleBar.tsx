@@ -284,7 +284,7 @@ export function ChromeTitleBar() {
   const activeTabLabel = orderedTabs.find((t) => t.id === explorerTab)?.label;
   const crumb = useBreadcrumb(projectLabel, activeTabLabel);
 
-  // TODO(#5994): remove project tabs and cut over their shortcuts after panel surfaces and navigation land.
+  // Follow-up (#5994): remove project tabs and cut over their shortcuts after panel surfaces and navigation land.
   // ⌘1–9 select these tabs in order (spec §5.3), wherever the tab sits.
   const setTitleTabs = useChromeStore((s) => s.setTitleTabs);
   useEffect(() => {

@@ -171,7 +171,7 @@ export const CHROME_SHORTCUTS: ShortcutSpec[] = [
     s.id === 'toggle-sidebar' ? { ...s, category: 'General' }
       : s.id === 'new-quick-agent' ? { ...s, label: 'New Agent' } : s),
   { id: 'open-quick-agent', label: 'New Quick Agent', category: 'Agents', defaultBinding: 'Meta+N' },
-  // TODO(#5994): retire tab-N and assign Meta+1..5 to panel surfaces after the final cutover.
+  // Follow-up (#5994): retire tab-N and assign Meta+1..5 to panel surfaces after the final cutover.
   ...Array.from({ length: 9 }, (_, i) => ({
     id: `tab-${i + 1}`,
     label: i === 0 ? 'Agents Tab' : `Tab ${i + 1}`,

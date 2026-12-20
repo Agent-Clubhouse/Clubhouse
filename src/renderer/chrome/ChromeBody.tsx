@@ -74,7 +74,7 @@ function useShowsStartPage(projectId: string | null): boolean {
 
 export function ChromeBody() {
   const panelScope = useAgentPanelScope();
-  // TODO(#5994): migrate saved title-bar routes only when their replacement surfaces land.
+  // Follow-up (#5994): migrate saved title-bar routes only when their replacement surfaces land.
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projectsError = useProjectStore((s) => s.projectsError);

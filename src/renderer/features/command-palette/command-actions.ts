@@ -128,7 +128,7 @@ export function getCommandActions(): CommandAction[] {
     });
   }
 
-  // TODO(#5994): retain shipped tab routing until every replacement panel surface is available.
+  // Follow-up (#5994): retain shipped tab routing until every replacement panel surface is available.
   for (let i = 1; i <= 9; i++) {
     actions.push({
       id: `tab-${i}`,
