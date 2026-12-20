@@ -26,8 +26,15 @@ export interface QuotaHistoryStoreV2 {
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const publicKey = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_KEY_LENGTH
-  && !/[\x00-\x1f@/\\]/.test(v) && !['__proto__', 'constructor', 'prototype'].includes(v);
+function publicKey(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > MAX_KEY_LENGTH
+    || ['__proto__', 'constructor', 'prototype'].includes(v)) return false;
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || v[i] === '@' || v[i] === '/' || v[i] === '\\') return false;
+  }
+  return true;
+}
 
 function activity(raw: unknown): QuotaActivity | undefined {
   if (!isObj(raw)) return undefined;
@@ -39,10 +46,14 @@ function activity(raw: unknown): QuotaActivity | undefined {
 function sample(raw: unknown): QuotaHistorySampleV2 | undefined {
   // v1 was unversioned, with three-tuples. Project only the v2 allowlist.
   const row = Array.isArray(raw) && raw.length === 3 ? { at: raw[0], usedPercent: raw[1], resetsAt: raw[2] } : raw;
-  if (!isObj(row) || !finite(row.at) || row.at < 0 || !finite(row.usedPercent) || row.usedPercent < 0 || row.usedPercent > 100
-    || !(row.resetsAt === null || (finite(row.resetsAt) && row.resetsAt >= 0))) return undefined;
+  if (!isObj(row) || !finite(row.at) || row.at < 0 || !finite(row.usedPercent) || row.usedPercent < 0 || row.usedPercent > 100) return undefined;
+  let resetsAt: number | null = null;
+  if (row.resetsAt !== null) {
+    if (!finite(row.resetsAt) || row.resetsAt < 0) return undefined;
+    resetsAt = row.resetsAt;
+  }
   const tag = activity(row.activity);
-  return { at: row.at, usedPercent: row.usedPercent, resetsAt: row.resetsAt,
+  return { at: row.at, usedPercent: row.usedPercent, resetsAt,
     ...(row.limitReached === true && { limitReached: true }), ...(tag && { activity: tag }) };
 }
 

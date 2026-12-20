@@ -43,7 +43,7 @@ import { recordQuotaSample } from '../telemetry/helper-usage';
 import { isLoginRequiredError } from './agent-runtime/login-error';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { _resetQuotaPacingForTesting, observeQuotaPacingSample, setQuotaPacingPersistence } from './helper-quota-pacing';
-import { onChatEvent } from './agent-runtime/chat-event-bus';
+import { onChatEvent, type ChatEventListener } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
@@ -738,8 +738,10 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
  * tells Auto about future starts. Returns the unsubscribe function.
  */
 export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}): () => void {
-  const stopSampler = options.backgroundSampling ? startBackgroundQuotaSampler() : undefined;
+  let activityListener: ChatEventListener | undefined;
+  const stopSampler = options.backgroundSampling ? startBackgroundQuotaSampler((listener) => { activityListener = listener; }) : undefined;
   const unwatch = onChatEvent((event) => {
+    activityListener?.(event);
     if (event.type === 'error') {
       const data = event.data as { code?: string; message?: string; willRetry?: boolean };
       const code = data.code ?? '';
@@ -812,7 +814,7 @@ export function watchSessionQuota(options: { backgroundSampling?: boolean } = {}
 let backgroundSampler: QuotaSampler | undefined;
 
 /** Lazy lifecycle wiring avoids loading agent/config consumers before app initialization. */
-function startBackgroundQuotaSampler(): () => void {
+function startBackgroundQuotaSampler(setActivityListener: (listener: ChatEventListener | undefined) => void): () => void {
   let disposed = false;
   let stop: (() => void) | undefined;
   void Promise.all([
@@ -865,7 +867,8 @@ function startBackgroundQuotaSampler(): () => void {
           if (event.type === 'turn.started' || event.type === 'agent.awake') { idle.delete(event.agentId); changed(); }
           else if (event.type === 'turn.ended' || event.type === 'agent.asleep' || event.type === 'agent.deleted') { idle.add(event.agentId); changed(); }
         });
-        const offChat = onChatEvent((event) => {
+        // Share watchSessionQuota's existing chat subscription and its lifetime.
+        setActivityListener((event) => {
           if (event.type !== 'session_state') return;
           if (event.data.state === 'idle' || event.data.state === 'sleeping' || event.data.state === 'error') idle.add(event.agentId);
           else idle.delete(event.agentId);
@@ -878,17 +881,21 @@ function startBackgroundQuotaSampler(): () => void {
           changed();
         });
         const offRegistry = agentRegistry.onAuthChange(() => changed());
-        return () => { offApp(); offChat(); offScreen(); offRegistry(); idle.clear(); };
+        return () => { offApp(); setActivityListener(undefined); offScreen(); offRegistry(); idle.clear(); };
       },
       reportError: (err) => appLog('core:usage', 'warn', 'Background quota sampling failed', {
         meta: { error: err instanceof Error ? err.name : 'unknown' },
       }),
     });
-    const cleanup = () => { sampler.dispose(); if (backgroundSampler === sampler) backgroundSampler = undefined; app.removeListener('before-quit', cleanup); };
+    const cleanup = () => {
+      sampler.dispose();
+      if (backgroundSampler === sampler) backgroundSampler = undefined;
+      if (typeof app?.removeListener === 'function') app.removeListener('before-quit', cleanup);
+    };
     stop = cleanup;
     backgroundSampler = sampler;
     sampler.start();
-    app.once('before-quit', cleanup);
+    if (typeof app?.once === 'function' && typeof app?.removeListener === 'function') app.once('before-quit', cleanup);
   }).catch((err: unknown) => {
     // telemetry-exempt: logged; on-demand quota reads continue without a sampler.
     stop?.();

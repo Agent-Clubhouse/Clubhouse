@@ -71,8 +71,15 @@ export interface PersistedPacingCohort {
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const bp = (v: unknown): v is number => finite(v) && Number.isInteger(v) && v >= 0 && v <= 10_000;
-const publicKey = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200
-  && !/[\x00-\x1f@/\\]/.test(v) && !['__proto__', 'constructor', 'prototype'].includes(v);
+function publicKey(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 200
+    || ['__proto__', 'constructor', 'prototype'].includes(v)) return false;
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || v[i] === '@' || v[i] === '/' || v[i] === '\\') return false;
+  }
+  return true;
+}
 
 /** The same bounded allowlist protects disk loads and tracker imports. */
 export function normalizePacingCohorts(raw: unknown, now: number): PersistedPacingCohort[] {
