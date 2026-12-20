@@ -129,6 +129,16 @@ describe('pre-write scrubbing and confinement', () => {
   });
 
   it.each([
+    'See **/Users/alice/project/report.txt**',
+    'See **/home/alice/project/report.txt**',
+    'See **C:\\Users\\alice\\report.txt**',
+    'See **/opt/acme/report.txt**',
+    'See _/opt/acme/report.txt_',
+    'See **//nas.internal/shared/acme/report.txt**',
+    'See ~~//nas.internal/shared/acme/report.txt~~',
+    'See </opt/acme/report.txt> {/opt/acme/report.txt}',
+    'See **\\\\nas.internal\\shared\\acme\\report.txt**',
+    'See prefix/Users/alice/project/report.txt prefixC:\\Users\\alice\\report.txt',
     'See [/opt/acme/report.txt]',
     'artifact:/etc/acme/config.ini',
     'See //nas.internal/shared/acme/report.txt',
@@ -141,7 +151,7 @@ describe('pre-write scrubbing and confinement', () => {
     await store.handoff('helper', { how: 'copied', at: new Date(now).toISOString(), note: `${local} ${https} ${http}` });
     const files = await fsp.readdir(store.root);
     const disk = (await Promise.all(files.map((file) => fsp.readFile(path.join(store.root, file), 'utf8')))).join('\n');
-    for (const path of ['/opt/acme/report.txt', '/etc/acme/config.ini', '//nas.internal/shared/acme/report.txt']) expect(disk).not.toContain(path);
+    for (const path of ['/opt/acme/report.txt', '/etc/acme/config.ini', 'nas.internal', 'alice']) expect(disk).not.toContain(path);
     expect(disk).toContain(https);
     expect(disk).toContain(http);
     const reopened = new HelperEvalsStore({ baseDir, now: () => now });
@@ -157,6 +167,26 @@ describe('pre-write scrubbing and confinement', () => {
     store = new HelperEvalsStore({ baseDir: path.join(repo, 'nested', '.clubhouse'), now: () => now });
     await expect(start()).rejects.toThrow('Helper eval storage must be outside every git worktree');
     expect(await fsp.readdir(repo)).toEqual(['.git']);
+  });
+
+  it.each(['file', 'directory'])('rejects a git %s at the storage root before initialization', async (kind) => {
+    await fsp.mkdir(store.root);
+    if (kind === 'directory') await fsp.mkdir(path.join(store.root, '.git'));
+    else await fsp.writeFile(path.join(store.root, '.git'), 'gitdir: /host-managed/worktree');
+    await expect(start()).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readdir(store.root)).toEqual(['.git']);
+  });
+
+  it.each(['file', 'directory'])('rejects a git %s added at the storage root after a write', async (kind) => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    const original = await fsp.readFile(file, 'utf8');
+    const originalIndex = await fsp.readFile(path.join(store.root, 'index.json'), 'utf8');
+    if (kind === 'directory') await fsp.mkdir(path.join(store.root, '.git'));
+    else await fsp.writeFile(path.join(store.root, '.git'), 'gitdir: /host-managed/worktree');
+    await expect(store.wake('helper')).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readFile(file, 'utf8')).toBe(original);
+    expect(await fsp.readFile(path.join(store.root, 'index.json'), 'utf8')).toBe(originalIndex);
   });
 
   it('checks the home ancestor for default .clubhouse storage too', async () => {

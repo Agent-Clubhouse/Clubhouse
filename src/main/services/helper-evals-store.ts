@@ -59,10 +59,11 @@ function cleanText(value: string, maxChars: number): string {
   const bounded = value.slice(0, 32_768);
   let text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
   // Match HTTP URLs first so their slashes (including /Users/... paths) are
-  // preserved. Other absolute paths need a prose/Markdown delimiter or start.
+  // preserved. Known home/drive paths are always stripped; other absolute paths
+  // need a prose/Markdown delimiter or start.
   // Input is already bounded before this linear token scan.
   text = text.replace(
-    /(https?:\/\/[^\s<>"'`[\](){};,]+)|(^|[\s[\](){}:;,"'`=<>])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])[^\s<>"'`[\](){};,]*/gi,
+    /(https?:\/\/[^\s<>"'`[\](){};,]+)|(?:(^|[\s[\](){}:;,"'`=<>*_~])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])|\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b|[A-Za-z]:[\\/])[^\s<>"'`[\](){};,]*/gi,
     (_match, url: string | undefined, prefix: string | undefined) => url ?? `${prefix ?? ''}[local-path]`,
   );
   return text.slice(0, maxChars);
@@ -190,11 +191,11 @@ export class HelperEvalsStore {
     return file;
   }
 
-  /** Check canonical ancestry as well as lexical ancestry before any mkdir/write. */
+  /** Check storage-root ancestry, both canonical and lexical, before any mkdir/write. */
   private async assertOutsideGitWorktree(): Promise<void> {
-    let ancestor = this.baseDir;
+    let ancestor = this.root;
     const missing: string[] = [];
-    let canonical = this.baseDir;
+    let canonical = this.root;
     while (true) {
       const resolved = await fsp.realpath(ancestor).catch((err: NodeJS.ErrnoException) => {
         if (err.code === 'ENOENT') return undefined;
@@ -207,7 +208,7 @@ export class HelperEvalsStore {
       ancestor = parent;
     }
     const checked = new Set<string>();
-    for (const base of [this.baseDir, canonical]) {
+    for (const base of [this.root, canonical]) {
       for (let cursor = base; !checked.has(cursor); cursor = path.dirname(cursor)) {
         checked.add(cursor);
         const marker = await fsp.lstat(path.join(cursor, '.git')).catch((err: NodeJS.ErrnoException) => {
