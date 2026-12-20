@@ -68,6 +68,8 @@ export interface StepDeps {
 }
 
 export interface DispatcherStepDelivery {
+  /** Delivery-only refresh after an asynchronous app gate. */
+  stallSummary?: StepContext['stallSummary'];
   /** Whose grants the wake follows: the owning agent, or the Dispatcher itself for its own and Clubhouse's actions. */
   senderId: string;
   targetId: string;
@@ -151,6 +153,11 @@ function happenedOf(ctx: StepContext): string | undefined {
   return ctx.trigger?.kind === 'event' ? ctx.trigger.detail : undefined;
 }
 
+async function deliveryMessage(ctx: StepContext, text: string): Promise<ReturnType<typeof actionMessage>> {
+  const happened = ctx.stallSummary ? await ctx.stallSummary() : happenedOf(ctx);
+  return actionMessage(ctx.action.name, text, happened, !!(ctx.stallSummary || ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device);
+}
+
 export function createStepRunner(deps: StepDeps): StepRunner {
   const fail = (step: ActionStep, detail: string, agentId?: string): ActionStepResult => ({ kind: step.kind, outcome: 'failed', detail, ...(agentId && { agentId }) });
   const done = (step: ActionStep, detail: string, extra: { agentId?: string; projectId?: string; delivery?: ActionStepResult['delivery']; routing?: HelperRouting } = {}): ActionStepResult => ({ kind: step.kind, outcome: 'done', detail, ...extra });
@@ -180,7 +187,9 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     const callerId = `action:${ctx.action.id}`;
     // Its next events count as caused by this run, for loop protection.
     setAgentChain(id, ctx.chain);
-    const msg = text ? actionMessage(ctx.action.name, text, happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device) : undefined;
+    const bodyText = text || (ctx.stallSummary ? 'This action woke you.' : undefined);
+    let msg = bodyText ? ctx.stallSummary ? await deliveryMessage(ctx, bodyText)
+      : actionMessage(ctx.action.name, bodyText, happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device) : undefined;
     if (deps.dispatcher?.is(id)) {
       if (step.kind === 'message' && !deps.isRunning(id)) {
         const refused = deps.wakeRefusal?.(ctx.action.owner, id);
@@ -194,6 +203,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         if (!await waitUntilRunning(id, START_WAIT_MS)) {
           return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
         }
+        if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
       }
       const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
       if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
@@ -203,7 +213,10 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     }
     const refused = step.kind === 'message' ? deps.wakeRefusal?.(ctx.action.owner, id) : null;
     if (refused) return { ...fail(step, `${name} is asleep, so the message wasn\u2019t sent. ${refused}`, id), refusal: 'rights_refused' };
-    const wake = () => deps.wake({ callerId, targetId: id, targetName: name, ...(msg && { mission: msg.text, missionRouted: msg.routed }) });
+    const wake = async () => {
+      if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
+      return deps.wake({ callerId, targetId: id, targetName: name, ...(msg && { mission: msg.text, missionRouted: msg.routed }) });
+    };
     let result = await wake();
     if (result.ok && result.status === 'stopping') {
       await new Promise<void>((resolve) => setTimeout(resolve, STOP_RETRY_MS));
@@ -215,6 +228,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if (!await waitUntilRunning(id, START_WAIT_MS)) {
         return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
       }
+      if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
       const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
       if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
       if (delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
@@ -239,6 +253,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         actionId: ctx.action.id,
         actionName: ctx.action.name,
         owner,
+        ...(ctx.stallSummary && { stallSummary: ctx.stallSummary }),
         text: body.text,
         routed: body.routed,
         ...(options && { messageOptions: options }),
@@ -263,7 +278,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if ('agentId' in step && parseAgentAddress(step.agentId).machine) {
         if (step.kind !== 'message') return fail(step, 'Remote targets support message steps only.', step.agentId);
         if (!deps.remoteMessage) return fail(step, 'Remote message delivery is unavailable.', step.agentId);
-        const msg = actionMessage(ctx.action.name, step.text, happenedOf(ctx), true, ctx.trigger?.device);
+        const msg = ctx.stallSummary ? await deliveryMessage(ctx, step.text) : actionMessage(ctx.action.name, step.text, happenedOf(ctx), true, ctx.trigger?.device);
         return deps.remoteMessage(step.agentId, msg.text, ctx);
       }
       switch (step.kind) {
@@ -340,7 +355,8 @@ export function createStepRunner(deps: StepDeps): StepRunner {
           }
         }
         case 'notify': {
-          const shown = deps.notify(ctx.action.name, step.text);
+          const text = ctx.stallSummary ? (await deliveryMessage(ctx, step.text)).text : step.text;
+          const shown = deps.notify(ctx.action.name, text);
           return done(step, shown.shown ? 'Notified you' : `Not shown: ${shown.reason ?? 'notifications are off'}`);
         }
       }

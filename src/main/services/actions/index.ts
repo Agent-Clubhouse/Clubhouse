@@ -34,7 +34,10 @@ import {
 } from '../../../shared/actions';
 import { IPC } from '../../../shared/ipc-channels';
 import type { Project } from '../../../shared/types';
-import type { MessageDelivery } from '../../../shared/chat';
+import type { ChatEvent, MessageDelivery } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
+import { pendingInteractions } from '../mobile-control';
+import { summarizePendingQuestions, summarizePendingPermissions } from '../agent-runtime/pending-interaction-summary';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
 import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
@@ -149,6 +152,34 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     const state = runtime.getState();
     return state === 'waiting_permission' || state === 'waiting_input';
   },
+  pendingStallSummary: async (id) => {
+    if (!facts.isWaiting?.(id)) return {};
+    const runtime = getAgentRuntime(id);
+    if (runtime?.kind === 'chat' && typeof runtime.readTranscript === 'function') {
+      try {
+        const slice = await runtime.readTranscript();
+        if (!facts.isWaiting?.(id) || getAgentRuntime(id) !== runtime) return {};
+        const pending = pendingInteractions(slice.events ?? []);
+        return {
+          pendingQuestion: summarizePendingQuestions(pending.pendingQuestions)[0],
+          pendingPermission: summarizePendingPermissions(pending.pendingPermissions)[0],
+        };
+      } catch {
+        // telemetry-exempt: still-waiting hook/queue or scrubbed bus data supplies the fallback.
+      }
+    }
+    if (!facts.isWaiting?.(id)) return {};
+    const queued = listPendingForAgent(id);
+    if (!queued.length) return undefined;
+    const permissions: Array<Extract<ChatEvent, { type: 'permission_request' }>> = queued.map((permission) => ({
+      v: CHAT_CONTRACT_VERSION, type: 'permission_request', agentId: id, sessionId: '', seq: 0, ts: permission.createdAt,
+      data: {
+        requestId: permission.requestId, title: permission.message || permission.toolName,
+        toolName: permission.toolName, rawInput: permission.toolInput, reason: permission.reason, options: [],
+      },
+    }));
+    return { pendingPermission: summarizePendingPermissions(permissions)[0] };
+  },
   agentName: (id) => parseAgentAddress(id).machine ? remoteActionAgent(id)?.name : isDispatcherAgentId(id) ? dispatcherDisplayName() : knownAgent(id)?.name,
   isQuickAgent: (id) => knownAgent(id)?.quick === true,
   agentProjectId: (id) => {
@@ -245,7 +276,7 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       throw err;
     }
     if ('skip' in decision) return { delivered: false, skipped: true, text: decision.skip };
-    ({ text, routed } = actionMessage(req.actionName, decision.send));
+    ({ text, routed } = actionMessage(req.actionName, decision.send, req.stallSummary ? await req.stallSummary() : undefined, !!req.stallSummary));
   }
   const background = req.owner.kind === 'app' || req.owner.kind === 'dispatcher';
   const inboxId = dispatcherInboxId(req.targetId);
