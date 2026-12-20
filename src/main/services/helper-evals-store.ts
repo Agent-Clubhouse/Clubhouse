@@ -1,0 +1,434 @@
+/** Device-local, deterministic lifecycle capture (#5937). No model calls or content telemetry. */
+import { randomUUID } from 'crypto';
+import { constants } from 'fs';
+import * as fsp from 'fs/promises';
+import * as path from 'path';
+import * as os from 'os';
+import {
+  HELPER_EVAL_SCHEMA_VERSION,
+  type HelperArtifactRef,
+  type HelperEvalIndexEntry,
+  type HelperLifecycleEvalRecord,
+  type HelperRoutingSnapshot,
+} from '../../shared/helper-evals';
+import type { HelperDecisionRecord, HelperSpawnResult, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
+import type { HelperDisposeChecks, HelperHandoff } from '../../shared/types';
+import { getBaseDirPath } from './base-dir';
+import { appLog } from './log-service';
+import { ensureContainedPrivateDir, isPathContainedIn, validateScribeId, verifyExistingContainedDir } from './scribe/scribe-paths';
+import { scrubScribeText, scrubScribeValue } from './scribe/scribe-scrubber';
+import { sameExactFileIdentity, type ExactFileIdentity } from '../util/exact-file-identity';
+
+export const DEFAULT_HELPER_EVAL_RETENTION_DAYS = 90;
+export const DEFAULT_HELPER_EVAL_MAX_RECORDS = 5_000;
+const DAY_MS = 86_400_000;
+const SEGMENT_RE = /^records-\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export interface HelperEvalsStoreOptions {
+  baseDir?: string;
+  now?: () => number;
+  retentionDays?: number;
+  maxRecords?: number;
+}
+
+export interface StartHelperEvalInput {
+  helperId: string;
+  parentAgentId: string;
+  projectId: string | null;
+  crossProject: boolean;
+  task: string;
+  taskProfile?: HelperTaskProfile;
+  difficulty?: HelperRoutingSnapshot['requested']['difficulty'];
+  templateId?: string;
+  addedParts?: string[];
+  removedParts?: string[];
+  accessLevel?: string;
+  decision: HelperDecisionRecord;
+}
+
+/** Bound before regexes, scrub secrets, then strip home/absolute local paths. */
+function cleanText(value: string, maxChars: number): string {
+  const bounded = value.slice(0, 32_768);
+  let text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
+  const home = os.homedir();
+  if (home.length > 1) text = text.split(home).join('[local-path]');
+  return text
+    .replace(/(?:file:\/\/)?\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b[^\s<>"'`)]*/gi, '[local-path]')
+    .replace(/(^|[\s("'`=])(?:file:\/\/)?\/(?!\/)[^\s<>"'`)]*/g, '$1[local-path]')
+    .replace(/\b[A-Za-z]:[\\/][^\s<>"'`)]*/g, '[local-path]')
+    .replace(/\\\\[^\s<>"'`)]*/g, '[local-path]')
+    .replace(/~[\\/][^\s<>"'`)]*/g, '[local-path]')
+    .slice(0, maxChars);
+}
+
+/** Scribe's recursive secret rules plus local-path stripping, without changing Scribe. */
+function cleanValue<T>(value: T): T {
+  const scrubbed = scrubScribeValue(value, { maxStringChars: 2_000, logCounter: false }).value;
+  const visit = (node: unknown): unknown => {
+    if (typeof node === 'string') return cleanText(node, 2_000);
+    if (Array.isArray(node)) return node.map(visit);
+    if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, visit(v)]));
+    return node;
+  };
+  return visit(scrubbed) as T;
+}
+
+function safeId(id: string, label: string): string {
+  validateScribeId(id, label);
+  if (cleanText(id, 128) !== id) throw new Error('Sensitive helper eval identifier refused');
+  return id;
+}
+
+export function helperRoutingSnapshot(
+  decision: HelperDecisionRecord,
+  event: HelperRoutingSnapshot['event'],
+  taskProfile: HelperTaskProfile = decision.taskProfile ?? 'unspecified',
+): HelperRoutingSnapshot {
+  const chosen = decision.candidates.find((c) => c.chosen);
+  return cleanValue({
+    decisionId: decision.decisionId,
+    atMs: decision.decidedAtMs,
+    event,
+    mode: decision.mode,
+    policyVersion: decision.policyVersion,
+    mappingRevision: decision.mappingRevision,
+    mappingFingerprint: decision.mappingFingerprint,
+    requested: { ...decision.requested, taskProfile },
+    resolved: { ...decision.resolved, ...(chosen?.pool && { pool: chosen.pool }) },
+    reason: decision.reason,
+    fallback: decision.fallback,
+    budgetMode: decision.settings?.autoBudgetMode ?? chosen?.autoBudget?.mode,
+    pacingUrgency: chosen?.pacing?.urgency,
+    pacingPromoted: chosen?.pacing?.promoted,
+  });
+}
+
+/** Extract only bounded, scrubbed references; no local absolute file references. */
+export function helperArtifactRefs(note: string, supplied: HelperArtifactRef[] = []): HelperArtifactRef[] {
+  const text = cleanText(note, 2_000);
+  const refs: HelperArtifactRef[] = [];
+  for (const match of text.matchAll(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(pull|issues)\/\d+\b/g)) {
+    refs.push({ kind: match[1] === 'pull' ? 'pr' : 'issue', ref: match[0] });
+  }
+  for (const match of text.matchAll(/\b[0-9a-f]{7,64}\b/gi)) refs.push({ kind: 'commit', ref: match[0].toLowerCase() });
+  for (const match of text.matchAll(/\bbranch\s*[:=]?\s*[`"']?([A-Za-z0-9][A-Za-z0-9._/-]{0,127})/gi)) {
+    refs.push({ kind: 'branch', ref: match[1] });
+  }
+  for (const artifact of supplied.slice(0, 20)) {
+    const ref = cleanText(artifact.ref, 500);
+    if (!ref || ref.includes('[local-path]') || ref.includes('[REDACTED:')
+      || path.posix.isAbsolute(ref) || path.win32.isAbsolute(ref) || ref.split(/[\\/]/).includes('..')) continue;
+    refs.push({ kind: artifact.kind, ref });
+  }
+  return refs.filter((ref, i) => refs.findIndex((other) => other.kind === ref.kind && other.ref === ref.ref) === i).slice(0, 20);
+}
+
+function segmentFor(record: HelperLifecycleEvalRecord): string {
+  return `records-${new Date(record.execution.createdAtMs).toISOString().slice(0, 7)}.jsonl`;
+}
+
+function statusFor(record: HelperLifecycleEvalRecord): HelperEvalIndexEntry['status'] {
+  if (record.execution.disposedAtMs === null) return 'active';
+  if (record.outcome.dispose?.forced) return 'disposed_forced';
+  return record.outcome.handoff ? 'completed' : 'abandoned';
+}
+
+/** One writer per base directory in the main process. JSONL is authoritative after a crash. */
+export class HelperEvalsStore {
+  readonly root: string;
+  private readonly baseDir: string;
+  private readonly now: () => number;
+  private readonly retentionMs: number;
+  private readonly maxRecords: number;
+  private tail: Promise<void> = Promise.resolve();
+  private loaded = false;
+  private records = new Map<string, HelperLifecycleEvalRecord>();
+  private rootIdentity?: ExactFileIdentity;
+
+  constructor(options: HelperEvalsStoreOptions = {}) {
+    this.baseDir = path.resolve(options.baseDir ?? getBaseDirPath());
+    this.root = path.join(this.baseDir, 'helper-evals');
+    this.now = options.now ?? Date.now;
+    this.retentionMs = (options.retentionDays ?? DEFAULT_HELPER_EVAL_RETENTION_DAYS) * DAY_MS;
+    this.maxRecords = options.maxRecords ?? DEFAULT_HELPER_EVAL_MAX_RECORDS;
+    if (!Number.isFinite(this.retentionMs) || this.retentionMs < 0 || !Number.isSafeInteger(this.maxRecords) || this.maxRecords < 1) {
+      throw new Error('Invalid helper eval retention configuration');
+    }
+  }
+
+  private file(name: string): string {
+    validateScribeId(name, 'helper eval filename');
+    const file = path.join(this.root, name);
+    if (!isPathContainedIn(this.root, file)) throw new Error('Helper eval path escapes storage root');
+    return file;
+  }
+
+  private async verifyRoot(): Promise<void> {
+    const identity = await verifyExistingContainedDir(this.baseDir, this.root);
+    if (!sameExactFileIdentity(identity, this.rootIdentity)) throw new Error('Helper eval directory identity changed');
+  }
+
+  private async fileStat(name: string) {
+    await this.verifyRoot();
+    const stat = await fsp.lstat(this.file(name), { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+    if (stat && (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n)) throw new Error('Unsafe helper eval file');
+    return stat;
+  }
+
+  private async readFile(name: string): Promise<string | undefined> {
+    const expected = await this.fileStat(name);
+    if (!expected) return undefined;
+    const handle = await fsp.open(this.file(name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const actual = await handle.stat({ bigint: true });
+      if (!sameExactFileIdentity(expected, actual) || actual.nlink !== 1n) throw new Error('Helper eval file identity changed');
+      await this.verifyRoot();
+      return await handle.readFile('utf8');
+    } finally { await handle.close(); }
+  }
+
+  private async atomicWrite(name: string, body: string): Promise<void> {
+    await this.fileStat(name);
+    const temporary = `${name}.${randomUUID()}.tmp`;
+    const handle = await fsp.open(this.file(temporary), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      try {
+        await this.verifyRoot();
+        await handle.writeFile(body, 'utf8');
+        await handle.sync();
+      } finally { await handle.close(); }
+      await this.fileStat(name);
+      await this.verifyRoot();
+      await fsp.rename(this.file(temporary), this.file(name));
+    } finally {
+      await this.verifyRoot();
+      await fsp.unlink(this.file(temporary)).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+    }
+  }
+
+  private async append(record: HelperLifecycleEvalRecord): Promise<void> {
+    const name = segmentFor(record);
+    const expected = await this.fileStat(name);
+    const handle = await fsp.open(this.file(name), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      const actual = await handle.stat({ bigint: true });
+      const opened = await this.fileStat(name);
+      if (!actual.isFile() || actual.nlink !== 1n || !sameExactFileIdentity(opened, actual)
+        || (expected && !sameExactFileIdentity(expected, actual))) throw new Error('Unsafe helper eval append target');
+      await this.verifyRoot();
+      await handle.writeFile(`${JSON.stringify(record)}\n`, 'utf8');
+      await handle.sync();
+    } finally { await handle.close(); }
+  }
+
+  private async writeIndex(): Promise<void> {
+    const index = Object.create(null) as Record<string, HelperEvalIndexEntry>;
+    for (const record of this.records.values()) index[record.helperId] = { evalId: record.evalId, segment: segmentFor(record), status: statusFor(record) };
+    await this.atomicWrite('index.json', `${JSON.stringify(index)}\n`);
+  }
+
+  private async compact(segment: string): Promise<void> {
+    const records = [...this.records.values()].filter((r) => segmentFor(r) === segment);
+    if (records.length) await this.atomicWrite(segment, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    else {
+      const existing = await this.fileStat(segment);
+      if (existing) await fsp.unlink(this.file(segment));
+    }
+  }
+
+  private async prune(): Promise<void> {
+    const oldest = [...this.records.values()].sort((a, b) => a.execution.createdAtMs - b.execution.createdAtMs);
+    const changed = new Set<string>();
+    for (const record of oldest) {
+      if (record.execution.createdAtMs >= this.now() - this.retentionMs && this.records.size <= this.maxRecords) break;
+      this.records.delete(record.helperId);
+      changed.add(segmentFor(record));
+    }
+    // Whole expired monthly segments are deleted FIFO; compact only the boundary
+    // segment when a day/count limit falls within a month (including >5,000 starts).
+    for (const segment of [...changed].sort()) await this.compact(segment);
+  }
+
+  private async initialize(): Promise<void> {
+    if (this.loaded) { await this.verifyRoot(); return; }
+    this.rootIdentity = await ensureContainedPrivateDir(this.baseDir, this.root);
+    this.records.clear();
+    await this.fileStat('index.json'); // Refuse symlinks even when rebuilding an index.
+    const segments = (await fsp.readdir(this.root)).filter((name) => SEGMENT_RE.test(name)).sort();
+    for (const segment of segments) {
+      const body = await this.readFile(segment);
+      if (!body) continue;
+      const lines = body.split('\n');
+      let torn = false;
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i]) continue;
+        let record: HelperLifecycleEvalRecord;
+        try { record = JSON.parse(lines[i]) as HelperLifecycleEvalRecord; }
+        catch (err) {
+          if (i !== lines.length - 1 || body.endsWith('\n')) throw err;
+          // telemetry-exempt: recover a torn final append using preceding durable snapshots
+          torn = true;
+          break;
+        }
+        if (record.schemaVersion !== HELPER_EVAL_SCHEMA_VERSION || !UUID_RE.test(record.evalId)
+          || !record.execution || !Number.isFinite(record.execution.createdAtMs) || segmentFor(record) !== segment
+          || !record.mission || !Array.isArray(record.routing) || !record.outcome) throw new Error('Invalid helper eval record');
+        safeId(record.helperId, 'helperId');
+        safeId(record.parentAgentId, 'parentAgentId');
+        if (record.projectId !== null) safeId(record.projectId, 'projectId');
+        this.records.set(record.helperId, record);
+      }
+      if (torn || !body.endsWith('\n')) await this.compact(segment);
+    }
+    await this.prune();
+    await this.writeIndex();
+    this.loaded = true;
+  }
+
+  private serial<T>(operation: () => Promise<T>): Promise<T> {
+    const pending = this.tail.then(async () => { await this.initialize(); return operation(); });
+    this.tail = pending.then(() => undefined, () => { this.loaded = false; });
+    return pending;
+  }
+
+  private update(helperId: string, mutate: (record: HelperLifecycleEvalRecord) => void): Promise<void> {
+    return this.serial(async () => {
+      safeId(helperId, 'helperId');
+      const existing = this.records.get(helperId);
+      // Pre-feature/retention-evicted helpers remain explicitly unknown.
+      if (!existing || existing.execution.disposedAtMs !== null) return;
+      const record = structuredClone(existing);
+      mutate(record);
+      await this.append(record);
+      this.records.set(helperId, record);
+      await this.prune();
+      await this.writeIndex();
+    });
+  }
+
+  start(input: StartHelperEvalInput): Promise<void> {
+    const createdAtMs = this.now();
+    return this.serial(async () => {
+      safeId(input.helperId, 'helperId');
+      safeId(input.parentAgentId, 'parentAgentId');
+      if (input.projectId !== null) safeId(input.projectId, 'projectId');
+      if (this.records.has(input.helperId)) return;
+      const taskProfile = input.taskProfile ?? input.decision.taskProfile ?? 'unspecified';
+      const record: HelperLifecycleEvalRecord = {
+        schemaVersion: HELPER_EVAL_SCHEMA_VERSION, evalId: randomUUID(),
+        helperId: input.helperId, parentAgentId: input.parentAgentId, projectId: input.projectId, crossProject: input.crossProject,
+        mission: {
+          ...cleanValue({ templateId: input.templateId, addedParts: input.addedParts, removedParts: input.removedParts, accessLevel: input.accessLevel }),
+          summary: cleanText(input.task, 240).split(/[\r\n]/)[0], taskProfile,
+          difficulty: input.difficulty ?? input.decision.requested.difficulty,
+        },
+        routing: [helperRoutingSnapshot(input.decision, 'start', taskProfile)], transferredCount: 0,
+        execution: {
+          createdAtMs, firstStartedAtMs: null, disposedAtMs: null, wallDurationMs: null, activeRunDurationMs: null,
+          runCount: 0, wakeCount: 0, spawnResult: null, turns: 0, turnsWithoutUsage: 0,
+          tokens: { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null }, tokenCoverage: 'none',
+        },
+        outcome: { runOutcome: 'unknown', artifacts: [] },
+      };
+      await this.append(record);
+      this.records.set(input.helperId, record);
+      await this.prune();
+      await this.writeIndex();
+    });
+  }
+
+  spawn(helperId: string, result: HelperSpawnResult, atMs = this.now()): Promise<void> {
+    return this.update(helperId, (record) => {
+      record.execution.spawnResult = result;
+      if (result === 'started') {
+        record.execution.firstStartedAtMs ??= atMs;
+        record.execution.runCount++;
+      }
+    });
+  }
+
+  wake(helperId: string): Promise<void> {
+    return this.update(helperId, (record) => { record.execution.wakeCount++; });
+  }
+
+  reroute(helperId: string, decision: HelperDecisionRecord): Promise<void> {
+    return this.update(helperId, (record) => { record.routing.push(helperRoutingSnapshot(decision, 'wake_reroute', record.mission.taskProfile)); });
+  }
+
+  transfer(helperId: string, parentAgentId: string, crossProject: boolean): Promise<void> {
+    return this.update(helperId, (record) => {
+      record.parentAgentId = safeId(parentAgentId, 'parentAgentId');
+      record.crossProject = crossProject;
+      record.transferredCount++;
+    });
+  }
+
+  handoff(helperId: string, handoff: HelperHandoff, branch?: string): Promise<void> {
+    return this.update(helperId, (record) => {
+      const atMs = Date.parse(handoff.at);
+      record.outcome.handoff = {
+        how: handoff.how, atMs: Number.isFinite(atMs) ? atMs : this.now(), note: cleanText(handoff.note, 2_000),
+        ...cleanValue({ headSha: handoff.headSha, landingCommit: handoff.landingCommit }),
+      };
+      const supplied: HelperArtifactRef[] = [];
+      if (branch) supplied.push({ kind: 'branch', ref: branch });
+      for (const sha of [handoff.headSha, handoff.landingCommit]) if (sha) supplied.push({ kind: 'commit', ref: sha });
+      record.outcome.artifacts = helperArtifactRefs(handoff.note, supplied);
+    });
+  }
+
+  dispose(helperId: string, forced: boolean, checks: HelperDisposeChecks, atMs = this.now()): Promise<void> {
+    return this.update(helperId, (record) => {
+      record.execution.disposedAtMs = atMs;
+      record.execution.wallDurationMs = Math.max(0, atMs - record.execution.createdAtMs);
+      record.outcome.runOutcome = record.outcome.handoff && !forced ? 'completed' : 'disposed';
+      record.outcome.dispose = {
+        status: forced ? 'forced' : 'disposed', atMs, forced,
+        checks: { dirty: checks.dirty, unpushed: checks.unpushed, unmerged: checks.unmerged, hadCheckError: !!checks.error },
+      };
+    });
+  }
+
+  read(helperId: string): Promise<HelperLifecycleEvalRecord | undefined> {
+    return this.serial(async () => {
+      safeId(helperId, 'helperId');
+      const record = this.records.get(helperId);
+      return record ? structuredClone(record) : undefined;
+    });
+  }
+
+  async flush(): Promise<void> { await this.tail; }
+}
+
+let defaultStore: HelperEvalsStore | undefined;
+
+/** No disk await on a lifecycle tool's critical path, including synchronous setup failures. */
+export function captureHelperEval(operation: (store: HelperEvalsStore) => Promise<void>): void {
+  const report = (): void => {
+    // Only a fixed diagnostic is logged: native filesystem errors may contain
+    // home paths or content. No eval data or caught Error goes to telemetry.
+    try {
+      appLog('core:orchestration', 'warn', 'Device-local helper eval persistence failed', { meta: { handled: true } });
+    } catch {
+      // telemetry-exempt: a failing diagnostic sink must not break lifecycle tools or create an unhandled rejection
+    }
+  };
+  try {
+    defaultStore ??= new HelperEvalsStore();
+    void operation(defaultStore).catch(() => {
+      // telemetry-exempt: content-free structured diagnostic, never export local eval content
+      report();
+    });
+  } catch {
+    // telemetry-exempt: content-free structured diagnostic, never export local eval content
+    report();
+  }
+}
+
+export function _setHelperEvalsStoreForTesting(store?: HelperEvalsStore): void { defaultStore = store; }

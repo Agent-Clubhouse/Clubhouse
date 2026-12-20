@@ -2,6 +2,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { _setHelperEvalsStoreForTesting, type HelperEvalsStore } from '../../helper-evals-store';
+const evalStore = {
+  start: vi.fn(async (..._args: unknown[]) => {}),
+  spawn: vi.fn(async (..._args: unknown[]) => {}),
+  wake: vi.fn(async (..._args: unknown[]) => {}),
+  reroute: vi.fn(async (..._args: unknown[]) => {}),
+  transfer: vi.fn(async (..._args: unknown[]) => {}),
+  handoff: vi.fn(async (..._args: unknown[]) => {}),
+  dispose: vi.fn(async (..._args: unknown[]) => {}),
+};
 import type { AgentGrantChanges } from '../../../../shared/agent-grant-changes';
 import type { ChatQuestion } from '../../../../shared/chat';
 import { IPC } from '../../../../shared/ipc-channels';
@@ -451,6 +462,8 @@ async function call(tool: string, args: Record<string, unknown>, caller: string)
 let tmpDir: string;
 
 beforeEach(async () => {
+  for (const method of Object.values(evalStore)) method.mockReset().mockResolvedValue(undefined);
+  _setHelperEvalsStoreForTesting(evalStore as unknown as HelperEvalsStore);
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-helper-transfer-'));
   _setOwnerInboxDepsForTesting({ file: () => path.join(tmpDir, 'owner-inbox.json'), now: () => 1_700_000_000_000 });
   vi.clearAllMocks();
@@ -1094,5 +1107,19 @@ describe('pending helper question re-routing on transfer', () => {
     expect(listRoutedQuestions().find((q) => q.id === 'hq_escalated_1')?.ownerId).toBe('orch_b');
     expect(mocks.runtimes.get('orch_b')!.sent.some((m) => m.includes('hq_escalated_1'))).toBe(false);
     expect(pendingForOwner('orch_b').some((i) => i.questionId === 'hq_escalated_1')).toBe(true);
+  });
+});
+
+describe('device-local lifecycle eval ownership (#5937)', () => {
+  it('retains helper linkage while recording the new owner and cross-project state', async () => {
+    await transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_other' });
+    expect(evalStore.transfer).toHaveBeenCalledWith('helper_1', 'orch_other', true);
+  });
+
+  it('keeps ownership transfer successful when the eval store cannot write', async () => {
+    evalStore.transfer.mockRejectedValue(new Error('disk full'));
+    const result = await transferHelper({ callerId: 'orch_a', helper: 'helper_1', to: 'orch_b' });
+    expect(result.status).toBe('transferred');
+    expect(mocks.agents.get('helper_1')!.config.parentAgentId).toBe('orch_b');
   });
 });

@@ -1,5 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+import { _setHelperEvalsStoreForTesting, type HelperEvalsStore } from '../../helper-evals-store';
+const evalStore = {
+  start: vi.fn(async (..._args: unknown[]) => {}),
+  spawn: vi.fn(async (..._args: unknown[]) => {}),
+  wake: vi.fn(async (..._args: unknown[]) => {}),
+  reroute: vi.fn(async (..._args: unknown[]) => {}),
+  transfer: vi.fn(async (..._args: unknown[]) => {}),
+  handoff: vi.fn(async (..._args: unknown[]) => {}),
+  dispose: vi.fn(async (..._args: unknown[]) => {}),
+};
+
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
 import * as path from 'path';
@@ -111,6 +122,8 @@ async function call(tool: string, args: Record<string, unknown>, caller = 'orch'
 }
 
 beforeEach(() => {
+  for (const method of Object.values(evalStore)) method.mockReset().mockResolvedValue(undefined);
+  _setHelperEvalsStoreForTesting(evalStore as unknown as HelperEvalsStore);
   _resetDisposeRequestsForTesting();
   vi.clearAllMocks();
   _resetForTesting();
@@ -539,5 +552,39 @@ describe('helpers in another project (#2515)', () => {
     const { result, text } = await call('dispose_helper', { helper: 'stray' });
     expect(result.isError).toBe(true);
     expect(text).toMatch(/not one of your helpers/);
+  });
+});
+
+describe('device-local lifecycle eval hooks (#5937)', () => {
+  it('captures authoritative handoff HEAD/landing hints and the helper branch', async () => {
+    const sha = 'abcdef0123456789abcdef0123456789abcdef01';
+    mocks.agents.find((a) => a.id === 'helper')!.branch = 'feat/fix';
+    mocks.setHelperHandoff.mockResolvedValueOnce({ how: 'pushed', note: 'PR #42', at: '2026-10-18T02:00:00.000Z', headSha: sha, landingCommit: '1234567' });
+    const { result } = await call('hand_off', { helper: 'helper', how: 'pushed', note: 'PR #42', landingCommit: '1234567' });
+    expect(result.isError).toBe(false);
+    expect(evalStore.handoff).toHaveBeenCalledWith('helper', expect.objectContaining({ headSha: sha, landingCommit: '1234567' }), 'feat/fix');
+  });
+
+  it('captures the final post-stop disposal facts, rather than the initial check', async () => {
+    mocks.running.add('helper');
+    mocks.checksAfterStop.set('helper', { dirty: 2, unpushed: 3, unmerged: 4 });
+    const { result, json } = await call('dispose_helper', { helper: 'helper', force: true });
+    expect(result.isError).toBe(false);
+    expect(json).toMatchObject({ status: 'disposed', forced: true });
+    expect(evalStore.dispose).toHaveBeenCalledWith('helper', true, { dirty: 2, unpushed: 3, unmerged: 4 });
+  });
+
+  it('keeps handoff and disposal successful when eval writes fail', async () => {
+    evalStore.handoff.mockRejectedValue(new Error('disk full'));
+    evalStore.dispose.mockRejectedValue(new Error('disk full'));
+    expect((await call('hand_off', { helper: 'helper', how: 'pushed', note: 'saved' })).json?.status).toBe('handed-off');
+    expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('disposed');
+    expect(mocks.disposeHelper).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not seal an eval when disposal is held', async () => {
+    mocks.checks.set('helper', { dirty: 1, unpushed: 0, unmerged: 0 });
+    expect((await call('dispose_helper', { helper: 'helper' })).json?.status).toBe('held');
+    expect(evalStore.dispose).not.toHaveBeenCalled();
   });
 });
