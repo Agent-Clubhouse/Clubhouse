@@ -288,13 +288,13 @@ function isolatedNativeGuest(id: number) {
   const session = Object.assign(new EventEmitter(), {
     setProxy: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(), allowNTLMCredentialsForDomains: vi.fn(), setCertificateVerifyProc: vi.fn(),
-    getPreloadScripts: () => [], unregisterPreloadScript: vi.fn(),
+    getPreloadScripts: (): unknown[] => [], unregisterPreloadScript: vi.fn(),
     webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() },
     protocol: { handle: vi.fn(), unhandle: vi.fn() }, closeAllConnections: vi.fn(async () => {}),
     clearData: vi.fn(async () => {}), clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}),
     clearCodeCaches: vi.fn(async () => {}), clearHostResolverCache: vi.fn(async () => {}), clearAuthCache: vi.fn(async () => {}),
   });
-  native.window.mockReturnValue(window); native.partition.mockReturnValue(session); native.all.mockReturnValue([owner, child]);
+  native.window.mockImplementation(function () { return window; }); native.partition.mockReturnValue(session); native.all.mockReturnValue([owner, child]);
   return { owner, child, window, session };
 }
 

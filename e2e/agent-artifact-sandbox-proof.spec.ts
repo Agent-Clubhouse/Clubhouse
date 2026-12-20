@@ -302,7 +302,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.
     expect(dns.fixtureDnsTransactions).toBe(0); expect(dns.hostileDnsTasks).toBe(0);
   } finally {
     await test.info().attach('agent-artifact-P1-A-expected-actual.json', { body: JSON.stringify({ electron: version, expected: 'All assertions pass together; no profile relaxation permitted', notes }, null, 2), contentType: 'application/json' });
-    await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; await state.view.guest.webContents.session.netLog.stopLogging(); await state.view.close(); await new Promise<void>((resolve, reject) => state.server.close((error: unknown) => error ? reject(error) : resolve())); });
+    await app.electronApp.evaluate(async () => { const state = (globalThis as any).__agentArtifactProof; if (state.view.guest.webContents.session.netLog.currentlyLogging) await state.view.guest.webContents.session.netLog.stopLogging(); await state.view.close(); await new Promise<void>((resolve, reject) => state.server.close((error: unknown) => error ? reject(error) : resolve())); });
   }
 });
 
