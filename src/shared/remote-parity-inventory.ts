@@ -15,6 +15,12 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 // and tools remain separate slices; this shell adds no remote content route,
 // artifact guest, phone UI or host authority. Live Annex acceptance is deferred.
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "panel-browser:register-tab": {"kind":"host-only","reason":"Registers an owned panel tab using a native Electron webContents ID validated against this host's Browser webview session; no paired-host registration route exists."},
+  "panel-browser:unregister-tab": {"kind":"host-only","reason":"Removes this host's owned panel tab binding and native webview registration, including debugger, evaluation and takeover state."},
+  "panel-browser:unregister-agent": {"kind":"host-only","reason":"Tears down this host's native panel Browser registrations and bindings for one agent; it does not send teardown to a paired host."},
+  "panel-browser:set-take-over": {"kind":"host-only","reason":"Pauses or resumes agent control of a native panel Browser guest on this host and invalidates local pending evaluations; paired-host takeover routing is not implemented."},
+  "panel-browser:list-state": {"kind":"host-only","reason":"Reads the session-scoped registry of panel Browser guests, ownership, driving and takeover state on this host; no paired-host state route exists."},
+  "panel-browser:state-changed": {"kind":"host-only","reason":"Notifies this host's app windows of local panel Browser driving, takeover and tab lifecycle state; these notices are not relayed to paired desktops or phones."},
   "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
   "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },
   "mcp-install:enter": { kind: 'host-only', reason: 'Opens a write-only installation editor on this computer.' },

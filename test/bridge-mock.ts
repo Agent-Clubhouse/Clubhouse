@@ -8,6 +8,7 @@
  * needs a shaped value. Tests override members per test.
  */
 import { vi } from 'vitest';
+import type { PanelBrowserState } from '../src/shared/panel-browser';
 import type { ClubhouseAPI } from '../src/preload/index';
 import { projectNotificationSnapshot } from '../src/shared/remote-notification-settings';
 import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
@@ -999,6 +1000,14 @@ export function createBridgeMock() {
       remoteBoardRetentionReview: async () => undefined,
       remoteBoardRetentionSubmit: async () => undefined,
       remoteBoardRetentionOutcome: async () => undefined,
+    },
+    panelBrowser: {
+      registerTab: asyncNoop,
+      unregisterTab: asyncNoop,
+      unregisterAgent: asyncNoop,
+      setTakeOver: asyncNoop,
+      listState: async (): Promise<PanelBrowserState[]> => [],
+      onStateChanged: () => noop,
     },
     mcpBinding: {
       getBindings: async () => [],
