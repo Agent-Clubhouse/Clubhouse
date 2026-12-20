@@ -15,6 +15,8 @@ import type { DurableAgentConfig, ManagedProviderTransition } from '../../shared
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { MobileControlError } from './mobile-control';
 import { instructionsFileRel, managedGrantedSkillIds, renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
+import { assertNoAmbientNativeInputsSync, inspectNativeInputs } from './managed-agents/native-preflight';
+import { ManagedStartRefused } from './managed-agents/start-refused';
 import { assetCatalogDir } from './asset-catalog/store';
 import { resolveRuntimeMode } from './chat-runtime-settings';
 import { readLaunchWrapper, readProjectAgentDefaults } from './agent-settings-service';
@@ -189,11 +191,13 @@ export function usesReadOnlyManagedLane(
 }
 function assertReadOnlyLane(projectPath: string, agent: DurableAgentConfig, provider: OrchestratorProvider, resolved: Awaited<ReturnType<typeof resolveManagedSetup>>, root: RootState): void {
   if (resolved.missing.length) return refuse('managed_parts_missing');
+  if (resolved.pluginProjection?.blocked) return refuse('plugin_projection_blocked');
   if (provider.id !== 'codex-cli' || provider.conventions.settingsFormat !== 'toml' || !provider.buildMcpArgs
     || resolved.skills.length || resolved.mcps.some((m) => m.droppedEnvValues.length)
     || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal'
     || agent.contextWindow || agent.agentFile || agent.agentSource) return refuse('managed_delivery_unsupported');
   assertNoAmbientSkills(root.real);
+  assertNoAmbientNativeInputsSync(root.real, provider.id);
   launchSettingsEvidence(projectPath);
 }
 async function rootState(cwd: string): Promise<RootState> {
@@ -242,13 +246,14 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const targetPath = path.join(root.real, ...targetParts);
   const { managedAgents } = await import('./managed-agents');
   const grantedSkillIds = [...managedGrantedSkillIds(agent)].sort();
-  const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
+  const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent, { projectPath, provider });
   const effectiveAgent = current.id === provider.id ? agent : { ...agent, contextWindow: undefined };
   const launchEvidence = assertManagedDeliveryBase(projectPath, effectiveAgent, resolved);
   const delivery: ManagedProviderDelivery = usesReadOnlyManagedLane(effectiveAgent, provider, resolved.skills.length)
     ? 'read_only_managed'
     : 'managed_at_wake';
   if (delivery === 'read_only_managed') assertNoAmbientSkills(root.real);
+  const readOnlyPreflight = delivery === 'read_only_managed' ? await inspectNativeInputs(root.real, provider.id) : null;
   const sourceInstructions = await renderManagedInstructions(projectPath, agent, resolved, current.id);
   const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const composition = digest(resolved);
@@ -261,6 +266,8 @@ export async function previewManagedProviderTransition(projectPath: string, agen
       || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target));
   const blocked = markerStale && !options.reestablishMarker ? 'managed_transition_stale'
     : resolved.missing.length ? 'managed_parts_missing'
+    : resolved.pluginProjection?.blocked ? 'plugin_projection_blocked'
+    : readOnlyPreflight && readOnlyPreflight.findings.length > 0 ? 'native_input_unisolated'
     : delivery === 'read_only_managed' && source?.text !== sourceInstructions ? 'managed_source_conflict'
       : delivery === 'read_only_managed' && target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
   const launchFingerprint = delivery === 'read_only_managed'
@@ -298,6 +305,7 @@ export function managedProviderCommitFence(
     if (matches.length !== 1 || digest(withoutSleep(matches[0])) !== digest(withoutSleep(agent))) return refuse('stale_state');
     if (delivery === 'read_only_managed') {
       assertNoAmbientSkills(plan.root.real);
+      assertNoAmbientNativeInputsSync(plan.root.real, 'codex-cli');
       const currentSource = plan.sourceRel ? fileStateRelSync(plan.root.real, plan.sourceRel) : fileStateSync(plan.sourcePath);
       if (digest(rootStateSync(plan.root.real)) !== digest(plan.root) || digest(currentSource) !== digest(plan.source)
         || digest(fileStateSync(plan.targetPath)) !== digest(plan.target)
@@ -341,8 +349,15 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
   await readProjectAgentDefaults(projectPath, { strict: true });
   await readLaunchWrapper(projectPath, { strict: true });
   if (launchSettingsEvidence(projectPath) !== settings) return refuse('managed_transition_stale');
-  const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
+  const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent, { projectPath, provider });
   assertReadOnlyLane(projectPath, agent, provider, resolved, root);
+  const preflight = await inspectNativeInputs(root.real, provider.id);
+  if (preflight.findings.length > 0) {
+    throw new ManagedStartRefused(
+      'native_input_unisolated',
+      preflight.refusalMessage ?? `Managed launch on the read-only ${provider.id} lane refused because unreviewed native executable inputs are present in the worktree.`,
+    );
+  }
   const text = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const targetPath = path.join(root.real, instructionsFileRel(provider));
   const target = await readFile(targetPath);
@@ -350,7 +365,7 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
   const catalogFiles = [catalogPath, ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
   if (digest(fileStateSync(catalogPath)) !== catalogBefore) return refuse('managed_transition_stale');
-  const resolvedAgain = await resolveManagedSetup(managedAgents(), agent.managed, agent);
+  const resolvedAgain = await resolveManagedSetup(managedAgents(), agent.managed, agent, { projectPath, provider });
   if (digest(resolvedAgain) !== marker.composition || catalogFiles.some((file, i) => digest(fileStateSync(file)) !== catalogEvidence[i])) return refuse('managed_transition_stale');
   const selection = await readProviderSelectionCatalog(provider, agent.model, agent.effort, !!agent.model && agent.model !== 'default');
   if (selection.blocked) return refuse(selection.blocked);
@@ -381,6 +396,7 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
       || catalogFiles.some((file, index) => digest(fileStateSync(file)) !== catalogEvidence[index])
       || resolveRuntimeMode(provider.id, agent.runtimeMode).mode !== 'terminal') return refuse('managed_transition_stale');
     assertNoAmbientSkills(root.real);
+    assertNoAmbientNativeInputsSync(root.real, provider.id);
   };
 }
 

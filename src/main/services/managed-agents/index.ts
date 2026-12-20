@@ -84,6 +84,10 @@ export function managedAgents(): ManagedAgentsService {
         ? agentConfig.setManagedSetup(projectPath, agentId, setup, precondition)
         : agentConfig.setManagedSetup(projectPath, agentId, setup),
       isRunning,
+      resolveProvider: async (projectPath, orchestrator) => {
+        const agentSystem = await import('../agent-system');
+        return agentSystem.resolveOrchestrator(projectPath, orchestrator).then((p) => p.id, (): string | undefined => orchestrator);
+      },
       onChanged: () => broadcastToAllWindows(IPC.MANAGED.CHANGED),
       setHelperTemplate: async (projectPath, agentId, templateId) => { await agentConfig.updateDurableConfig(projectPath, agentId, { helperTemplateId: templateId }); },
       onSetupRemapped: (_projectPath, agent, before, after) => followRemappedSetup(agent, before, after),
@@ -224,7 +228,7 @@ export async function managedMcpServersFor(agent: DurableAgentConfig, installati
 /** `libraryHeads` lets a batch read the library's index once (#5445). */
 export async function statusFor(projectPath: string, agentId: string, libraryHeads?: () => Promise<LibraryHeads>): Promise<ManagedAgentStatus> {
   const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads));
+  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads, projectPath));
 }
 
 export function statusBatchHeads(): () => Promise<LibraryHeads> {

@@ -904,6 +904,55 @@ describe('convertToManaged on Antigravity (#3792, #5893)', () => {
     expect(setup.mcps).toEqual([CLUBHOUSE_MCP_PART_ID]);
     expect(fs.readFileSync(path.join(wt, '.agents', 'mcp_config.json'), 'utf-8')).toBe(mcp);
   });
+
+  it('refuses createManagedAgent and convertToManaged on Antigravity before creating/saving when rendered UTF-8 bytes exceed 24,000 (#6004)', async () => {
+    h.conventions = { configDir: '.agents', skillsDir: 'skills', skillsRoot: '.agents/skills', mcpConfigFile: '.agents/mcp_config.json', legacyInstructionsFile: 'AGENTS.md', settingsFormat: 'json' };
+    // 12,000 two-byte 'é' = 24,000 bytes (exact boundary passes); + 'x' = 24,001 bytes (refused).
+    const exact = await user(() => service.createPart({ name: 'Exact 24000', content: { kind: 'block', content: 'é'.repeat(12_000) } }));
+    const over = await user(() => service.createPart({ name: 'Over 24001', content: { kind: 'block', content: `${'é'.repeat(12_000)}x` } }));
+
+    vi.mocked(agentConfig.createDurable).mockClear();
+    await expect(user(() => createManagedAgent('/p', {
+      name: 'agy-over',
+      color: 'indigo',
+      setup: { blocks: [over.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
+    expect(agentConfig.createDurable).not.toHaveBeenCalled();
+
+    vi.mocked(agentConfig.createDurable).mockImplementationOnce(async (_p, name, color, _m, _wt, orchestrator) => {
+      const made: DurableAgentConfig = { id: 'agy-exact', name, color, orchestrator, createdAt: 'now', worktreePath: wt };
+      h.agents.set(made.id, made);
+      return made;
+    });
+    const made = await user(() => createManagedAgent('/p', {
+      name: 'agy-exact',
+      color: 'indigo',
+      setup: { blocks: [exact.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }));
+    expect(made.id).toBe('agy-exact');
+
+    // convertToManaged with keep: true also refuses > 24,000 UTF-8 bytes before saving.
+    h.agents.get('ada')!.orchestrator = 'antigravity-cli';
+    h.instructions = `${'é'.repeat(12_000)}x`;
+    await expect(user(() => convertToManaged('/p', 'ada', { keep: true }))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
+    expect(h.agents.get('ada')!.managed).toBeUndefined();
+
+    // @@ScratchPath uses an exact 38-char durable ID placeholder in pre-create validation so boundary overflow refuses before createDurable (#6004 P2 #12).
+    const { agentScratchDir } = await import('../agent-scratch');
+    const scratchBytes = Buffer.byteLength(agentScratchDir('durable_0000000000000_0000000000000000')!.replace(/\\/g, '/'), 'utf8');
+    const padBytes = 24_001 - scratchBytes;
+    const scratchOver = await user(() => service.createPart({ name: 'Scratch Over', content: { kind: 'block', content: `@@ScratchPath${'a'.repeat(padBytes)}` } }));
+    vi.mocked(agentConfig.createDurable).mockClear();
+    await expect(user(() => createManagedAgent('/p', {
+      name: 'agy-scratch-over',
+      color: 'indigo',
+      setup: { blocks: [scratchOver.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
+    expect(agentConfig.createDurable).not.toHaveBeenCalled();
+  });
 });
 
 
