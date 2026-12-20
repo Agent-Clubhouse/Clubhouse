@@ -51,7 +51,14 @@ vi.mock('./fs-utils', () => ({
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
+const realHelperIndex = vi.hoisted(() => ({
+  listHelpersEverywhere: undefined as undefined | typeof import('./helper-index').listHelpersEverywhere,
+}));
+vi.mock('./helper-index', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./helper-index')>();
+  realHelperIndex.listHelpersEverywhere = actual.listHelpersEverywhere;
+  return { ...actual, listHelpersEverywhere: vi.fn(actual.listHelpersEverywhere) };
+});
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   applyAgentDefaults: vi.fn(async () => undefined),
@@ -154,7 +161,7 @@ beforeEach(() => {
   vi.mocked(execFile).mockClear();
   vi.mocked(fsp.rm).mockClear();
   vi.mocked(appLog).mockClear();
-  vi.mocked(listHelpersEverywhere).mockReset().mockResolvedValue([]);
+  vi.mocked(listHelpersEverywhere).mockReset().mockImplementation((...args) => realHelperIndex.listHelpersEverywhere!(...args));
   files.clear();
   dirs.clear();
   gitImpl = defaultGit;

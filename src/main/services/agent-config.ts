@@ -3538,7 +3538,7 @@ export async function deleteAgentBranch(
         };
         try {
           if (!SHA_PATTERN.test(tip)) return keep('its branch tip is not a commit id');
-          const upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', `refs/heads/${branch}@{upstream}`]);
+          const upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', `${branch}@{upstream}`]);
           // Local (including self) upstreams do not prove the work was pushed.
           if (!upstream.startsWith('refs/remotes/')) return keep('it has moved since the agent was created');
           const remoteTip = await read(['rev-parse', '--verify', '--quiet', `${upstream}^{commit}`]);
