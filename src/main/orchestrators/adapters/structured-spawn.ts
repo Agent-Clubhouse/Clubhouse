@@ -242,7 +242,10 @@ export function ownStructuredChildTree(child: ChildProcess, startedAt: number): 
     // a run error, including when descendants keep the pipes open.
     const incomplete = (error?: unknown) => child.emit('error', structuredTreeCleanupError(error));
     try { void killStructuredChild(child, { endStdin: false, processGroup: true, force: true }).catch(incomplete); }
-    catch { incomplete(); }
+    catch {
+      // telemetry-exempt: incomplete cleanup is surfaced through the child's error event.
+      incomplete();
+    }
   });
 }
 
@@ -257,7 +260,10 @@ function taskkillTree(pid: number, timeout = TASKKILL_TIMEOUT_MS, context?: { at
     try {
       childProcess.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout },
         (error) => error ? reject(windowsCleanupError('taskkill', error, details())) : resolve());
-    } catch (error) { reject(windowsCleanupError('taskkill', error, details())); }
+    } catch (error) {
+      // telemetry-exempt: taskkill failures reject the returned cleanup promise.
+      reject(windowsCleanupError('taskkill', error, details()));
+    }
   });
 }
 
@@ -302,7 +308,10 @@ async function windowsTreeMetadata(
           if (error) reject(windowsCleanupError('discovery', error, details()));
           else resolve(String(output));
         });
-    } catch (error) { reject(windowsCleanupError('discovery', error, details())); }
+    } catch (error) {
+      // telemetry-exempt: metadata discovery failures reject the returned promise.
+      reject(windowsCleanupError('discovery', error, details()));
+    }
   });
   let rows: unknown;
   try { rows = JSON.parse(stdout || '[]'); } catch { throw new WindowsTreeCleanupError('discovery', 'invalid_metadata', undefined, details()); }
@@ -385,7 +394,10 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
   const failed: Array<{ node: typeof live[number]; error: unknown }> = [];
   for (const node of live.reverse()) {
     try { await taskkillTree(node.pid, remaining('taskkill', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex }); }
-    catch (error) { failed.push({ node, error }); }
+    catch (error) {
+      // telemetry-exempt: failures are retained for identity verification and rethrown if cleanup remains incomplete.
+      failed.push({ node, error });
+    }
   }
   // A leaf can exit before taskkill, or an ancestor's /T can finish it. Always
   // attempt the remaining verified trees first, then settle failures by exact
@@ -395,7 +407,10 @@ async function killExitedWindowsTree(tree: OwnedTree): Promise<void> {
     try {
       const rows = await windowsTreeMetadata(node.pid, remaining('discovery', { attempt: 1, nodeIndex: node.nodeIndex }), { attempt: 1, nodeIndex: node.nodeIndex });
       if (rows.some((row) => row.pid === node.pid && row.created === node.created)) failure ??= error;
-    } catch (verificationError) { failure ??= verificationError; }
+    } catch (verificationError) {
+      // telemetry-exempt: verification failure is retained and thrown after the remaining nodes are checked.
+      failure ??= verificationError;
+    }
   }
   if (failure) throw failure;
 }
@@ -471,7 +486,7 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
     try {
       child.stdin?.end();
     } catch {
-      // Already closed; nothing to flush.
+      // telemetry-exempt: best-effort stdin shutdown tolerates an already-closed pipe.
     }
   }
   if (opts.processGroup && process.platform === 'win32') {
@@ -487,7 +502,10 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
     const pid = child.pid;
     const signalGroup = (signal: NodeJS.Signals) => {
       try { process.kill(-pid, signal); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      catch (error) {
+        // telemetry-exempt: ESRCH means the owned process group has already exited; other failures are rethrown.
+        if ((error as NodeJS.ErrnoException | null | undefined)?.code !== 'ESRCH') throw error;
+      }
     };
     if (opts.force || hasExited(child)) {
       signalGroup('SIGKILL');
@@ -498,7 +516,9 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
       const finish = () => {
         clearTimeout(timer);
         child.off('exit', finish);
-        try { signalGroup('SIGKILL'); } catch { /* the owner retains its stop timeout */ }
+        try { signalGroup('SIGKILL'); } catch {
+          // telemetry-exempt: best-effort final group cleanup leaves the owner's stop timeout in force.
+        }
         resolve();
       };
       const timer = setTimeout(finish, 5_000);
@@ -527,6 +547,7 @@ export function killStructuredChild(child: ChildProcess, opts: { endStdin?: bool
         (err) => (err ? fallback() : resolve()),
       );
     } catch {
+      // telemetry-exempt: unavailable taskkill falls back to the direct child kill below.
       fallback();
     }
   });
