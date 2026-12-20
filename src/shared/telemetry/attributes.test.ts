@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { CHAT_ERROR_CODES } from '../chat/events';
 import {
   ATTR,
   countBucket,
   allAttributeKeys,
   EVENTS,
+  ERROR_TYPES,
   getAttributeSpec,
   isKnownEvent,
   isKnownMetric,
@@ -989,4 +991,14 @@ describe('telemetry attribute registry', () => {
     expect(ATTR.pluginApiVersion('0.6').value).toBe('other');
     expect(ATTR.pluginApiVersion('7.5').value).toBe('other');
   });
+});
+
+it('registers and preserves every chat error code', () => {
+  // Compile-time + runtime guard: every ChatErrorCode must stay in ERROR_TYPES.
+  const codes: readonly (typeof ERROR_TYPES)[number][] = CHAT_ERROR_CODES;
+  expect(codes.length).toBeGreaterThan(0);
+  for (const code of codes) {
+    expect(ERROR_TYPES).toContain(code);
+    expect(ATTR.errorType(code)).toEqual({ key: 'error.type', kind: 'enum', value: code });
+  }
 });

@@ -309,30 +309,33 @@ export type ChatQuestionAnswers = Record<string, string | string[]>;
  * Closed set of error codes (also the telemetry `error.type` values for chat).
  * Add a code here rather than inventing free-form strings in drivers.
  */
-export type ChatErrorCode =
-  | 'max_tokens'
-  | 'refusal'
-  | 'rpc_timeout'
-  | 'process_exited'
-  | 'spawn_failed'
-  | 'unhandled_server_request'
-  | 'protocol_error'
-  | 'driver_stream_failed'
-  | 'auth_required'
+export const CHAT_ERROR_CODES = [
+  'max_tokens',
+  'refusal',
+  'rpc_timeout',
+  'process_exited',
+  'spawn_failed',
+  'unhandled_server_request',
+  'protocol_error',
+  'driver_stream_failed',
+  'auth_required',
   /** A billing or account problem (account on hold, payment): logging in again won't fix it. */
-  | 'account_issue'
-  | 'rate_limited'
+  'account_issue',
+  'rate_limited',
   /** A hook the user or their organization configured declined the request: a setting, nothing about the session itself. */
-  | 'hook_denied'
+  'hook_denied',
   /** The provider is down, overloaded or unreachable (a 5xx, a dropped connection): nothing about the session itself. */
-  | 'service_unavailable'
+  'service_unavailable',
   /** The chosen model isn't offered: a setting to change, nothing about the session itself. */
-  | 'model_not_found'
-  | 'context_overflow'
+  'model_not_found',
+  'context_overflow',
   /** The provider completed without an answer. Drivers report this as a neutral notice. */
-  | 'empty_response'
-  | 'tool_failed'
-  | 'unknown';
+  'empty_response',
+  'tool_failed',
+  'unknown',
+] as const;
+
+export type ChatErrorCode = (typeof CHAT_ERROR_CODES)[number];
 
 /** A model the user can pick, from the provider's live list. */
 export interface ChatModelOption {
