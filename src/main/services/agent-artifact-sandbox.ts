@@ -152,7 +152,10 @@ export class AgentArtifactManifestProxy {
       socket.once('close', () => this.sockets.delete(socket));
       socket.on('error', () => { /* telemetry-exempt: socket failures are private transport refusals. */ });
     });
-    this.server.on('connect', (_request, socket) => socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+    this.server.on('connect', (_request, socket) => {
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+    });
     this.server.on('upgrade', (_request, socket) => socket.destroy());
     this.server.on('clientError', (_error, socket) => socket.destroy());
   }
@@ -167,11 +170,32 @@ export class AgentArtifactManifestProxy {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
-    for (const socket of this.sockets) socket.destroy();
-    this.sockets.clear();
-    if (!this.server.listening) return Promise.resolve();
-    this.closing = once(this.server, 'close', { signal: AbortSignal.timeout(5000) }).then(() => {});
-    this.server.close();
+    let finish!: () => void, fail!: (reason: unknown) => void;
+    this.closing = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    void (async () => {
+      const cancel = new AbortController();
+      let failed = false;
+      try {
+        for (const socket of this.sockets) {
+          try { socket.destroy(); }
+          catch { // telemetry-exempt: continue closing other sockets; any native failure permanently refuses this shutdown fence.
+            failed = true;
+          }
+        }
+        if (this.server.listening) {
+          // Handle both waits immediately; cancellation also removes their native event listeners.
+          const stopped = once(this.server, 'close', { signal: cancel.signal }).then(() => true, () => false);
+          const expired = once(AbortSignal.timeout(5000), 'abort', { signal: cancel.signal }).then(() => false, () => false);
+          try { this.server.close(); }
+          catch { // telemetry-exempt: abort the observed close wait and report only the bounded termination code.
+            failed = true;
+          }
+          if (failed || !(await Promise.race([stopped, expired]))) throw new Error('agent-artifact:termination');
+        } else if (failed) throw new Error('agent-artifact:termination');
+      } catch { // telemetry-exempt: native transport shutdown errors never escape or permit session reuse.
+        throw new Error('agent-artifact:termination');
+      } finally { cancel.abort(); }
+    })().then(finish, fail);
     return this.closing;
   }
 }
@@ -288,6 +312,7 @@ export async function openAgentArtifactSandbox(options: {
   let inertLoaded = false;
   let remote = false, closed = false, credit: string | null = null;
   let window: BrowserWindow | undefined, timer: ReturnType<typeof setInterval> | undefined;
+  let registeredGuest: WebContents | undefined, registeredGuestId: number | undefined;
   let controller = new AbortController(), generation = randomUUID();
   let started = Date.now(), probeAt: number | undefined;
   let servedBytes = 0, resourceCount = 0;
@@ -319,33 +344,41 @@ export async function openAgentArtifactSandbox(options: {
   };
   const manifestProxy = new AgentArtifactManifestProxy({ live, respond: serve }, manifestToken);
   const close = (): Promise<void> => {
-    if (closed) return closing || Promise.resolve();
+    if (closed) return closing!;
     closed = true;
     credit = null;
-    controller.abort();
-    proxy.close();
-    const manifestClosed = manifestProxy.close().then(() => true, () => false);
-    if (timer) clearInterval(timer);
-    options.owner.off('destroyed', ownerGone);
-    options.owner.off('render-process-gone', ownerGone);
     acquiredSlot.state = 'retired';
-    const child = window?.webContents;
-    if (child) {
-      const state = guests.get(child.id);
+    const child = registeredGuest;
+    if (registeredGuestId !== undefined) {
+      const state = guests.get(registeredGuestId);
       if (state) state.authorization.live = false;
-      guests.delete(child.id);
+      guests.delete(registeredGuestId);
     }
-    // Publish the shared fence first, while retaining synchronous destroy() initiation.
+    // Publish the shared fence before initiating guest destruction or fallible transport shutdown.
     let finish!: () => void, fail!: (reason: unknown) => void;
     closing = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     void (async () => {
+      let failed = false;
       try {
         if (window && !window.isDestroyed()) window.destroy();
-      } catch { // telemetry-exempt: native window errors use a closed termination code; this slot remains retired.
-        throw new Error('agent-artifact:termination');
+      } catch { // telemetry-exempt: continue transport cleanup while preserving retired state and the bounded termination failure.
+        failed = true;
+      }
+      if (timer) clearInterval(timer);
+      options.owner.off('destroyed', ownerGone);
+      options.owner.off('render-process-gone', ownerGone);
+      controller.abort();
+      try { proxy.close(); }
+      catch { // telemetry-exempt: keep closing the manifest transport; no raw broker shutdown error is exposed.
+        failed = true;
+      }
+      let manifestClosed: Promise<boolean>;
+      try { manifestClosed = manifestProxy.close().then(() => true, () => false); }
+      catch { // telemetry-exempt: even a synchronous manifest shutdown failure cannot leave the bridge live or lose the close fence.
+        manifestClosed = Promise.resolve(false);
       }
       await waitForAgentArtifactTermination(child);
-      if (!(await manifestClosed)) throw new Error('agent-artifact:termination');
+      if (!(await manifestClosed) || failed) throw new Error('agent-artifact:termination');
       await ses.closeAllConnections();
       await ses.clearData();
       await ses.clearStorageData();
@@ -355,7 +388,7 @@ export async function openAgentArtifactSandbox(options: {
       await ses.clearAuthCache();
       ses.protocol.unhandle('https');
       acquiredSlot.state = 'available';
-    })().then(finish, fail);
+    })().then(finish, () => fail(new Error('agent-artifact:termination')));
     return closing;
   };
   const ownerGone = retire;
@@ -402,6 +435,7 @@ export async function openAgentArtifactSandbox(options: {
       additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
     } });
     const child = window.webContents;
+    registeredGuest = child; registeredGuestId = child.id;
     child.on('login', (event, _details, authInfo, callback) => {
       event.preventDefault();
       if (live() && authInfo.isProxy && authInfo.host === '127.0.0.1' && authInfo.port === manifestPort && authInfo.scheme.toLowerCase() === 'basic') callback('clubhouse', manifestToken);

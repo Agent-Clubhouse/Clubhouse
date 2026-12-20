@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import * as net from 'node:net';
 import * as http from 'node:http';
-vi.mock('electron', () => ({ app: {}, BrowserWindow: vi.fn(), ipcMain: {}, session: {}, webContents: {} }));
-import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
+const native = vi.hoisted(() => ({ window: vi.fn(), partition: vi.fn(), on: vi.fn(), handle: vi.fn(), all: vi.fn(), fromFrame: vi.fn() }));
+vi.mock('electron', () => ({ app: { getAppMetrics: vi.fn(() => []) }, BrowserWindow: native.window,
+  ipcMain: { on: native.on, handle: native.handle }, session: { fromPartition: native.partition },
+  webContents: { getAllWebContents: native.all, fromFrame: native.fromFrame } }));
+import { AGENT_ARTIFACT_ELECTRON, AGENT_ARTIFACT_GUARD, openAgentArtifactSandbox, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
 import { artifactJson, artifactOperation, artifactKey } from './agent-artifact/validation';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
+import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 
 const binding = { hostId: 'host', pairingIncarnation: 'pair', projectId: 'project', agentId: 'agent', artifactId: 'artifact', immutableVersion: '1', clearGeneration: 0 };
 const entries = () => [{ name: 'index.html', bytes: Buffer.from('<script src="app.js"></script>') }, { name: 'app.js', bytes: Buffer.from('window.loaded=true') }, { name: 'data.json', bytes: Buffer.from('{"ok":true}') }];
@@ -210,6 +215,31 @@ describe('agent artifact authenticated manifest HTTP transport', () => {
       await expect(proxy.start()).rejects.toThrow('agent-artifact:retired');
     } finally { release(); await proxy.close(); }
   });
+  it('fully closes rejected CONNECT sockets while the peer keeps its write half open and frees the slot', async () => {
+    const manifest = new AgentArtifactManifest(binding, entries());
+    const proxy = new AgentArtifactManifestProxy({ live: () => true, respond: async request => manifest.response(request, false) }, 'proof-token');
+    const listening = vi.spyOn(http.Server.prototype, 'listen');
+    const port = await proxy.start();
+    const server = listening.mock.contexts[0] as http.Server;
+    server.maxConnections = 1;
+    const peer = new net.Socket({ allowHalfOpen: true });
+    let response = '';
+    peer.setEncoding('utf8'); peer.on('data', chunk => { response += chunk; });
+    peer.on('error', () => {});
+    const accepted = new Promise<net.Socket>(resolve => server.once('connection', resolve));
+    try {
+      peer.connect(port, '127.0.0.1'); await once(peer, 'connect');
+      const socket = await accepted;
+      const closed = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+      const reply = once(peer, 'data', { signal: AbortSignal.timeout(3000) });
+      peer.write('CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\n\r\n');
+      // No peer.end()/destroy(): the server must close its socket and reclaim its sole slot.
+      await Promise.all([closed, reply]);
+      expect(response).toContain('403 Forbidden'); expect(socket.destroyed).toBe(true);
+      expect(peer.writableEnded).toBe(false);
+      expect((await manifestRequest(port, manifest.origin + '/data.json')).status).toBe(407);
+    } finally { peer.destroy(); await proxy.close(); listening.mockRestore(); }
+  });
   it('refuses live requests after owner revocation without consulting admitted resources', async () => {
     let live = true;
     const manifest = new AgentArtifactManifest(binding, entries());
@@ -237,5 +267,96 @@ describe('agent artifact HTTPS interception explicit CORS boundary', () => {
   });
   it('keeps classic no-CORS resource loads distinct from fetch/XHR permission', () => {
     expect(agentArtifactRemoteCorsAllowed(request('no-cors', 'script'), new Response('classic'))).toBe(true);
+  });
+});
+
+
+function isolatedNativeGuest(id: number) {
+  const frame = { url: '', parent: null, framesInSubtree: [], send: vi.fn() };
+  let childDestroyed = false, windowDestroyed = false;
+  const owner = Object.assign(new EventEmitter(), { id: id + 100, mainFrame: { framesInSubtree: [] }, isDestroyed: () => false, getOSProcessId: () => 111 });
+  const child = Object.assign(new EventEmitter(), { id, mainFrame: frame, isDestroyed: () => childDestroyed,
+    getOSProcessId: () => 222, setWebRTCIPHandlingPolicy: vi.fn(), setWindowOpenHandler: vi.fn(),
+    executeJavaScript: vi.fn(async () => undefined) });
+  Object.assign(child, { loadURL: vi.fn(async (url: string) => {
+    frame.url = url; child.emit('did-start-navigation', {}, url, false, true); child.emit('dom-ready');
+  }) });
+  const window = { webContents: child, isDestroyed: () => windowDestroyed, destroy: vi.fn(() => {
+    windowDestroyed = true;
+    queueMicrotask(() => { childDestroyed = true; child.emit('destroyed'); });
+  }) };
+  const session = Object.assign(new EventEmitter(), {
+    setProxy: vi.fn(async () => {}), setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
+    setDevicePermissionHandler: vi.fn(), allowNTLMCredentialsForDomains: vi.fn(), setCertificateVerifyProc: vi.fn(),
+    getPreloadScripts: () => [], unregisterPreloadScript: vi.fn(),
+    webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn() },
+    protocol: { handle: vi.fn(), unhandle: vi.fn() }, closeAllConnections: vi.fn(async () => {}),
+    clearData: vi.fn(async () => {}), clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}),
+    clearCodeCaches: vi.fn(async () => {}), clearHostResolverCache: vi.fn(async () => {}), clearAuthCache: vi.fn(async () => {}),
+  });
+  native.window.mockReturnValue(window); native.partition.mockReturnValue(session); native.all.mockReturnValue([owner, child]);
+  return { owner, child, window, session };
+}
+
+describe('agent artifact sandbox shutdown fault containment', () => {
+  it('revokes the live bridge and destroys the guest before socket/server close faults, keeping one rejected fence', async () => {
+    const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: AGENT_ARTIFACT_ELECTRON });
+    const listening = vi.spyOn(http.Server.prototype, 'listen');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const [index, failure] of ['socket', 'server'].entries()) {
+        const fixture = isolatedNativeGuest(8000 + index), offset = listening.mock.contexts.length;
+        const operate = vi.fn(async () => 'live');
+        const view = await openAgentArtifactSandbox({ owner: fixture.owner as unknown as WebContents, binding, entries: entries(), preload: '/proof/agent-artifact-data.js', operate });
+        const server = listening.mock.contexts[offset + 1] as http.Server;
+        const nativeClose = server.close.bind(server);
+        let peer: net.Socket | undefined, socket: net.Socket | undefined, fault: { mockRestore(): void } | undefined;
+        try {
+          await view.load();
+          const handler = native.handle.mock.calls.find(([channel]) => channel === AGENT_ARTIFACT_IPC.DATA)![1];
+          const event = { sender: fixture.child, senderFrame: fixture.child.mainFrame };
+          const envelope = { generation: view.documentGeneration, operation: { op: 'get', key: 'proof' } };
+          await expect(handler(event, envelope)).resolves.toBe('live');
+          const observations: Array<{ alive: boolean; destroyInitiated: boolean; refused: Promise<boolean> }> = [];
+          const throwNative = () => {
+            observations.push({ alive: !fixture.child.isDestroyed(), destroyInitiated: fixture.window.destroy.mock.calls.length === 1,
+              refused: handler(event, envelope).then(() => false, () => true) });
+            throw new Error('Raw native shutdown failure');
+          };
+          if (failure === 'socket') {
+            const accepted = new Promise<net.Socket>(resolve => server.once('connection', resolve));
+            peer = net.connect({ host: '127.0.0.1', port: view.manifestPort, signal: AbortSignal.timeout(5000) });
+            peer.on('error', () => {});
+            socket = await accepted;
+            fault = vi.spyOn(socket, 'destroy').mockImplementation(throwNative);
+          } else fault = vi.spyOn(server, 'close').mockImplementation(throwNative);
+          const first = view.close();
+          expect(view.close()).toBe(first);
+          await expect(first).rejects.toThrow('agent-artifact:termination');
+          expect(view.close()).toBe(first);
+          await expect(view.close()).rejects.toThrow('agent-artifact:termination');
+          expect(observations).toHaveLength(1);
+          expect(observations[0].alive).toBe(true); expect(observations[0].destroyInitiated).toBe(true);
+          expect(await observations[0].refused).toBe(true);
+          expect(operate).toHaveBeenCalledOnce(); expect(fixture.window.destroy).toHaveBeenCalledOnce();
+          expect(fixture.child.isDestroyed()).toBe(true);
+          expect(fixture.session.closeAllConnections).not.toHaveBeenCalled();
+          expect(fixture.session.clearData).not.toHaveBeenCalled();
+          expect(server.listenerCount('close')).toBe(0); expect(server.listenerCount('error')).toBe(0);
+          await expect(handler(event, envelope)).rejects.toThrow('agent-artifact:denied');
+        } finally {
+          fault?.mockRestore();
+          await view.close().then(() => {}, () => {});
+          const stopped = server.listening ? new Promise<void>(resolve => nativeClose(() => resolve()))
+            : socket && !socket.destroyed ? once(server, 'close', { signal: AbortSignal.timeout(5000) }).then(() => {}) : Promise.resolve();
+          socket?.destroy(); peer?.destroy(); await stopped;
+        }
+      }
+    } finally {
+      listening.mockRestore(); warning.mockRestore();
+      if (previous) Object.defineProperty(process.versions, 'electron', previous);
+      else Reflect.deleteProperty(process.versions, 'electron');
+    }
   });
 });
