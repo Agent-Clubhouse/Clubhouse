@@ -158,11 +158,18 @@ async function remoteExclusionLabels(gp: GroupProject) {
   };
 }
 
-/** Old records may have saved an internal id as their name. Do not present it as a label. */
+/** Matches generated durable ids from agent-config.ts (`durable_<timestamp>_<rand>`). */
+const GENERATED_DURABLE_ID_RE = /^durable_\d+_[a-z0-9]+$/;
+
+/** Old records may have saved an internal id or address as their name. Do not present it as a label. */
 function remoteDisplayName(address: string, ...candidates: unknown[]): string | undefined {
-  const { agentId } = parseAgentAddress(address);
-  return candidates.find((value): value is string => typeof value === 'string' && !!value.trim()
-    && value !== address && !(value === agentId && agentId.startsWith('durable_')))?.trim();
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === address || GENERATED_DURABLE_ID_RE.test(trimmed)) continue;
+    return trimmed;
+  }
+  return undefined;
 }
 
 function savedComputerName(entry: GroupProjectExclusion): string | undefined {

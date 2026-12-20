@@ -1191,6 +1191,26 @@ describe('excluded remote member labels (#3725)', () => {
     await addMember('gp_linked', otherAddress);
     expect((await getMembership('gp_linked')).excluded.map((entry) => entry.address)).toEqual([address, 'durable_historical']);
   });
+
+  it('preserves legitimate durable_-prefixed names while rejecting padded addresses and generated durable ids', async () => {
+    const namedAddress = remoteAddress('durable_builder');
+    const genAddress = remoteAddress('durable_1700000000000_ab12cd');
+    await linkedGroup();
+    linkCopy();
+    fx.satellites[0].state = 'disconnected';
+    await updateMembership('gp_linked', (draft) => {
+      draft.excluded.push(
+        { address: namedAddress, name: 'durable_builder', excludedAt },
+        { address: genAddress, savedName: `  ${genAddress}  `, name: '  durable_1700000000000_ab12cd  ', excludedAt },
+        { address: remoteAddress('other'), name: 'durable_1700000000001_zz99', excludedAt },
+      );
+    });
+    expect((await describeMembership('gp_linked')).excluded.map((entry) => entry.name)).toEqual([
+      'durable_builder (Laptop)',
+      'Unavailable agent (Laptop)',
+      'Unavailable agent (Laptop)',
+    ]);
+  });
 });
 
 describe('linked automatic membership (#3546)', () => {
