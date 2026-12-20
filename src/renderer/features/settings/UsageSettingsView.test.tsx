@@ -201,8 +201,8 @@ describe('UsageSettingsView', () => {
       mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
       await act(async () => { answers[0](both(31, 20, [10 * MIN, 0])); });
       await act(async () => { answers[1](both(32, 10, [3.5 * MIN, 3.5 * MIN])); });
-      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '80');
-      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '68');
+      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '20');
+      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '32');
       expect(row().textContent).toContain('as of 3m ago');
     });
 
@@ -273,8 +273,12 @@ describe('UsageSettingsView', () => {
       const agy = screen.getByTestId('usage-quota-antigravity-cli');
       expect(agy.textContent).toContain('Claude Models');
       expect(within(agy).queryByRole('button')).toBeNull();
-      expect(within(agy).getAllByRole('meter')).toHaveLength(1);
-      for (const disclosure of within(agy).getAllByText('Other model pools')) fireEvent.click(disclosure);
+      for (const disclosure of within(agy).getAllByText('Other model pools')) {
+        const details = disclosure.closest('details');
+        expect(details).not.toHaveAttribute('open');
+        fireEvent.click(disclosure);
+        expect(details).toHaveAttribute('open');
+      }
       expect(within(agy).getAllByRole('meter')).toHaveLength(4);
       expect(agy.textContent).toContain('20% used');
       expect(agy.textContent).toContain('Gemini Models');
