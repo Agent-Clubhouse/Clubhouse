@@ -344,6 +344,7 @@ interface QueuedRun {
   trigger: ActionRunTrigger;
   chain: string[];
   runId: string;
+  stopEpoch: number;
 }
 
 interface EventBatch {
@@ -1743,7 +1744,7 @@ export class ActionsEngine {
     const queue = this.running.get(action.id);
     if (queue) {
       if ((action.overlap === 'queue' || opts.forceQueue) && queue.length < MAX_QUEUED_RUNS) {
-        queue.push({ trigger, chain, runId });
+        queue.push({ trigger, chain, runId, stopEpoch: this.stopEpoch });
         this.observe(action, { type: 'overlap', what: 'queued', trigger: trigger.kind });
         return runId;
       }
@@ -1769,7 +1770,7 @@ export class ActionsEngine {
     } finally {
       if (!next) this.running.delete(action.id);
     }
-    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId, runEpoch, true);
+    if (next) await this.execute(next.action, next.run.trigger, next.run.chain, next.run.runId, next.run.stopEpoch, true);
   }
 
   /** One run. Returns the queued run to start next, if any. */
@@ -1779,14 +1780,14 @@ export class ActionsEngine {
     if (queued && this.stopEpoch !== runEpoch) {
       this.recordOnly(action, trigger, chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', runId);
       this.flushHistory();
-      return null;
+      return this.nextQueued(actionId);
     }
     action = this.actions.get(actionId) ?? action;
     const readable = this.readableTurnTrigger(action, trigger);
     if (!readable) {
       const reason = 'The source permission or read access is no longer available';
       this.recordOnly(action, this.redactedTrigger(trigger), [], 'cancelled', 'rights_refused', reason);
-      return this.nextQueued(actionId, runEpoch);
+      return this.nextQueued(actionId);
     }
     trigger = readable;
     if (action.trigger.kind !== 'once' && this.actions.has(actionId)) {
@@ -1795,7 +1796,7 @@ export class ActionsEngine {
       const throttled = this.throttleReason(action);
       if (throttled) {
         this.recordOnly(action, trigger, chain, 'throttled', 'throttled', throttled);
-        return this.nextQueued(actionId, runEpoch);
+        return this.nextQueued(actionId);
       }
       const ended = this.enforceLifetime(action);
       if (ended) {
@@ -1957,22 +1958,23 @@ export class ActionsEngine {
       this.deps.hooks?.changed?.();
     }
 
-    return this.nextQueued(actionId, runEpoch);
+    return this.nextQueued(actionId);
   }
 
-  private nextQueued(actionId: string, runEpoch: number): { action: Action; run: QueuedRun } | null {
-    if (this.stopEpoch !== runEpoch) {
-      this.cancelQueued(actionId, 'shutdown', 'Clubhouse closed before it started');
-      return null;
-    }
+  private nextQueued(actionId: string): { action: Action; run: QueuedRun } | null {
     const queue = this.running.get(actionId);
     const nextRun = queue?.shift();
     const latest = this.actions.get(actionId);
     if (!nextRun || !latest) return null;
+    if (nextRun.stopEpoch !== this.stopEpoch) {
+      this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'cancelled', 'shutdown', 'Clubhouse closed before it started', nextRun.runId);
+      this.flushHistory();
+      return this.nextQueued(actionId);
+    }
     const throttled = this.throttleReason(latest);
     if (throttled) {
       this.recordOnly(latest, nextRun.trigger, nextRun.chain, 'throttled', 'throttled', throttled);
-      return this.nextQueued(actionId, runEpoch);
+      return this.nextQueued(actionId);
     }
     const ended = this.enforceLifetime(latest);
     if (ended) {
