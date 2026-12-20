@@ -16,6 +16,7 @@
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { tel } from '../../telemetry/facade';
 import { ANTIGRAVITY_GLOBAL_PATHS } from '../../../shared/providers/antigravity';
 
 // ── JSONC parser with member spans ─────────────────────────────────────────
@@ -68,7 +69,10 @@ export function parseJsonc(text: string): JsoncNode {
     if (i >= text.length) fail('unterminated string');
     i++;
     try { return JSON.parse(text.slice(start, i)) as string; }
-    catch { return fail('invalid string'); }
+    catch {
+      // telemetry-exempt: invalid JSON is converted into a parser error for the caller.
+      return fail('invalid string');
+    }
   };
 
   const value = (depth: number): JsoncNode => {
@@ -160,7 +164,9 @@ async function readBounded(file: string): Promise<{ status: 'absent' } | { statu
     if (!stat.isFile() || stat.size > MAX_PROFILE_BYTES) return { status: 'unreadable' };
     return { status: 'ok', text: await fsp.readFile(file, 'utf-8') };
   } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? { status: 'absent' } : { status: 'unreadable' };
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'absent' };
+    tel.exception(Object.assign(new Error('antigravity_profile_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+    return { status: 'unreadable' };
   }
 }
 
@@ -193,7 +199,10 @@ export async function readAntigravityProfile(home?: string): Promise<Antigravity
   if (read.status !== 'ok') return { status: 'unknown' };
   let root: JsoncNode;
   try { root = parseJsonc(read.text); }
-  catch { return { status: 'unknown' }; }
+  catch {
+    // telemetry-exempt: malformed settings are reported to the caller as unknown.
+    return { status: 'unknown' };
+  }
   if (root.kind !== 'object') return { status: 'unknown' };
   const pick = (node: JsoncNode, key: string): JsoncNode | undefined | 'duplicate' => {
     const m = memberOf(node, key);
@@ -234,7 +243,10 @@ export function serverNamesOf(text: string): GlobalMcpNamesRead {
   if (text.replace(/^\uFEFF/, '').trim() === '') return { status: 'ok', names: [] };
   let root: JsoncNode;
   try { root = parseJsonc(text); }
-  catch { return { status: 'unreadable', reason: 'not valid JSON' }; }
+  catch {
+    // telemetry-exempt: invalid user configuration is returned as unreadable.
+    return { status: 'unreadable', reason: 'not valid JSON' };
+  }
   if (root.kind !== 'object') return { status: 'unreadable', reason: 'top level is not an object' };
   const servers = memberOf(root, 'mcpServers');
   if (servers === 'duplicate') return { status: 'unreadable', reason: 'mcpServers appears more than once' };
