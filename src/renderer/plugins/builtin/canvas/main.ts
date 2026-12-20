@@ -1,3 +1,4 @@
+import { applyCanvasSelection } from './canvas-hub-selection';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
@@ -303,7 +304,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
         if (cancelled) return;
         await store.getState().loadWires(storage);
       }
-      if (!cancelled) setHydrated(true);
+      if (!cancelled) { applyCanvasSelection(store.getState(), isAppMode ? undefined : projectId); setHydrated(true); }
     })();
     return () => { cancelled = true; };
   }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, flushSave, navigationHandoff]);

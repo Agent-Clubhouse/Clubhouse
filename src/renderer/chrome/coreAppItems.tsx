@@ -11,6 +11,8 @@ import { RESERVED_APP_VIEW_IDS } from '../../shared/manifest-validator';
  * The ids are reserved: no plugin may claim one (RESERVED_APP_VIEW_IDS in the manifest validator).
  */
 
+export const CANVAS_VIEW_ID = 'canvas';
+
 export const GROUP_PROJECTS_VIEW_ID = 'group-projects';
 
 export interface CoreAppItem {
@@ -33,6 +35,7 @@ export const groupProjectsIcon = (size = 15) => (
 
 /** In the order the row shows them, after the plugin items and before More. */
 export const CORE_APP_ITEMS: readonly CoreAppItem[] = [
+  { id: CANVAS_VIEW_ID, label: 'Canvas', title: 'Canvas', icon: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 9v12" /></svg> },
   { id: GROUP_PROJECTS_VIEW_ID, label: 'Group Projects', title: 'Group Projects', icon: groupProjectsIcon() },
 ];
 

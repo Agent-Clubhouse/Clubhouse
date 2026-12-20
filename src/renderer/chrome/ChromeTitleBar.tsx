@@ -1,3 +1,4 @@
+import { CanvasSwitcher } from './CanvasHubView';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -375,7 +376,7 @@ export function ChromeTitleBar() {
             <span className="text-ctp-overlay0" aria-hidden="true">/</span>
           </>
         )}
-        <span className="text-ctp-text font-medium truncate">{crumb.current}</span>
+        {explorerTab === 'plugin:canvas' && !newAgentOpen && !dispatcherOpen ? <CanvasSwitcher /> : <span className="text-ctp-text font-medium truncate">{crumb.current}</span>}
       </div>
     </div>
   );

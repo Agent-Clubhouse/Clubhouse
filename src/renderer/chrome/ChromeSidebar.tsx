@@ -88,7 +88,7 @@ const PLUGIN_FALLBACK_ICON = (
 );
 
 /** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS = ['canvas'];
+const INLINE_APP_ITEMS: string[] = [];
 
 
 const railIcon = (entry: PluginRegistryEntry) => {
@@ -521,7 +521,7 @@ export function ChromeSidebar() {
     const top = items.filter((e) => (e.manifest.contributes!.railItem!.position ?? 'top') === 'top');
     return {
       inlineItems: INLINE_APP_ITEMS.map((id) => top.find((e) => e.manifest.id === id)).filter((e): e is PluginRegistryEntry => !!e),
-      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id)),
+      overflowItems: top.filter((e) => !INLINE_APP_ITEMS.includes(e.manifest.id) && !CORE_APP_ITEMS.some(item => item.id === e.manifest.id)),
       bottomItems: items.filter((e) => e.manifest.contributes!.railItem!.position === 'bottom'),
     };
   }, [appEnabled, plugins]);
