@@ -857,6 +857,11 @@ export function parseToolName(name: string): { prefix: string; toolKey: string; 
 
 const toolListCache = new Map<string, { tools: McpToolDefinition[]; bindingVersion: number; wakeKey: string; conditionsKey: string }>();
 
+/** Release the cached list when an agent is untracked. */
+export function forgetAgentToolList(agentId: string): void {
+  toolListCache.delete(agentId);
+}
+
 /** Invalidate all cached tool lists. */
 export function invalidateToolListCache(): void {
   toolListCache.clear();

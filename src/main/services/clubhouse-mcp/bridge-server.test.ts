@@ -692,7 +692,7 @@ describe('BridgeServer', () => {
     req.end(body.slice(1));
     const result = await response;
     expect(result.status).toBe(403); expect(result.headers['mcp-session-id']).toBeUndefined();
-    expect(bridgeServer.getAgentConnection('agent-1')).toEqual(previous);
+    expect(bridgeServer.getAgentConnection('agent-1')).toEqual(change === 'untrack' ? null : previous);
     if (change !== 'session-removed') expect(bridgeServer.getCurrentAgentConnection('agent-1')).toBeNull();
     expect(mockBroadcast).not.toHaveBeenCalledWith(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, 'agent-1');
   });
