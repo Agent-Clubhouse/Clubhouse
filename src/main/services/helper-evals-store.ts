@@ -3,7 +3,6 @@ import { randomUUID } from 'crypto';
 import { constants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
 import {
   HELPER_EVAL_SCHEMA_VERSION,
   type HelperArtifactRef,
@@ -21,6 +20,12 @@ import { sameExactFileIdentity, type ExactFileIdentity } from '../util/exact-fil
 
 export const DEFAULT_HELPER_EVAL_RETENTION_DAYS = 90;
 export const DEFAULT_HELPER_EVAL_MAX_RECORDS = 5_000;
+export const HELPER_EVAL_MAX_REROUTES = 16;
+export const HELPER_EVAL_MAX_RECORD_BYTES = 256 * 1024;
+export const HELPER_EVAL_MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
+export const HELPER_EVAL_MAX_SEGMENT_LINES = 10_000;
+export const HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS = 32;
+const REPLAY_CHUNK_BYTES = 64 * 1024;
 const DAY_MS = 86_400_000;
 const SEGMENT_RE = /^records-\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -30,6 +35,8 @@ export interface HelperEvalsStoreOptions {
   now?: () => number;
   retentionDays?: number;
   maxRecords?: number;
+  /** Optional smaller segment budget; the hard 16 MiB replay ceiling cannot be raised. */
+  segmentMaxBytes?: number;
 }
 
 export interface StartHelperEvalInput {
@@ -51,15 +58,14 @@ export interface StartHelperEvalInput {
 function cleanText(value: string, maxChars: number): string {
   const bounded = value.slice(0, 32_768);
   let text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
-  const home = os.homedir();
-  if (home.length > 1) text = text.split(home).join('[local-path]');
-  return text
-    .replace(/(?:file:\/\/)?\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b[^\s<>"'`)]*/gi, '[local-path]')
-    .replace(/(^|[\s("'`=])(?:file:\/\/)?\/(?!\/)[^\s<>"'`)]*/g, '$1[local-path]')
-    .replace(/\b[A-Za-z]:[\\/][^\s<>"'`)]*/g, '[local-path]')
-    .replace(/\\\\[^\s<>"'`)]*/g, '[local-path]')
-    .replace(/~[\\/][^\s<>"'`)]*/g, '[local-path]')
-    .slice(0, maxChars);
+  // Match HTTP URLs first so their slashes (including /Users/... paths) are
+  // preserved. Other absolute paths need a prose/Markdown delimiter or start.
+  // Input is already bounded before this linear token scan.
+  text = text.replace(
+    /(https?:\/\/[^\s<>"'`[\](){};,]+)|(^|[\s[\](){}:;,"'`=<>])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])[^\s<>"'`[\](){};,]*/gi,
+    (_match, url: string | undefined, prefix: string | undefined) => url ?? `${prefix ?? ''}[local-path]`,
+  );
+  return text.slice(0, maxChars);
 }
 
 /** Scribe's recursive secret rules plus local-path stripping, without changing Scribe. */
@@ -124,6 +130,20 @@ export function helperArtifactRefs(note: string, supplied: HelperArtifactRef[] =
   return refs.filter((ref, i) => refs.findIndex((other) => other.kind === ref.kind && other.ref === ref.ref) === i).slice(0, 20);
 }
 
+function boundRouting(record: HelperLifecycleEvalRecord): void {
+  if (record.routing[0]?.event !== 'start' || record.routing.slice(1).some((r) => r.event !== 'wake_reroute')) {
+    throw new Error('Invalid helper eval routing history');
+  }
+  const observed = record.routing.length - 1;
+  const total = Math.max(record.totalReroutes ?? observed + (record.routingTruncated ?? 0), observed);
+  if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(record.routingTruncated ?? 0)
+    || (record.routingTruncated ?? 0) < 0 || (record.routingTruncated ?? 0) > total) throw new Error('Invalid helper eval routing counters');
+  const recent = record.routing.slice(1).slice(-HELPER_EVAL_MAX_REROUTES);
+  record.routing = [record.routing[0], ...recent];
+  record.totalReroutes = total;
+  record.routingTruncated = Math.max(record.routingTruncated ?? 0, total - recent.length);
+}
+
 function segmentFor(record: HelperLifecycleEvalRecord): string {
   return `records-${new Date(record.execution.createdAtMs).toISOString().slice(0, 7)}.jsonl`;
 }
@@ -141,6 +161,8 @@ export class HelperEvalsStore {
   private readonly now: () => number;
   private readonly retentionMs: number;
   private readonly maxRecords: number;
+  private readonly segmentMaxBytes: number;
+  private segmentLines = new Map<string, number>();
   private tail: Promise<void> = Promise.resolve();
   private loaded = false;
   private records = new Map<string, HelperLifecycleEvalRecord>();
@@ -152,8 +174,12 @@ export class HelperEvalsStore {
     this.now = options.now ?? Date.now;
     this.retentionMs = (options.retentionDays ?? DEFAULT_HELPER_EVAL_RETENTION_DAYS) * DAY_MS;
     this.maxRecords = options.maxRecords ?? DEFAULT_HELPER_EVAL_MAX_RECORDS;
+    this.segmentMaxBytes = options.segmentMaxBytes ?? HELPER_EVAL_MAX_SEGMENT_BYTES;
     if (!Number.isFinite(this.retentionMs) || this.retentionMs < 0 || !Number.isSafeInteger(this.maxRecords) || this.maxRecords < 1) {
       throw new Error('Invalid helper eval retention configuration');
+    }
+    if (!Number.isSafeInteger(this.segmentMaxBytes) || this.segmentMaxBytes < 1_024 || this.segmentMaxBytes > HELPER_EVAL_MAX_SEGMENT_BYTES) {
+      throw new Error('Invalid helper eval segment byte limit');
     }
   }
 
@@ -164,7 +190,38 @@ export class HelperEvalsStore {
     return file;
   }
 
+  /** Check canonical ancestry as well as lexical ancestry before any mkdir/write. */
+  private async assertOutsideGitWorktree(): Promise<void> {
+    let ancestor = this.baseDir;
+    const missing: string[] = [];
+    let canonical = this.baseDir;
+    while (true) {
+      const resolved = await fsp.realpath(ancestor).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return undefined;
+        throw err;
+      });
+      if (resolved) { canonical = path.join(resolved, ...missing.reverse()); break; }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw new Error('Helper eval base directory cannot be resolved');
+      missing.push(path.basename(ancestor));
+      ancestor = parent;
+    }
+    const checked = new Set<string>();
+    for (const base of [this.baseDir, canonical]) {
+      for (let cursor = base; !checked.has(cursor); cursor = path.dirname(cursor)) {
+        checked.add(cursor);
+        const marker = await fsp.lstat(path.join(cursor, '.git')).catch((err: NodeJS.ErrnoException) => {
+          if (err.code === 'ENOENT') return undefined;
+          throw err;
+        });
+        if (marker) throw new Error('Helper eval storage must be outside every git worktree');
+        if (path.dirname(cursor) === cursor) break;
+      }
+    }
+  }
+
   private async verifyRoot(): Promise<void> {
+    await this.assertOutsideGitWorktree();
     const identity = await verifyExistingContainedDir(this.baseDir, this.root);
     if (!sameExactFileIdentity(identity, this.rootIdentity)) throw new Error('Helper eval directory identity changed');
   }
@@ -179,15 +236,43 @@ export class HelperEvalsStore {
     return stat;
   }
 
-  private async readFile(name: string): Promise<string | undefined> {
+  /** Stream bounded byte chunks/lines; never readFile/split an entire monthly segment. */
+  private async *replayLines(name: string): AsyncGenerator<{ line: string; terminated: boolean }> {
     const expected = await this.fileStat(name);
-    if (!expected) return undefined;
+    if (!expected) return;
+    if (expected.size > BigInt(this.segmentMaxBytes)) throw new Error('Helper eval segment exceeds byte limit');
     const handle = await fsp.open(this.file(name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const actual = await handle.stat({ bigint: true });
       if (!sameExactFileIdentity(expected, actual) || actual.nlink !== 1n) throw new Error('Helper eval file identity changed');
+      if (actual.size > BigInt(this.segmentMaxBytes)) throw new Error('Helper eval segment exceeds byte limit');
       await this.verifyRoot();
-      return await handle.readFile('utf8');
+      const buffer = Buffer.alloc(REPLAY_CHUNK_BYTES);
+      let pending: Buffer = Buffer.alloc(0);
+      let totalBytes = 0;
+      let lineCount = 0;
+      while (true) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        totalBytes += bytesRead;
+        if (totalBytes > this.segmentMaxBytes) throw new Error('Helper eval segment exceeds byte limit');
+        const chunk = buffer.subarray(0, bytesRead);
+        let start = 0;
+        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+          if (++lineCount > HELPER_EVAL_MAX_SEGMENT_LINES) throw new Error('Helper eval segment exceeds line limit');
+          if (pending.length + end - start > HELPER_EVAL_MAX_RECORD_BYTES) throw new Error('Helper eval record exceeds byte limit');
+          const line = Buffer.concat([pending, chunk.subarray(start, end)]).toString('utf8');
+          pending = Buffer.alloc(0);
+          start = end + 1;
+          yield { line, terminated: true };
+        }
+        if (pending.length + chunk.length - start > HELPER_EVAL_MAX_RECORD_BYTES) throw new Error('Helper eval record exceeds byte limit');
+        pending = Buffer.concat([pending, chunk.subarray(start)]);
+      }
+      if (pending.length) {
+        if (++lineCount > HELPER_EVAL_MAX_SEGMENT_LINES) throw new Error('Helper eval segment exceeds line limit');
+        yield { line: pending.toString('utf8'), terminated: false };
+      }
     } finally { await handle.close(); }
   }
 
@@ -212,19 +297,41 @@ export class HelperEvalsStore {
     }
   }
 
+  private serialize(record: HelperLifecycleEvalRecord): string {
+    const body = `${JSON.stringify(record)}\n`;
+    if (Buffer.byteLength(body, 'utf8') > Math.min(HELPER_EVAL_MAX_RECORD_BYTES, this.segmentMaxBytes)) {
+      throw new Error('Helper eval record exceeds byte limit');
+    }
+    return body;
+  }
+
   private async append(record: HelperLifecycleEvalRecord): Promise<void> {
     const name = segmentFor(record);
+    const body = this.serialize(record);
     const expected = await this.fileStat(name);
+    const liveCount = [...this.records.values()].filter((r) => segmentFor(r) === name).length + (this.records.has(record.helperId) ? 0 : 1);
+    const nextLines = (this.segmentLines.get(name) ?? 0) + 1;
+    if ((expected?.size ?? 0n) + BigInt(Buffer.byteLength(body, 'utf8')) > BigInt(this.segmentMaxBytes)
+      || nextLines - liveCount > HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS || nextLines > HELPER_EVAL_MAX_SEGMENT_LINES) {
+      // Upsert the pending snapshot into the compacted segment without first
+      // appending beyond the hard byte/line ceiling. Failures force a replay.
+      this.records.set(record.helperId, record);
+      await this.compact(name);
+      return;
+    }
     const handle = await fsp.open(this.file(name), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
     try {
       const actual = await handle.stat({ bigint: true });
       const opened = await this.fileStat(name);
       if (!actual.isFile() || actual.nlink !== 1n || !sameExactFileIdentity(opened, actual)
         || (expected && !sameExactFileIdentity(expected, actual))) throw new Error('Unsafe helper eval append target');
+      if (actual.size + BigInt(Buffer.byteLength(body, 'utf8')) > BigInt(this.segmentMaxBytes)) throw new Error('Helper eval segment exceeds byte limit');
       await this.verifyRoot();
-      await handle.writeFile(`${JSON.stringify(record)}\n`, 'utf8');
+      await handle.writeFile(body, 'utf8');
       await handle.sync();
     } finally { await handle.close(); }
+    this.records.set(record.helperId, record);
+    this.segmentLines.set(name, nextLines);
   }
 
   private async writeIndex(): Promise<void> {
@@ -234,15 +341,34 @@ export class HelperEvalsStore {
   }
 
   private async compact(segment: string): Promise<void> {
-    const records = [...this.records.values()].filter((r) => segmentFor(r) === segment);
-    if (records.length) await this.atomicWrite(segment, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const records = [...this.records.values()].filter((r) => segmentFor(r) === segment)
+      .sort((a, b) => a.execution.createdAtMs - b.execution.createdAtMs);
+    // Keep at most one segment budget of serialized strings in memory. If
+    // live lifecycles alone exceed it, evict oldest ones (the same FIFO rule).
+    const lines: string[] = [];
+    let bytes = 0;
+    let first = 0;
+    for (const record of records) {
+      const line = this.serialize(record);
+      bytes += Buffer.byteLength(line, 'utf8');
+      lines.push(line);
+      while (bytes > this.segmentMaxBytes || lines.length - first > HELPER_EVAL_MAX_SEGMENT_LINES) {
+        bytes -= Buffer.byteLength(lines[first], 'utf8');
+        lines[first] = '';
+        this.records.delete(records[first].helperId);
+        first++;
+      }
+    }
+    const kept = lines.length - first;
+    if (kept) await this.atomicWrite(segment, lines.slice(first).join(''));
     else {
       const existing = await this.fileStat(segment);
       if (existing) await fsp.unlink(this.file(segment));
     }
+    this.segmentLines.set(segment, kept);
   }
 
-  private async prune(): Promise<void> {
+  private evictRecords(): Set<string> {
     const oldest = [...this.records.values()].sort((a, b) => a.execution.createdAtMs - b.execution.createdAtMs);
     const changed = new Set<string>();
     for (const record of oldest) {
@@ -250,30 +376,35 @@ export class HelperEvalsStore {
       this.records.delete(record.helperId);
       changed.add(segmentFor(record));
     }
+    return changed;
+  }
+
+  private async prune(): Promise<void> {
     // Whole expired monthly segments are deleted FIFO; compact only the boundary
     // segment when a day/count limit falls within a month (including >5,000 starts).
-    for (const segment of [...changed].sort()) await this.compact(segment);
+    for (const segment of [...this.evictRecords()].sort()) await this.compact(segment);
   }
 
   private async initialize(): Promise<void> {
     if (this.loaded) { await this.verifyRoot(); return; }
+    await this.assertOutsideGitWorktree();
     this.rootIdentity = await ensureContainedPrivateDir(this.baseDir, this.root);
     this.records.clear();
+    this.segmentLines.clear();
     await this.fileStat('index.json'); // Refuse symlinks even when rebuilding an index.
     const segments = (await fsp.readdir(this.root)).filter((name) => SEGMENT_RE.test(name)).sort();
+    const compact = new Set<string>();
     for (const segment of segments) {
-      const body = await this.readFile(segment);
-      if (!body) continue;
-      const lines = body.split('\n');
-      let torn = false;
-      for (let i = 0; i < lines.length; i++) {
-        if (!lines[i]) continue;
+      let lineCount = 0;
+      for await (const { line, terminated } of this.replayLines(segment)) {
+        lineCount++;
+        if (!terminated) compact.add(segment);
+        if (!line) continue;
         let record: HelperLifecycleEvalRecord;
-        try { record = JSON.parse(lines[i]) as HelperLifecycleEvalRecord; }
+        try { record = JSON.parse(line) as HelperLifecycleEvalRecord; }
         catch (err) {
-          if (i !== lines.length - 1 || body.endsWith('\n')) throw err;
+          if (terminated) throw err;
           // telemetry-exempt: recover a torn final append using preceding durable snapshots
-          torn = true;
           break;
         }
         if (record.schemaVersion !== HELPER_EVAL_SCHEMA_VERSION || !UUID_RE.test(record.evalId)
@@ -282,11 +413,27 @@ export class HelperEvalsStore {
         safeId(record.helperId, 'helperId');
         safeId(record.parentAgentId, 'parentAgentId');
         if (record.projectId !== null) safeId(record.projectId, 'projectId');
+        const routingLength = record.routing.length;
+        boundRouting(record);
+        if (routingLength !== record.routing.length) compact.add(segment);
+        // Apply age/count retention while streaming; do not repeatedly sort
+        // every already-retained lifecycle for each line in a monthly replay.
+        if (record.execution.createdAtMs < this.now() - this.retentionMs) {
+          compact.add(segment);
+          continue;
+        }
         this.records.set(record.helperId, record);
+        if (this.records.size > this.maxRecords) {
+          const oldest = [...this.records.values()].reduce((a, b) => a.execution.createdAtMs <= b.execution.createdAtMs ? a : b);
+          this.records.delete(oldest.helperId);
+          compact.add(segmentFor(oldest));
+        }
       }
-      if (torn || !body.endsWith('\n')) await this.compact(segment);
+      this.segmentLines.set(segment, lineCount);
+      const live = [...this.records.values()].filter((r) => segmentFor(r) === segment).length;
+      if (lineCount - live > HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS) compact.add(segment);
     }
-    await this.prune();
+    for (const segment of [...compact].sort()) await this.compact(segment);
     await this.writeIndex();
     this.loaded = true;
   }
@@ -306,7 +453,6 @@ export class HelperEvalsStore {
       const record = structuredClone(existing);
       mutate(record);
       await this.append(record);
-      this.records.set(helperId, record);
       await this.prune();
       await this.writeIndex();
     });
@@ -328,7 +474,7 @@ export class HelperEvalsStore {
           summary: cleanText(input.task, 240).split(/[\r\n]/)[0], taskProfile,
           difficulty: input.difficulty ?? input.decision.requested.difficulty,
         },
-        routing: [helperRoutingSnapshot(input.decision, 'start', taskProfile)], transferredCount: 0,
+        routing: [helperRoutingSnapshot(input.decision, 'start', taskProfile)], totalReroutes: 0, routingTruncated: 0, transferredCount: 0,
         execution: {
           createdAtMs, firstStartedAtMs: null, disposedAtMs: null, wallDurationMs: null, activeRunDurationMs: null,
           runCount: 0, wakeCount: 0, spawnResult: null, turns: 0, turnsWithoutUsage: 0,
@@ -337,7 +483,6 @@ export class HelperEvalsStore {
         outcome: { runOutcome: 'unknown', artifacts: [] },
       };
       await this.append(record);
-      this.records.set(input.helperId, record);
       await this.prune();
       await this.writeIndex();
     });
@@ -358,7 +503,11 @@ export class HelperEvalsStore {
   }
 
   reroute(helperId: string, decision: HelperDecisionRecord): Promise<void> {
-    return this.update(helperId, (record) => { record.routing.push(helperRoutingSnapshot(decision, 'wake_reroute', record.mission.taskProfile)); });
+    return this.update(helperId, (record) => {
+      record.routing.push(helperRoutingSnapshot(decision, 'wake_reroute', record.mission.taskProfile));
+      record.totalReroutes = (record.totalReroutes ?? 0) + 1;
+      boundRouting(record);
+    });
   }
 
   transfer(helperId: string, parentAgentId: string, crossProject: boolean): Promise<void> {

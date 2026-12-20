@@ -5,9 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HelperLifecycleEvalRecord } from '../../shared/helper-evals';
 import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
 import { appLog } from './log-service';
-import { captureHelperEval, HelperEvalsStore, helperArtifactRefs, _setHelperEvalsStoreForTesting } from './helper-evals-store';
+import {
+  captureHelperEval, HelperEvalsStore, helperArtifactRefs, helperRoutingSnapshot, _setHelperEvalsStoreForTesting,
+  HELPER_EVAL_MAX_REROUTES, HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS,
+  HELPER_EVAL_MAX_RECORD_BYTES, HELPER_EVAL_MAX_SEGMENT_BYTES, HELPER_EVAL_MAX_SEGMENT_LINES,
+} from './helper-evals-store';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+const env = vi.hoisted(() => ({ baseDir: '' }));
+vi.mock('./base-dir', () => ({ getBaseDirPath: () => env.baseDir }));
 
 const NOW = Date.UTC(2026, 11, 20);
 const DAY = 86_400_000;
@@ -36,6 +42,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'helper-evals-test-'));
   now = NOW;
+  env.baseDir = baseDir;
   store = new HelperEvalsStore({ baseDir, now: () => now });
 });
 afterEach(async () => {
@@ -121,6 +128,65 @@ describe('pre-write scrubbing and confinement', () => {
     expect(helperArtifactRefs('', [{ kind: 'artifact', ref: '../escape' }, { kind: 'artifact', ref: '/etc/private' }, { kind: 'artifact', ref: 'safe/result.md' }])).toEqual([{ kind: 'artifact', ref: 'safe/result.md' }]);
   });
 
+  it.each([
+    'See [/opt/acme/report.txt]',
+    'artifact:/etc/acme/config.ini',
+    'See //nas.internal/shared/acme/report.txt',
+    'See (/opt/acme/report.txt),/opt/acme/report.txt;/opt/acme/report.txt',
+    'See "/opt/acme/report.txt" `/opt/acme/report.txt` =/opt/acme/report.txt',
+  ])('scrubs delimiter/network paths from persisted mission and handoff: %s', async (local) => {
+    const https = 'https://github.com/org/repo/pull/42';
+    const http = 'http://example.com/Users/public/report.txt';
+    await start('helper', local);
+    await store.handoff('helper', { how: 'copied', at: new Date(now).toISOString(), note: `${local} ${https} ${http}` });
+    const files = await fsp.readdir(store.root);
+    const disk = (await Promise.all(files.map((file) => fsp.readFile(path.join(store.root, file), 'utf8')))).join('\n');
+    for (const path of ['/opt/acme/report.txt', '/etc/acme/config.ini', '//nas.internal/shared/acme/report.txt']) expect(disk).not.toContain(path);
+    expect(disk).toContain(https);
+    expect(disk).toContain(http);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    expect((await reopened.read('helper'))?.mission.summary).toContain('[local-path]');
+    expect((await reopened.read('helper'))?.outcome.artifacts).toContainEqual({ kind: 'pr', ref: https });
+  });
+
+  it.each(['file', 'directory'])('rejects explicit storage inside an ancestor git %s without creating a base directory', async (kind) => {
+    const repo = path.join(baseDir, 'repo');
+    await fsp.mkdir(repo);
+    if (kind === 'directory') await fsp.mkdir(path.join(repo, '.git'));
+    else await fsp.writeFile(path.join(repo, '.git'), 'gitdir: /host-managed/worktree');
+    store = new HelperEvalsStore({ baseDir: path.join(repo, 'nested', '.clubhouse'), now: () => now });
+    await expect(start()).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readdir(repo)).toEqual(['.git']);
+  });
+
+  it('checks the home ancestor for default .clubhouse storage too', async () => {
+    const home = path.join(baseDir, 'home');
+    await fsp.mkdir(path.join(home, '.git'), { recursive: true });
+    env.baseDir = path.join(home, '.clubhouse');
+    store = new HelperEvalsStore({ now: () => now });
+    await expect(start()).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readdir(home)).toEqual(['.git']);
+  });
+
+  it('checks canonical ancestors when a lexical ancestor is a symlink', async () => {
+    const repo = path.join(baseDir, 'repo');
+    const link = path.join(baseDir, 'link');
+    await fsp.mkdir(path.join(repo, '.git'), { recursive: true });
+    await fsp.symlink(repo, link, process.platform === 'win32' ? 'junction' : 'dir');
+    store = new HelperEvalsStore({ baseDir: path.join(link, 'nested'), now: () => now });
+    await expect(start()).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readdir(repo)).toEqual(['.git']);
+  });
+
+  it('refuses subsequent writes if an existing base becomes part of a git worktree', async () => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    const original = await fsp.readFile(file, 'utf8');
+    await fsp.mkdir(path.join(baseDir, '.git'));
+    await expect(store.wake('helper')).rejects.toThrow('Helper eval storage must be outside every git worktree');
+    expect(await fsp.readFile(file, 'utf8')).toBe(original);
+  });
+
   it.each(['../escape', '..', '/Users/alice', 'a\\b', 'C:drive', 'NUL', 'con.txt', 'trailing.', ' leading'])('refuses unsafe identifier %s', async (id) => {
     await expect(start(id)).rejects.toThrow();
     expect(await index()).toEqual({});
@@ -197,6 +263,114 @@ describe('FIFO retention', () => {
     expect(await store.read('old')).toBeUndefined();
     expect(await store.read('new')).toBeDefined();
     expect(await fsp.readFile(path.join(store.root, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+});
+
+describe('bounded routing, segments and restart replay', () => {
+  it('retains the first start and latest 16 reroutes with monotonic counters and compacts redundant updates', async () => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    let previousSize = (await fsp.stat(file)).size;
+    let compacted = false;
+    const total = HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS + 5;
+    for (let i = 1; i <= total; i++) {
+      await store.reroute('helper', decision(`reroute-${i}`));
+      const size = (await fsp.stat(file)).size;
+      if (size < previousSize) compacted = true;
+      previousSize = size;
+      const current = (await store.read('helper'))!;
+      expect(current.routing.length).toBeLessThanOrEqual(1 + HELPER_EVAL_MAX_REROUTES);
+      expect(current).toMatchObject({ totalReroutes: i, routingTruncated: Math.max(0, i - HELPER_EVAL_MAX_REROUTES) });
+    }
+    const record = (await store.read('helper'))!;
+    expect(compacted).toBe(true);
+    expect(record.routing.map((snapshot) => snapshot.decisionId)).toEqual([
+      'decision-start', ...Array.from({ length: HELPER_EVAL_MAX_REROUTES }, (_, i) => `reroute-${total - HELPER_EVAL_MAX_REROUTES + i + 1}`),
+    ]);
+    expect(record.totalReroutes).toBe(total);
+    expect(record.routingTruncated).toBe(total - HELPER_EVAL_MAX_REROUTES);
+    const lines = (await fsp.readFile(file, 'utf8')).trim().split('\n');
+    expect(lines.length).toBeLessThanOrEqual(1 + HELPER_EVAL_MAX_REDUNDANT_SNAPSHOTS);
+    expect((await fsp.stat(file)).size).toBeLessThanOrEqual(HELPER_EVAL_MAX_SEGMENT_BYTES);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    expect(await reopened.read('helper')).toEqual(record);
+    await reopened.reroute('helper', decision('after-restart'));
+    expect(await reopened.read('helper')).toMatchObject({ totalReroutes: total + 1, routingTruncated: total + 1 - HELPER_EVAL_MAX_REROUTES });
+  });
+
+  it('bounds and compacts routing histories from earlier schema-v1 snapshots during replay', async () => {
+    await start();
+    const record = (await store.read('helper'))!;
+    const total = HELPER_EVAL_MAX_REROUTES + 5;
+    delete record.totalReroutes;
+    delete record.routingTruncated;
+    record.routing.push(...Array.from({ length: total }, (_, i) => helperRoutingSnapshot(decision(`legacy-${i}`), 'wake_reroute')));
+    const file = path.join(store.root, segment(now));
+    await fsp.writeFile(file, JSON.stringify(record) + '\n');
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    const loaded = (await reopened.read('helper'))!;
+    expect(loaded.routing).toHaveLength(1 + HELPER_EVAL_MAX_REROUTES);
+    expect(loaded).toMatchObject({ totalReroutes: total, routingTruncated: 5 });
+    const disk = JSON.parse((await fsp.readFile(file, 'utf8')).trim()) as HelperLifecycleEvalRecord;
+    expect(disk.routing).toHaveLength(1 + HELPER_EVAL_MAX_REROUTES);
+    expect(disk.totalReroutes).toBe(total);
+  });
+
+  it('compacts byte-heavy updates even before the redundant snapshot limit', async () => {
+    const budget = 4 * 1024;
+    store = new HelperEvalsStore({ baseDir, now: () => now, segmentMaxBytes: budget });
+    await start();
+    for (let i = 0; i < 8; i++) {
+      await store.wake('helper');
+      expect((await fsp.stat(path.join(store.root, segment(now)))).size).toBeLessThanOrEqual(budget);
+    }
+    const lines = (await fsp.readFile(path.join(store.root, segment(now)), 'utf8')).trim().split('\n');
+    expect(lines.length).toBeLessThan(9);
+    expect((await store.read('helper'))?.execution.wakeCount).toBe(8);
+    expect((await new HelperEvalsStore({ baseDir, now: () => now, segmentMaxBytes: budget }).read('helper'))?.execution.wakeCount).toBe(8);
+  });
+
+  it('evicts oldest lifecycles if compacted live records alone exceed the segment budget', async () => {
+    const budget = 4 * 1024;
+    store = new HelperEvalsStore({ baseDir, now: () => now, segmentMaxBytes: budget });
+    for (let i = 0; i < 8; i++) { now++; await start(`helper-${i}`); }
+    expect((await fsp.stat(path.join(store.root, segment(now)))).size).toBeLessThanOrEqual(budget);
+    expect(await store.read('helper-0')).toBeUndefined();
+    expect(await store.read('helper-7')).toBeDefined();
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now, segmentMaxBytes: budget });
+    expect(await reopened.read('helper-0')).toBeUndefined();
+    expect(await reopened.read('helper-7')).toBeDefined();
+  });
+
+  it('rejects oversized sparse segments before opening/allocating a segment read and preserves existing files', async () => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    const oldIndex = await fsp.readFile(path.join(store.root, 'index.json'), 'utf8');
+    await fsp.truncate(file, HELPER_EVAL_MAX_SEGMENT_BYTES + 1);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    const open = vi.spyOn(fsp, 'open');
+    await expect(reopened.wake('helper')).rejects.toThrow('Helper eval segment exceeds byte limit');
+    expect(open).not.toHaveBeenCalled();
+    expect((await fsp.stat(file)).size).toBe(HELPER_EVAL_MAX_SEGMENT_BYTES + 1);
+    expect(await fsp.readFile(path.join(store.root, 'index.json'), 'utf8')).toBe(oldIndex);
+  });
+
+  it('rejects a huge individual replay line within the segment budget', async () => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    await fsp.writeFile(file, 'x'.repeat(HELPER_EVAL_MAX_RECORD_BYTES + 1));
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    await expect(reopened.read('helper')).rejects.toThrow('Helper eval record exceeds byte limit');
+    expect((await fsp.stat(file)).size).toBe(HELPER_EVAL_MAX_RECORD_BYTES + 1);
+  });
+
+  it('rejects excessive tiny replay lines within the byte budget', async () => {
+    await start();
+    const file = path.join(store.root, segment(now));
+    await fsp.writeFile(file, '\n'.repeat(HELPER_EVAL_MAX_SEGMENT_LINES + 1));
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    await expect(reopened.read('helper')).rejects.toThrow('Helper eval segment exceeds line limit');
+    expect((await fsp.stat(file)).size).toBe(HELPER_EVAL_MAX_SEGMENT_LINES + 1);
   });
 });
 

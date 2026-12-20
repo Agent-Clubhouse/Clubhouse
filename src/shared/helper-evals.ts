@@ -56,7 +56,11 @@ export interface HelperLifecycleEvalRecord {
     removedParts?: string[];
     accessLevel?: string;
   };
+  /** First start plus the latest bounded reroutes; older snapshots may be omitted. */
   routing: HelperRoutingSnapshot[];
+  /** Monotonic host counters; absent only in earlier schema-v1 records. */
+  totalReroutes?: number;
+  routingTruncated?: number;
   transferredCount: number;
   execution: {
     createdAtMs: number;
