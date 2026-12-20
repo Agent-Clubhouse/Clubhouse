@@ -374,6 +374,52 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
+  it('drains a run synchronously enqueued by an observer during a non-recursive nextQueued branch and bounds re-entrancy', async () => {
+    const h = setup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    // Exhaust MAX_RUNS_PER_HOUR - 1 starts so the next run hits the cap and any queued follower hits hourly_limit.
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      h.engine.runNow(action.id);
+      await flush();
+    }
+    let reentered = false;
+    h.hooks.observe.mockImplementation((observation) => {
+      if (!reentered && observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
+        reentered = true;
+        h.engine.runNow(action.id);
+      }
+    });
+    h.engine.runNow(action.id);
+    h.engine.runNow(action.id);
+    await flush();
+    expect(reentered).toBe(true);
+    const skipped = h.history(action.id).filter((run) => run.outcome === 'skipped');
+    expect(skipped).toHaveLength(2);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+
+    // Pathological unconditional re-entry terminates deterministically without hanging.
+    const h2 = setup();
+    h2.engine.start();
+    const a2 = h2.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    for (let i = 0; i < MAX_RUNS_PER_HOUR - 1; i++) {
+      h2.engine.runNow(a2.id);
+      await flush();
+    }
+    let reentries = 0;
+    h2.hooks.observe.mockImplementation((observation) => {
+      if (observation.type === 'run' && observation.reasonCode === 'hourly_limit') {
+        reentries++;
+        h2.engine.runNow(a2.id);
+      }
+    });
+    h2.engine.runNow(a2.id);
+    h2.engine.runNow(a2.id);
+    await flush();
+    expect(reentries).toBe(MAX_QUEUED_RUNS + 1);
+    expect(h2.engine.isRunning(a2.id)).toBe(false);
+  });
+
   it.each(['turned_off', 'deleted'] as const)('does not recancel a queue already dropped as %s', async (reason) => {
     let release!: () => void;
     const h = setup({ stepImpl: (step) => new Promise((resolve) => {

@@ -1768,8 +1768,12 @@ export class ActionsEngine {
     try {
       next = await this.runOnce(action, trigger, chain, runId, runEpoch, queued);
       // Recheck synchronously before finally deletes running so a microtask
-      // enqueued while settling runOnce cannot be dropped.
-      if (!next) next = this.nextQueued(action.id);
+      // enqueued while settling runOnce — or a synchronous observer re-entry
+      // during a non-recursive nextQueued branch — cannot be dropped.
+      let rechecks = 0;
+      while (!next && (this.running.get(action.id)?.length ?? 0) > 0 && rechecks++ < MAX_QUEUED_RUNS) {
+        next = this.nextQueued(action.id);
+      }
     } finally {
       if (!next) this.running.delete(action.id);
     }
