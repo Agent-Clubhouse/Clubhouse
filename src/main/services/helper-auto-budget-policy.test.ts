@@ -227,8 +227,12 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
 
     // Single-provider setup: A is still admitted while below its reserve ceiling.
     const single = decide([a], { usePacing: true });
-    expect(single).toMatchObject({ ok: true, key: A, reason: 'only_candidate' });
-    expect(single.burnPacing).toMatchObject({ steerableHeadroomBp: 0, demotedNoSteerableHeadroom: true });
+    expect(single).toMatchObject({
+      ok: true,
+      key: A,
+      reason: 'only_candidate',
+      burnPacing: { steerableHeadroomBp: 0, demotedNoSteerableHeadroom: true },
+    });
   });
 
   it('ranks qualified candidates by coast-to-reset pressure, favoring surplus over overshoot across staggered resets', () => {
@@ -237,11 +241,15 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
     const a = withBurn(candidate(A, 50, 36), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
     const b = withBurn(candidate(B, 30, 144), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
     const result = decide([a, b], { usePacing: true });
-    expect(result).toMatchObject({ ok: true, key: A, reason: 'pacing_end_of_week' });
-    expect(result.burnPacing).toMatchObject({
-      projectedSurplusBp: 2200,
-      projectedOvershootBp: 0,
-      usedForRanking: true,
+    expect(result).toMatchObject({
+      ok: true,
+      key: A,
+      reason: 'pacing_end_of_week',
+      burnPacing: {
+        projectedSurplusBp: 2200,
+        projectedOvershootBp: 0,
+        usedForRanking: true,
+      },
     });
     expect(result.evaluations[1].burnPacing).toMatchObject({
       projectedSurplusBp: 0,
@@ -305,8 +313,12 @@ describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
       usePacing: true,
       providerRules: [{ id: 'r1', provider: B, startMs: NOW - HOUR, endMs: NOW + HOUR, createdAtMs: NOW - 2 * HOUR, zone: 'UTC' }],
     });
-    expect(ruled).toMatchObject({ ok: true, key: B, reason: 'scheduled_provider' });
-    expect(ruled.burnPacing?.usedForRanking).toBe(false);
+    expect(ruled).toMatchObject({
+      ok: true,
+      key: B,
+      reason: 'scheduled_provider',
+      burnPacing: { usedForRanking: false },
+    });
   });
 
   it('uses combinedActiveHelperLoad across matched Annex peers to break coast-to-reset ties', () => {
