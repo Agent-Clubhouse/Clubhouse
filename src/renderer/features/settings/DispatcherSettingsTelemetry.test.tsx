@@ -1,93 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { DISPATCHER_OFF, type DispatcherState } from '../../../shared/dispatcher-types';
-import { DEFAULT_DISPATCHER_PERSONALITY } from '../../../shared/dispatcher-personality';
-import { NO_DISPATCHER_SETUP } from '../../../shared/dispatcher-setup';
 import { emptyUsageSplit } from '../../../shared/dispatcher-usage';
-import { parseRendererBatch, type RendererBatch, type RendererItem } from '../../../shared/telemetry/renderer-protocol';
-import type { OrchestratorInfo } from '../../../shared/types';
+import { createTelemetryBridge, expectActionFailed, flushEmitted } from '../../telemetry/__test-utils__/action-telemetry-fixture.qa';
 import {
   _resetRendererTelemetryForTests,
   _setStateForTests,
-  flushTelemetry,
   initRendererTelemetry,
 } from '../../telemetry/facade';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useAgentDetailsStore } from '../agents/details/detailsStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { DispatcherSettingsView } from './DispatcherSettingsView';
-
-function createTelemetryBridge(initialState = { enabled: true, level: 'standard' as const }) {
-  return {
-    emit: vi.fn<(batch: RendererBatch) => void>(),
-    rendererReady: vi.fn(),
-    getState: vi.fn(() => Promise.resolve(initialState)),
-    onStateChanged: vi.fn(() => () => {}),
-  };
-}
-
-function flushEmitted(bridge: ReturnType<typeof createTelemetryBridge>): RendererItem[] {
-  flushTelemetry();
-  return bridge.emit.mock.calls.flatMap(([batch]) => parseRendererBatch(batch));
-}
-
-function expectActionFailed(items: RendererItem[], action: string, secretCanary: string): void {
-  expect(items.map((item) => item.t)).toEqual(['event', 'exception']);
-  const [eventItem, exceptionItem] = items;
-  expect(eventItem).toMatchObject({
-    t: 'event',
-    name: 'clubhouse.ui.action_failed',
-    attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
-      { key: 'error.type', kind: 'enum', value: 'unknown' },
-    ]),
-  });
-  expect(exceptionItem).toMatchObject({
-    t: 'exception',
-    handled: true,
-    errorType: 'Error',
-    attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
-    ]),
-  });
-  expect(JSON.stringify(items)).not.toContain(secretCanary);
-}
-
-const cli = (id: string, displayName: string): OrchestratorInfo =>
-  ({ id, displayName, shortName: displayName, capabilities: { permissions: true } }) as unknown as OrchestratorInfo;
-
-function makeState(over: Partial<DispatcherState> = {}): DispatcherState {
-  return {
-    ...DISPATCHER_OFF,
-    enabled: true,
-    flagOn: true,
-    savedOn: true,
-    offReason: null,
-    classic: false,
-    running: false,
-    agentId: 'disp',
-    path: 'dispatcher-folder',
-    config: {
-      id: 'disp',
-      name: 'Rosie',
-      color: 'indigo',
-      createdAt: 'now',
-      orchestrator: 'codex-cli',
-      idleSleep: 'never',
-      runtimeMode: 'chat',
-      access: 'full_access',
-      freeAgentMode: true,
-    },
-    chatAgentId: 'disp-chat',
-    chatPath: 'dispatcher-chat-folder',
-    chatRunning: false,
-    behavior: { level: 'standard', provider: 'codex-cli', auto: { ready: true } },
-    models: { byHand: false, chat: null, work: null },
-    personality: DEFAULT_DISPATCHER_PERSONALITY,
-    setup: NO_DISPATCHER_SETUP,
-    ...over,
-  };
-}
+import { cli, makeState } from './__test-utils__/dispatcher-settings-fixture.qa';
 
 describe('DispatcherSettingsView failure telemetry (#4729)', () => {
   let telemetryBridge: ReturnType<typeof createTelemetryBridge>;

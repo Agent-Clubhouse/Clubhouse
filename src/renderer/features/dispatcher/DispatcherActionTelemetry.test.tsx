@@ -2,12 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID, type DispatcherState } from '../../../shared/dispatcher-types';
 import { DEFAULT_DISPATCHER_PERSONALITY } from '../../../shared/dispatcher-personality';
-import { parseRendererBatch, type RendererBatch, type RendererItem } from '../../../shared/telemetry/renderer-protocol';
+import { createTelemetryBridge, expectActionFailed, flushEmitted } from '../../telemetry/__test-utils__/action-telemetry-fixture.qa';
 import type { Agent, OrchestratorInfo } from '../../../shared/types';
 import {
   _resetRendererTelemetryForTests,
   _setStateForTests,
-  flushTelemetry,
   initRendererTelemetry,
 } from '../../telemetry/facade';
 import { useAgentStore } from '../../stores/agentStore';
@@ -18,42 +17,6 @@ import { ClearChatHost, requestClearChat, requestStartFresh, StartFreshHost } fr
 import { DispatcherSetup } from './DispatcherSetup';
 import { useDispatcherStore } from './dispatcherStore';
 import { useSetupDraftStore } from './setupDraft';
-
-function createTelemetryBridge(initialState = { enabled: true, level: 'standard' as const }) {
-  return {
-    emit: vi.fn<(batch: RendererBatch) => void>(),
-    rendererReady: vi.fn(),
-    getState: vi.fn(() => Promise.resolve(initialState)),
-    onStateChanged: vi.fn(() => () => {}),
-  };
-}
-
-function flushEmitted(bridge: ReturnType<typeof createTelemetryBridge>): RendererItem[] {
-  flushTelemetry();
-  return bridge.emit.mock.calls.flatMap(([batch]) => parseRendererBatch(batch));
-}
-
-function expectActionFailed(items: RendererItem[], action: string, secretCanary: string): void {
-  expect(items.map((item) => item.t)).toEqual(['event', 'exception']);
-  const [eventItem, exceptionItem] = items;
-  expect(eventItem).toMatchObject({
-    t: 'event',
-    name: 'clubhouse.ui.action_failed',
-    attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
-      { key: 'error.type', kind: 'enum', value: 'unknown' },
-    ]),
-  });
-  expect(exceptionItem).toMatchObject({
-    t: 'exception',
-    handled: true,
-    errorType: 'Error',
-    attrs: expect.arrayContaining([
-      { key: 'clubhouse.ui.action', kind: 'enum', value: action },
-    ]),
-  });
-  expect(JSON.stringify(items)).not.toContain(secretCanary);
-}
 
 const cli = (id: string, displayName: string): OrchestratorInfo =>
   ({ id, displayName, shortName: displayName, capabilities: { permissions: true } }) as unknown as OrchestratorInfo;
