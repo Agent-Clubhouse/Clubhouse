@@ -81,7 +81,9 @@ export function CanvasHubView() {
   </div>;
 }
 export function CanvasSwitcher() {
-  const projectId = useProjectStore(s => s.activeProjectId);
+  const explorerTab = useUIStore(s => s.explorerTab);
+  const activeProjectId = useProjectStore(s => s.activeProjectId);
+  const projectId = explorerTab === 'plugin:app:canvas' ? undefined : activeProjectId;
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
   const name = store(s => s.canvases.find(c => c.id === s.activeCanvasId)?.name ?? 'Canvas');
   const sections = useSections();
