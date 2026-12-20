@@ -650,19 +650,22 @@ it('bounds retained dropped baselines to 128 projects and falls back to a cold d
   const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-agent-watcher-evict-'));
   let pathExistsSpy: ReturnType<typeof vi.spyOn> | undefined;
   try {
-    await listDurable(projectPath);
+    await initializeDurableProject(projectPath);
     await updateDurableConfig(projectPath, agent('first').id, { model: 'after-eviction' }, async () => {
       watchers[0].fire('change', 'agents.json');
       expect(peekCachedDurableConfig(projectPath, agent('first').id)).toBeNull();
       for (let i = 0; i < 128; i++) {
         const extraProject = path.join(extraRoot, `project-${i}`);
+        const extraId = `durable_evict_${i}`;
         fs.mkdirSync(path.join(extraProject, '.clubhouse'), { recursive: true });
         fs.writeFileSync(
           path.join(extraProject, '.clubhouse', 'agents.json'),
-          JSON.stringify([{ ...agent('first'), id: `durable_evict_${i}` }]),
+          JSON.stringify([{ ...agent('first'), id: extraId }]),
         );
-        await listDurable(extraProject);
+        await initializeDurableProject(extraProject);
+        expect(peekCachedDurableConfig(extraProject, extraId)).not.toBeNull();
         watchers.at(-1)!.fire('change', 'agents.json');
+        expect(peekCachedDurableConfig(extraProject, extraId)).toBeNull();
       }
       pathExistsSpy = vi.spyOn(fsUtils, 'pathExists');
     });
