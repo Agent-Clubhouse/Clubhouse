@@ -428,7 +428,7 @@ test('a native subframe in a registered exact-profile guest reaches and fails th
       });
       const liveProof = () => app.electronApp.evaluate(() => {
         const state = (globalThis as any).__agentArtifactProof;
-        return state.subframeProof ? { ...state.subframeProof, retired: state.frameView.guest.webContents.isDestroyed() } : null;
+        return state.subframeProof ? { ...state.subframeProof, retired: state.frameView.guest.isDestroyed() || state.frameView.guest.webContents.isDestroyed() } : null;
       });
       await expect.poll(liveProof).toEqual({
         mainAccepted: true, subframeDenied: true, reboundSubframeDenied: true,
