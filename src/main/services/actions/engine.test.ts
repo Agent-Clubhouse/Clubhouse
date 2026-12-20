@@ -342,6 +342,38 @@ describe('queued runs at shutdown (#4437)', () => {
     expect(h.engine.isRunning(action.id)).toBe(false);
   });
 
+  it('drains a post-restart run enqueued by a microtask during stale shutdown cancellation', async () => {
+    const h = setup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: weekdays9, steps: [notify], overlap: 'queue' }, user);
+    let postRestartId = '';
+    let stopped = false;
+    let restarted = false;
+    h.hooks.observe.mockImplementation((observation) => {
+      if (!stopped && observation.type === 'run' && observation.outcome === 'done') {
+        stopped = true;
+        queueMicrotask(() => h.engine.stop());
+      } else if (!restarted && observation.type === 'run' && observation.reasonCode === 'shutdown') {
+        restarted = true;
+        queueMicrotask(() => {
+          h.engine.start();
+          postRestartId = h.engine.runNow(action.id);
+        });
+      }
+    });
+    const firstId = h.engine.runNow(action.id);
+    const preStopQueuedId = h.engine.runNow(action.id);
+    await flush();
+    expect(postRestartId).toBeTruthy();
+    expect(h.stepCalls).toHaveLength(2);
+    expect(h.history(action.id)).toMatchObject([
+      { id: firstId, outcome: 'done' },
+      { id: preStopQueuedId, outcome: 'cancelled', reason: 'Clubhouse closed before it started' },
+      { id: postRestartId, outcome: 'done' },
+    ]);
+    expect(h.engine.isRunning(action.id)).toBe(false);
+  });
+
   it.each(['turned_off', 'deleted'] as const)('does not recancel a queue already dropped as %s', async (reason) => {
     let release!: () => void;
     const h = setup({ stepImpl: (step) => new Promise((resolve) => {

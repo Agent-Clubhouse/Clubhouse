@@ -1767,6 +1767,9 @@ export class ActionsEngine {
     let next: { action: Action; run: QueuedRun } | null = null;
     try {
       next = await this.runOnce(action, trigger, chain, runId, runEpoch, queued);
+      // Recheck synchronously before finally deletes running so a microtask
+      // enqueued while settling runOnce cannot be dropped.
+      if (!next) next = this.nextQueued(action.id);
     } finally {
       if (!next) this.running.delete(action.id);
     }
