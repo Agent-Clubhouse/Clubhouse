@@ -61,6 +61,17 @@ vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () 
 vi.mock('../agent-runtime', () => {
   const runtime = {
     kind: 'chat', getState: () => h.chatState,
+    getPendingSnapshot: () => {
+      const questions = new Set<string>();
+      const permissions = new Set<string>();
+      for (const event of h.transcript ?? []) {
+        if (event.type === 'question') questions.add(event.data.requestId);
+        if (event.type === 'question_resolved') questions.delete(event.data.requestId);
+        if (event.type === 'permission_request') permissions.add(event.data.requestId);
+        if (event.type === 'permission_resolved') permissions.delete(event.data.requestId);
+      }
+      return { pendingQuestionIds: [...questions], pendingPermissionIds: [...permissions] };
+    },
     readTranscript: async () => {
       h.transcriptReads++;
       h.transcriptRead?.();
@@ -335,6 +346,7 @@ describe('stall alert delivery (#5508)', () => {
 
   it.each(['question', 'permission'] as const)('uses a scrubbed cached %s only when transcript reading is unavailable', async (reason) => {
     h.chatState = reason === 'question' ? 'waiting_input' : 'waiting_permission';
+    h.transcript = reason === 'question' ? [questionEvent()] : [permissionEvent()];
     h.transcriptFailed = true;
     createAction({ trigger: waitTrigger, steps: message('Triage') }, { kind: 'user' });
     publishAppEvent({
@@ -390,6 +402,23 @@ describe('stall alert delivery (#5508)', () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(vi.mocked(h.deliver).mock.calls[0][0].text).toContain('Triage the stall');
     expect(deliveredSummary()).toContain('Pending question');
+  });
+
+  it.each(['read revoked', 'question replaced'] as const)('passes a final guarded Dispatcher admission that rejects %s while still waiting', async (change) => {
+    h.allowDispatcherSelf = true;
+    h.chatState = 'waiting_input';
+    h.running.add('disp');
+    h.transcript = [questionEvent()];
+    createAction({ trigger: waitTrigger, steps: message('Triage') }, { kind: 'dispatcher' });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    const request = vi.mocked(h.deliver).mock.calls[0][0];
+    expect(request.wakeBeforeSend).toBe(true);
+    expect(request.messageOptions).toMatchObject({ clientQueue: true, restartQueue: true });
+    expect(request.admission()).toBe(true);
+    if (change === 'read revoked') h.allowDispatcherSelf = false;
+    else h.transcript = [{ ...questionEvent(), data: { ...questionEvent().data, requestId: 'replacement' } }];
+    expect(request.admission()).toBe(false);
+    expect(() => request.messageOptions.stillAllowed()).toThrow('pending interaction');
   });
 });
 

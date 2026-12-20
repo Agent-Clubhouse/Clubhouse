@@ -160,9 +160,10 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
         const slice = await runtime.readTranscript();
         if (!facts.isWaiting?.(id) || getAgentRuntime(id) !== runtime) return {};
         const pending = pendingInteractions(slice.events ?? []);
+        const current = runtime.getPendingSnapshot?.();
         return {
-          pendingQuestion: summarizePendingQuestions(pending.pendingQuestions)[0],
-          pendingPermission: summarizePendingPermissions(pending.pendingPermissions)[0],
+          pendingQuestion: summarizePendingQuestions(pending.pendingQuestions.filter((event) => current?.pendingQuestionIds.includes(event.data.requestId)))[0],
+          pendingPermission: summarizePendingPermissions(pending.pendingPermissions.filter((event) => current?.pendingPermissionIds.includes(event.data.requestId)))[0],
         };
       } catch {
         // telemetry-exempt: still-waiting hook/queue or scrubbed bus data supplies the fallback.
@@ -179,6 +180,22 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
       },
     }));
     return { pendingPermission: summarizePendingPermissions(permissions)[0] };
+  },
+  stallAdmission: (id) => {
+    const runtime = getAgentRuntime(id);
+    const session = runtime?.getSessionId?.();
+    const requests = () => {
+      if (runtime?.kind === 'chat') {
+        const snapshot = runtime.getPendingSnapshot?.();
+        return snapshot && (snapshot.pendingQuestionIds.length || snapshot.pendingPermissionIds.length)
+          ? JSON.stringify([snapshot.pendingQuestionIds, snapshot.pendingPermissionIds]) : undefined;
+      }
+      return JSON.stringify(listPendingForAgent(id).map((permission) => permission.requestId));
+    };
+    const before = requests();
+    // Unknown chat request identities fail closed. Transcript availability is independent
+    // of this synchronous snapshot, so unavailable transcript reads still have a safe fallback.
+    return () => getAgentRuntime(id) === runtime && runtime?.getSessionId?.() === session && before !== undefined && requests() === before;
   },
   agentName: (id) => parseAgentAddress(id).machine ? remoteActionAgent(id)?.name : isDispatcherAgentId(id) ? dispatcherDisplayName() : knownAgent(id)?.name,
   isQuickAgent: (id) => knownAgent(id)?.quick === true,
@@ -281,6 +298,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
   const background = req.owner.kind === 'app' || req.owner.kind === 'dispatcher';
   const inboxId = dispatcherInboxId(req.targetId);
   if (background) noteDispatcherBackgroundWork(inboxId);
+  // Dispatcher delivery owns beforeInput; retain the source fence as stillAllowed too.
+  const { beforeInput: _beforeInput, ...messageOptions } = req.messageOptions ?? {};
   try {
     const delivery = await deliverToDispatcher({
       senderId: req.senderId,
@@ -293,7 +312,8 @@ async function deliverActionToDispatcher(req: DispatcherStepDelivery): Promise<{
       toolName: 'action',
       args: { actionId: req.actionId },
       fromAction: true,
-      ...(req.messageOptions && { messageOptions: req.messageOptions }),
+      ...(req.stallAdmission && { admission: req.stallAdmission, wakeBeforeSend: true }),
+      ...(req.messageOptions && { messageOptions }),
     });
     if (background && !delivery.delivered) clearDispatcherBackgroundWork(inboxId);
     return delivery;

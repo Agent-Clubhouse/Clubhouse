@@ -148,6 +148,8 @@ export interface EngineFacts {
   isWaiting?(agentId: string): boolean;
   /** Undefined means transcript unavailable: a still-waiting bus payload may be used instead. */
   pendingStallSummary?(agentId: string): Promise<StallPendingSummary | undefined>;
+  /** Capture live request identities for a synchronous final input fence. */
+  stallAdmission?(agentId: string): () => boolean;
   /**
    * Why a sleeping agent last went to sleep in this app session: `'idle'` is an
    * automatic idle sleep. Undefined if it is running or it isn't known.
@@ -192,6 +194,8 @@ export interface StepContext {
   trigger?: ActionRunTrigger;
   /** Re-read and authorize immediately before delivery. Never copied into run history. */
   stallSummary?: () => Promise<string>;
+  /** Refuse a materialized pending summary after its source authority or request changes. */
+  stallAdmission?: () => boolean;
   deliveryChanged?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void;
 }
 
@@ -1686,9 +1690,12 @@ export class ActionsEngine {
     this.fire(action, trigger, wait.chain);
   }
 
-  private async stallSummary(owner: ActionOwner, agentId: string, summary: string): Promise<string> {
+  private async stallSummary(owner: ActionOwner, agentId: string, summary: string, protect: (admission: () => boolean) => void): Promise<string> {
+    protect(() => true); // A generic alert contains no pending interaction text.
     const allowed = () => this.started && this.canReadAgent(owner, agentId) && this.deps.facts.isWaiting?.(agentId) === true;
     if (!allowed()) return summary;
+    const sourceCurrent = this.deps.facts.stallAdmission?.(agentId) ?? (() => true);
+    const cached = this.waitingSummaries.get(agentId);
     let pending: StallPendingSummary | undefined;
     try {
       pending = await this.deps.facts.pendingStallSummary?.(agentId);
@@ -1696,10 +1703,11 @@ export class ActionsEngine {
       // telemetry-exempt: a transcript failure keeps the generic alert and still-waiting cached fallback.
     }
     // The transcript read may cross a permission change or a resolved question.
-    if (!allowed()) return summary;
+    if (!allowed() || !sourceCurrent()) return summary;
     pending ??= this.waitingSummaries.get(agentId);
     const question = pending?.pendingQuestion?.questions[0];
     const permission = pending?.pendingPermission;
+    if (question || permission) protect(() => allowed() && sourceCurrent() && this.waitingSummaries.get(agentId) === cached);
     if (question) {
       summary += ` Pending question: ${question.header ? `${stallText(question.header, 200)}: ` : ''}${stallText(question.prompt, 1000)}`;
       if (question.options?.length) summary += ` Options: ${question.options.slice(0, 4).map((option) => stallText(option.label, 200)).join(' | ')}`;
@@ -2050,8 +2058,12 @@ export class ActionsEngine {
       };
       try {
         const stall = this.stallDeliveries.get(trigger);
+        let admission = () => true;
         result = await this.deps.steps.run(step, { action, runId, stepIndex, dispatcherAgentId: this.deps.facts.dispatcherAgentId?.(), chain: [...chain, actionId], trigger, deliveryChanged,
-          ...(stall && { stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary) }),
+          ...(stall && {
+            stallSummary: () => this.stallSummary(action.owner, stall.agentId, stall.summary, (check) => { admission = check; }),
+            stallAdmission: () => admission(),
+          }),
         });
       } catch (err) {
         // telemetry-exempt: recorded on the run and reported as a mechanical failure below

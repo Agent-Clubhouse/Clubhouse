@@ -9,6 +9,7 @@ vi.mock('../agent-runtime', () => ({
 import { resetAppEventBus } from '../app-event-bus';
 import { actionMessage, createStepRunner, type StepDeps } from './steps';
 import type { StepContext } from './engine';
+import type { RuntimeSendOptions } from '../../../shared/chat';
 
 const ctx: StepContext = {
   action: { id: 'a1', name: 'Morning', trigger: { kind: 'once', at: 1 }, steps: [], overlap: 'skip', owner: { kind: 'user' }, enabled: true, createdAt: 0, updatedAt: 0 },
@@ -38,6 +39,47 @@ beforeEach(() => {
 });
 
 describe('step runner', () => {
+  it('fences local runtime input after an asynchronous send preparation', async () => {
+    let allowed = true;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const sent: string[] = [];
+    const sendMessage = vi.fn(async (text: string, options: RuntimeSendOptions) => {
+      await held;
+      options.beforeInput?.();
+      sent.push(text);
+      return { delivery: 'delivered' };
+    });
+    runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+    const pending = createStepRunner(deps()).run({ kind: 'message', agentId: 'pm', text: 'Triage' }, {
+      ...ctx, stallSummary: async () => 'Pending question: private local question', stallAdmission: () => allowed,
+    });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    const options = vi.mocked(sendMessage).mock.calls[0][1];
+    expect(options).toMatchObject({ clientQueue: true, restartQueue: true });
+    allowed = false;
+    expect(() => options.stillAllowed?.()).toThrow('pending interaction');
+    const refused = expect(pending).rejects.toThrow('pending interaction');
+    release();
+    await refused;
+    expect(sent).toEqual([]);
+  });
+
+  it('wakes local targets without a pending-text mission and retains admission through wake I/O', async () => {
+    let allowed = true;
+    const d = deps({ wake: vi.fn(async (request: Parameters<StepDeps['wake']>[0]) => {
+      allowed = false;
+      expect(request.mission).toBeUndefined();
+      expect(request.admission?.()).toBe(false);
+      return { ok: false, text: 'Admission revoked' };
+    }) });
+    const result = await createStepRunner(d).run({ kind: 'wake', agentId: 'pm', prompt: 'Triage' }, {
+      ...ctx, stallSummary: async () => 'Pending permission: private local detail', stallAdmission: () => allowed,
+    });
+    expect(result).toMatchObject({ outcome: 'failed' });
+    expect(d.wake).toHaveBeenCalled();
+  });
+
   it.each(['message', 'wake', 'promptless wake'] as const)('fences delivery-only stall summaries for Dispatcher %s steps', async (kind) => {
     const deliver = vi.fn<NonNullable<StepDeps['dispatcher']>['deliver']>(async () => ({ delivered: true, woke: true }));
     const d = deps({ dispatcher: { is: () => true, deliver } });
