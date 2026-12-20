@@ -658,7 +658,7 @@ describe('initAppEventBridge', () => {
           expect(state.agents.q1.status).toBe('running');
           return { ok: true, message: 'Deleted', deleted: true };
         });
-        window.clubhouse.agent.killAgent = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(window.clubhouse.agent.killAgent).mockResolvedValueOnce(undefined);
         vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(null);
         vi.mocked(window.clubhouse.agent.readQuickSummary).mockResolvedValue(null);
         vi.mocked(consumeCancelled).mockReturnValueOnce(true);
@@ -731,7 +731,7 @@ describe('initAppEventBridge', () => {
         vi.mocked(window.clubhouse.agent.readQuickSummary).mockReturnValue(read);
         const onExit = vi.mocked(window.clubhouse.pty.onExit).mock.calls[0][0];
         let exit: Promise<void> | undefined;
-        window.clubhouse.agent.killAgent = vi.fn().mockImplementation(async () => {
+        vi.mocked(window.clubhouse.agent.killAgent).mockImplementationOnce(async () => {
           if (duringKill) {
             // onExit enters its read before killAgent resolves and the delete
             // path has a chance to schedule its fallback (ordering A).
