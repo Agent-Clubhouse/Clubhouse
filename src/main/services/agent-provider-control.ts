@@ -215,7 +215,8 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
         summaryBytes: Buffer.byteLength(handoff.summary, 'utf8'),
       }
     : { present: false };
-  const blocked = state !== 'sleeping' ? `agent_${state}`
+  const blocked = config.managed?.plugins?.length && !intent ? 'managed_plugin_move_requires_v2'
+    : state !== 'sleeping' ? `agent_${state}`
     : hasSessionCaptureFailure(agentId) ? 'session_capture_failed'
     : !availability.available ? 'orchestrator_unavailable'
       : ((providerId !== current.id && legacyRules) || !provider.getCapabilities().permissions || !accessLevelsFor(providerId, mode.mode === 'chat' ? 'chat' : 'terminal').includes(agentAccess(config, projectPath))) ? 'incompatible_permissions'
@@ -272,6 +273,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   }
   return {
     agentId, savedProvider: current.id, activeProvider, provider: providerId, state, expectedState,
+    ...(managedPlan && { compatibility: managedPlan.compatibility, sourceCompatibility: managedPlan.sourceCompatibility, carryOver: managedPlan.carryOver, preconditionDigest: expectedState }),
     available: availability.available, availabilityMeaning: 'local_cli_only' as const,
     instructions, instructionScope: intent && config.managed ? 'managed_composition' as const : 'native_primary_only' as const, targetRuntime: mode.mode, blocked, canSave: blocked === null,
     historyRetained: true, contextTransferred: false,

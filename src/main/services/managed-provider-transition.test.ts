@@ -1,3 +1,5 @@
+import { BUILTIN_PROVIDER_IDS } from '../../shared/providers/descriptors';
+import type { LoadedPluginEntry } from './managed-agents/projection';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
@@ -12,11 +14,12 @@ import { setGrantedSkills } from './managed-agents/delivery';
 import { CODEX_HELPER_TOOLS_NOTE } from './managed-agents/codex-helper-note';
 
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: vi.fn(), lstat: vi.fn() }));
-const state = vi.hoisted(() => ({ catalog: '', revision: 1, text: 'managed instructions', missing: false, runtime: 'terminal', droppedEnv: [] as string[], peers: [] as DurableAgentConfig[] }));
+const state = vi.hoisted(() => ({ catalog: '', revision: 1, text: 'managed instructions', missing: false, runtime: 'terminal', droppedEnv: [] as string[], peers: [] as DurableAgentConfig[], pluginBundle: undefined as LoadedPluginEntry | undefined }));
 vi.mock('./asset-catalog/store', async (original) => ({ ...await original<typeof import('./asset-catalog/store')>(), assetCatalogDir: () => state.catalog }));
 vi.mock('./agent-config', () => ({ peekDurableConfigsChecked: async () => ({ readable: true, agents: state.peers }) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { getAllRegistrations: () => new Map() } }));
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({
+  readPluginBundle: async () => state.pluginBundle ?? { missing: true },
   headContent: async (id: string) => state.missing ? null : ({
     entry: { name: id, source: { kind: 'library' }, headRevision: state.revision },
     content: id === 'block' ? { kind: 'block', content: state.text }
@@ -44,7 +47,7 @@ beforeEach(async () => {
   vi.mocked(fs.open).mockImplementation((await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).open);
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-provider-'));
   project = path.join(root, 'project');
-  state.catalog = path.join(root, 'catalog'); state.revision = 1; state.missing = false; state.text = 'managed instructions'; state.runtime = 'terminal'; state.droppedEnv = []; state.peers = [];
+  state.catalog = path.join(root, 'catalog'); state.revision = 1; state.missing = false; state.text = 'managed instructions'; state.runtime = 'terminal'; state.droppedEnv = []; state.peers = []; state.pluginBundle = undefined;
   await fs.mkdir(project); await fs.mkdir(state.catalog);
   const cwd = path.join(project, 'work'); await fs.mkdir(cwd);
   await fs.writeFile(path.join(cwd, 'CLAUDE.md'), state.text, { mode: 0o640 });
@@ -157,6 +160,32 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('managed native 
     await fs.unlink(path.join(agent.worktreePath!, '.agents'));
     await fs.symlink(path.join(agent.worktreePath!, 'CLAUDE.md'), path.join(agent.worktreePath!, 'AGENTS.md'));
     await expect(preview()).rejects.toThrow();
+  });
+
+  it.each(BUILTIN_PROVIDER_IDS.flatMap(from => BUILTIN_PROVIDER_IDS.filter(to => to !== from).map(to => ({ from, to }))))('binds exact plugin carry-over and immutable source evidence for $from → $to', async ({ from, to }) => {
+    state.runtime = 'chat';
+    const pin = { key: 'style', kind: 'rule' as const, assetId: 'pinned-rule', revision: 1, sha256: 'c'.repeat(64) };
+    state.pluginBundle = { id: 'bundle', name: 'Bundle', revision: 1, payload: { schemaVersion: 1, description: '', scope: { kind: 'app' },
+      bundleSha256: 'b'.repeat(64), inventoryFiles: [], constituents: [pin],
+      provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'fixture', manifestSha256: 'a'.repeat(64), sourceSnapshotSha256: 'd'.repeat(64) } },
+      children: [{ constituent: pin, kind: 'rule', name: 'Style', payload: { activation: 'always', content: 'Guard', originalTrigger: null } }] };
+    agent.orchestrator = from;
+    agent.managed!.plugins = [{ id: 'bundle', enabled: true, excludedConstituents: [] }];
+    for (const id of ['bundle', 'pinned-rule']) {
+      await fs.mkdir(path.join(state.catalog, 'revisions', id), { recursive: true });
+      await fs.writeFile(path.join(state.catalog, 'revisions', id, '1.json'), '{}');
+    }
+    await fs.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    await fs.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([agent]));
+    const plan = await previewManagedProviderTransition(project, agent, provider(from), provider(to));
+    expect(plan.blocked).toBeNull(); expect(plan.carryOver).toBeDefined();
+    expect(plan.carryOver!.retained.length + plan.carryOver!.destinationChanged.length).toBe(1);
+    expect(plan.carryOver!.newlyBlocked).toEqual([]); expect(plan.carryOver!.newlyInert).toEqual([]);
+    expect(plan.compatibility?.desired?.constituents[0]).toMatchObject({ constituentKey: 'style', constituentKind: 'rule' });
+    const fence = managedProviderCommitFence(project, plan);
+    expect(() => fence(agent)).not.toThrow();
+    await fs.writeFile(path.join(state.catalog, 'revisions', 'pinned-rule', '1.json'), '{"changed":true}');
+    expect(() => fence(agent)).toThrow('stale_state');
   });
 
   it('uses managed_at_wake for managed chat agents across all providers without touching uncommitted worktree files (#5886)', async () => {

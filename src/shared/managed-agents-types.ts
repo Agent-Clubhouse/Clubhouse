@@ -168,6 +168,8 @@ export interface InertManagedPartSummary extends Omit<ManagedPartSummary, 'kind'
   inert: true;
   activation: 'unavailable' | 'skills_and_always_on_rules_only';
   remoteCapability?: ManagedPluginRemoteCapability;
+  compatibility?: ProjectionPlanSummary[];
+  lifecycleReceipt?: ManagedPluginLifecycleReceipt;
 }
 
 export type ManagedPluginTargetProvider = BuiltinProviderId;
@@ -241,6 +243,9 @@ export interface ManagedPluginProjectionSummary {
     blocked: boolean;
   }>;
   constituents: ManagedPluginConstituentReceipt[];
+  /** Present on canonical plans; older launch receipts may lack this evidence. */
+  antigravityBudget?: AntigravityByteBudgetPreview;
+  instructionOrder?: string[];
   inertConstituents: Array<{
     pluginId: string;
     constituentKey: string;
@@ -250,6 +255,70 @@ export interface ManagedPluginProjectionSummary {
     message: string;
   }>;
 }
+
+/** One projection contract for configuration, activation, library and move evidence. */
+export type ProjectionPlanSummary = ManagedPluginProjectionSummary;
+
+export interface ManagedCompatibilityReceipt {
+  version: 1;
+  desired: ProjectionPlanSummary | null;
+  materialized: ProjectionPlanSummary | null;
+  running: ProjectionPlanSummary | null;
+  matchesDesired: boolean | null;
+  setupChanged: boolean;
+  runningEvidence: 'recorded_at_start' | 'not_confirmed';
+}
+
+export interface ManagedPluginCarryOverDiff {
+  retained: ManagedPluginConstituentReceipt[];
+  destinationChanged: Array<{ before: ManagedPluginConstituentReceipt; after: ManagedPluginConstituentReceipt }>;
+  newlyBlocked: ManagedPluginConstituentReceipt[];
+  newlyInert: ManagedPluginConstituentReceipt[];
+  removed: ManagedPluginConstituentReceipt[];
+  added: ManagedPluginConstituentReceipt[];
+  antigravityBudgetDelta: { before: number; after: number; delta: number } | null;
+}
+
+export type ManagedPluginLifecycleOperation = 'update' | 'reimport' | 'rollback' | 'remove';
+export interface ManagedPluginConsumerImpact {
+  kind: 'agent' | 'template';
+  id: string;
+  name: string;
+  projectId?: string;
+  running: boolean;
+  paths: Array<'direct' | 'template'>;
+  consumerDigest: string;
+  before: ProjectionPlanSummary[];
+  after: ProjectionPlanSummary[];
+  carryOver: ManagedPluginCarryOverDiff[];
+}
+export interface ManagedPluginImpactPreview {
+  pluginId: string;
+  operation: ManagedPluginLifecycleOperation;
+  expectedSourceDigest: string;
+  targetPlanDigest: string;
+  consumers: ManagedPluginConsumerImpact[];
+  blocked: boolean;
+  unknownImpact: boolean;
+  confirmationToken?: string;
+  expiresAt?: number;
+}
+export interface ManagedPluginLifecycleReceipt {
+  pluginId: string;
+  operation: ManagedPluginLifecycleOperation | 'fork';
+  revision: number;
+  catalog: 'committed';
+  status: 'complete' | 'partial';
+  consumers: Array<{ kind: 'agent' | 'template'; id: string; status: 'setup_changed' | 'next_start' | 'saved' | 'failed' }>;
+  forkId?: string;
+}
+export type ManagedPluginLifecycleRequest =
+  | { pluginId: string; operation: 'rollback'; revision: number }
+  | { pluginId: string; operation: 'remove' }
+  | { pluginId: string; operation: 'reimport'; projectPath: string; candidateId: string };
+export type ManagedPluginForkTarget =
+  | { kind: 'agent'; projectPath: string; agentId: string }
+  | { kind: 'template'; templateId: string };
 
 export interface AntigravityByteBudgetContribution {
   source: 'block' | 'plugin_rule';
@@ -588,6 +657,7 @@ export interface ManagedPreview {
   cliName?: string;
   /** Canonical plugin projection plan, diagnostics and inert constituent exclusions (#6004). */
   pluginProjection?: ManagedPluginProjectionSummary;
+  compatibility?: ManagedCompatibilityReceipt;
   /** Antigravity 24,000-byte UTF-8 per-file instruction budget preview (#5893, #6004). */
   antigravityBudget?: AntigravityByteBudgetPreview;
   /** Read-only native executable-input preflight report for the agent's worktree (#6004). */
@@ -600,6 +670,7 @@ export interface ManagedPreview {
  * can't be brought over and why, so nothing is dropped silently.
  */
 export interface ManagedConvertPreview {
+  compatibility?: ManagedCompatibilityReceipt;
   blocks: string[];
   skills: string[];
   mcps: string[];
@@ -884,7 +955,7 @@ export interface ManagedPluginImportPreview {
   constituents: Array<{ key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; sha256: string }>;
   matches: Array<{ id: string; name: string; revision: number; consumers: number; templates: number }>;
   /** Phase 1 disables re-import into an already-referenced shared plugin; independent disabled copy is offered instead. */
-  sharedReimportDisabled: true;
+  sharedReimportDisabled: boolean;
   droppedEnvValues: string[];
   diagnostics: Array<{ code: string; constituent?: string }>;
   note: string;
@@ -893,6 +964,7 @@ export interface ManagedPluginImportPreview {
 /** Live projection + Antigravity 24,000-byte UTF-8 budget preview for any setup or template (#6004). */
 export interface ManagedSetupProjectionPreview {
   pluginProjection: ManagedPluginProjectionSummary;
+  compatibility?: ManagedCompatibilityReceipt;
   antigravityBudget: AntigravityByteBudgetPreview;
   blocked: boolean;
   refusalMessage?: string;

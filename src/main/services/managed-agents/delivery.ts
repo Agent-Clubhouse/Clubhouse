@@ -1,3 +1,5 @@
+import { compatibilityReceipt } from './compatibility';
+import { delivered, failedDeliveries } from './delivery-records';
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
@@ -160,6 +162,7 @@ async function resolveSetup(
       loadedPlugins,
       target: {
         provider: targetProvider,
+        runtime: resolveRuntimeMode(targetProvider, agent?.runtimeMode).mode,
         ...(opts?.provider && {
           conventions: {
             instructionsFile: instructionsFileRel(opts.provider),
@@ -1817,6 +1820,8 @@ export async function previewManagedSetup(params: {
     mcps: resolved.mcps.map((m) => ({ id: m.id, name: m.name, serverKey: m.content.serverKey, builtin: m.builtin, ...(m.droppedEnvValues.length > 0 && { droppedEnvValues: m.droppedEnvValues }) })),
     missing: resolved.missing,
     ...(resolved.grantedSkipped?.length && { grantedSkipped: resolved.grantedSkipped.map(grantedSkippedNote) }),
+    compatibility: compatibilityReceipt({ desired: resolved.pluginProjection, materialized: delivered.get(params.agent.id)?.pluginProjection,
+      running: params.service.isRunning?.(params.agent.id), deliveryFailed: failedDeliveries.has(params.agent.id) }),
     ...(resolved.pluginProjection && { pluginProjection: resolved.pluginProjection }),
     ...(antigravityBudget && { antigravityBudget }),
     ...(nativeInputPreflight && nativeInputPreflight.findings.length > 0 && { nativeInputPreflight }),

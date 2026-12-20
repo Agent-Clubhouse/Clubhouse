@@ -1,3 +1,6 @@
+import type { ManagedCompatibilityReceipt, ManagedPluginCarryOverDiff } from '../../shared/managed-agents-types';
+import { compatibilityReceipt, pluginCarryOverDiff } from './managed-agents/compatibility';
+import { delivered } from './managed-agents/delivery-records';
 import { assertManagedProviderPlatform } from './managed-provider-platform';
 /** Managed native-instruction preparation for guided provider changes (#3731, #5886).
  * This is not a running-delivery receipt. The read-only Codex terminal lane has
@@ -50,6 +53,9 @@ export interface ManagedProviderPlan {
   catalogFiles: string[];
   catalogEvidence: string[];
   grantedSkillIds: string[];
+  compatibility?: ManagedCompatibilityReceipt;
+  sourceCompatibility?: ManagedCompatibilityReceipt;
+  carryOver?: ManagedPluginCarryOverDiff;
 }
 function assertPlanIdentity(plan: ManagedProviderPlan): void {
   if (!sameExactFileIdentity(plan.root, plan.root)
@@ -247,6 +253,13 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const { managedAgents } = await import('./managed-agents');
   const grantedSkillIds = [...managedGrantedSkillIds(agent)].sort();
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent, { projectPath, provider });
+  const sourceResolved = await resolveManagedSetup(managedAgents(), agent.managed, agent, { projectPath, provider: current });
+  const materialized = delivered.get(agent.id)?.pluginProjection;
+  const running = [...agentRegistry.getAllRegistrations()].some(([id]) => id === agent.id);
+  const compatibility = compatibilityReceipt({ desired: resolved.pluginProjection, materialized, running });
+  const sourceCompatibility = compatibilityReceipt({ desired: sourceResolved.pluginProjection, materialized, running });
+  const carryOver = sourceResolved.pluginProjection && resolved.pluginProjection
+    ? pluginCarryOverDiff(sourceResolved.pluginProjection, resolved.pluginProjection) : undefined;
   const effectiveAgent = current.id === provider.id ? agent : { ...agent, contextWindow: undefined };
   const launchEvidence = assertManagedDeliveryBase(projectPath, effectiveAgent, resolved);
   const delivery: ManagedProviderDelivery = usesReadOnlyManagedLane(effectiveAgent, provider, resolved.skills.length)
@@ -254,10 +267,12 @@ export async function previewManagedProviderTransition(projectPath: string, agen
     : 'managed_at_wake';
   if (delivery === 'read_only_managed') assertNoAmbientSkills(root.real);
   const readOnlyPreflight = delivery === 'read_only_managed' ? await inspectNativeInputs(root.real, provider.id) : null;
-  const sourceInstructions = await renderManagedInstructions(projectPath, agent, resolved, current.id);
+  const sourceInstructions = await renderManagedInstructions(projectPath, agent, sourceResolved, current.id);
   const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const composition = digest(resolved);
-  const catalogFiles = [path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
+  const catalogFiles = [...new Set([path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].filter(p => !('pluginId' in p && p.pluginId)).map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`)),
+    ...(resolved.pluginProjection?.plugins ?? []).map(p => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`)),
+    ...(resolved.pluginProjection?.constituents ?? []).map(p => path.join(assetCatalogDir(), 'revisions', p.constituentAssetId, `${p.constituentRevision}.json`))])];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
   const [source, target] = await Promise.all([readRelFile(root.real, sourceRel), readRelFile(root.real, targetRel)]);
   const markerStale = !!agent.providerTransition && current.id === provider.id
@@ -273,8 +288,8 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const launchFingerprint = delivery === 'read_only_managed'
     ? digest([launchEvidence, nativeSettingsEvidence(root.real)])
     : digest([launchEvidence]);
-  const fingerprint = digest({ delivery, root, sourceRel, targetRel, source, target, composition, instructions, ...(sourceInstructions !== instructions && { sourceInstructions }), blocked, launchFingerprint, catalogEvidence, grantedSkillIds });
-  return { delivery, fingerprint, blocked, markerStale, root, sourceRel, targetRel, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence, grantedSkillIds };
+  const fingerprint = digest({ delivery, root, sourceRel, targetRel, source, target, composition, instructions, ...(sourceInstructions !== instructions && { sourceInstructions }), blocked, launchFingerprint, catalogEvidence, grantedSkillIds, compatibility, sourceCompatibility, carryOver });
+  return { delivery, fingerprint, blocked, markerStale, root, sourceRel, targetRel, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence, grantedSkillIds, compatibility, sourceCompatibility, carryOver };
 }
 
 export function providerSettingsCommitFence(projectPath: string): () => void {

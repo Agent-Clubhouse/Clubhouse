@@ -296,7 +296,7 @@ describe('complete hook-free plugin inventory (#6004 review)', () => {
     // A claimed bundle digest alone cannot authorize reuse when persisted support bytes differ.
     await user(() => catalog.saveRevision({ assetId: imported.id, expectedRevision: 1, payload: { ...payload,
       inventoryFiles: payload.inventoryFiles.map(f => f.path === 'support.json' ? { ...f, content: '{ "support": false }\n' } : f),
-    } }));
+    } }, { check: () => {} }, async () => {}));
     await expect(prepareManagedAssetImport(service, source, reuseRequest, 'project-1')).rejects.toThrow('does not exactly match');
   });
 });
@@ -339,7 +339,7 @@ describe('strict plugin reuse consumer evidence (#6004 review)', () => {
   });
 });
 
-it('refuses known shared plugin consumers discovered by the strict scan even when the display scan omits them', async () => {
+it('allows exact-byte reuse with complete shared consumer evidence even when the display scan omits them', async () => {
   const base = path.join(root, '.agents/plugins/referenced'); fs.mkdirSync(base, { recursive: true });
   fs.writeFileSync(path.join(base, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'referenced', description: '' }));
   const source = { root, conventions, plugins: { root, sourceKey: 'registered-source', projectId: 'project-1' } };
@@ -350,5 +350,6 @@ it('refuses known shared plugin consumers discovered by the strict scan even whe
     listProjectsChecked: async () => ({ readable: true, projects: [{ path: '/registered', name: 'Registered' }] }),
     listAgentsChecked: async () => ({ readable: true, agents: [{ id: 'consumer', name: 'Consumer', color: '', createdAt: '', managed: { version: 2, blocks: [], skills: [], mcps: [], plugins: [{ id: saved.id, enabled: false, excludedConstituents: [] }] } }] }),
   });
-  await expect(prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'reuse', partId: saved.id }, 'project-1')).rejects.toMatchObject({ code: 'in_use' });
+  const plan = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'reuse', partId: saved.id }, 'project-1');
+  expect((await user(() => plan.commit('Dispatcher'))).id).toBe(saved.id);
 });

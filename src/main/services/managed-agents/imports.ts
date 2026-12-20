@@ -10,20 +10,47 @@ import { declaredDependencies } from './dependencies';
 
 export interface ManagedAssetImportRequest {
   candidateId: string;
-  mode: 'copy' | 'reuse';
+  mode: 'copy' | 'reuse' | 'reimport';
   /** Required for shared reuse; never chosen automatically from matching definitions. */
   partId?: string;
   /** A copy's library name. */
   name?: string;
 }
 
+export interface PreparedManagedAssetImport {
+  preview: Record<string, unknown>;
+  fingerprint: string;
+  commit(actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<ManagedPartSummary | InertManagedPartSummary>;
+}
+
 function contentHash(content: ManagedPartContent): string {
   return canonicalHash(content.kind === 'skill' ? { ...content, files: [...content.files].sort((a, b) => a.path.localeCompare(b.path)) } : content);
 }
 
-async function preparePluginImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string) {
+async function preparePluginImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string, caller?: string): Promise<PreparedManagedAssetImport> {
   if (!source.plugins || source.plugins.projectId !== undefined && source.plugins.projectId !== projectId) throw new ManagedError('invalid', 'Plugin imports require the selected registered project source.');
   if (request.name !== undefined && !safePluginMetadata(request.name)) throw new ManagedError('invalid', 'Plugin names must not contain secrets or host paths.');
+  if (request.mode === 'reimport') {
+    if (!caller || !request.partId) throw new ManagedError('not_permitted', 'Shared re-import requires an authenticated caller and an explicit plugin identity.');
+    const impact = await service.previewPluginImpact(request.partId, { operation: 'reimport',
+      readSnapshot: () => readPluginCandidate(source.plugins!, request.candidateId) }, caller);
+    const fingerprint = canonicalHash({ request, projectId, digest: impact.targetPlanDigest, source: impact.expectedSourceDigest });
+    return { preview: { mode: request.mode, impact, providerLoaded: 'not_confirmed' }, fingerprint,
+      async commit(_actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<InertManagedPartSummary> {
+        if (!impact.confirmationToken || impact.blocked || impact.unknownImpact) throw new ManagedError('not_permitted', 'Shared re-import impact is unknown or blocked.');
+        const assertSnapshot = async () => {
+          const current = await preparePluginImport(service, source, request, projectId, caller);
+          if (current.fingerprint !== fingerprint) throw new ManagedError('stale', 'Shared import evidence changed. Preview again.');
+        };
+        const receipt = await service.commitPluginImpact(request.partId!, impact.confirmationToken, impact.targetPlanDigest, caller, async () => {
+          const authorize = await prepareAuthorization?.(assertSnapshot); await assertSnapshot(); authorize?.(); return authorize;
+        });
+        const summary = await service.getInertPart(request.partId!);
+        if (!summary) throw new ManagedError('failed', `Plugin ${receipt.pluginId} committed revision ${receipt.revision}; readback is unavailable. Do not retry import.`);
+        return { ...summary, lifecycleReceipt: receipt };
+      },
+    };
+  }
   const snapshot = await readPluginCandidate(source.plugins, request.candidateId);
   await service.checkPluginImportReferences(snapshot);
   const library = await service.pluginLibraryFingerprint();
@@ -47,7 +74,7 @@ async function preparePluginImport(service: ManagedAgentsService, source: Native
   return { preview, fingerprint,
     async commit(actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<InertManagedPartSummary> {
       const assertSnapshot = async () => {
-        const current = await preparePluginImport(service, source, request, projectId);
+        const current = await preparePluginImport(service, source, request, projectId, caller);
         if (current.fingerprint !== fingerprint) throw new ManagedError('stale', 'The source or library changed. Preview again; nothing was imported.');
       };
       const beforeCommit = async () => {
@@ -61,17 +88,18 @@ async function preparePluginImport(service: ManagedAgentsService, source: Native
 }
 
 /** Main-only plan. Expose preview, never content or source paths, to tool callers. */
-export async function prepareManagedAssetImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string) {
-  if (request.mode !== 'copy' && request.mode !== 'reuse') throw new ManagedError('invalid', 'mode must be copy or reuse.');
-  if (request.mode === 'reuse' && (!request.partId || request.name !== undefined)) throw new ManagedError('invalid', 'Shared reuse requires partId and no copy name.');
+export async function prepareManagedAssetImport(service: ManagedAgentsService, source: NativeAssetSource, request: ManagedAssetImportRequest, projectId: string, caller?: string): Promise<PreparedManagedAssetImport> {
+  if (request.mode !== 'copy' && request.mode !== 'reuse' && request.mode !== 'reimport') throw new ManagedError('invalid', 'mode must be copy or reuse.');
+  if ((request.mode === 'reuse' || request.mode === 'reimport') && (!request.partId || request.name !== undefined)) throw new ManagedError('invalid', 'Shared reuse requires partId and no copy name.');
   if (request.mode === 'copy' && (request.partId !== undefined || !request.name?.trim())) throw new ManagedError('invalid', 'An independent copy requires name and no partId.');
   if (request.name !== undefined && (nameIssues(request.name.trim()).length > 0 || redactSecretValues(request.name) !== request.name)) {
     throw new ManagedError('invalid', 'The copy needs a valid, non-secret library name.');
   }
   if (source.plugins) {
     const { discoverPluginCandidates } = await import('./plugin-import');
-    if ((await discoverPluginCandidates(source.plugins)).some(c => c.id === request.candidateId)) return preparePluginImport(service, source, request, projectId);
+    if ((await discoverPluginCandidates(source.plugins)).some(c => c.id === request.candidateId)) return preparePluginImport(service, source, request, projectId, caller);
   }
+  if (request.mode === 'reimport') throw new ManagedError('invalid', 'Shared composite re-import requires a discovered plugin candidate.');
   const native = await readDiscoveredManagedAsset(source, request.candidateId);
   const hash = contentHash(native.content);
   const matches: ManagedPartSummary[] = [];

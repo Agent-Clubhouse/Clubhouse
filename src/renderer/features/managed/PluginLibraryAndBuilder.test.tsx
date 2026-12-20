@@ -211,7 +211,7 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     expect(hookGroup.textContent).toContain('Bundled hooks are not activated in Phase 1');
   });
 
-  it('disables shared re-import in Phase 1 and offers importing an independent disabled copy', async () => {
+  it('offers impact-confirmed shared re-import and preserves importing an independent disabled copy', async () => {
     vi.spyOn(m(), 'listPlugins').mockResolvedValue({ ok: true, value: [samplePluginSummary()] });
     vi.spyOn(m(), 'discoverPlugins').mockResolvedValue({
       ok: true,
@@ -246,7 +246,7 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
         },
         constituents: [{ key: 'skill:review', kind: 'skill', sha256: 'a'.repeat(64) }],
         matches: [{ id: 'plugin-alpha', name: 'Alpha Bundle', revision: 1, consumers: 2, templates: 1 }],
-        sharedReimportDisabled: true,
+        sharedReimportDisabled: false,
         droppedEnvValues: [],
         diagnostics: [],
         note: 'Import is inert. Imported plugins start disabled.',
@@ -264,12 +264,12 @@ describe('Managed Plugins library, inspection, import guard, builder & Antigravi
     const candidateRow = await screen.findByTestId('plugin-discovery-candidate');
     fireEvent.click(within(candidateRow).getByRole('button', { name: 'Review' }));
 
-    const guard = await screen.findByTestId('plugin-reimport-guard');
-    expect(guard.textContent).toContain('Re-importing into an already-referenced shared plugin is disabled in Phase 1');
-    expect(guard.textContent).toContain('Phase 2');
-    const radios = within(guard).getAllByRole('radio') as HTMLInputElement[];
-    expect(radios[0].disabled).toBe(true);
-    expect(radios[1].checked).toBe(true);
+    const select = await screen.findByRole('combobox', { name: 'Shared plugin to re-import' });
+    expect(select).toBeTruthy();
+    const review = screen.getByRole('button', { name: 'Review shared re-import' }) as HTMLButtonElement;
+    expect(review.disabled).toBe(true);
+    fireEvent.change(select, { target: { value: 'plugin-alpha' } });
+    expect(review.disabled).toBe(false);
 
     fireEvent.click(screen.getByTestId('plugin-import-confirm-copy'));
     await waitFor(() => {

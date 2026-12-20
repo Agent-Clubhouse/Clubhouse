@@ -177,10 +177,11 @@ export function SwitchAgentsSettingsView() {
 function ConvertPreview({ projectPath, agentId }: { projectPath: string; agentId: string }) {
   const [preview, setPreview] = useState<ManagedConvertPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [compatibility, setCompatibility] = useState<import('../../../shared/managed-agents-types').ManagedCompatibilityReceipt | null>(null);
   useEffect(() => {
     let cancelled = false;
     unwrap(managed().previewConvert(projectPath, agentId))
-      .then((p) => { if (!cancelled) setPreview(p); })
+      .then((p) => { if (!cancelled) { setPreview(p); setCompatibility(p.compatibility ?? null); } })
       .catch((err) => { /* telemetry-exempt: shown in the row */ if (!cancelled) setError(errorText(err)); });
     return () => { cancelled = true; };
   }, [projectPath, agentId]);
@@ -189,6 +190,7 @@ function ConvertPreview({ projectPath, agentId }: { projectPath: string; agentId
       {!preview && !error && <span className="text-ctp-overlay1">Reading what it has…</span>}
       {error && <span role="alert" className="text-ctp-error">{error}</span>}
       {preview && <span className="text-ctp-subtext1">{convertSummary(preview)}</span>}
+      {compatibility && <span>Plugin compatibility: {compatibility.desired?.blocked ? 'Blocked' : 'No plugin constituents selected'} · {compatibility.desired?.constituents.length ?? 0} constituents</span>}
       {preview?.notes.map((note) => <span key={note} className="text-ctp-warning">{note}</span>)}
     </div>
   );

@@ -15,6 +15,10 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 // and tools remain separate slices; this shell adds no remote content route,
 // artifact guest, phone UI or host authority. Live Annex acceptance is deferred.
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "managed:preview-plugin-impact": { kind: 'host-only', reason: 'Host verifies complete composite consumer evidence; remote mutation review is unavailable without complete supported plan display.' },
+  "managed:commit-plugin-impact": { kind: 'host-only', reason: 'Single-use renderer-bound confirmation is target-host local; no remote mutation fallback or execution approval.' },
+  "managed:fork-plugin": { kind: 'host-only', reason: 'Independent plugin copy and consumer reassignment require local review; execution approvals never copy.' },
+
   "panel-browser:register-tab": {"kind":"host-only","reason":"Registers an owned panel tab using a native Electron webContents ID validated against this host's Browser webview session; no paired-host registration route exists."},
   "panel-browser:unregister-tab": {"kind":"host-only","reason":"Removes this host's owned panel tab binding and native webview registration, including debugger, evaluation and takeover state."},
   "panel-browser:unregister-agent": {"kind":"host-only","reason":"Tears down this host's native panel Browser registrations and bindings for one agent; it does not send teardown to a paired host."},

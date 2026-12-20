@@ -1,3 +1,5 @@
+import { isManagedCompatibilityReceipt, isManagedPluginCarryOverDiff } from '../../../shared/managed-compatibility-evidence';
+import type { ManagedCompatibilityReceipt, ManagedPluginCarryOverDiff } from '../../../shared/managed-agents-types';
 import { RemoteManagedSetup } from './RemoteManagedSetup';
 import { RemoteAgentLaunchCatalog } from './RemoteAgentLaunchCatalog';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -34,7 +36,7 @@ type HelperValue = string | number | boolean | null;
 type Helpers = Record<typeof helperKeys[number], HelperValue> & { maxHelpersCap: number; controls: string[]; accessLevels: string[]; sources?: Record<string, string> };
 type HelperDraft = Partial<Record<typeof helperKeys[number], HelperValue>>;
 type Settings = { epoch?: string; executionPolicy?: MobileExecutionPolicyCapability; agentId: string; sleeping: boolean; settings: Record<string, Setting>; orchestration: Helpers | null };
-type Preview = { agentId: string; provider: string; expectedState: string; canSave: boolean; blocked: string | null; settingsReset: string[]; nextStart: string };
+type Preview = { compatibility?: ManagedCompatibilityReceipt; carryOver?: ManagedPluginCarryOverDiff; agentId: string; provider: string; expectedState: string; canSave: boolean; blocked: string | null; settingsReset: string[]; nextStart: string };
 const keys = ['name', 'color', 'emoji', 'model', 'runtime', 'access', 'idleSleep', 'contextWindow'] as const;
 const policyKeys = ['sandbox', 'approvalPolicy'] as const;
 type Draft = Partial<Record<typeof keys[number] | typeof policyKeys[number], string>>;
@@ -208,6 +210,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       if (!apply) {
         const result = await remoteCommand<unknown>(satelliteId, { type: 'agent.providerPreview', contractVersion: 2, agentId, provider });
         if (!object(result) || result.agentId !== agentId || result.provider !== provider || typeof result.expectedState !== 'string' || typeof result.canSave !== 'boolean' || !Array.isArray(result.settingsReset) || !result.settingsReset.every((field) => typeof field === 'string')) throw new Error('The host did not return a valid CLI preview.');
+        if (result.compatibility !== undefined && !isManagedCompatibilityReceipt(result.compatibility) || result.carryOver !== undefined && !isManagedPluginCarryOverDiff(result.carryOver)) throw new Error('The host returned incomplete plugin compatibility evidence. Preview again on the executing desktop.');
         if (current === generation.current && humanCurrent()) setPreview(result as unknown as Preview);
       } else {
         if (!preview || !preview.canSave || preview.provider !== provider) throw new Error('Preview this CLI selection again before applying it.');
@@ -286,7 +289,13 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       <Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !editable('orchestrator') || !provider.trim()} onClick={() => { void providerAction(false); }}>Preview CLI change</Button>
       {instructionsDirty && <p className="text-xs text-ctp-subtext0 mt-2">Save or discard instructions before changing the CLI.</p>}
       {dirty && <p className="text-xs text-ctp-subtext0 mt-2">Save your other settings before changing the CLI.</p>}
-      {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p><p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
+      {preview && <div className="text-xs text-ctp-subtext0 my-3"><p>{preview.canSave ? 'The host allows this selection.' : `The host blocked this selection: ${preview.blocked || 'unavailable'}`}</p>{preview.compatibility?.desired && <div data-testid="provider-move-compatibility">
+        <p>Plugin plan: {preview.compatibility.desired.blocked ? 'Blocked' : 'Compatible'} · {preview.compatibility.desired.constituents.length} constituents.</p>
+        <ul>{preview.compatibility.desired.constituents.map(item => <li key={`${item.pluginId}:${item.constituentKey}`}>{item.constituentKey}: {item.excluded ? 'Excluded' : item.compatibility} · {item.projection.destination ?? 'Inert'}</li>)}</ul>
+        {preview.carryOver && <p>{preview.carryOver.retained.length} retained · {preview.carryOver.destinationChanged.length} destination changes · {preview.carryOver.newlyBlocked.length} newly blocked · {preview.carryOver.newlyInert.length} newly inert.</p>}
+        {preview.compatibility.desired.antigravityBudget && <p>Instructions: {preview.compatibility.desired.antigravityBudget.bytes} / {preview.compatibility.desired.antigravityBudget.maxBytes} UTF-8 bytes.</p>}
+        <p className="break-all font-mono">{preview.compatibility.desired.executionPlanDigest.sha256}</p>
+      </div>}<p>Next start: {preview.nextStart}. Reset by this change: {preview.settingsReset.join(', ') || 'None'}.</p><Button disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || dirty || !preview.canSave} onClick={() => { void providerAction(true); }}>Apply CLI change</Button></div>}
     </>}
     {baseline && <RemoteManagedSetup agent={agent} disabled={busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || permissionsDirty || dirty || providerDirty || instructionsDirty || skillsDirty || mcpDirty} onDirty={setManagedDirty} onBusy={setManagedBusy} />}
     {baseline && <RemoteAgentInstructions agent={agent} disabled={sharedBusy || dirty || providerDirty || skillsDirty || mcpDirty || permissionsDirty} onDirty={setInstructionsDirty} onBusy={setInstructionsBusy} />}
