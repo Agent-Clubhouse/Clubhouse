@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
+import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 
@@ -22,7 +22,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
 }) {
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
+  const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
   const [mountedSurfaces, setMountedSurfaces] = useState<{ key: string; scope: AgentPanelScope; surface: PanelSurface }[]>([]);
   const key = scope ? panelScopeKey(scope) : null;
@@ -32,6 +32,8 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   const overlay = !canSplit || state.sheet;
   const expanded = visible && state.expanded;
   const modal = visible && overlay && !expanded;
+  const currentMode = useRef({ visible, key, modal });
+  currentMode.current = { visible, key, modal };
   const patch = (value: Partial<AgentPanelState>) => {
     if (scope) useAgentPanelStore.getState().update(scope, value);
   };
@@ -60,17 +62,26 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
     return () => useAgentPanelStore.getState().setActiveScope(null);
   }, [scope]);
 
+  // Opening/closing the panel has its own return target. Responsive changes
+  // must not restore that opener before capturing focus from the chat.
   useEffect(() => {
     if (!visible) return;
-    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    panel.current?.querySelector<HTMLElement>(focusable)?.focus();
-    return () => { if (returnFocus.current?.isConnected) returnFocus.current.focus(); };
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!currentMode.current.modal && !hasOpenModal()) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    return () => {
+      const mayRestore = sheetToken.current ? isTopModal(sheetToken.current) : !hasOpenModal();
+      if (mayRestore && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
+    };
   }, [visible, key]);
   useEffect(() => {
     if (!modal) return;
     const token = Symbol('agent-panel-sheet');
-    pushModal(token);
+    // A resize can make this modal while a dialog is already open above it.
+    pushModal(token, 'base');
+    sheetToken.current = token;
     setAgentPanelSheetToken(token);
+    const previousFocus = isTopModal(token) && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (previousFocus && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (!isTopModal(token) || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
@@ -85,8 +96,18 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       }
     };
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('keydown', onKey); removeModal(token); setAgentPanelSheetToken(null); };
-  }, [modal]);
+    return () => {
+      const mayRestore = isTopModal(token);
+      document.removeEventListener('keydown', onKey);
+      removeModal(token);
+      sheetToken.current = null;
+      setAgentPanelSheetToken(null);
+      // Leaving modal mode returns focus to chat; closing the whole panel uses
+      // its original opener above. A nested dialog always retains its focus.
+      if (mayRestore && currentMode.current.visible && currentMode.current.key === key
+        && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
+    };
+  }, [modal, key]);
 
   const tabs = state.innerTabs[state.surface];
   const label = SURFACE_LABELS[state.surface];

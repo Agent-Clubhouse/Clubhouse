@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { AgentPanelShell, panelGeometry } from './AgentPanelShell';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
@@ -82,6 +82,56 @@ describe('agent panel shell', () => {
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'sheet');
     fireEvent.click(screen.getByRole('button', { name: 'Pin panel beside chat' }));
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'split');
+  });
+  it.each(['split', 'sheet'] as const)('keeps an existing nested dialog above a responsive sheet starting from %s', initialMode => {
+    available = initialMode === 'sheet' ? 600 : 1000;
+    render(shell());
+    fireEvent.click(screen.getByRole('button', { name: 'Files', exact: true }));
+    const nestedClose = vi.fn();
+    const nested = render(<Modal open onClose={nestedClose} title="Nested resize dialog">
+      <button type="button">Nested first</button><button type="button">Nested last</button>
+    </Modal>);
+    const dialog = screen.getByRole('dialog', { name: 'Nested resize dialog' });
+    const last = within(dialog).getByRole('button', { name: 'Nested last' });
+    last.focus();
+    // Cover both split -> nested -> sheet and sheet -> nested -> split -> sheet.
+    if (initialMode === 'sheet') {
+      available = 1000; act(() => window.dispatchEvent(new Event('resize')));
+      expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'split');
+      expect(last).toHaveFocus();
+    }
+    available = 600; act(() => window.dispatchEvent(new Event('resize')));
+    expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'sheet');
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(within(dialog).getByRole('button', { name: 'Close', exact: true })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(nestedClose).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('agent-panel')).toBeVisible();
+    nested.unmount();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByTestId('agent-panel')).not.toBeVisible();
+  });
+  it('moves chat focus into a responsive sheet and restores chat when returning to split', () => {
+    render(shell());
+    const opener = screen.getByRole('button', { name: 'Files', exact: true });
+    opener.focus(); fireEvent.click(opener);
+    const composer = screen.getByRole('textbox', { name: 'Chat draft' });
+    composer.focus();
+    available = 645; act(() => window.dispatchEvent(new Event('resize')));
+    const sheet = screen.getByRole('dialog', { name: 'Files panel' });
+    expect(within(sheet).getByRole('checkbox', { name: 'Follow' })).toHaveFocus();
+    expect(composer.closest('[inert]')).not.toBeNull();
+    available = 1000; act(() => window.dispatchEvent(new Event('resize')));
+    expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'split');
+    expect(composer).toHaveFocus();
+    available = 645; act(() => window.dispatchEvent(new Event('resize')));
+    expect(within(screen.getByRole('dialog', { name: 'Files panel' })).getByRole('checkbox', { name: 'Follow' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+    expect(opener).toHaveFocus();
+    expect(screen.getByRole('textbox', { name: 'Chat draft' })).toBe(composer);
   });
   it('resizes with keyboard bounds and retains the preferred width across a narrow body', () => {
     render(shell());

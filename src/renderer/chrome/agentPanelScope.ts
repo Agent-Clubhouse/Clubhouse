@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { usePopouts } from '../hooks/usePopouts';
 import { useAgentSettingsTarget } from '../features/agents/agentSettingsPages';
 import { useAgentStore } from '../stores/agentStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -24,9 +25,11 @@ export function useAgentPanelScope(): AgentPanelScope | null {
   const newAgent = useChromeStore(s => s.newAgent);
   const tour = useWelcomeTourStore(s => s.open);
   const completed = useQuickAgentStore(s => s.selectedCompletedId);
+  const { findAgentPopout } = usePopouts();
+  const poppedOut = !!agentId && !!findAgentPopout(agentId);
   return useMemo(() => {
     const selected = remoteAgent ?? agent;
-    if (tab !== 'agents' || agentSettings || dispatcher || newAgent || tour || completed || !projectId || !agentId
+    if (tab !== 'agents' || agentSettings || dispatcher || newAgent || tour || completed || poppedOut || !projectId || !agentId
       || projectScope === projectId || selected?.projectId !== projectId || selected.kind !== 'durable') return null;
     const remote = parseNamespacedId(projectId);
     const remoteId = parseNamespacedId(agentId);
@@ -35,5 +38,5 @@ export function useAgentPanelScope(): AgentPanelScope | null {
     // Local is this renderer profile. Paired hosts use the pinned fingerprint, never a routing ID or path.
     if (remote && !hostId) return null;
     return { hostId: remote ? `remote:${hostId!.toLowerCase()}` : 'local', projectId: remote?.agentId ?? projectId, agentId: remoteId?.agentId ?? agentId };
-  }, [projectId, agentId, agent, remoteAgent, satellites, tab, agentSettings, dispatcher, projectScope, newAgent, tour, completed]);
+  }, [projectId, agentId, agent, remoteAgent, satellites, tab, agentSettings, dispatcher, projectScope, newAgent, tour, completed, poppedOut]);
 }
