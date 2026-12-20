@@ -83,6 +83,15 @@ function buildChannelMap(): Map<string, string> {
 // Channels that are renderer→main (ipcRenderer.send or ipcRenderer.invoke)
 // MUST have a corresponding ipcMain.handle() or ipcMain.on().
 
+/** Proof-only isolated guest channels are handled in services/agent-artifact-sandbox.ts,
+ * never app-wide main/ipc handlers. Behavior is verified in agent-artifact-sandbox.test.ts
+ * and the real Electron e2e/agent-artifact-sandbox-proof.spec.ts. */
+const ISOLATED_GUEST_SANDBOX_CHANNELS = new Set([
+  'IPC.AGENT_ARTIFACT.DOCUMENT',
+  'IPC.AGENT_ARTIFACT.DATA',
+  'IPC.AGENT_ARTIFACT.DELTA',
+]);
+
 /**
  * Channels that are ONLY used for main→renderer events.
  * The main process sends these via webContents.send() and the renderer
@@ -185,6 +194,12 @@ const _BIDIRECTIONAL_CHANNELS = new Set([
 ]);
 
 describe('IPC Channel Sync', () => {
+  it('keeps the app preload API separate from the dedicated Agent Artifact guest bridge', () => {
+    expect(api).not.toHaveProperty('agentArtifact');
+    expect(api).not.toHaveProperty('agentArtifacts');
+    expect([...ISOLATED_GUEST_SANDBOX_CHANNELS]).toEqual(Object.keys(IPC.AGENT_ARTIFACT).map(key => `IPC.AGENT_ARTIFACT.${key}`));
+  });
+
   describe('typed project channel contract', () => {
     it('preserves selected and canceled responses through the preload wrapper', async () => {
       invoke.mockResolvedValueOnce('/tmp/project').mockResolvedValueOnce(null);
@@ -216,7 +231,7 @@ describe('IPC Channel Sync', () => {
 
   describe('all channels defined in ipc-channels.ts have a handler registered', () => {
     for (const [dottedPath, channelValue] of channelMap) {
-      if (MAIN_TO_RENDERER_ONLY_CHANNELS.has(dottedPath)) continue;
+      if (MAIN_TO_RENDERER_ONLY_CHANNELS.has(dottedPath) || ISOLATED_GUEST_SANDBOX_CHANNELS.has(dottedPath)) continue;
 
       it(`${dottedPath} ('${channelValue}') has a handler in src/main/ipc/`, () => {
         // Handler files reference channels via the IPC constant (e.g. IPC.PTY.SPAWN_SHELL)

@@ -9,9 +9,9 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
-  "agent-artifact-document": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Native registered-main-frame document handshake. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
-  "agent-artifact-data": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Bounded data methods authorized by native guest/frame and document generation. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
-  "agent-artifact-delta": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Generation-fenced revision-only notification to the authorized guest frame. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-artifact:document": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Native registered-main-frame document handshake. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-artifact:data": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Bounded data methods authorized by native guest/frame and document generation. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-artifact:delta": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Generation-fenced revision-only notification to the authorized guest frame. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
   "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },
   "mcp-install:enter": { kind: 'host-only', reason: 'Opens a write-only installation editor on this computer.' },

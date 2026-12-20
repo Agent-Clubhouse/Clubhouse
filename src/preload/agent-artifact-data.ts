@@ -1,5 +1,5 @@
 /** Dedicated sandboxed guest preload. No app preload imports or generic IPC surface. */
-import { AGENT_ARTIFACT_IPC } from '../shared/ipc-channels';
+import { AGENT_ARTIFACT_IPC as AGENT_ARTIFACT } from '../shared/ipc-channels';
 import { contextBridge, ipcRenderer } from 'electron';
 
 if (process.isMainFrame) {
@@ -41,7 +41,7 @@ if (process.isMainFrame) {
     visit(value, 0);
   };
   // Main derives this from the registered frame. No identity is accepted from page arguments.
-  const generation: unknown = ipcRenderer.sendSync(AGENT_ARTIFACT_IPC.DOCUMENT);
+  const generation: unknown = ipcRenderer.sendSync(AGENT_ARTIFACT.DOCUMENT);
   if (typeof generation === 'string') {
     let count = 0, began = Date.now(), pending = 0, alive = true;
     const subscribers = new Set<(delta: { revision: number; reset: true }) => void>();
@@ -51,12 +51,12 @@ if (process.isMainFrame) {
       if (!alive || ++count > 64 || pending >= 8) throw new Error('agent-artifact:rate');
       pending++;
       try {
-        const result: unknown = await ipcRenderer.invoke(AGENT_ARTIFACT_IPC.DATA, { generation, operation });
+        const result: unknown = await ipcRenderer.invoke(AGENT_ARTIFACT.DATA, { generation, operation });
         json(result, 524288);
         return result;
       } finally { pending--; }
     };
-    ipcRenderer.on(AGENT_ARTIFACT_IPC.DELTA, (_event, input: unknown) => {
+    ipcRenderer.on(AGENT_ARTIFACT.DELTA, (_event, input: unknown) => {
       if (!alive || !input || typeof input !== 'object') return;
       const delta = input as Record<string, unknown>;
       if (Object.keys(delta).length !== 2 || delta.generation !== generation || !Number.isSafeInteger(delta.revision) || Number(delta.revision) < 0) return;

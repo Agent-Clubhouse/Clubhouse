@@ -2,6 +2,7 @@
 import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 import { app, BrowserWindow, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
+import { once } from 'node:events';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network';
 import { HtmlPreviewBudget } from './html-preview-budget';
 import { artifactJson, artifactOperation, type ArtifactOperation } from './agent-artifact/validation';
@@ -148,6 +149,17 @@ function installBridge(): void {
   });
 }
 
+/** Native destruction can finish asynchronously; an unobserved termination never permits scrub/reuse. */
+export async function waitForAgentArtifactTermination(child: WebContents | undefined): Promise<void> {
+  if (!child || child.isDestroyed()) return;
+  try {
+    await once(child, 'destroyed', { signal: AbortSignal.timeout(5000) });
+  } catch { // telemetry-exempt: termination deadlines/native failures use a closed code and permanently retire the slot.
+    throw new Error('agent-artifact:termination');
+  }
+  if (!child.isDestroyed()) throw new Error('agent-artifact:termination');
+}
+
 export interface AgentArtifactSandbox {
   readonly guest: BrowserWindow;
   readonly manifest: AgentArtifactManifest;
@@ -207,21 +219,23 @@ export async function openAgentArtifactSandbox(options: {
       if (state) state.authorization.live = false;
       guests.delete(child.id);
     }
-    if (window && !window.isDestroyed()) window.destroy();
-    // Destroyed must be observed before any scrub or later slot reuse.
-    if (child && !child.isDestroyed()) return Promise.reject(new Error('agent-artifact:termination'));
-    closing = (async () => {
-    await ses.closeAllConnections();
-    await ses.clearData();
-    await ses.clearStorageData();
-    await ses.clearCache();
-    await ses.clearCodeCaches({});
-    await ses.clearHostResolverCache();
-    await ses.clearAuthCache();
-    ses.protocol.unhandle('https');
-    ses.protocol.unhandle('http');
-    acquiredSlot.state = 'available';
-    })();
+    // Publish the shared fence first, while retaining synchronous destroy() initiation.
+    let finish!: () => void, fail!: (reason: unknown) => void;
+    closing = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    void (async () => {
+      if (window && !window.isDestroyed()) window.destroy();
+      await waitForAgentArtifactTermination(child);
+      await ses.closeAllConnections();
+      await ses.clearData();
+      await ses.clearStorageData();
+      await ses.clearCache();
+      await ses.clearCodeCaches({});
+      await ses.clearHostResolverCache();
+      await ses.clearAuthCache();
+      ses.protocol.unhandle('https');
+      ses.protocol.unhandle('http');
+      acquiredSlot.state = 'available';
+    })().then(finish, fail);
     return closing;
   };
   const ownerGone = retire;

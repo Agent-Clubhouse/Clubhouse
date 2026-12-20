@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 vi.mock('electron', () => ({ app: {}, BrowserWindow: vi.fn(), ipcMain: {}, session: {}, webContents: {} }));
-import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, agentArtifactCsp, authorizeAgentArtifact, type ArtifactAuthorization } from './agent-artifact-sandbox';
+import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
 import { artifactJson, artifactOperation, artifactKey } from './agent-artifact/validation';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainInvokeEvent, WebContents } from 'electron';
 
 const binding = { hostId: 'host', pairingIncarnation: 'pair', projectId: 'project', agentId: 'agent', artifactId: 'artifact', immutableVersion: '1', clearGeneration: 0 };
 const entries = () => [{ name: 'index.html', bytes: Buffer.from('<script src="app.js"></script>') }, { name: 'app.js', bytes: Buffer.from('window.loaded=true') }, { name: 'data.json', bytes: Buffer.from('{"ok":true}') }];
@@ -102,5 +103,43 @@ describe('closed bounded data operations', () => {
     const getter = vi.fn();
     for (const value of [Infinity, undefined, () => {}, new Date(), new Uint8Array(1), cyclic, deep, Array(16385).fill(1), Array(1000000), 'x'.repeat(262145), Object.defineProperty({}, 'value', { get: getter, enumerable: true }), JSON.parse('{"nested":{"__proto__":1}}')]) expect(() => artifactJson(value)).toThrow();
     expect(getter).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('agent artifact native termination fence', () => {
+  it('awaits asynchronous destroyed completion before allowing the caller to continue', async () => {
+    let destroyed = false;
+    const child = Object.assign(new EventEmitter(), { isDestroyed: () => destroyed });
+    const completed = vi.fn();
+    const waiting = waitForAgentArtifactTermination(child as unknown as WebContents).then(completed);
+    expect(child.listenerCount('destroyed')).toBe(1);
+    expect(completed).not.toHaveBeenCalled();
+    queueMicrotask(() => { destroyed = true; child.emit('destroyed'); });
+    await waiting;
+    expect(completed).toHaveBeenCalledOnce();
+    expect(child.listenerCount('destroyed')).toBe(0);
+  });
+  it('rejects a genuinely stuck guest on the bounded deadline and removes its listener', async () => {
+    const child = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const expired = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(expired.signal);
+    const continued = vi.fn();
+    try {
+      const waiting = waitForAgentArtifactTermination(child as unknown as WebContents).then(continued);
+      const refused = expect(waiting).rejects.toThrow('agent-artifact:termination');
+      expect(timeout).toHaveBeenCalledWith(5000);
+      expired.abort();
+      await refused;
+      expect(child.isDestroyed()).toBe(false);
+      expect(continued).not.toHaveBeenCalled();
+      expect(child.listenerCount('destroyed')).toBe(0);
+    } finally { timeout.mockRestore(); }
+  });
+  it('rejects a premature destroyed event when native destruction is still incomplete', async () => {
+    const child = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const refused = expect(waitForAgentArtifactTermination(child as unknown as WebContents)).rejects.toThrow('agent-artifact:termination');
+    child.emit('destroyed');
+    await refused;
   });
 });

@@ -9,7 +9,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "agentArtifactProofFoundation": {
     "issue": 5998,
     "disposition": "proof-only-local-sandbox-foundation",
-    "channels": ["agent-artifact-document", "agent-artifact-data", "agent-artifact-delta"],
+    "channels": ["agent-artifact:document", "agent-artifact:data", "agent-artifact:delta"],
     "authority": "Native registered guest WebContents, active main frame and document generation only. No app startup/UI/tools/Annex registration, settings mutation, consent method or remote/product access.",
     "settings": "none: neither persisted setting nor generic reader; zero new unclassified settings debt",
     "parity": "host-only in src/shared/remote-parity-inventory.ts; constants in src/shared/ipc-channels.ts",
@@ -334,11 +334,11 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/shared/ipc-channels.ts","sha256":"df9006319404cf4a2f51238dc4f80f8ba4cc7135e6407d2e6db43cdba96825b3"},
-    {"file":"src/shared/remote-parity-inventory.ts","sha256":"538abb6798a3b30eb363be40a2a07c8011633d6d53b620ab90684c40c1064ac3"},
-    {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"d0f91c7daca3757a84a9068ef5de707924d91f279e9ce2b1c1f1929e7def010e"},
+    {"file":"src/shared/ipc-channels.ts","sha256":"cbb939c456aade8b14aa22b4bae1ebcdfe8b94cfb5965dac039fd58139018453"},
+    {"file":"src/shared/remote-parity-inventory.ts","sha256":"1cc6de1566226abd6367da72344848d12030dcb77928239df359ee1eae896adb"},
+    {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"76704c8c14d4ccec05a28d62e11158f38ded4bb55d39372c303e8dc2cf17a02d"},
     {"file":"src/main/services/agent-artifact/validation.ts","sha256":"6372008fdd5aa973baf3468057607e3a138f2b15ba7ff2a1f938a8faa7a95a29"},
-    {"file":"src/preload/agent-artifact-data.ts","sha256":"5cfbe2c4f690a77a585119b4e977a1c878251796245ae84e4a732d8c36f68081"},
+    {"file":"src/preload/agent-artifact-data.ts","sha256":"c6c306f600c150a24068e517a639940b3069bffae8bd213559c5675a61c1ed2e"},
     {"file":"src/main/services/agent-config.ts","sha256":"c3e144ef426672db6e28bbe83bc80e8ff1d6ec8543c2a5cb8c4ece90c8f06809"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
     {"file":"src/main/services/managed-agents/delivery.ts","sha256":"41109b04bd7623bb20f619d18f0af122c95b702692f69aa2ae2f6a4bbfac0e81"},
