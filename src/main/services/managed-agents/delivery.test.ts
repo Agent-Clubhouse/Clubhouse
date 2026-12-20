@@ -1253,10 +1253,13 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     expect(err).toMatchObject({ code: 'skills_path_unsafe' });
     expect(fs.readFileSync(path.join(outsideDir, 'SKILL.md'), 'utf-8')).toBe('# external');
 
-    // Remove linked skill dir, replace SKILLS_MANIFEST with a symlink to an outside file.
+    // Remove linked skill dir, replace SKILLS_MANIFEST with a symlink pointing to {"skills":["victim"]} (#6004 P1 #5).
+    // A symlinked manifest MUST be refused BEFORE any cleanup deletion, leaving victim/ completely intact!
     fs.rmSync(path.join(skillsDir, 'mine'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(skillsDir, 'victim'), { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, 'victim', 'SKILL.md'), '# do not delete victim');
     const outsideManifest = path.join(root, 'outside-manifest.json');
-    fs.writeFileSync(outsideManifest, '{"keep":true}');
+    fs.writeFileSync(outsideManifest, JSON.stringify({ skills: ['victim'] }));
     try {
       fs.symlinkSync(outsideManifest, path.join(skillsDir, SKILLS_MANIFEST));
     } catch {
@@ -1266,7 +1269,50 @@ describe('skill folders Clubhouse must not move (D48)', () => {
     const manifestErr = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() })).catch((e: unknown) => e);
     expect(isManagedStartRefused(manifestErr)).toBe(true);
     expect(manifestErr).toMatchObject({ code: 'skills_path_unsafe' });
-    expect(fs.readFileSync(outsideManifest, 'utf-8')).toBe('{"keep":true}');
+    expect(fs.readFileSync(outsideManifest, 'utf-8')).toBe(JSON.stringify({ skills: ['victim'] }));
+    expect(fs.readFileSync(path.join(skillsDir, 'victim', 'SKILL.md'), 'utf-8')).toBe('# do not delete victim');
+  });
+
+  it('never moves or deletes a symlinked stray folder inside a real skills directory (#6004 P1 #6)', async () => {
+    const outsideStray = path.join(root, 'outside-stray');
+    fs.mkdirSync(outsideStray, { recursive: true });
+    fs.writeFileSync(path.join(outsideStray, 'SKILL.md'), '# outside stray');
+    const skillsDir = path.join(agent.worktreePath!, '.claude', 'skills');
+    fs.mkdirSync(skillsDir, { recursive: true });
+    linkDir(outsideStray, path.join(skillsDir, 'stray-link'));
+    await mineSkill();
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    expect(fs.readFileSync(path.join(outsideStray, 'SKILL.md'), 'utf-8')).toBe('# outside stray');
+    expect(fs.lstatSync(path.join(skillsDir, 'stray-link')).isSymbolicLink()).toBe(true);
+  });
+
+  it('succeeds when a previously delivered skill folder was already deleted from disk (#6004 P2 #11)', async () => {
+    await mineSkill();
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    const mineDir = path.join(agent.worktreePath!, '.claude', 'skills', 'mine');
+    expect(fs.existsSync(mineDir)).toBe(true);
+    // Simulate the user or external tool removing the previously delivered skill directory before next start.
+    fs.rmSync(mineDir, { recursive: true, force: true });
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(), backupRoot: backupRoot() }));
+    expect(JSON.parse(fs.readFileSync(path.join(agent.worktreePath!, '.claude', 'skills', SKILLS_MANIFEST), 'utf-8'))).toEqual({ skills: [] });
+  });
+
+  it('never deletes victim folders listed by a symlinked manifest in previousSkillsRoots (#6004 P1 #5)', async () => {
+    const codex = provider({ configDir: '.codex', skillsDir: 'skills', skillsRoot: '.agents/skills', previousSkillsRoots: ['.codex/skills'], mcpConfigFile: '.codex/config.toml', legacyInstructionsFile: 'AGENTS.md', settingsFormat: 'toml' }, 'codex-cli');
+    const prevRoot = path.join(agent.worktreePath!, '.codex', 'skills');
+    fs.mkdirSync(path.join(prevRoot, 'victim'), { recursive: true });
+    fs.writeFileSync(path.join(prevRoot, 'victim', 'SKILL.md'), '# keep previous victim');
+    const outsideManifest = path.join(root, 'prev-outside-manifest.json');
+    fs.writeFileSync(outsideManifest, JSON.stringify({ skills: ['victim'] }));
+    try {
+      fs.symlinkSync(outsideManifest, path.join(prevRoot, SKILLS_MANIFEST));
+    } catch {
+      return; // telemetry-exempt: no file symlink privilege on this platform
+    }
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: codex, backupRoot: backupRoot() }));
+    expect(fs.readFileSync(path.join(prevRoot, 'victim', 'SKILL.md'), 'utf-8')).toBe('# keep previous victim');
   });
 
   it('treats a submodule folder as tracked: git lists it with no trailing slash', async () => {

@@ -210,9 +210,11 @@ export async function prepareManagedAgentCreation(projectPath: string, input: Cr
   settings.orchestrator = await availableOrchestrator(projectPath, settings.orchestrator);
   await validateCreationContext(projectPath, settings);
   // Enforce canonical plugin projection and Antigravity's 24,000-byte UTF-8 budget before creating any durable record or worktree.
+  // Use an exact 38-char DURABLE_ID_PATTERN placeholder matching createDurable (`durable_<13-digit-ts>_<16-hex>`) so @@ScratchPath
+  // expands to the exact final byte length prior to creation; saveSetup re-checks with the real persisted id and rolls back on overflow.
   const projectId = await service.projectIdForPath?.(projectPath);
   const draft: DurableAgentConfig = {
-    id: 'draft',
+    id: 'durable_0000000000000_0000000000000000',
     name: input.name,
     color: input.color,
     createdAt: '',

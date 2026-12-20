@@ -15,10 +15,13 @@ import { hasExecutionPolicy } from '../../../shared/execution-policy';
 import { agentAccess } from '../free-agent-settings';
 import { resolveRuntimeMode } from '../chat-runtime-settings';
 import { accessLevelsFor, isAccessLevel, startableAccess } from '../../../shared/agent-access';
+import { constants as fsConstants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { randomBytes } from 'crypto';
 import { execFile } from 'child_process';
+import { sameExactFileIdentity, type ExactFileIdentity } from '../../util/exact-file-identity';
 import { composeInstructions } from '../asset-catalog/composer';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { replaceManagedWildcards } from '../../../shared/wildcard-replacer';
@@ -173,8 +176,25 @@ async function resolveSetup(
     out.mcps = plan.mcps;
     out.pluginProjection = plan.summary;
     out.executionPlanDigest = plan.executionPlanDigest;
-    if (plan.summary.plugins.some((p) => p.enabled)) {
-      out.pluginPlan = plan.executionPlanDigest.sha256;
+    // Canonical plugin plan identity independent of worktree wildcard expansion or provider conventions,
+    // so deliverManagedSetup and statusFor/resolveSetupForStatus always compute identical fingerprints (#6004).
+    const enabledPlugins = plan.summary.plugins.filter((p) => p.enabled);
+    if (enabledPlugins.length > 0) {
+      out.pluginPlan = canonicalHash(enabledPlugins.map((p) => ({
+        id: p.id,
+        revision: p.revision,
+        bundleSha256: p.bundleSha256,
+        excludedConstituents: p.excludedConstituents,
+        constituents: plan.summary.constituents
+          .filter((c) => c.pluginId === p.id)
+          .map((c) => ({
+            key: c.constituentKey,
+            assetId: c.constituentAssetId,
+            revision: c.constituentRevision,
+            sha256: c.sha256,
+            selected: c.selected,
+          })),
+      })));
     }
   }
   for (const id of granted) {
@@ -284,17 +304,109 @@ function insideDir(dir: string, rel: string): string {
   return target;
 }
 
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+
+/** Verify `target` is a link-free directory inside `worktree` whose exact identity still matches. */
+async function assertDirIdentity(
+  worktree: string,
+  worktreeId: ExactFileIdentity,
+  target: string,
+  expectedId?: ExactFileIdentity,
+  detail?: string,
+): Promise<ExactFileIdentity> {
+  let wtStat;
+  try {
+    wtStat = await fsp.lstat(worktree, { bigint: true });
+  } catch {
+    // telemetry-exempt: unreadable worktree fails closed
+    throw skillsLinkRefused(detail);
+  }
+  if (wtStat.isSymbolicLink() || !wtStat.isDirectory() || !sameExactFileIdentity(wtStat, worktreeId)) {
+    throw skillsLinkRefused(detail);
+  }
+  if (!(await insideWithoutLinks(worktree, target))) throw skillsLinkRefused(detail);
+  let dirStat;
+  try {
+    dirStat = await fsp.lstat(target, { bigint: true });
+  } catch {
+    // telemetry-exempt: unreadable target directory fails closed
+    throw skillsLinkRefused(detail);
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw skillsLinkRefused(detail);
+  if (expectedId && !sameExactFileIdentity(dirStat, expectedId)) throw skillsLinkRefused(detail);
+  return { dev: dirStat.dev, ino: dirStat.ino };
+}
+
+/**
+ * Read `SKILLS_MANIFEST` strictly without following symlinks (`O_NOFOLLOW`) and
+ * verify its exact file identity before trusting any cleanup list (#6004).
+ */
+async function readManifestNoFollow(root: string): Promise<{ skills: string[]; identity: ExactFileIdentity | null }> {
+  const manifestPath = path.join(root, SKILLS_MANIFEST);
+  let lstat;
+  try {
+    lstat = await fsp.lstat(manifestPath, { bigint: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { skills: [], identity: null };
+    throw err;
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) throw skillsLinkRefused(SKILLS_MANIFEST);
+  let handle: Awaited<ReturnType<typeof fsp.open>>;
+  try {
+    handle = await fsp.open(manifestPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'EISDIR') throw skillsLinkRefused(SKILLS_MANIFEST);
+    if (code === 'ENOENT') return { skills: [], identity: null };
+    throw err;
+  }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || !sameExactFileIdentity(opened, lstat) || opened.size > BigInt(MAX_MANIFEST_BYTES)) {
+      throw skillsLinkRefused(SKILLS_MANIFEST);
+    }
+    const text = await handle.readFile('utf-8');
+    let skills: string[] = [];
+    try {
+      const raw = JSON.parse(text);
+      if (Array.isArray(raw?.skills)) {
+        skills = raw.skills.filter((x: unknown): x is string => typeof x === 'string' && !!x && x === path.basename(x) && x !== '.' && x !== '..');
+      }
+    } catch {
+      // telemetry-exempt: corrupt/unparseable plain manifest treated as no previously listed skills
+      skills = [];
+    }
+    return { skills, identity: { dev: opened.dev, ino: opened.ino } };
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * A folder Clubhouse didn't write is never deleted: it's moved to app data
  * first, so a managed skill with the same folder name can take its place.
+ * Re-verifies exact parent & target directory identity across copy and remove
+ * so a concurrent symlink replacement can never delete outside the worktree.
  */
-async function moveAside(dir: string, backupRoot: string | undefined): Promise<void> {
+async function moveAside(
+  dir: string,
+  backupRoot: string | undefined,
+  worktree: string,
+  worktreeId: ExactFileIdentity,
+  rootId: ExactFileIdentity,
+): Promise<void> {
   if (!backupRoot) throw new Error(`a folder Clubhouse didn't write is in the way: ${path.basename(dir)}`);
-  const target = path.join(backupRoot, `${path.basename(dir)}-${Date.now()}`);
+  const parent = path.dirname(dir);
+  await assertDirIdentity(worktree, worktreeId, parent, rootId, path.basename(dir));
+  const dirId = await assertDirIdentity(worktree, worktreeId, dir, undefined, path.basename(dir));
+  const target = path.join(backupRoot, `${path.basename(dir)}-${Date.now()}-${randomBytes(4).toString('hex')}`);
   assertRemoteManagementAuthority();
   await fsp.mkdir(backupRoot, { recursive: true });
   assertRemoteManagementAuthority();
-  await fsp.cp(dir, target, { recursive: true });
+  await fsp.cp(dir, target, { recursive: true, verbatimSymlinks: true });
+  // Re-verify exact parent and child identity before removing the moved folder.
+  await assertDirIdentity(worktree, worktreeId, parent, rootId, path.basename(dir));
+  await assertDirIdentity(worktree, worktreeId, dir, dirId, path.basename(dir));
   assertRemoteManagementAuthority();
   await fsp.rm(dir, { recursive: true, force: true });
   appLog('core:managed', 'info', 'Moved a skill folder Clubhouse did not write out of the way', { meta: { folder: path.basename(dir) } });
@@ -381,7 +493,7 @@ async function otherSkillFolders(worktree: string, provider: OrchestratorProvide
   let names: string[] = [];
   try {
     names = (await fsp.readdir(root, { withFileTypes: true }))
-      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !current.includes(e.name))
+      .filter((e) => !e.isSymbolicLink() && e.isDirectory() && !e.name.startsWith('.') && !current.includes(e.name))
       .map((e) => e.name)
       .sort((a, b) => a.localeCompare(b));
   } catch { /* telemetry-exempt: no skills folder yet, so nothing else is loaded from it */ }
@@ -402,17 +514,42 @@ async function otherSkillFolders(worktree: string, provider: OrchestratorProvide
  * there is left alone, and nothing is removed through a link.
  */
 async function removePreviousManagedSkills(worktree: string, provider: OrchestratorProvider): Promise<void> {
+  let wtStat;
+  try {
+    wtStat = await fsp.lstat(worktree, { bigint: true });
+    if (wtStat.isSymbolicLink() || !wtStat.isDirectory()) return;
+  } catch {
+    // telemetry-exempt: worktree absent or unreadable; nothing removed
+    return;
+  }
+  const worktreeId: ExactFileIdentity = { dev: wtStat.dev, ino: wtStat.ino };
   for (const rel of provider.conventions.previousSkillsRoots ?? []) {
     const root = path.join(worktree, rel);
-    let listed: string[];
-    try {
-      const raw = JSON.parse(await fsp.readFile(path.join(root, SKILLS_MANIFEST), 'utf-8'));
-      listed = Array.isArray(raw?.skills) ? raw.skills.filter((x: unknown): x is string => typeof x === 'string') : [];
-    } catch { continue; /* telemetry-exempt: Clubhouse never delivered skills there */ }
     if (!(await insideWithoutLinks(worktree, root))) {
-      appLog('core:managed', 'warn', 'The previous skills folder is a link; its managed skills were left in place', { meta: { folders: listed.length } });
+      let exists = false;
+      try { await fsp.lstat(root); exists = true; } catch { /* telemetry-exempt: previous skills root absent */ }
+      if (exists) appLog('core:managed', 'warn', 'The previous skills folder is a link; its managed skills were left in place', { meta: { rel } });
       continue;
     }
+    let rootId: ExactFileIdentity;
+    try {
+      rootId = await assertDirIdentity(worktree, worktreeId, root);
+    } catch {
+      // telemetry-exempt: previous skills folder could not be verified as a safe directory
+      continue;
+    }
+    let manifest: { skills: string[]; identity: ExactFileIdentity | null };
+    try {
+      manifest = await readManifestNoFollow(root);
+    } catch (err) {
+      if (isManagedStartRefused(err)) {
+        appLog('core:managed', 'warn', 'The previous skills manifest is a link or unsafe; its managed skills were left in place', { meta: { rel } });
+        continue;
+      }
+      throw err;
+    }
+    if (!manifest.identity) continue;
+    const listed = manifest.skills;
     // One the project has since committed is the project's now; when git can't say, nothing goes.
     const tracked = await trackedFiles(worktree, [rel.replace(/\\/g, '/')]);
     if (tracked.ok === false) {
@@ -424,11 +561,30 @@ async function removePreviousManagedSkills(worktree: string, provider: Orchestra
       // Only a plain folder name in the manifest: never the folder itself or anything outside it.
       if (!name || name !== path.basename(name) || name === '.' || name === '..') continue;
       if (committed.has(name.toLowerCase())) continue;
+      await assertDirIdentity(worktree, worktreeId, root, rootId, name);
+      const prevDir = insideDir(root, name);
+      try {
+        const st = await fsp.lstat(prevDir, { bigint: true });
+        if (st.isSymbolicLink()) continue;
+        if (!(await insideWithoutLinks(worktree, prevDir))) continue;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw err;
+      }
       assertRemoteManagementAuthority();
-      await fsp.rm(insideDir(root, name), { recursive: true, force: true });
+      await fsp.rm(prevDir, { recursive: true, force: true });
+    }
+    await assertDirIdentity(worktree, worktreeId, root, rootId, SKILLS_MANIFEST);
+    const manifestPath = path.join(root, SKILLS_MANIFEST);
+    try {
+      const st = await fsp.lstat(manifestPath, { bigint: true });
+      if (st.isSymbolicLink() || !sameExactFileIdentity(st, manifest.identity)) continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
     }
     assertRemoteManagementAuthority();
-    await fsp.rm(path.join(root, SKILLS_MANIFEST), { force: true });
+    await fsp.rm(manifestPath, { force: true });
   }
 }
 
@@ -515,8 +671,9 @@ export function projectOwnSkillNote(folder: string): string {
 
 /**
  * Whether any existing prefix segment on the way from `base` to `target` is a
- * symlink, junction, or non-directory (or escapes `base` once resolved). Runs
- * BEFORE `mkdir` so Clubhouse never creates folders outside the worktree.
+ * symlink or junction (or escapes `base` once resolved). Runs BEFORE `mkdir`
+ * so Clubhouse never creates folders outside the worktree. Plain non-symlink
+ * files at `target` are left for `mkdir` to report as a normal fs error.
  */
 async function hasUnsafeLinkPrefix(base: string, target: string): Promise<boolean> {
   if (!isWithin(base, target)) return true;
@@ -527,9 +684,10 @@ async function hasUnsafeLinkPrefix(base: string, target: string): Promise<boolea
     // telemetry-exempt: unreadable base fails closed
     return true;
   }
+  const parts = path.relative(base, target).split(path.sep).filter(Boolean);
   let cur = base;
-  for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, part);
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
     let st;
     try {
       st = await fsp.lstat(cur);
@@ -538,7 +696,8 @@ async function hasUnsafeLinkPrefix(base: string, target: string): Promise<boolea
       // telemetry-exempt: unreadable segment fails closed
       return true;
     }
-    if (st.isSymbolicLink() || !st.isDirectory()) return true;
+    if (st.isSymbolicLink()) return true;
+    if (!st.isDirectory()) return false;
     try {
       const realCur = await fsp.realpath(cur);
       if (!isWithin(realBase, realCur)) return true;
@@ -555,84 +714,188 @@ const skillsLinkRefused = (detail?: string) => new ManagedStartRefused(
   `The skills folder${detail ? ` (${detail})` : ''} is a link or leads outside the agent's folder, so Clubhouse won't delete or write skills through it. Replace it with a plain folder.`,
 );
 
+/** Write a single skill file using `O_NOFOLLOW | O_CREAT | O_EXCL` and handle-based `chmod` (no path-based TOCTOU). */
+async function writeSkillFileNoFollow(
+  worktree: string,
+  worktreeId: ExactFileIdentity,
+  dir: string,
+  dirId: ExactFileIdentity,
+  relPath: string,
+  data: Buffer | string,
+  executable?: boolean,
+): Promise<void> {
+  await assertDirIdentity(worktree, worktreeId, dir, dirId, relPath);
+  const target = insideDir(dir, relPath);
+  const parent = path.dirname(target);
+  if (await hasUnsafeLinkPrefix(dir, parent)) throw skillsLinkRefused(relPath);
+  assertRemoteManagementAuthority();
+  await fsp.mkdir(parent, { recursive: true });
+  await assertDirIdentity(worktree, worktreeId, parent, undefined, relPath);
+  const mode = executable && process.platform !== 'win32' ? 0o755 : 0o644;
+  assertRemoteManagementAuthority();
+  let handle: Awaited<ReturnType<typeof fsp.open>>;
+  try {
+    handle = await fsp.open(
+      target,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0),
+      mode,
+    );
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'EEXIST') throw skillsLinkRefused(relPath);
+    throw err;
+  }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) throw skillsLinkRefused(relPath);
+    await handle.writeFile(data);
+    if (executable && process.platform !== 'win32') {
+      assertRemoteManagementAuthority();
+      await handle.chmod(0o755);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Atomically write `SKILLS_MANIFEST` via an `O_NOFOLLOW` temp file after verifying exact directory and manifest identity. */
+async function writeManifestAtomicNoFollow(
+  worktree: string,
+  worktreeId: ExactFileIdentity,
+  root: string,
+  rootId: ExactFileIdentity,
+  expectedManifestId: ExactFileIdentity | null,
+  skills: string[],
+): Promise<void> {
+  await assertDirIdentity(worktree, worktreeId, root, rootId, SKILLS_MANIFEST);
+  const manifestPath = path.join(root, SKILLS_MANIFEST);
+  const assertManifestUnchanged = async () => {
+    try {
+      const st = await fsp.lstat(manifestPath, { bigint: true });
+      if (st.isSymbolicLink() || !st.isFile()) throw skillsLinkRefused(SKILLS_MANIFEST);
+      if (expectedManifestId && !sameExactFileIdentity(st, expectedManifestId)) throw skillsLinkRefused(SKILLS_MANIFEST);
+      if (!expectedManifestId) throw skillsLinkRefused(SKILLS_MANIFEST);
+    } catch (err) {
+      if (isManagedStartRefused(err)) throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (expectedManifestId) throw skillsLinkRefused(SKILLS_MANIFEST);
+        return;
+      }
+      throw err;
+    }
+  };
+  await assertManifestUnchanged();
+  const tmp = path.join(root, `.${SKILLS_MANIFEST}.clubhouse-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
+  try {
+    assertRemoteManagementAuthority();
+    handle = await fsp.open(
+      tmp,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0),
+      0o644,
+    );
+    await handle.writeFile(JSON.stringify({ skills }, null, 2), 'utf-8');
+    await handle.close();
+    handle = undefined;
+    await assertDirIdentity(worktree, worktreeId, root, rootId, SKILLS_MANIFEST);
+    await assertManifestUnchanged();
+    assertRemoteManagementAuthority();
+    await fsp.rename(tmp, manifestPath);
+  } catch (err) {
+    if (handle) await handle.close().catch(() => { /* telemetry-exempt: cleanup before rethrow */ });
+    await fsp.rm(tmp, { force: true }).catch(() => { /* telemetry-exempt: temp cleanup before rethrow */ });
+    throw err;
+  }
+}
+
 /** Writes the setup's skills; returns the built-in skill folders left to the project's own copy (D74). */
 async function writeSkills(worktree: string, provider: OrchestratorProvider, skills: Resolved['skills'], backupRoot?: string): Promise<string[]> {
   await removePreviousManagedSkills(worktree, provider);
   const conv = provider.conventions;
   const root = path.join(worktree, skillsFolderOf(conv));
-  // Uniformly gate mkdir, rm, writeFile and SKILLS_MANIFEST on no-link confinement (#6004).
+  let wtStat;
+  try {
+    wtStat = await fsp.lstat(worktree, { bigint: true });
+  } catch {
+    // telemetry-exempt: missing/unreadable worktree fails closed
+    throw skillsLinkRefused(skillsFolderOf(conv));
+  }
+  if (wtStat.isSymbolicLink() || !wtStat.isDirectory()) throw skillsLinkRefused(skillsFolderOf(conv));
+  const worktreeId: ExactFileIdentity = { dev: wtStat.dev, ino: wtStat.ino };
+
+  // Uniformly gate mkdir, manifest reads, per-skill rm, writeFile, chmod, moveAside, and SKILLS_MANIFEST writes (#6004).
   if (await hasUnsafeLinkPrefix(worktree, root)) throw skillsLinkRefused(skillsFolderOf(conv));
   assertRemoteManagementAuthority();
   await fsp.mkdir(root, { recursive: true });
-  const safeToMove = await insideWithoutLinks(worktree, root);
-  if (!safeToMove) throw skillsLinkRefused(skillsFolderOf(conv));
-  const previous = await deliveredBefore(root);
+  const rootId = await assertDirIdentity(worktree, worktreeId, root, undefined, skillsFolderOf(conv));
+
+  // Read SKILLS_MANIFEST strictly with O_NOFOLLOW BEFORE trusting any cleanup list or deleting any skill (#6004).
+  const manifest = await readManifestNoFollow(root);
+  const previous = manifest.skills;
   const tracked = await trackedSkillFolders(worktree, provider);
   // Never written, recorded or cleaned up: the folder is the project's (D74).
   const projectOwn = await projectOwnSkills(worktree, provider, skills, previous, tracked);
   const delivered = skills.filter((s) => !projectOwn.has(s.content.skillName));
   const current = delivered.map((s) => s.content.skillName);
+
   for (const name of previous) {
     if (current.includes(name) || projectOwn.has(name)) continue;
     // One Clubhouse wrote that the project has since committed is the project's now; when git can't say, it stays.
     if (tracked.ok === false || tracked.names.has(name.toLowerCase())) continue;
+    await assertDirIdentity(worktree, worktreeId, root, rootId, name);
     const prevDir = insideDir(root, name);
-    if (!safeToMove || !(await insideWithoutLinks(worktree, prevDir))) throw skillsLinkRefused(name);
+    let prevStat;
+    try {
+      prevStat = await fsp.lstat(prevDir, { bigint: true });
+    } catch (err) {
+      // A former skill already deleted from disk inside the verified link-free skills root is safely absent (#6004).
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    if (prevStat.isSymbolicLink()) throw skillsLinkRefused(name);
+    if (!(await insideWithoutLinks(worktree, prevDir))) throw skillsLinkRefused(name);
+    // Re-verify exact identity right before removal.
+    const checkStat = await fsp.lstat(prevDir, { bigint: true });
+    if (checkStat.isSymbolicLink() || !sameExactFileIdentity(checkStat, prevStat)) throw skillsLinkRefused(name);
     assertRemoteManagementAuthority();
     await fsp.rm(prevDir, { recursive: true, force: true });
   }
+
   for (const skill of delivered) {
-    if (!safeToMove || !(await insideWithoutLinks(worktree, root))) throw skillsLinkRefused(skill.content.skillName);
+    await assertDirIdentity(worktree, worktreeId, root, rootId, skill.content.skillName);
     const dir = insideDir(root, skill.content.skillName);
     let exists = false;
+    let existingId: ExactFileIdentity | undefined;
     try {
-      const st = await fsp.lstat(dir);
+      const st = await fsp.lstat(dir, { bigint: true });
       if (st.isSymbolicLink()) throw skillsLinkRefused(skill.content.skillName);
       exists = st.isDirectory();
+      if (exists) existingId = { dev: st.dev, ino: st.ino };
     } catch (err) {
       if (isManagedStartRefused(err)) throw err;
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       // telemetry-exempt: skill folder does not exist yet
     }
     if (exists && !previous.includes(skill.content.skillName)) {
-      await moveAside(dir, backupRoot);
+      await moveAside(dir, backupRoot, worktree, worktreeId, rootId);
+    } else if (exists) {
+      await assertDirIdentity(worktree, worktreeId, dir, existingId, skill.content.skillName);
+      // Replace the folder whole, so a file removed from the skill doesn't linger.
+      assertRemoteManagementAuthority();
+      await fsp.rm(dir, { recursive: true, force: true });
     }
-    // Replace the folder whole, so a file removed from the skill doesn't linger.
-    assertRemoteManagementAuthority();
-    await fsp.rm(dir, { recursive: true, force: true });
+    await assertDirIdentity(worktree, worktreeId, root, rootId, skill.content.skillName);
     assertRemoteManagementAuthority();
     await fsp.mkdir(dir, { recursive: true });
-    if (!(await insideWithoutLinks(worktree, dir))) throw skillsLinkRefused(skill.content.skillName);
+    const dirId = await assertDirIdentity(worktree, worktreeId, dir, undefined, skill.content.skillName);
     for (const file of skill.content.files) {
-      const target = insideDir(dir, file.path);
-      if (await hasUnsafeLinkPrefix(dir, path.dirname(target))) throw skillsLinkRefused(file.path);
-      assertRemoteManagementAuthority();
-      await fsp.mkdir(path.dirname(target), { recursive: true });
-      if (!(await insideWithoutLinks(worktree, path.dirname(target)))) throw skillsLinkRefused(file.path);
-      try {
-        if ((await fsp.lstat(target)).isSymbolicLink()) throw skillsLinkRefused(file.path);
-      } catch (err) {
-        if (isManagedStartRefused(err)) throw err;
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-        // telemetry-exempt: new skill file
-      }
       const data = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : file.content;
-      assertRemoteManagementAuthority();
-      await fsp.writeFile(target, data);
-      if (file.executable && process.platform !== 'win32') { assertRemoteManagementAuthority(); await fsp.chmod(target, 0o755); }
+      await writeSkillFileNoFollow(worktree, worktreeId, dir, dirId, file.path, data, file.executable);
     }
   }
-  if (!safeToMove || !(await insideWithoutLinks(worktree, root))) throw skillsLinkRefused(SKILLS_MANIFEST);
-  const manifestPath = path.join(root, SKILLS_MANIFEST);
-  try {
-    if ((await fsp.lstat(manifestPath)).isSymbolicLink()) throw skillsLinkRefused(SKILLS_MANIFEST);
-  } catch (err) {
-    if (isManagedStartRefused(err)) throw err;
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    // telemetry-exempt: manifest not created yet
-  }
-  assertRemoteManagementAuthority();
-  await fsp.writeFile(manifestPath, JSON.stringify({ skills: current }, null, 2), 'utf-8');
+
+  await writeManifestAtomicNoFollow(worktree, worktreeId, root, rootId, manifest.identity, current);
+
   // Exactly its skills: anything else here would load too, so it moves to app data (D48).
   if (backupRoot) {
     const other = await otherSkillFolders(worktree, provider, [...current, ...projectOwn]);
@@ -641,7 +904,9 @@ async function writeSkills(worktree: string, provider: OrchestratorProvider, ski
     } else if (other.keptReason === 'git') {
       appLog('core:managed', 'warn', 'git could not list tracked skill folders; none were moved', { meta: { code: other.gitErrorCode } });
     }
-    for (const name of other.untracked) await moveAside(insideDir(root, name), backupRoot);
+    for (const name of other.untracked) {
+      await moveAside(insideDir(root, name), backupRoot, worktree, worktreeId, rootId);
+    }
   }
   return [...projectOwn];
 }
@@ -1044,11 +1309,22 @@ export async function deliverManagedSetup(params: {
   const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const worktree = agent.worktreePath;
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
-  // Session-scoped native auto-discovery preflight runs before any file is written or launch proceeds (#6004).
-  const nativeInputPreflight = await enforceNativeInputPreflight(worktree, provider.id, params.backupRoot);
-  // Antigravity: every check runs before anything is written, so a refusal leaves the folder as it was (#3792).
+  const hasPlugins = (agent.managed.plugins?.length ?? 0) > 0;
+  const preflightOpts = {
+    admittedMcpServers: servers,
+    allowUntrackedAntigravityUserMcp: antigravity && !hasPlugins,
+  };
+  // ALL read-only admission checks run BEFORE any mutating isolation or file write, so a refusal
+  // (such as Antigravity 24,001-byte overflow or unisolatable ambient input) never mutates disk (#3792, #6004).
   const agyInstructions = antigravity ? await planAntigravityInstructions(worktree, instructions) : null;
   params.installation?.check();
+  const preflightPreview = await inspectNativeInputs(worktree, provider.id, params.backupRoot, preflightOpts);
+  if (preflightPreview.status === 'refused') {
+    throw new ManagedStartRefused('native_input_unisolated', preflightPreview.refusalMessage ?? 'Unreviewed ambient native executable inputs could not be isolated.');
+  }
+  const nativeInputPreflight = preflightPreview.findings.length > 0
+    ? await enforceNativeInputPreflight(worktree, provider.id, params.backupRoot, preflightOpts)
+    : preflightPreview;
   // Antigravity's MCP file holds the person's servers too: the managed ones are merged in, never written over it.
   // The merge checks before it writes, so it runs before anything else is written.
   if (antigravity) await mergeAntigravityMcp(worktree, servers);
@@ -1323,8 +1599,12 @@ export async function previewManagedSetup(params: {
         })),
       )
     : undefined;
+  const previewServers = mcpServersOf(resolved);
   const nativeInputPreflight = worktree && params.provider
-    ? await inspectNativeInputs(worktree, params.provider.id)
+    ? await inspectNativeInputs(worktree, params.provider.id, undefined, {
+        admittedMcpServers: previewServers,
+        allowUntrackedAntigravityUserMcp: params.provider.id === ANTIGRAVITY_PROVIDER_ID && !(setup.plugins?.length),
+      })
     : undefined;
   return {
     ...extra,

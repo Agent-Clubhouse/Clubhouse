@@ -1706,13 +1706,26 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
       if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) throw new ManagedError('not_permitted', 'Plugin selection pushes require the composite lifecycle review in Phase 2. Edit the inert template selections through saveTemplate.');
-      await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
+      const nextPlugins = await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
       const live = await liveEntries();
       // Every part the edit names must still exist, as its kind.
       for (const kind of KINDS) {
         for (const pid of listOf({ version: 1, ...next.setup }, kind)) {
           if (live[pid]?.kind !== kind) throw new ManagedError('not_found', 'A part in this template no longer exists. Reload and try again.');
         }
+      }
+      // Validate the complete proposed template (blocked plugins, skill clashes, and Antigravity 24,000-byte UTF-8 budget)
+      // BEFORE mutating any consumer or saving the template, even when targets is empty (#6004).
+      if (nextPlugins.length > 0 || next.settings.orchestrator === ANTIGRAVITY_PROVIDER_ID) {
+        const inputs = await loadProjectionInputs({ ...next.setup, plugins: nextPlugins }, live);
+        const templatePlan = planManagedPluginProjection({
+          ...inputs,
+          selections: nextPlugins,
+          target: { provider: next.settings.orchestrator ?? 'claude-code' },
+          projectId: current.source?.projectId,
+          estimatedBudget: true,
+        });
+        throwIfProjectionBlocked(templatePlan);
       }
       const label = await templateLabeler();
       const plan = await pushPlan(id, current, next, live, label);

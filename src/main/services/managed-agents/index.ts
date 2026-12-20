@@ -228,7 +228,7 @@ export async function managedMcpServersFor(agent: DurableAgentConfig, installati
 /** `libraryHeads` lets a batch read the library's index once (#5445). */
 export async function statusFor(projectPath: string, agentId: string, libraryHeads?: () => Promise<LibraryHeads>): Promise<ManagedAgentStatus> {
   const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads));
+  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads, projectPath));
 }
 
 export function statusBatchHeads(): () => Promise<LibraryHeads> {

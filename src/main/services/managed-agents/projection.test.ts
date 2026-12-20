@@ -21,7 +21,8 @@ import { createAssetCatalogStore, type AssetCatalogStore } from '../asset-catalo
 import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-audit';
 import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
-import { deliverManagedSetup, mcpServersOf, previewManagedSetup, resolveManagedSetup, SKILLS_MANIFEST } from './delivery';
+import { deliverManagedSetup, mcpServersOf, previewManagedSetup, resolveManagedSetup, setupFingerprint, SKILLS_MANIFEST } from './delivery';
+import { resolveSetupForStatus } from './status-memo';
 import { discoverManagedAssets } from './discovery';
 import { prepareManagedAssetImport } from './imports';
 import { isManagedStartRefused } from './start-refused';
@@ -481,13 +482,50 @@ describe('Antigravity 24,000-byte UTF-8 instruction budget guard (#5893, #6004)'
     });
     expect(previewOver.pluginProjection?.blocked).toBe(true);
 
-    // Direct delivery with an overflowing setup refuses without mutating AGENTS.md.
+    // Direct delivery with an overflowing setup refuses without mutating AGENTS.md or isolating ambient files (#6004 P2 #8).
+    const ambientPlugin = path.join(wt, '.agents', 'plugins', 'ambient', 'plugin.json');
+    fs.mkdirSync(path.dirname(ambientPlugin), { recursive: true });
+    fs.writeFileSync(ambientPlugin, JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'ambient' }));
     agent.managed = { version: 2, blocks: [block.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], plugins: overSelection };
     const startErr = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot: path.join(root, 'backup') })).catch((e: unknown) => e);
     expect(isManagedStartRefused(startErr)).toBe(true);
     expect(startErr).toMatchObject({ code: 'antigravity_instructions_too_large' });
     expect((startErr as Error).message).toContain('24,001 bytes');
     expect(fs.statSync(path.join(wt, 'AGENTS.md')).size).toBe(24_000);
+    // Read-only budget check ran BEFORE mutating isolation, so the ambient plugin file was NOT moved.
+    expect(fs.existsSync(ambientPlugin)).toBe(true);
+  });
+
+  it('produces identical setupFingerprint between delivery and statusFor/resolveSetupForStatus for enabled plugins with wildcards (#6004 P2 #10)', async () => {
+    const idBlock = await user(() => service.createPart({ name: 'Identity', content: { kind: 'block', content: 'Agent @@AgentName in @@Path' } }));
+    const p1 = await createPlugin({
+      name: 'Wildcard Plugin',
+      scope: { kind: 'project', projectId: 'p1' },
+      rules: [{ key: 'rule:always', content: 'Rule for @@AgentName on @@StandbyBranch', activation: 'always' }],
+      skills: [{ key: 'skill:check', skillName: 'wc-check', body: '# check' }],
+    });
+    agent.orchestrator = 'claude-code';
+    await user(() => service.saveSetup(project, agent.id, {
+      blocks: [idBlock.id],
+      skills: [],
+      mcps: [CLUBHOUSE_MCP_PART_ID],
+      plugins: [{ id: p1.id, enabled: true, excludedConstituents: [] }],
+    }));
+    const delivered = await user(() => deliverManagedSetup({
+      service,
+      projectPath: project,
+      agent,
+      provider: makeProvider('claude-code'),
+      backupRoot: path.join(root, 'backup'),
+    }));
+    const statusResolved = await resolveSetupForStatus(service, agent, undefined, project);
+    const statusFp = setupFingerprint(agent, statusResolved);
+    expect(statusFp.fingerprint).toBe(delivered?.fingerprint);
+
+    // Changing plugin exclusion immediately changes the fingerprint.
+    agent.managed = { ...agent.managed!, plugins: [{ id: p1.id, enabled: true, excludedConstituents: ['skill:check'] }] };
+    const changedFp = setupFingerprint(agent, await resolveSetupForStatus(service, agent, undefined, project));
+    expect(changedFp.fingerprint).not.toBe(delivered?.fingerprint);
   });
 });
 

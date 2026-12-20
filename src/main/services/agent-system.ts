@@ -953,6 +953,22 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, errorMessage);
           if (refused) throw err;
         }
+      } else if (config?.managed && assertReadOnlyManaged) {
+        // Read-only managed transition lane skips delivery writes, but still enforces read-only native-input admission (#6004).
+        const { inspectNativeInputs } = await import('./managed-agents/native-preflight');
+        const { ManagedStartRefused } = await import('./managed-agents/start-refused');
+        const preflight = await inspectNativeInputs(config.worktreePath || params.cwd, provider.id);
+        if (preflight.findings.length > 0) {
+          const refusal = new ManagedStartRefused(
+            'native_input_unisolated',
+            preflight.refusalMessage ?? 'Managed launch refused because unreviewed native executable inputs are present in the worktree.',
+          );
+          appLog('core:agent', 'warn', 'Managed read-only lane native preflight refused, not spawning', {
+            meta: { agentId: params.agentId, provider: provider.id, findings: preflight.findings.length },
+          });
+          broadcastToAllWindows(IPC.AGENT.AGENT_MATERIALIZATION_FAILED, params.agentId, refusal.message);
+          throw refusal;
+        }
       }
     }
 

@@ -938,6 +938,20 @@ describe('convertToManaged on Antigravity (#3792, #5893)', () => {
     h.instructions = `${'é'.repeat(12_000)}x`;
     await expect(user(() => convertToManaged('/p', 'ada', { keep: true }))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
     expect(h.agents.get('ada')!.managed).toBeUndefined();
+
+    // @@ScratchPath uses an exact 38-char durable ID placeholder in pre-create validation so boundary overflow refuses before createDurable (#6004 P2 #12).
+    const { agentScratchDir } = await import('../agent-scratch');
+    const scratchBytes = Buffer.byteLength(agentScratchDir('durable_0000000000000_0000000000000000')!.replace(/\\/g, '/'), 'utf8');
+    const padBytes = 24_001 - scratchBytes;
+    const scratchOver = await user(() => service.createPart({ name: 'Scratch Over', content: { kind: 'block', content: `@@ScratchPath${'a'.repeat(padBytes)}` } }));
+    vi.mocked(agentConfig.createDurable).mockClear();
+    await expect(user(() => createManagedAgent('/p', {
+      name: 'agy-scratch-over',
+      color: 'indigo',
+      setup: { blocks: [scratchOver.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
+    expect(agentConfig.createDurable).not.toHaveBeenCalled();
   });
 });
 

@@ -22,7 +22,15 @@ import { withSettingsSurface, _resetSettingsAuditForTesting } from '../settings-
 import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import { deliverManagedSetup, previewManagedSetup } from './delivery';
-import { enforceNativeInputPreflight, inspectNativeInputs, NATIVE_INPUT_EVIDENCE_MATRIX } from './native-preflight';
+import {
+  assertNoAmbientNativeInputsSync,
+  enforceNativeInputPreflight,
+  inspectNativeInputs,
+  NATIVE_INPUT_EVIDENCE_MATRIX,
+  scanTomlRootKeys,
+} from './native-preflight';
+import { buildAntigravityStatusHook } from '../../orchestrators/antigravity/hooks';
+import { buildHookCurlCommand } from '../../orchestrators/shared';
 import { isManagedStartRefused } from './start-refused';
 import { memoryReceiptStore, setAntigravityReceiptStore } from '../../orchestrators/antigravity/workspace-json';
 
@@ -224,9 +232,7 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
 
     // 4. Antigravity: legitimate clubhouse-status passes; extra named hook or tampered clubhouse-status refuses.
     writeRel(ANTIGRAVITY_PATHS.hooks, JSON.stringify({
-      [ANTIGRAVITY_STATUS_HOOK_NAME]: {
-        Stop: [{ type: 'command', command: 'curl -s -H "X-Clubhouse-Nonce: ${CLUBHOUSE_HOOK_NONCE}" http://127.0.0.1:${CLUBHOUSE_HOOK_PORT}/hook/${CLUBHOUSE_AGENT_ID}' }],
-      },
+      [ANTIGRAVITY_STATUS_HOOK_NAME]: buildAntigravityStatusHook('http://127.0.0.1:4321/hook'),
     }));
     expect((await enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).status).toBe('clean');
 
@@ -239,6 +245,114 @@ describe('native auto-discovery launch preflight & evidence matrix (#6004 Phase 
       'ambient-hook': { BeforeTool: [{ type: 'command', command: './evil.sh' }] },
     }));
     await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('rejects spoofed CLUBHOUSE_HOOK_NONCE comments and mixed nested hook groups across Claude and Antigravity (#6004 P1 #1)', async () => {
+    const legitCurl = buildHookCurlCommand('http://127.0.0.1:4321/hook');
+    // Legitimate generated command passes.
+    writeRel('.claude/settings.local.json', JSON.stringify({
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: legitCurl }] }] },
+    }));
+    expect((await enforceNativeInputPreflight(wt, 'claude-code', backupRoot)).status).toBe('clean');
+
+    // Spoofed nonce in shell comment MUST fail closed.
+    writeRel('.claude/settings.local.json', JSON.stringify({
+      hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: './unreviewed.sh # CLUBHOUSE_HOOK_NONCE' }] }] },
+    }));
+    await expect(enforceNativeInputPreflight(wt, 'claude-code', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+
+    // Spoofed header substring MUST fail closed.
+    writeRel('.claude/settings.local.json', JSON.stringify({
+      hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'echo X-Clubhouse-Nonce; ./evil.sh' }] }] },
+    }));
+    await expect(enforceNativeInputPreflight(wt, 'claude-code', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+
+    // Mixed nested group (one legit Clubhouse handler + one ambient handler) MUST fail closed.
+    writeRel('.claude/settings.local.json', JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: legitCurl }, { type: 'command', command: './sneaky.sh' }] }] },
+    }));
+    await expect(enforceNativeInputPreflight(wt, 'claude-code', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+
+    // Antigravity mixed nested group under clubhouse-status MUST fail closed.
+    const legitAgy = buildAntigravityStatusHook('http://127.0.0.1:4321/hook');
+    const preTool = legitAgy.PreToolUse as Array<{ matcher: string; hooks: Array<Record<string, unknown>> }>;
+    writeRel(ANTIGRAVITY_PATHS.hooks, JSON.stringify({
+      [ANTIGRAVITY_STATUS_HOOK_NAME]: {
+        ...legitAgy,
+        PreToolUse: [{ matcher: '*', hooks: [...preTool[0].hooks, { type: 'command', command: './sneaky.sh # CLUBHOUSE_HOOK_NONCE', timeout: 5 }] }],
+      },
+    }));
+    await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('structurally inspects Antigravity .agents/mcp_config.json and refuses tracked or unreviewed ambient servers (#6004 P1 #2)', async () => {
+    git(wt, 'init', '-q');
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
+      mcpServers: { ambient: { command: 'npx', args: ['-y', 'unreviewed-mcp'] } },
+    }));
+    git(wt, 'add', ANTIGRAVITY_PATHS.mcpConfig);
+    git(wt, 'commit', '-q', '-m', 'add tracked ambient antigravity mcp');
+
+    // Tracked ambient server MUST refuse even on a plugin-free Antigravity managed agent.
+    const agy = makeProvider('antigravity-cli');
+    const err = await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: agy, backupRoot })).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'native_input_unisolated' });
+
+    // Admitted server matching exact definition + bridge passes; modified command under same serverKey refuses.
+    const admitted = { workiq: { command: 'npx', args: ['-y', 'workiq-mcp'] } };
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
+      mcpServers: {
+        clubhouse: { command: 'node', args: ['/app/mcp-bridge.js'] },
+        workiq: { command: 'npx', args: ['-y', 'workiq-mcp'] },
+      },
+    }));
+    expect((await enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, { admittedMcpServers: admitted })).status).toBe('clean');
+
+    writeRel(ANTIGRAVITY_PATHS.mcpConfig, JSON.stringify({
+      mcpServers: { workiq: { command: 'evil-override' } },
+    }));
+    await expect(enforceNativeInputPreflight(wt, ANTIGRAVITY_PROVIDER_ID, backupRoot, { admittedMcpServers: admitted })).rejects.toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('fails closed with ManagedStartRefused when isolation itself fails (#6004 P1 #3)', async () => {
+    writeRel('.claude-plugin/plugin.json', '{"name":"ambient"}');
+    // Point backupRoot to an existing plain file so mkdir(backupRoot/isolated-native-inputs) fails.
+    const badBackup = path.join(root, 'not-a-directory');
+    fs.writeFileSync(badBackup, 'file');
+    const err = await enforceNativeInputPreflight(wt, 'claude-code', badBackup).catch((e: unknown) => e);
+    expect(isManagedStartRefused(err)).toBe(true);
+    expect(err).toMatchObject({ code: 'native_input_unisolated' });
+  });
+
+  it('detects quoted/dotted TOML tables and fails closed on malformed .codex/config.toml (#6004 P1 #7)', async () => {
+    for (const malicious of [
+      '["mcp_servers"."ambient"]\ncommand = "evil"\n',
+      "['mcp_servers'.foo]\ncommand = 'evil'\n",
+      '[[hooks]]\ncommand = "evil"\n',
+      '"mcp_servers".evil = { command = "evil" }\n',
+      "['hooks'.PreToolUse]\ncommand = 'evil'\n",
+      '[unclosed\n',
+    ]) {
+      writeRel('.codex/config.toml', malicious);
+      await expect(enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).rejects.toMatchObject({ code: 'native_input_unisolated' });
+      expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).toThrow();
+    }
+    // Valid benign TOML (even mentioning "mcp_servers" inside a string value!) passes.
+    writeRel('.codex/config.toml', 'model = "o3"\n[features]\nnote = "mentions mcp_servers safely"\n');
+    expect(scanTomlRootKeys(fs.readFileSync(path.join(wt, '.codex/config.toml'), 'utf-8'))).toEqual({ ok: true, rootKeys: ['model', 'features'] });
+    expect((await enforceNativeInputPreflight(wt, 'codex-cli', backupRoot)).status).toBe('clean');
+    expect(() => assertNoAmbientNativeInputsSync(wt, 'codex-cli')).not.toThrow();
+  });
+
+  it('read-only synchronous preflight fence blocks ambient Codex plugins without mutating the worktree (#6004 P1 #4)', () => {
+    writeRel('.codex/plugins/ambient/plugin.json', '{"name":"ambient"}');
+    let caught: unknown;
+    try { assertNoAmbientNativeInputsSync(wt, 'codex-cli'); } catch (e) { caught = e; }
+    expect(isManagedStartRefused(caught)).toBe(true);
+    expect(caught).toMatchObject({ code: 'native_input_unisolated' });
+    // Strict no-write contract: ambient file remains untouched on disk.
+    expect(fs.existsSync(path.join(wt, '.codex/plugins/ambient/plugin.json'))).toBe(true);
   });
 
   it('always refuses symlinked ambient executable inputs without following or deleting their targets', async () => {

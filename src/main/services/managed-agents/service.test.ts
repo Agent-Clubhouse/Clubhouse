@@ -1602,6 +1602,23 @@ describe('managed plugin scope and inert admission (#6004)', () => {
     const t = await user(() => service.saveTemplate({ name: 'App plugin template', description: '', setup, settings: {} }));
     await expect(user(() => service.saveTemplate({ ...t, setup: { blocks: [], skills: [], mcps: [] } }))).rejects.toThrow('preserve');
   });
+
+  it('refuses pushTemplate when the proposed Antigravity template exceeds 24,000 UTF-8 bytes even with zero targets (#6004 P2 #9)', async () => {
+    const small = await user(() => service.createPart({ name: 'Small', content: { kind: 'block', content: 'ok' } }));
+    const huge = await user(() => service.createPart({ name: 'Huge', content: { kind: 'block', content: `${'é'.repeat(12_000)}x` } }));
+    const tpl = await user(() => service.saveTemplate({
+      name: 'Agy Push Budget',
+      description: '',
+      setup: { blocks: [small.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }));
+    await expect(user(() => service.pushTemplate(tpl.id, {
+      setup: { blocks: [huge.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      settings: { orchestrator: 'antigravity-cli' },
+    }, []))).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('24,001 bytes') });
+    // Saved template stayed unchanged at small.id.
+    expect((await service.getTemplate(tpl.id)).setup.blocks).toEqual([small.id]);
+  });
   it('migrates legacy selections to empty and refuses unknown future schemas', async () => {
     agent('legacy', { blocks: [BUILTIN_BLOCK_IDS.identity] });
     expect(await service.getSetup('/p', 'legacy')).toMatchObject({ version: 1, plugins: [], blocks: [BUILTIN_BLOCK_IDS.identity] });
