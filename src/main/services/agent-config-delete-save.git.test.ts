@@ -218,11 +218,14 @@ describe.each(MODES)('$mode against a real repository (#4348)', ({ run, branch }
     expect(result.message).not.toMatch(/no remote|failed/);
     expect(fs.existsSync(wt)).toBe(false);
     expect(agentRow()).toBeUndefined();
-    // The commit moved the branch, so it is kept, and the remote has the same commit.
-    const tip = revOrNull(branch);
+    // The remote-tracking ref preserves the saved work. The owned standby
+    // branch is removed; the intentionally retained cleanup branch survives.
+    const tip = revOrNull(`refs/remotes/origin/${branch}`);
     expect(tip).not.toBeNull();
     expect(git(['show', `${tip}:work.txt`]).trim()).toBe('unsaved work');
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
+    expect(revOrNull(`${NAME}/standby`)).toBeNull();
+    expect(revOrNull(branch)).toBe(branch.endsWith('/cleanup') ? tip : null);
   });
 });
 
