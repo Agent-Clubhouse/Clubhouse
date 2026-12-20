@@ -51,6 +51,7 @@ vi.mock('./fs-utils', () => ({
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   applyAgentDefaults: vi.fn(async () => undefined),
@@ -65,6 +66,8 @@ vi.mock('./agent-system', () => ({
 
 import * as fsp from 'fs/promises';
 import { execFile } from 'child_process';
+import { appLog } from './log-service';
+import { listHelpersEverywhere } from './helper-index';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import type { TelemetryRuntime } from '../telemetry/types';
 import {
@@ -150,6 +153,8 @@ beforeEach(() => {
   clearAgentConfigCache();
   vi.mocked(execFile).mockClear();
   vi.mocked(fsp.rm).mockClear();
+  vi.mocked(appLog).mockClear();
+  vi.mocked(listHelpersEverywhere).mockReset().mockResolvedValue([]);
   files.clear();
   dirs.clear();
   gitImpl = defaultGit;
@@ -1025,5 +1030,35 @@ describe('helpers of a creating parent whose record is removed (#2247)', () => {
     await flushAgentConfig(PROJECT_PATH);
     expect(diskAgents()).toEqual([expect.objectContaining({ id: readyChild.id })]);
     expect(diskAgents()[0]).not.toHaveProperty('parentAgentId');
+  });
+
+  it.each(['cancelled', 'failed'] as const)('preserves original error and terminal event when foreign helper discovery fails during %s rollback', async outcome => {
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const parent = await beginDurableCreation(PROJECT_PATH, { name: 'creating-parent', color: 'indigo', useWorktree: false }, {
+      keepFailedRecord: false,
+      injectRequired: true,
+      inject: async () => {
+        entered();
+        await gate;
+        if (outcome === 'failed') throw new Error('required setup failed');
+      },
+    });
+    const rejected = expect(parent.done).rejects.toThrow(outcome === 'failed' ? /required setup failed/ : /cancelled/);
+    await reached;
+    vi.mocked(listHelpersEverywhere).mockRejectedValueOnce(new Error('helper index unreadable'));
+    const cancellation = outcome === 'cancelled' ? cancelDurableCreation(PROJECT_PATH, parent.config.id) : undefined;
+    release();
+    if (cancellation) expect(await cancellation).toBe(true);
+    await rejected;
+    expect(events.some((e) => e.agentId === parent.config.id && e.stage === outcome)).toBe(true);
+    expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+      'core:agent-config',
+      'warn',
+      'Failed to release cross-project helpers for removed agent',
+      expect.objectContaining({ meta: expect.objectContaining({ agentId: parent.config.id, error: 'helper index unreadable' }) }),
+    );
   });
 });

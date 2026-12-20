@@ -3453,7 +3453,14 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
   await flushAgentConfig(projectPath);
   helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
-  await releaseForeignHelpersOf(projectPath, agentId);
+  try {
+    await releaseForeignHelpersOf(projectPath, agentId);
+  } catch (err) {
+    // telemetry-exempt: secondary best-effort cleanup during creation rollback; logged so the original failure and terminal event are preserved.
+    appLog('core:agent-config', 'warn', 'Failed to release cross-project helpers for removed agent', {
+      meta: { projectPath, agentId, error: errorMessage(err) },
+    });
+  }
 }
 
 function errorMessage(err: unknown): string {
