@@ -1051,6 +1051,7 @@ describe('BrowserTools', () => {
       expect(listPanelBrowserState()[0].takenOver).toBe(true);
       const tool = getScopedToolList('panel-owner').find(t => t.name.endsWith('__navigate'))!;
       const paused = await callTool('panel-owner', tool.name, { url: 'https://example.com' });
+      expect(paused.isError).toBe(true);
       expect(JSON.stringify(paused)).toContain('User has taken over');
       expect(replacement.loadURL).not.toHaveBeenCalled();
       setPanelBrowserTakeOver('panel-owner', 'tab-1', false);
@@ -1098,6 +1099,7 @@ describe('BrowserTools', () => {
       expect((await callTool('intruder', tool.name, { url: 'https://example.com' })).isError).toBe(true);
       setPanelBrowserTakeOver('panel-owner', 'tab-1', true);
       const paused = await callTool('panel-owner', tool.name, { url: 'https://example.com' });
+      expect(paused.isError).toBe(true);
       expect(JSON.stringify(paused)).toContain('User has taken over');
       setPanelBrowserTakeOver('panel-owner', 'tab-1', false);
       expect((await callTool('panel-owner', tool.name, { url: 'https://example.com' })).isError).toBeFalsy();
@@ -1135,7 +1137,9 @@ describe('BrowserTools', () => {
       setPanelBrowserTakeOver('panel-owner', 'tab-1', true);
       setPanelBrowserTakeOver('panel-owner', 'tab-1', false);
       release({ root: { nodeId: 1 } });
-      expect((await pending).isError).toBe(true);
+      const paused = await pending;
+      expect(paused.isError).toBe(true);
+      expect(JSON.stringify(paused)).toContain('User has taken over');
       expect(getMockDebugger().sendCommand.mock.calls.some((call: unknown[]) => call[0] === 'Input.dispatchMouseEvent')).toBe(false);
     });
     it.each(['browser.act', 'browser.read'] as const)('enforces the existing %s grant', async action => {

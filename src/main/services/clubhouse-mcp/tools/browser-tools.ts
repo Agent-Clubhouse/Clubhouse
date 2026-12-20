@@ -58,6 +58,7 @@ const pendingEvaluations = new Map<string, Set<() => void>>();
 export const BROWSER_TAKEN_OVER_MESSAGE = 'User has taken over this Browser tab; agent control is paused until Hand back.';
 const takenOverTargets = new Set<string>();
 const targetEpochs = new Map<string, object>();
+const interruptedEpochs = new WeakSet<object>();
 const activityListeners = new Set<(targetId: string, driving: boolean, activity: symbol) => void>();
 export function onBrowserActivity(listener: (targetId: string, driving: boolean, activity: symbol) => void): () => void {
   activityListeners.add(listener);
@@ -67,6 +68,8 @@ export function isBrowserTakenOver(targetId: string): boolean { return takenOver
 export function setBrowserTakenOver(targetId: string, takenOver: boolean): void {
   if (takenOver) {
     takenOverTargets.add(targetId);
+    const epoch = targetEpochs.get(targetId);
+    if (epoch) interruptedEpochs.add(epoch);
     targetEpochs.set(targetId, {});
     for (const invalidate of pendingEvaluations.get(targetId) ?? []) invalidate();
   } else takenOverTargets.delete(targetId);
@@ -77,10 +80,18 @@ function assertBrowserControl(targetId: string): void {
 function registerBrowserCommand(def: McpCommandDefinition): void {
   mcpAdapter.registerMcpCommand({ ...def, handler: async (targetId, agentId, args) => {
     assertAgentBoundToWidget(agentId, targetId);
+    if (isBrowserTakenOver(targetId)) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
+    const epoch = targetEpochs.get(targetId);
+    const paused = () => isBrowserTakenOver(targetId) || (epoch !== undefined && interruptedEpochs.has(epoch));
     const activity = Symbol();
     for (const listener of activityListeners) listener(targetId, true, activity);
-    try { return await def.handler(targetId, agentId, args); }
-    finally { for (const listener of activityListeners) listener(targetId, false, activity); }
+    try {
+      const result = await def.handler(targetId, agentId, args);
+      return paused() ? errorResult(BROWSER_TAKEN_OVER_MESSAGE) : result;
+    } catch (err) {
+      if (paused()) return errorResult(BROWSER_TAKEN_OVER_MESSAGE);
+      throw err;
+    } finally { for (const listener of activityListeners) listener(targetId, false, activity); }
   } });
 }
 
@@ -282,7 +293,6 @@ function errorResult(text: string): McpToolResult {
 
 /** Verify the agent has an active binding to the target widget. */
 function assertAgentBoundToWidget(agentId: string, widgetId: string): void {
-  assertBrowserControl(widgetId);
   if (widgetId.startsWith('panel-browser:') && panelBrowserOwner(widgetId) !== agentId) throw new Error('Panel Browser belongs to another agent');
   const bindings = bindingManager.getBindingsForAgent(agentId);
   const hasBrowserBinding = bindings.some(
