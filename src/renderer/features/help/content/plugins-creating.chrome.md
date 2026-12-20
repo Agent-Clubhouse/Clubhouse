@@ -40,7 +40,7 @@ Community plugins use `manifest.json`. Built-in plugins use TypeScript (`manifes
 
 | Key | What it adds |
 |-----|-------------|
-| `tab` | An existing project view contribution (`label`, `icon`, `layout`). Chrome has removed title-bar tabs; panel surface integration is being added separately. With `"sidebar-content"`, your `SidebarPanel` replaces the sidebar's agent tree while the tab is open. With `"full"`, the tree stays and `MainPanel` fills the pane. |
+| `tab` | A project tab in the title bar (`label`, `icon`, `layout`). With `"sidebar-content"`, your `SidebarPanel` replaces the sidebar's agent tree while the tab is open. With `"full"`, the tree stays and `MainPanel` fills the pane. |
 | `railItem` | An app-wide entry in the sidebar (`label`, `icon`, `position`). `"top"` puts it in the row under Search, or its **More** menu. `"bottom"` puts an icon in the sidebar footer. |
 | `commands` | Command palette entries (`id`, `title`) |
 | `settings` | Auto-generated settings UI (boolean, string, number, select, directory) |

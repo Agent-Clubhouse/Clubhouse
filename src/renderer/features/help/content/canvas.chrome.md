@@ -2,7 +2,7 @@
 
 A canvas is a board for laying out agents and the things they work with, and for seeing how they're connected. A line between two cards is a connection. See [Connections](#help:agents-connections).
 
-Open **Canvas** in the sidebar for canvases across your projects. The Canvas plugin needs to be on for the project. Press `⌘K` and type `#` to jump to one.
+Open **Canvas** in the sidebar for canvases across your projects, or the **Canvas** tab of a project for that project's canvases. The Canvas plugin needs to be on for the project. Press `⌘K` and type `#` to jump to one.
 
 ## Adding to a canvas
 

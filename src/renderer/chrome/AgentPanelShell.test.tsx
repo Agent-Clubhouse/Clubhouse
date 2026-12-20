@@ -21,22 +21,22 @@ describe('agent panel shell', () => {
     expect(screen.getByRole('toolbar')).toHaveClass('w-[40px]');
     expect(screen.getByTestId('agent-panel-plugin-slot')).toBeInTheDocument();
     for (const label of ['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts']) {
-      fireEvent.click(screen.getByRole('button', { name: label, exact: true }));
+      fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + label + '$') }));
       expect(screen.getByRole('region', { name: `${label} panel` })).toBeVisible();
-      expect(screen.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
-      fireEvent.click(screen.getByRole('button', { name: label, exact: true }));
+      expect(screen.getByRole('button', { name: new RegExp('^' + label + '$') })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + label + '$') }));
       expect(screen.getByTestId('agent-panel')).not.toBeVisible();
       expect(screen.getByRole('toolbar')).toBeVisible();
     }
   });
   it('moves keyboard focus through the rail toolbar without activating a surface', () => {
     render(shell());
-    const files = screen.getByRole('button', { name: 'Files', exact: true });
+    const files = screen.getByRole('button', { name: /^Files$/ });
     files.focus();
     fireEvent.keyDown(files, { key: 'ArrowDown' });
-    expect(screen.getByRole('button', { name: 'Changes', exact: true })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^Changes$/ })).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: 'End' });
-    expect(screen.getByRole('button', { name: 'Artifacts', exact: true })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^Artifacts$/ })).toHaveFocus();
     expect(screen.getByTestId('agent-panel')).not.toBeVisible();
   });
   it('expands and restores the same chat DOM and width without losing drafts or active tabs', () => {
@@ -45,7 +45,7 @@ describe('agent panel shell', () => {
     render(shell(<Chat />));
     const draft = screen.getByRole('textbox');
     fireEvent.change(draft, { target: { value: 'keep this' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Browser', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
     fireEvent.click(screen.getByRole('button', { name: 'New browser tab' }));
     const saved = useAgentPanelStore.getState().panels[panelScopeKey(scope)];
     fireEvent.click(screen.getByRole('button', { name: 'Expand panel' }));
@@ -59,7 +59,7 @@ describe('agent panel shell', () => {
   it('uses available body width for sheet/pin, respects nested dialog Escape, and returns focus', () => {
     available = 600;
     render(shell());
-    const opener = screen.getByRole('button', { name: 'Files', exact: true });
+    const opener = screen.getByRole('button', { name: /^Files$/ });
     opener.focus(); fireEvent.click(opener);
     expect(screen.getByRole('dialog', { name: 'Files panel' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Pin panel beside chat' })).toBeDisabled();
@@ -86,7 +86,7 @@ describe('agent panel shell', () => {
   it.each(['split', 'sheet'] as const)('keeps an existing nested dialog above a responsive sheet starting from %s', initialMode => {
     available = initialMode === 'sheet' ? 600 : 1000;
     render(shell());
-    fireEvent.click(screen.getByRole('button', { name: 'Files', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files$/ }));
     const nestedClose = vi.fn();
     const nested = render(<Modal open onClose={nestedClose} title="Nested resize dialog">
       <button type="button">Nested first</button><button type="button">Nested last</button>
@@ -104,7 +104,7 @@ describe('agent panel shell', () => {
     expect(screen.getByTestId('agent-panel')).toHaveAttribute('data-mode', 'sheet');
     expect(last).toHaveFocus();
     fireEvent.keyDown(last, { key: 'Tab' });
-    expect(within(dialog).getByRole('button', { name: 'Close', exact: true })).toHaveFocus();
+    expect(within(dialog).getByRole('button', { name: /^Close$/ })).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
     expect(last).toHaveFocus();
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -116,7 +116,7 @@ describe('agent panel shell', () => {
   });
   it('moves chat focus into a responsive sheet and restores chat when returning to split', () => {
     render(shell());
-    const opener = screen.getByRole('button', { name: 'Files', exact: true });
+    const opener = screen.getByRole('button', { name: /^Files$/ });
     opener.focus(); fireEvent.click(opener);
     const composer = screen.getByRole('textbox', { name: 'Chat draft' });
     composer.focus();
@@ -135,7 +135,7 @@ describe('agent panel shell', () => {
   });
   it('resizes with keyboard bounds and retains the preferred width across a narrow body', () => {
     render(shell());
-    fireEvent.click(screen.getByRole('button', { name: 'Files', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files$/ }));
     const divider = screen.getByRole('separator', { name: 'Resize agent panel' });
     fireEvent.keyDown(divider, { key: 'ArrowLeft' });
     expect(divider).toHaveAttribute('aria-valuenow', '440');
@@ -148,7 +148,7 @@ describe('agent panel shell', () => {
   });
   it('hides rail and actions with no scope, restoring the selected agent state on return', () => {
     const view = render(shell());
-    fireEvent.click(screen.getByRole('button', { name: 'Terminal', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
     fireEvent.click(screen.getByRole('button', { name: 'New terminal tab' }));
     view.rerender(<AgentPanelShell scope={null}><div>Settings or Canvas</div></AgentPanelShell>);
     expect(screen.queryByRole('toolbar')).toBeNull();
@@ -161,13 +161,13 @@ describe('agent panel shell', () => {
     function Surface({ name }: { name: string }) { useEffect(() => () => unmount(name), [name]); return <input aria-label={`${name} session`} defaultValue="session" />; }
     const renderSurface = (name: string) => <Surface name={name} />;
     const view = render(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);
-    fireEvent.click(screen.getByRole('button', { name: 'Terminal', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
     const session = screen.getByRole('textbox', { name: 'terminal session' });
     fireEvent.change(session, { target: { value: 'running work' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Browser', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
     view.rerender(<AgentPanelShell scope={null} renderSurface={renderSurface}><div>Settings</div></AgentPanelShell>);
     view.rerender(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);
-    fireEvent.click(screen.getByRole('button', { name: 'Terminal', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Terminal$/ }));
     expect(screen.getByRole('textbox', { name: 'terminal session' })).toBe(session);
     expect(session).toHaveValue('running work');
     expect(unmount).not.toHaveBeenCalled();
@@ -178,7 +178,7 @@ describe('agent panel shell', () => {
     render(shell());
     expect(screen.getByLabelText('New activity')).toHaveTextContent('●');
     fireEvent.keyDown(document, { key: 'Tab' });
-    act(() => screen.getByRole('button', { name: 'Browser', exact: true }).focus());
+    act(() => screen.getByRole('button', { name: /^Browser$/ }).focus());
     expect(screen.getByRole('tooltip')).toHaveTextContent('P');
   });
   it('computes split bounds after the sidebar, not from the window', () => {

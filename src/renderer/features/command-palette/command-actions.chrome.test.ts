@@ -31,10 +31,10 @@ beforeEach(() => {
 afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('new-shell shortcut actions', () => {
-  it('retires tab-N and registers fixed panel surface slots through the command registry', () => {
+  it('retains tab-N and registers configurable panel slots and toggle alongside it', () => {
     const scope = { hostId: 'local', projectId: 'p1', agentId: 'd1' };
     useAgentPanelStore.setState({ panels: {}, activeScope: scope });
-    expect(getCommandActions().some(a => a.id.startsWith('tab-'))).toBe(false);
+    expect(getCommandActions().filter(a => a.id.startsWith('tab-'))).toHaveLength(9);
     run('panel-surface-4');
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'browser' });
     run('panel-surface-5');
@@ -44,6 +44,17 @@ describe('new-shell shortcut actions', () => {
     useAgentPanelStore.getState().setActiveScope(null);
     expect(getCommandActions().some(a => a.id === 'panel-surface-1')).toBe(false);
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].surface).toBe('artifacts');
+  });
+
+  it('tab-N still routes to project tabs, skipping disabled and missing entries', () => {
+    run('tab-2');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
+    run('tab-3');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
+    run('tab-9');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
+    run('tab-1');
+    expect(useUIStore.getState().explorerTab).toBe('agents');
   });
 
   it('switch-agent-N counts the sidebar rows: awake durable, quick, then sleeping', () => {

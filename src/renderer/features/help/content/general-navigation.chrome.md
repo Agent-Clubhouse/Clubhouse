@@ -4,15 +4,11 @@ Clubhouse has a sidebar and a pane, with a title bar above them. What you select
 
 ## Title bar
 
-The breadcrumb shows where you are. The button at the left shows or hides the sidebar (`⌘B`). The **Panel** button shows or hides the selected agent's panel (`⌘\`). Project tabs no longer appear in the title bar.
+The tabs belong to the active project. **Agents** comes first, then plugin tabs such as Terminal, Files and Git. `⌘1` to `⌘9` select them in order. Tabs that don't fit go in a menu that lists them by recent use, and the tab you're on always stays visible. The breadcrumb shows where you are.
 
-## Agent panel and rail
+The New agent page, the Dispatcher, Settings, Help and app-wide views such as Canvas have no tabs.
 
-Each durable agent has a 40px rail on the right edge of its chat. Choose **Files** (`⌘1`), **Changes** (`⌘2`), **Terminal** (`⌘3`), **Browser** (`⌘4`) or **Artifacts** (`⌘5`). Choose the active icon again to close the panel; the rail stays visible. Tooltips show your configured shortcuts. Surfaces without content show a placeholder.
-
-Drag the divider to resize, or focus it and use the arrow keys. **Expand** fills the chat area with the panel; **Restore** brings chat back with your draft intact. In a narrow chat area, the panel opens as a sheet. **Close** or Esc dismisses it. **Pin** puts it beside chat when there is enough room; widen the chat area if Pin is disabled.
-
-The panel remembers its surface, width, inner tabs and Follow setting for each agent on each computer. A dot marks activity in a surface that is not showing. The rail is hidden in Canvas, Group Projects and Settings. Quick agents and pop-out windows keep their existing layout.
+The button at the left of the title bar shows or hides the sidebar (`⌘B`).
 
 ## Sidebar
 
@@ -51,7 +47,11 @@ Inside a project, sleeping agents fold into a **sleeping** row. It closes again 
 
 ## Lists, Settings and Help in the sidebar
 
-Settings and Help use the sidebar for their page lists. Use their back control or select an agent to return to chat. `⌘1` now toggles Files in an agent's panel.
+Some tabs have a list of their own, such as Files and Git. Opening one swaps the project tree for that list, with **Agents / Files** at the top. Settings and Help work the same way. Click **Agents**, press `Esc` in the sidebar, or press `⌘1` to get the tree back. **Needs you** shrinks to one line while a list fills the sidebar.
+
+## What the tabs point at
+
+The sidebar selection decides what Terminal, Files and Git point at. Select an agent and they open in its worktree. Select the project's name and they open at the project root. Picking another agent keeps you on the same tab.
 
 ## Agent details
 
@@ -70,15 +70,14 @@ Press `⌘N` to give a quick agent a one-line job in the project you're looking 
 | Action | Shortcut |
 |--------|----------|
 | Open the command palette | `⌘K` |
-| Choose a panel surface | `⌘1` to `⌘5` |
-| Show or hide the panel | `⌘\` |
+| Select a title-bar tab | `⌘1` to `⌘9` |
 | Switch agent, in sidebar order | `⌥⌘1` to `⌥⌘9` |
 | Show or hide agent details | `⌥⌘D` |
 | Show or hide the sidebar | `⌘B` |
 | Open Settings | `⌘,` |
 | Open Help | `⇧⌘/` |
 
-Each agent remembers its panel. Saved title-bar layouts return to chat with a closed panel on first use; existing files, canvases and plugin settings are kept.
+Each project remembers its last tab and selected agent, so switching back picks up where you left off.
 
 ## The classic layout
 

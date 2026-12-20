@@ -64,7 +64,7 @@ describe('agent panel eligibility and identity', () => {
     }
     render(<AgentView />);
     await waitFor(() => expect(listPopouts).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: 'Browser', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
     const key = panelScopeKey({ hostId: 'local', projectId: 'p', agentId: 'a' });
     const saved = useAgentPanelStore.getState().panels[key];
     listPopouts.mockResolvedValue([{ windowId: 1, params: { type: 'agent', agentId: 'a', projectId: 'p' } }]);
@@ -77,7 +77,7 @@ describe('agent panel eligibility and identity', () => {
     await act(async () => { popoutsChanged?.(); });
     expect(screen.getByRole('toolbar', { name: 'Agent panel surfaces' })).toBeVisible();
     expect(screen.getByTestId('chrome-panel-toggle')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Browser', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^Browser$/ })).toHaveAttribute('aria-pressed', 'true');
     expect(getCommandActions().some(action => action.id === 'toggle-agent-panel')).toBe(true);
     expect(useAgentPanelStore.getState().panels[key]).toEqual(saved);
   });

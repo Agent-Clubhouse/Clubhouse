@@ -1,5 +1,5 @@
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
@@ -74,14 +74,7 @@ function useShowsStartPage(projectId: string | null): boolean {
 
 export function ChromeBody() {
   const panelScope = useAgentPanelScope();
-  // Old project tabs may be the saved startup route. Ignore, never erase, their data.
-  // This runs once per window and does not reset any panel already saved by this shell.
-  useLayoutEffect(() => {
-    const tab = useUIStore.getState().explorerTab;
-    if (tab.startsWith('plugin:') && !tab.startsWith('plugin:app:') && tab !== 'plugin:canvas') {
-      useUIStore.getState().setExplorerTab('agents');
-    }
-  }, []);
+  // TODO(#5994): migrate saved title-bar routes only when their replacement surfaces land.
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projectsError = useProjectStore((s) => s.projectsError);

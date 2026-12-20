@@ -45,7 +45,7 @@ Every theme includes terminal colors: the 16 ANSI colors, the cursor and the sel
 
 ## Idle projects
 
-**Idle projects** sets how long an unpinned project can go without activity before it folds into the idle row at the bottom of the sidebar. Activity means an agent ran or woke, a quick agent started, or you opened one of the project's views. Choose **Never** to keep every project in the list.
+**Idle projects** sets how long an unpinned project can go without activity before it folds into the idle row at the bottom of the sidebar. Activity means an agent ran or woke, a quick agent started, or you opened one of the project's tabs. Choose **Never** to keep every project in the list.
 
 ## Sidebar
 

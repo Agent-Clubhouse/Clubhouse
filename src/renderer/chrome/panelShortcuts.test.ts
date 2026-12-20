@@ -4,13 +4,21 @@ import { buildShortcuts, CHROME_SHORTCUTS, LEGACY_SHORTCUTS, useKeyboardShortcut
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { useQuickPromptStore } from './quickPromptStore';
 import { useChromeFlagStore } from './chromeFlag';
+import { useChromeStore } from './chromeStore';
+import { useUIStore } from '../stores/uiStore';
+import { useProjectStore } from '../stores/projectStore';
 import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { isTopModal, pushModal, removeModal } from '../components/layers';
 const scope = { hostId: 'local', projectId: 'p', agentId: 'a' };
 const previous = useKeyboardShortcutsStore.getState();
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });
-  useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}, { resolveCollisions: true }), editingId: null });
+  useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {
+    'panel-surface-1': 'Meta+Shift+P', 'panel-surface-4': 'Meta+Shift+4', 'panel-surface-5': 'Meta+Shift+5',
+  }, { resolveCollisions: true }), editingId: null });
+  useProjectStore.setState({ activeProjectId: 'p' });
+  useUIStore.setState({ explorerTab: 'agents' });
+  useChromeStore.setState({ titleTabs: [{ id: 'agents' }, { id: 'plugin:files' }, { id: 'plugin:git' }, { id: 'plugin:canvas' }] });
   useAgentPanelStore.setState({ panels: {}, activeScope: scope });
   useCommandPaletteStore.setState({ isOpen: false });
   useQuickPromptStore.setState({ open: false });
@@ -23,31 +31,40 @@ const press = (key: string, shiftKey = false) => {
 };
 describe('panel shortcuts through the configurable dispatcher', () => {
   it('routes fixed Browser/Artifacts slots and toggle, using customized bindings', () => {
-    press('4');
+    press('4', true);
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'browser' });
-    press('5');
+    press('5', true);
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'artifacts' });
     press('\\');
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].open).toBe(false);
-    useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, { 'panel-surface-1': 'Meta+Shift+P' }, { resolveCollisions: true }) });
-    expect(press('1').defaultPrevented).toBe(false);
     press('p', true);
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'files' });
+  });
+  it('keeps number shortcuts on project tabs while panel surface defaults are unassigned', () => {
+    useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}, { resolveCollisions: true }) });
+    press('4');
+    expect(useUIStore.getState().explorerTab).toBe('plugin:canvas');
+    expect(useAgentPanelStore.getState().panels).toEqual({});
+    press('1');
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(useKeyboardShortcutsStore.getState().shortcuts['panel-surface-4'].currentBinding).toBe('');
+    press('\\');
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'files' });
   });
   it('leaves panel actions unavailable off an agent, while recording, or under Quick Prompt', () => {
     useAgentPanelStore.getState().setActiveScope(null);
-    expect(press('1').defaultPrevented).toBe(false);
+    expect(press('p', true).defaultPrevented).toBe(false);
     useAgentPanelStore.getState().setActiveScope(scope);
     useKeyboardShortcutsStore.setState({ editingId: 'panel-surface-1' });
-    expect(press('1').defaultPrevented).toBe(false);
+    expect(press('p', true).defaultPrevented).toBe(false);
     useKeyboardShortcutsStore.setState({ editingId: null });
     useQuickPromptStore.setState({ open: true });
-    expect(press('1').defaultPrevented).toBe(false);
+    expect(press('p', true).defaultPrevented).toBe(false);
     expect(useAgentPanelStore.getState().panels).toEqual({});
   });
   it('never opens behind a nested dialog or changes Classic mappings and Quick Agent bindings', () => {
     const dialog = Symbol('dialog'); pushModal(dialog);
-    try { expect(isTopModal(dialog)).toBe(true); press('2'); expect(useAgentPanelStore.getState().panels).toEqual({}); }
+    try { expect(isTopModal(dialog)).toBe(true); press('p', true); expect(useAgentPanelStore.getState().panels).toEqual({}); }
     finally { removeModal(dialog); }
     const legacy = buildShortcuts(LEGACY_SHORTCUTS, {});
     expect(legacy['switch-agent-1'].currentBinding).toBe('Meta+1');

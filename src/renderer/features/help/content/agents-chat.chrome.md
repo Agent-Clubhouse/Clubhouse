@@ -69,7 +69,7 @@ Attach files with the paperclip, by dragging them onto the chat, or by pasting.
 
 Images show as thumbnails. Click one for a larger view, with **Copy** and **Show in Finder**. Audio and video play in place, and PDFs open in a preview.
 
-A file path in a message becomes a chip. Click it to preview the file. Markdown has **Preview** and **Source**, and **Open in Files** opens it in the existing Files viewer. A muted chip says why it can't be shown, such as **File not found**. Links to files open the preview, and links to folders reveal them.
+A file path in a message becomes a chip. Click it to preview the file. Markdown has **Preview** and **Source**, and **Open in Files** opens it in the Files tab. A muted chip says why it can't be shown, such as **File not found**. Links to files open the preview, and links to folders reveal them.
 
 Right-click for **Copy link address**, **Copy file path** or **Copy image**.
 
