@@ -1925,3 +1925,15 @@ describe('ChromeSidebar feedback button', () => {
   });
 });
 
+
+it('gives an enabled legacy full tab a left-nav row without duplicating native Canvas', async () => {
+  const manifest: PluginManifest = { id: 'legacy-full', name: 'Legacy Full', version: '1', engine: { api: 0.6 }, scope: 'project', contributes: { tab: { label: 'Legacy Full', layout: 'full' } } };
+  usePluginStore.getState().registerPlugin(manifest, 'community', '/legacy', 'activated');
+  usePluginStore.getState().enableForProject('p1', manifest.id);
+  usePluginStore.getState().setPluginModule(manifest.id, { MainPanel: () => null });
+  await renderSidebar(<ChromeSidebar />);
+  fireEvent.click(screen.getByTestId('chrome-plugin-row-legacy-full'));
+  expect(useUIStore.getState().explorerTab).toBe('plugin:legacy-full');
+  expect(screen.getByTestId('chrome-plugin-row-legacy-full')).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByTestId('chrome-plugin-row-canvas')).not.toBeInTheDocument();
+});
