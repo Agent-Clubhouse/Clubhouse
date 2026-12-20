@@ -51,6 +51,14 @@ vi.mock('./fs-utils', () => ({
 }));
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+const realHelperIndex = vi.hoisted(() => ({
+  listHelpersEverywhere: undefined as undefined | typeof import('./helper-index').listHelpersEverywhere,
+}));
+vi.mock('./helper-index', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./helper-index')>();
+  realHelperIndex.listHelpersEverywhere = actual.listHelpersEverywhere;
+  return { ...actual, listHelpersEverywhere: vi.fn(actual.listHelpersEverywhere) };
+});
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
   applyAgentDefaults: vi.fn(async () => undefined),
@@ -65,11 +73,14 @@ vi.mock('./agent-system', () => ({
 
 import * as fsp from 'fs/promises';
 import { execFile } from 'child_process';
+import { appLog } from './log-service';
+import { listHelpersEverywhere } from './helper-index';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import type { TelemetryRuntime } from '../telemetry/types';
 import {
   INTERRUPTED_CREATION_REASON,
   branchFromProblem,
+  beginDurableCreation,
   checkDurableCreation,
   clearAgentConfigCache,
   createDurable,
@@ -149,6 +160,8 @@ beforeEach(() => {
   clearAgentConfigCache();
   vi.mocked(execFile).mockClear();
   vi.mocked(fsp.rm).mockClear();
+  vi.mocked(appLog).mockClear();
+  vi.mocked(listHelpersEverywhere).mockReset().mockImplementation((...args) => realHelperIndex.listHelpersEverywhere!(...args));
   files.clear();
   dirs.clear();
   gitImpl = defaultGit;
@@ -747,6 +760,37 @@ describe('interrupted creation recovery (#2226)', () => {
     ...overrides,
   });
 
+  it('refuses delete and unregister for a creating record owned by another live instance (#2247)', async () => {
+    const record = creatingRecord({}, {
+      owner: { pid: process.ppid, instanceId: 'other-live-instance' }, heartbeatAt: new Date().toISOString(),
+    });
+    files.set(CONFIG_PATH, JSON.stringify([record]));
+    dirs.add(agentPath('crashed'));
+    const before = files.get(CONFIG_PATH);
+    await expect(deleteDurable(PROJECT_PATH, record.id)).rejects.toThrow('still being created in another Clubhouse window');
+    expect(await deleteUnregister(PROJECT_PATH, record.id)).toMatchObject({ ok: false });
+    await flushAgentConfig(PROJECT_PATH);
+    expect(files.get(CONFIG_PATH)).toBe(before);
+    expect(dirs.has(agentPath('crashed'))).toBe(true);
+    expect(fsp.rm).not.toHaveBeenCalled();
+    expect(branchDeletes()).toEqual([]);
+    expect(gitArgvBesidesExcludeLookup()).toEqual([]);
+  });
+
+  it.each(['dead-pid', 'expired-lease', 'same-pid'])('deletes an interrupted creating record with %s (#2247)', async mode => {
+    const record = creatingRecord({}, {
+      owner: { pid: mode === 'dead-pid' ? DEAD_PID : mode === 'same-pid' ? process.pid : process.ppid, instanceId: 'old-instance' },
+      heartbeatAt: new Date(Date.now() - (mode === 'expired-lease' ? 3 * 60_000 : 0)).toISOString(),
+    });
+    files.set(CONFIG_PATH, JSON.stringify([record]));
+    dirs.add(agentPath('crashed'));
+    await deleteDurable(PROJECT_PATH, record.id);
+    await flushAgentConfig(PROJECT_PATH);
+    expect(diskAgents()).toEqual([]);
+    expect(dirs.has(agentPath('crashed'))).toBe(false);
+    expect(branchDeletes()).toContainEqual(['branch', '-D', '--', 'crashed/standby']);
+  });
+
   it('cleans up a creation a quit interrupted before the first list, and reports it failed', async () => {
     files.set(CONFIG_PATH, JSON.stringify([creatingRecord()]));
     dirs.add(agentPath('crashed'));
@@ -955,5 +999,73 @@ describe('startDurableCreation write precondition (helper start admission)', () 
     expect(check).toHaveBeenCalled();
     expect(await started.done).toBe('ready');
     expect((await listDurable(PROJECT_PATH)).map((a) => a.name)).toEqual(['admitted']);
+  });
+});
+
+describe('helpers of a creating parent whose record is removed (#2247)', () => {
+  it.each(['cancelled', 'failed'] as const)('releases helpers immediately when the parent is %s', async outcome => {
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const parent = await beginDurableCreation(PROJECT_PATH, { name: 'creating-parent', color: 'indigo', useWorktree: false }, {
+      keepFailedRecord: false,
+      injectRequired: true,
+      inject: async () => {
+        entered();
+        await gate;
+        if (outcome === 'failed') throw new Error('required setup failed');
+      },
+    });
+    // Observe rejection before releasing the gate to avoid an unhandled promise.
+    const rejected = expect(parent.done).rejects.toThrow(outcome === 'failed' ? /required setup failed/ : /cancelled/);
+    await reached;
+    const child = await beginDurableCreation(PROJECT_PATH, {
+      name: 'linked-helper', color: 'indigo', useWorktree: false, parentAgentId: parent.config.id, disposable: true,
+    });
+    const readyChild = await child.done;
+    expect(readyChild.parentAgentId).toBe(parent.config.id);
+    const cancellation = outcome === 'cancelled' ? cancelDurableCreation(PROJECT_PATH, parent.config.id) : undefined;
+    release();
+    if (cancellation) expect(await cancellation).toBe(true);
+    await rejected;
+    // Read the live cache first; a reload must not be needed to repair the link.
+    const released = await getDurableConfig(PROJECT_PATH, readyChild.id);
+    expect(released).not.toHaveProperty('parentAgentId');
+    expect(released).not.toHaveProperty('disposable');
+    expect(await getDurableConfig(PROJECT_PATH, parent.config.id)).toBeNull();
+    await flushAgentConfig(PROJECT_PATH);
+    expect(diskAgents()).toEqual([expect.objectContaining({ id: readyChild.id })]);
+    expect(diskAgents()[0]).not.toHaveProperty('parentAgentId');
+  });
+
+  it.each(['cancelled', 'failed'] as const)('preserves original error and terminal event when foreign helper discovery fails during %s rollback', async outcome => {
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const parent = await beginDurableCreation(PROJECT_PATH, { name: 'creating-parent', color: 'indigo', useWorktree: false }, {
+      keepFailedRecord: false,
+      injectRequired: true,
+      inject: async () => {
+        entered();
+        await gate;
+        if (outcome === 'failed') throw new Error('required setup failed');
+      },
+    });
+    const rejected = expect(parent.done).rejects.toThrow(outcome === 'failed' ? /required setup failed/ : /cancelled/);
+    await reached;
+    vi.mocked(listHelpersEverywhere).mockRejectedValueOnce(new Error('helper index unreadable'));
+    const cancellation = outcome === 'cancelled' ? cancelDurableCreation(PROJECT_PATH, parent.config.id) : undefined;
+    release();
+    if (cancellation) expect(await cancellation).toBe(true);
+    await rejected;
+    expect(events.some((e) => e.agentId === parent.config.id && e.stage === outcome)).toBe(true);
+    expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+      'core:agent-config',
+      'warn',
+      'Failed to release cross-project helpers for removed agent',
+      expect.objectContaining({ meta: expect.objectContaining({ agentId: parent.config.id, error: 'helper index unreadable' }) }),
+    );
   });
 });

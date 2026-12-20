@@ -3448,9 +3448,19 @@ async function removeAgentRecord(projectPath: string, agentId: string): Promise<
   assertAgentMutationAuthority();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   if (!agentsById.has(agentId)) return;
-  await writeAgents(projectPath, agents.filter((a) => a.id !== agentId));
+  const released: string[] = [];
+  await writeAgents(projectPath, releaseHelpersOf(agents.filter((a) => a.id !== agentId), agentId, released));
   await flushAgentConfig(projectPath);
+  helpersEnded([agentId, ...released]);
   forgetDelivery(agentId);
+  try {
+    await releaseForeignHelpersOf(projectPath, agentId);
+  } catch (err) {
+    // telemetry-exempt: secondary best-effort cleanup during creation rollback; logged so the original failure and terminal event are preserved.
+    appLog('core:agent-config', 'warn', 'Failed to release cross-project helpers for removed agent', {
+      meta: { projectPath, agentId, error: errorMessage(err) },
+    });
+  }
 }
 
 function errorMessage(err: unknown): string {
@@ -3470,9 +3480,9 @@ export function ownsAgentBranch(agent: Pick<DurableAgentConfig, 'branch' | 'bran
 
 /**
  * Delete an agent's branch if Clubhouse owns it (see ownsAgentBranch), and
- * only while it still points at the commit it was created at, so work on it
- * is never lost. The delete is `git branch -D`, which refuses a branch that is
- * checked out anywhere (a user may have checked out an agent's branch);
+ * only while it still points at its start commit or its tip is preserved in
+ * its remote-tracking upstream, so work on it is never lost. The delete is
+ * `git branch -D`, which refuses a branch that is checked out anywhere (a user may have checked out an agent's branch);
  * then the branch is kept. Records from before #2226 have no start commit and
  * use `git branch -d`, which also refuses unmerged work. A recorded start
  * commit that is not a full SHA is not trusted. Returns true when the branch
@@ -3516,7 +3526,32 @@ export async function deleteAgentBranch(
         return false;
       }
       if (retainedReadOnlyTip) check();
-      if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) return keep('it has moved since the agent was created');
+      if (tip.toLowerCase() !== agent.branchStartSha.toLowerCase()) {
+        const read = async (args: string[]): Promise<string> => {
+          try {
+            return retainedReadOnlyTip
+              ? new TextDecoder('utf-8', { fatal: true }).decode(await readOnlyGit(projectPath, ['--no-replace-objects', ...args], 1024)).trim()
+              : (await execGitFileAsync(['--no-replace-objects', ...args], projectPath)).trim();
+          } finally {
+            check();
+          }
+        };
+        try {
+          if (!SHA_PATTERN.test(tip)) return keep('its branch tip is not a commit id');
+          const upstream = await read(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', '--end-of-options', `${branch}@{upstream}`]);
+          // Local (including self) upstreams do not prove the work was pushed.
+          if (!upstream.startsWith('refs/remotes/')) return keep('it has moved since the agent was created');
+          const remoteTip = await read(['rev-parse', '--verify', '--quiet', `${upstream}^{commit}`]);
+          if (!SHA_PATTERN.test(remoteTip)) return keep('its upstream commit could not be verified');
+          await read(['merge-base', '--is-ancestor', tip, remoteTip]);
+          // Do not delete a different tip from the one whose preservation we proved.
+          if (await read(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== tip) return keep('its branch tip changed before deletion');
+        } catch (error) {
+          if (guardFailed) throw guardFailure;
+          // telemetry-exempt: no verified remote copy means the branch is kept.
+          return keep('it has moved since the agent was created', error);
+        }
+      }
       check();
       if (stillCurrent) await runPatchBranchDeletion(projectPath, ['branch', '-D', '--', branch], check);
       else await execGitFileAsync(['branch', '-D', '--', branch], projectPath);
@@ -4369,6 +4404,10 @@ async function deleteDurableGuardedInner(projectPath: string, agentId: string, r
   const agent = agentsById.get(agentId);
   legacy?.check(projectPath, agentId, agent ?? null);
   if (!agent) { if (admission) throw new PatchRemovalError({ state: 'already_absent', gone: true, effects: [] }); return; }
+
+  if (agent.creation?.state === 'creating' && !activeCreations.has(agentId) && isCreationOwnedElsewhere(agent.creation)) {
+    throw new Error(`${agent.name} can't be deleted because it is still being created in another Clubhouse window`);
+  }
 
   await assertDeleteReview(projectPath, agentId);
   admission?.();
@@ -5446,6 +5485,10 @@ async function deleteUnregisterGuardedInner(projectPath: string, agentId: string
   const creating = creationInProgressResult(agentId);
   if (creating) return creating;
   const agents = await readAgents(projectPath);
+  const creatingElsewhere = agents.find((a) => a.id === agentId);
+  if (creatingElsewhere?.creation?.state === 'creating' && isCreationOwnedElsewhere(creatingElsewhere.creation)) {
+    return { ok: false, message: 'The agent is still being created in another Clubhouse window' };
+  }
   const filtered = agents.filter((a) => a.id !== agentId);
   const released: string[] = [];
   await assertDeleteReview(projectPath, agentId);

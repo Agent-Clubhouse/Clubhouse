@@ -180,7 +180,7 @@ afterEach(async () => {
   clearAgentConfigCache();
 });
 
-describe.each(MODES)('$mode keeps Clubhouse-generated session config out of staging, commits, objects, and pushes', ({ run, branch }) => {
+describe.each(MODES)('$mode keeps Clubhouse-generated session config out of staging, commits, objects, and pushes', ({ mode, run, branch }) => {
   it('excludes wholly Clubhouse-generated config files while committing and pushing real work', async () => {
     const remote = setupRemote();
     writeWt('work.txt', 'user work\n');
@@ -196,8 +196,9 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     expect(fs.existsSync(wt)).toBe(false);
     expect(await agentRow()).toBeUndefined();
 
-    const tip = revOrNull(branch);
+    const tip = revOrNull(`refs/remotes/origin/${branch}`);
     expect(tip).not.toBeNull();
+    expect(revOrNull(branch)).toBe(mode === 'commit-push' ? null : tip);
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
     expect(git(['show', `${tip}:work.txt`])).toBe('user work');
 
@@ -250,8 +251,9 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     await flushAllAgentConfigs();
 
     expect(result.ok).toBe(true);
-    const tip = revOrNull(branch);
+    const tip = revOrNull(`refs/remotes/origin/${branch}`);
     expect(tip).not.toBeNull();
+    expect(revOrNull(branch)).toBe(mode === 'commit-push' ? null : tip);
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
 
     expect(git(['show', `${tip}:.codex/config.toml`])).toBe('model = "o4-mini"');
@@ -274,8 +276,10 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     await flushAllAgentConfigs();
 
     expect(result.ok).toBe(true);
-    const tip = revOrNull(branch);
+    const tip = revOrNull(`refs/remotes/origin/${branch}`);
     expect(tip).not.toBeNull();
+    expect(revOrNull(branch)).toBe(mode === 'commit-push' ? null : tip);
+    expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
     const files = git(['ls-tree', '-r', '--name-only', tip!]).split('\n').filter(Boolean);
     expect(files).toContain('work.txt');
     expect(files).not.toContain('.mcp.json');
@@ -365,8 +369,9 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     await flushAllAgentConfigs();
 
     expect(result.ok).toBe(true);
-    const tip = revOrNull(branch);
+    const tip = revOrNull(`refs/remotes/origin/${branch}`);
     expect(tip).not.toBeNull();
+    expect(revOrNull(branch)).toBe(mode === 'commit-push' ? null : tip);
     expect(git(['show', `${tip}:.mcp.json`])).toBe(pureUser.trim());
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
   });
