@@ -29,7 +29,10 @@ vi.mock('fs/promises', () => ({
   readFile: vi.fn(async (file: string): Promise<string> => fx.boards.get(file)!),
   mkdir: vi.fn(async (): Promise<void> => undefined),
 }));
-vi.mock('./settings-store', () => ({ replaceFile: vi.fn(async (file: string, body: string): Promise<void> => { fx.boards.set(file, body); }) }));
+vi.mock('./settings-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./settings-store')>(),
+  replaceFile: vi.fn(async (file: string, body: string): Promise<void> => { fx.boards.set(file, body); }),
+}));
 vi.mock('../telemetry/persist', () => ({ persist: { timed: async (_store: string, work: () => Promise<unknown>) => work() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 // Lead is a grant on the group project (#3360).
