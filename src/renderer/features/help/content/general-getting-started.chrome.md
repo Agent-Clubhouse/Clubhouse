@@ -17,17 +17,17 @@ Press `⌘K` at any time to jump to an agent, a project or a setting.
 
 | Term | Meaning |
 |------|---------|
-| **Project** | A folder on your machine. Each has its own agents, tabs and settings. |
+| **Project** | A folder on your machine. Each has its own agents, plugins and settings. |
 | **Durable agent** | A named agent that keeps its own worktree and branch, and survives restarts. Use it for work that spans sessions. |
 | **Quick agent** | A one-off agent that runs a single task and stops. Use it for small fixes and questions. |
 | **Runs on** | The CLI that runs an agent, such as Claude Code, GitHub Copilot CLI or Codex CLI. |
 | **Orchestrator agent** | An agent that starts and manages helper agents. See [Orchestrated helpers](#help:agents-orchestrated-helpers). |
-| **Plugin** | Adds a tab, a sidebar item or a tool, such as Files, Git or Canvas. |
+| **Plugin** | Adds a view, a sidebar item or a tool, such as Files, Git or Canvas. |
 
 ## Next
 
 - [Navigation and layout](#help:navigation) explains the sidebar, title bar and pane.
-- [Keyboard shortcuts](#help:keyboard-shortcuts) lists the shortcuts for tabs and agents.
+- [Keyboard shortcuts](#help:keyboard-shortcuts) lists the shortcuts for the panel and agents.
 - [Command palette](#help:command-palette) covers `⌘K`.
 
 If you used Clubhouse before 1.0, **Classic layout** in **Settings > Display & UI** brings back the old layout for now. It will go away in a future update.

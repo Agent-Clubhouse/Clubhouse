@@ -161,7 +161,7 @@ const SHARED_IDS = [
 ];
 
 /**
- * The new shell's set (spec §5.3): ⌘1–9 select title-bar tabs (⌘1 is Agents)
+ * The new shell's set: ⌘1–5 select fixed agent panel surfaces
  * and ⌥⌘1–9 switch agents in sidebar order. No Home, accessory column or
  * project-N shortcuts.
  */
@@ -171,12 +171,13 @@ export const CHROME_SHORTCUTS: ShortcutSpec[] = [
     s.id === 'toggle-sidebar' ? { ...s, category: 'General' }
       : s.id === 'new-quick-agent' ? { ...s, label: 'New Agent' } : s),
   { id: 'open-quick-agent', label: 'New Quick Agent', category: 'Agents', defaultBinding: 'Meta+N' },
-  ...Array.from({ length: 9 }, (_, i) => ({
-    id: `tab-${i + 1}`,
-    label: i === 0 ? 'Agents Tab' : `Tab ${i + 1}`,
-    category: 'Tabs',
+  ...['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts'].map((label, i) => ({
+    id: `panel-surface-${i + 1}`,
+    label: `${label} Panel`,
+    category: 'Panel',
     defaultBinding: `Meta+${i + 1}`,
   })),
+  { id: 'toggle-agent-panel', label: 'Toggle Agent Panel', category: 'Panel', defaultBinding: 'Meta+\\' },
   ...switchAgents((n) => `Meta+Alt+${n}`),
 ];
 
@@ -189,7 +190,7 @@ const LEGACY_DEFAULTS = new Map(LEGACY_SHORTCUTS.map((s) => [s.id, s.defaultBind
  * The new shell's first overrides: the legacy ones that mean the same thing
  * there. Retired ids are left out, and so is an "override" that only restates
  * the legacy default (⌘1 re-recorded for switch-agent-1), which would otherwise
- * take the new shell's ⌘1 from the Agents tab.
+ * take the new shell's ⌘1 from Files.
  */
 export function seedChromeOverrides(legacy: ShortcutOverrides): ShortcutOverrides {
   return Object.fromEntries(Object.entries(legacy).filter(([id, binding]) =>
@@ -267,8 +268,9 @@ export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>((set, ge
     },
 
     resetAll: () => {
-      set({ overrides: {}, shortcuts: build({}), editingId: null });
-      save({});
+      const inert = shell.chrome ? Object.fromEntries(Object.entries(get().overrides).filter(([id]) => !shell.definitions.some(def => def.id === id))) : {};
+      set({ overrides: inert, shortcuts: build(inert), editingId: null });
+      save(inert);
     },
 
 

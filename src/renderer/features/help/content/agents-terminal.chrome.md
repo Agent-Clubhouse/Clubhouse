@@ -43,6 +43,6 @@ Long transcripts load the most recent events first, and earlier ones load as you
 
 ## A terminal of your own
 
-To work by hand in an agent's worktree, select the agent and open the **Terminal** tab in the title bar, or choose **Open terminal** on the agent's hover card. Both need the Terminal plugin on for the project. The shell opens in the agent's worktree and runs separately from the agent. Select the project's name instead to get a shell at the project root.
+To work by hand in an agent's worktree, select the agent and choose **Open terminal** on the agent's hover card. This needs the Terminal plugin on for the project. The **Terminal** rail icon (`⌘3`) opens the agent's panel slot. The shell opens in the agent's worktree and runs separately from the agent. Select the project's name instead to get a shell at the project root.
 
 Each one keeps running when you switch away, so you can come back to it.

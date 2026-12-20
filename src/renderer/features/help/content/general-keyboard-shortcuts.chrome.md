@@ -15,12 +15,16 @@ You can change any of these in **Settings > Keyboard shortcuts**. A binding you 
 
 `⌘K` works even while you're typing in a field.
 
-## Tabs and agents
+## Panel and agents
 
 | Shortcut | Action |
 |----------|--------|
-| `⌘1` | Agents tab |
-| `⌘2` to `⌘9` | The other title-bar tabs, in order |
+| `⌘1` | Files panel |
+| `⌘2` | Changes panel |
+| `⌘3` | Terminal panel |
+| `⌘4` | Browser panel |
+| `⌘5` | Artifacts panel |
+| `⌘\` | Show or hide the agent panel |
 | `⌥⌘1` to `⌥⌘9` | Switch to agent 1 to 9, in sidebar order |
 | `⌘N` | New quick agent, as a one-line prompt |
 | `⇧⌘N` | New agent, with Durable selected |
@@ -52,9 +56,11 @@ Without a prefix, it also lists a few matching Help topics.
 
 ## Plugins
 
-Plugins can add their own shortcuts, such as `⇧⌘F` to search files in the Files tab. They are listed with the rest in **Settings > Keyboard shortcuts**.
+Plugins can add their own shortcuts, such as `⇧⌘F` to search files in Files. They are listed with the rest in **Settings > Keyboard shortcuts**.
 
 ## Notes
 
 - When an agent's CLI view has focus, typing goes to the agent. App shortcuts like `⌘K` still work.
 - Changes to shortcuts apply right away.
+
+Panel shortcuts apply while a durable agent chat is showing. Choosing the active surface closes the panel. Custom bindings for retired title-bar tabs are kept as saved data and remain inactive; set a panel binding explicitly to customize it.

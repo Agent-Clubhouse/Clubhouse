@@ -19,7 +19,7 @@ Inside Clubhouse, agents waiting on you are always listed under **Needs you** at
 
 ## Badges
 
-Badges are the counts on title-bar tabs and the Dock icon.
+Badges are counts shown by plugins and the Dock icon. Panel rail dots mark activity in a surface that is not showing.
 
 | Setting | Controls |
 |---------|----------|

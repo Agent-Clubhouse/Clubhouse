@@ -1,0 +1,161 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
+import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
+import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
+
+export const PANEL_MIN = 280;
+export const CHAT_MIN = 320;
+export const RAIL_WIDTH = 40;
+export const DIVIDER_WIDTH = 6;
+export function panelGeometry(available: number, preferred: number) {
+  const max = Math.max(PANEL_MIN, available - RAIL_WIDTH - DIVIDER_WIDTH - CHAT_MIN);
+  return { canSplit: available >= RAIL_WIDTH + DIVIDER_WIDTH + CHAT_MIN + PANEL_MIN,
+    width: Math.min(Math.max(PANEL_MIN, preferred), max), max };
+}
+const control = 'px-2 py-1 rounded hover:bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue';
+const focusable = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+
+/** Stable chat position: opening, resizing or expanding never unmounts the composer. */
+export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: {
+  scope: AgentPanelScope | null; children: ReactNode; pluginSlot?: ReactNode;
+  renderSurface?: (surface: PanelSurface, scope: AgentPanelScope) => ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const [available, setAvailable] = useState(0);
+  const [mountedSurfaces, setMountedSurfaces] = useState<{ key: string; scope: AgentPanelScope; surface: PanelSurface }[]>([]);
+  const key = scope ? panelScopeKey(scope) : null;
+  const state = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
+  const { canSplit, width, max } = panelGeometry(available, state.width);
+  const visible = !!scope && state.open;
+  const overlay = !canSplit || state.sheet;
+  const expanded = visible && state.expanded;
+  const modal = visible && overlay && !expanded;
+  const patch = (value: Partial<AgentPanelState>) => {
+    if (scope) useAgentPanelStore.getState().update(scope, value);
+  };
+  const close = () => patch({ open: false });
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  useLayoutEffect(() => {
+    if (!scope || !key || !visible || !renderSurface) return;
+    setMountedSurfaces(current => current.some(entry => entry.key === key && entry.surface === state.surface)
+      ? current : [...current, { key, scope, surface: state.surface }]);
+  }, [scope, key, visible, state.surface, renderSurface]);
+
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const measure = () => setAvailable(el.clientWidth);
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, []);
+  useLayoutEffect(() => {
+    useAgentPanelStore.getState().setActiveScope(scope);
+    return () => useAgentPanelStore.getState().setActiveScope(null);
+  }, [scope]);
+
+  useEffect(() => {
+    if (!visible) return;
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    return () => { if (returnFocus.current?.isConnected) returnFocus.current.focus(); };
+  }, [visible, key]);
+  useEffect(() => {
+    if (!modal) return;
+    const token = Symbol('agent-panel-sheet');
+    pushModal(token);
+    setAgentPanelSheetToken(token);
+    const onKey = (event: KeyboardEvent) => {
+      if (!isTopModal(token) || event.defaultPrevented) return;
+      if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== 'Tab' || !panel.current || isInLayerPortal(document.activeElement)) return;
+      const controls = Array.from(panel.current.querySelectorAll<HTMLElement>(focusable)).filter(el => !el.closest('[hidden], [inert]'));
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && (document.activeElement === first || !panel.current.contains(document.activeElement))) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !panel.current.contains(document.activeElement))) {
+        event.preventDefault(); first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', onKey); removeModal(token); setAgentPanelSheetToken(null); };
+  }, [modal]);
+
+  const tabs = state.innerTabs[state.surface];
+  const label = SURFACE_LABELS[state.surface];
+  const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
+  return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
+    <div className="flex-1 min-w-0 min-h-0" hidden={expanded} inert={modal || expanded ? true : undefined}>{children}</div>
+    {visible && !overlay && !expanded && <div role="separator" tabIndex={0} aria-label="Resize agent panel" aria-orientation="vertical"
+      aria-valuemin={PANEL_MIN} aria-valuemax={max} aria-valuenow={width}
+      className="w-[6px] flex-shrink-0 cursor-col-resize bg-surface-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue touch-none"
+      onKeyDown={event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        resize(event.key === 'Home' ? PANEL_MIN : event.key === 'End' ? max : width + (event.key === 'ArrowLeft' ? 20 : -20));
+      }}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const bounds = root.current?.getBoundingClientRect();
+        if (bounds) resize(bounds.right - RAIL_WIDTH - event.clientX);
+      }}
+      onPointerUp={event => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      }} />}
+    {/* The sheet stays inside the measured body, leaving the 40px rail reachable. */}
+    <section ref={panel} id="agent-panel" role={modal ? 'dialog' : 'region'} aria-label={`${label} panel`} aria-modal={modal || undefined}
+      hidden={!visible} inert={!visible ? true : undefined} data-testid="agent-panel" data-mode={expanded ? 'expanded' : overlay ? 'sheet' : 'split'}
+      className={`min-w-0 min-h-0 flex-col bg-ctp-base border-l border-surface-1 ${visible ? 'flex' : ''} ${overlay && !expanded ? 'absolute inset-y-0 right-[40px] z-20 shadow-xl' : ''} ${expanded ? 'flex-1' : 'flex-shrink-0'}`}
+      style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
+      <div className="flex flex-wrap items-center gap-1 p-2 border-b border-surface-0 text-xs">
+        <strong className="mr-auto">{label}</strong>
+        <label className={control}><input type="checkbox" checked={state.follow} onChange={event => patch({ follow: event.target.checked })} /> Follow</label>
+        <button type="button" className={control} aria-label={expanded ? 'Restore chat and panel' : 'Expand panel'} aria-pressed={expanded}
+          onClick={() => patch({ expanded: !state.expanded })}>{expanded ? 'Restore' : 'Expand'}</button>
+        <button type="button" className={control} aria-label="Pin panel beside chat" aria-pressed={!overlay}
+          disabled={!canSplit} title={!canSplit ? 'Widen the chat area to fit a panel beside chat' : overlay ? 'Pin beside chat' : 'Show as sheet'}
+          onClick={() => patch({ sheet: !overlay, expanded: false })}>Pin</button>
+        <button type="button" className={control} aria-label="Close panel" onClick={close}>Close</button>
+      </div>
+      <div role="tablist" aria-label={`${label} tabs`} className="flex items-center border-b border-surface-0 overflow-x-auto text-xs">
+        {(tabs?.tabs ?? []).map(tab => <button key={tab.id} type="button" role="tab" id={`agent-panel-tab-${tab.id}`} aria-controls="agent-panel-inner-content" aria-selected={tabs?.activeTab === tab.id}
+          tabIndex={tabs?.activeTab === tab.id ? 0 : -1} className={control}
+          onKeyDown={event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            const all = tabs?.tabs ?? []; if (!all.length) return;
+            event.preventDefault();
+            const index = all.findIndex(t => t.id === tab.id);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
+            patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id } } });
+            (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
+          }}
+          onClick={() => patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id } } })}>
+          {tab.title}{tab.changed && <span aria-label="New activity"> ●</span>}
+        </button>)}
+        {(state.surface === 'terminal' || state.surface === 'browser') && <button type="button" className={control} aria-label={`New ${label.toLowerCase()} tab`}
+          onClick={() => {
+            const id = crypto.randomUUID();
+            patch({ innerTabs: { ...state.innerTabs, [state.surface]: { tabs: [...(tabs?.tabs ?? []), { id, title: `${label} ${(tabs?.tabs.length ?? 0) + 1}` }], activeTab: id } } });
+          }}>+</button>}
+      </div>
+      <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
+        {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
+          hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
+          {renderSurface(entry.surface, entry.scope)}
+        </div>) : <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
+      </div>
+    </section>
+    {scope && <AgentPanelRail state={state} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+  </div>;
+}

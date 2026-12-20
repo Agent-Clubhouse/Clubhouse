@@ -8,13 +8,13 @@ A project is a folder on your machine, usually a Git repo, where your agents wor
 2. Pick a folder.
 3. Clubhouse names the project after the folder and picks up its Git setup.
 
-Each project is independent: its own agents, tabs, plugins and settings.
+Each project is independent: its own agents, plugins and settings.
 
 ## Projects in the sidebar
 
 Every project is listed under **Projects** with its agents beneath it.
 
-- **Open** a project by clicking its name. With the Agents tab active, the pane shows its start page, where you can start a quick agent or wake a sleeping one.
+- **Open** a project by clicking its name. While viewing agents, the pane shows its start page, where you can start a quick agent or wake a sleeping one.
 - **Collapse** a project with the arrow beside its name. The button beside **Projects** collapses or expands all of them.
 - **Pin** a project to keep it at the top. Pinned projects come first, then the rest in the order you've set.
 - **Reorder** by dragging a project, or with **Move up** and **Move down** in its menu.
