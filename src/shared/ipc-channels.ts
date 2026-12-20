@@ -74,6 +74,13 @@ export const IPC = {
     CHANGED: 'managed:changed',
     /** Content-free restart inspection, shared with the existing managed host transport (#4260). */
     RESTART_STATUS: 'managed:restart-status',
+    /** Managed plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview. */
+    LIST_PLUGINS: 'managed:list-plugins',
+    INSPECT_PLUGIN: 'managed:inspect-plugin',
+    DISCOVER_PLUGINS: 'managed:discover-plugins',
+    PREVIEW_PLUGIN_IMPORT: 'managed:preview-plugin-import',
+    IMPORT_PLUGIN: 'managed:import-plugin',
+    PREVIEW_SETUP: 'managed:preview-setup',
   },
   /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */
   LEGACY_DEFAULTS: {

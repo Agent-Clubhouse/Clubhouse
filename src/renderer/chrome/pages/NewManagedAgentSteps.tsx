@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Agent, Project } from '../../../shared/types';
 import { CLUBHOUSE_MCP_PART_ID, isListed, type ManagedTemplate, type ManagedTemplateSettings } from '../../../shared/managed-agents-types';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import {
   DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS,
   type OrchestrationAccess, type OrchestrationControl, type OrchestrationPolicyConfig,
@@ -12,7 +13,8 @@ import { Toggle } from '../../components/Toggle';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { AccessSelect as AccessLevelSelect, accessHelp, useDefaultAccess } from '../../features/agents/AccessSelect';
 import { ManagedBuilder, type SetupDraft } from '../../features/managed/ManagedBuilder';
-import { managed, unwrap, useManagedTemplates } from '../../features/managed/managedApi';
+import { AntigravityBudgetBanner, PluginProjectionDiagnostics } from '../../features/managed/PluginBuilderSection';
+import { managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from '../../features/managed/managedApi';
 import { settingsAccess } from '../../features/managed/create-managed-agent';
 import {
   EffortSelect, HelperSelectionHelp, HELPER_TEMPLATE_HELP, HelperSelectionSelect, HelperTemplateSelect, IDLE_SLEEP_HELP, IdleSleepSelect,
@@ -317,11 +319,12 @@ export function CopyStep({ name, onPick, onBack, onCancel }: {
 
 // ── The builder for a new agent ─────────────────────────────────────────────
 
-type NewBuilderTab = 'instructions' | 'skills' | 'mcp' | 'settings' | 'preview';
+type NewBuilderTab = 'instructions' | 'skills' | 'mcp' | 'plugins' | 'settings' | 'preview';
 const TABS: ReadonlyArray<{ id: NewBuilderTab; label: string }> = [
   { id: 'instructions', label: 'Instructions' },
   { id: 'skills', label: 'Skills' },
   { id: 'mcp', label: 'MCP servers' },
+  { id: 'plugins', label: 'Plugins' },
   { id: 'settings', label: 'Settings' },
   { id: 'preview', label: 'Preview' },
 ];
@@ -457,9 +460,16 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
   const contextOptions = useContextWindowOptions(true, projectPath, resolvedOrchestrator, model === 'default' ? undefined : model);
   const { show: showDispatcher } = useDispatcherConnection();
   const settings = builderSettings(draft, seed, { orchestrator: resolvedOrchestrator, supportsPermissions, defaultAccess, limit });
+  const isAntigravity = resolvedOrchestrator === ANTIGRAVITY_PROVIDER_ID;
+  const shouldCheckProjection = isAntigravity || (setup.plugins?.length ?? 0) > 0;
+  const projectionPreview = useSetupProjectionPreview(
+    shouldCheckProjection ? { setup, provider: resolvedOrchestrator, projectPath, agentName: name } : null,
+    shouldCheckProjection,
+  );
+  const projectionBlocked = !!(projectionPreview.value?.blocked || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits));
 
   const create = () => {
-    if (busy || !canCreate || limitProblem) return;
+    if (busy || !canCreate || limitProblem || projectionBlocked) return;
     onCreate(setup, settings);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -632,6 +642,16 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
         )}
       </div>
       <ErrorLine error={error} />
+      {(isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
+        <div className="mt-3">
+          <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} testId="new-agent-antigravity-budget" />
+        </div>
+      )}
+      {projectionPreview.value?.blocked && (
+        <div className="mt-2">
+          <PluginProjectionDiagnostics projection={projectionPreview.value.pluginProjection} />
+        </div>
+      )}
       <div className="mt-[18px] flex items-center gap-2">
         <button type="button" onClick={onBack} disabled={busy} className={footerLinkClass}>Back</button>
         <span className="ml-auto text-xs text-ctp-overlay1">{IS_MAC ? '⌘↵' : 'Ctrl+Enter'}</span>
@@ -640,7 +660,7 @@ export function BuilderStep({ name, projectName, projectPath, seed, draft, onDra
           kind="primary"
           data-testid="new-agent-builder-create"
           onClick={create}
-          disabled={busy || !canCreate || !!limitProblem}
+          disabled={busy || !canCreate || !!limitProblem || projectionBlocked}
           aria-busy={busy || undefined}
           className="focus-ring"
         >

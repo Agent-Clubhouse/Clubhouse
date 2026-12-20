@@ -12,6 +12,8 @@ export interface BuilderAgent {
   projectPath: string;
   agentId: string;
   agentName: string;
+  /** Optional resolved provider/orchestrator id (e.g. for live Antigravity UTF-8 budget preview). */
+  providerId?: string;
 }
 
 /**

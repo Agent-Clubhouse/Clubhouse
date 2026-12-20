@@ -2,6 +2,7 @@ import { ExecutionPolicyFields } from '../agents/ExecutionPolicyFields';
 import { useId, useState } from 'react';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { isListed, type ManagedTemplate, type ManagedTemplateChange, type ManagedTemplatePushTarget } from '../../../shared/managed-agents-types';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { DEFAULT_MAX_HELPERS, MAX_HELPER_LIMIT, ORCHESTRATION_DEFAULTS } from '../../../shared/orchestration-policy';
 import { normalizeIdleSleep } from '../../../shared/idle-sleep';
 import { ACCESS_DESCRIPTIONS, ACCESS_LEVELS, accessLabel, accessLevelsFor, isAccessLevel, type AccessLevel } from '../../../shared/agent-access';
@@ -12,11 +13,12 @@ import { PopupMenu } from '../../components/PopupMenu';
 import { Toggle } from '../../components/Toggle';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { ManagedBuilder, type SetupDraft } from './ManagedBuilder';
+import { AntigravityBudgetBanner, PluginProjectionDiagnostics } from './PluginBuilderSection';
 import { TemplatePushDialog } from './TemplatePushDialog';
 import { ProjectTemplatesSection } from './ProjectTemplates';
 import { TemplateGrantsSection } from './TemplateGrantsSection';
 import { settingsAccess } from './create-managed-agent';
-import { ManagedUiError, errorText, managed, unwrap, useManagedTemplates } from './managedApi';
+import { ManagedUiError, errorText, managed, unwrap, useManagedTemplates, useSetupProjectionPreview } from './managedApi';
 import { reportChromeActionFailed } from '../../chrome/telemetry';
 import { changedLine } from './attribution';
 import {
@@ -33,12 +35,13 @@ const selectClass = `${settingsInput} cursor-pointer`;
 
 type ListedTemplate = ManagedTemplate & { usedBy: number };
 type TemplateDraft = Pick<ManagedTemplate, 'name' | 'description' | 'setup' | 'settings'> & { id?: string };
-type EditorTab = 'instructions' | 'skills' | 'mcp';
+type EditorTab = 'instructions' | 'skills' | 'mcp' | 'plugins';
 
 const TABS: Array<{ id: EditorTab; label: string }> = [
   { id: 'instructions', label: 'Instructions' },
   { id: 'skills', label: 'Skills' },
   { id: 'mcp', label: 'MCP servers' },
+  { id: 'plugins', label: 'Plugins' },
 ];
 
 const BLANK: TemplateDraft = { name: '', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} };
@@ -88,7 +91,15 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const orchestrate = orch.orchestrate === true;
   const [maxDraft, setMaxDraft] = useState(String(orch.maxHelpers ?? DEFAULT_MAX_HELPERS));
 
-  const setSetup = (setup: SetupDraft) => setDraft((d) => ({ ...d, setup: { blocks: setup.blocks, skills: setup.skills, mcps: setup.mcps } }));
+  const setSetup = (setup: SetupDraft) => setDraft((d) => ({
+    ...d,
+    setup: {
+      blocks: setup.blocks,
+      skills: setup.skills,
+      mcps: setup.mcps,
+      ...(setup.plugins !== undefined && { plugins: setup.plugins }),
+    },
+  }));
   const setOrch = (patch: Partial<NonNullable<TemplateDraft['settings']['orchestration']>>) =>
     setDraft((d) => {
       const next = { ...(d.settings.orchestration ?? {}), ...patch };
@@ -106,6 +117,14 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
   const settings = draft.settings;
   const allOrchestrators = useOrchestratorStore((st) => st.allOrchestrators);
   const cli = settings.orchestrator ?? '';
+  const isAntigravity = cli === ANTIGRAVITY_PROVIDER_ID;
+  const hasPlugins = (draft.setup.plugins?.length ?? 0) > 0;
+  const shouldCheckProjection = isAntigravity || hasPlugins;
+  const projectionPreview = useSetupProjectionPreview(
+    shouldCheckProjection ? { setup: draft.setup, ...(cli && { provider: cli }) } : null,
+    shouldCheckProjection,
+  );
+  const projectionBlocked = !!(projectionPreview.value?.blocked || (isAntigravity && projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits));
   const { options: modelOptions, loading: modelsLoading } = useModelOptions(cli || undefined);
   const modelValue = settings.model ?? 'default';
   const modelChoices = modelOptions.some((o) => o.id === modelValue) ? modelOptions : [...modelOptions, { id: modelValue, label: modelValue }];
@@ -191,11 +210,21 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
       description="Agents made from a template aren't linked to it. Saving can apply your changes to the ones you pick."
       actions={<>
         <Button onClick={() => onDone()} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={() => void save()} disabled={busy || !draft.name.trim()} data-testid="managed-template-save">Save</Button>
+        <Button kind="primary" onClick={() => void save()} disabled={busy || !draft.name.trim() || projectionBlocked} data-testid="managed-template-save">Save</Button>
       </>}
       testId="managed-template-editor"
     >
       {error && !push && <p role="alert" className={`${settingsError} mt-2`}>{error}</p>}
+      {(isAntigravity || (projectionPreview.value?.antigravityBudget && !projectionPreview.value.antigravityBudget.fits)) && (
+        <div className="mt-2">
+          <AntigravityBudgetBanner budget={projectionPreview.value?.antigravityBudget} testId="template-antigravity-budget" />
+        </div>
+      )}
+      {projectionPreview.value?.blocked && (
+        <div className="mt-2">
+          <PluginProjectionDiagnostics projection={projectionPreview.value.pluginProjection} />
+        </div>
+      )}
       <SettingsSection title="Template">
         <SettingsField label="Name" htmlFor="managed-template-name">
           <input id="managed-template-name" className={`${settingsInput} w-[260px]`} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} autoFocus />
@@ -216,7 +245,7 @@ function TemplateEditor({ initial, onDone }: { initial: TemplateDraft; onDone: (
           tabClassName={(selected) => `h-8 px-2.5 -mb-px border-b-2 text-xs cursor-pointer focus-ring ${selected ? 'border-ctp-text text-ctp-text' : 'border-transparent text-ctp-subtext0 hover:text-ctp-text'}`}
         />
         <div {...tabPanelProps(tabsId, tab)}>
-          <ManagedBuilder target={{ kind: 'draft', value: draft.setup, onChange: setSetup, agentName: draft.name || 'the agent' }} tab={tab} />
+          <ManagedBuilder target={{ kind: 'draft', value: draft.setup, onChange: setSetup, agentName: draft.name || 'the agent', ...(cli && { provider: cli }) }} tab={tab} />
         </div>
       </SettingsSection>
 

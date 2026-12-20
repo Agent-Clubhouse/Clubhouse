@@ -6,16 +6,40 @@ import { remoteManaged } from '../services/remote-managed';
  */
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import type { ManagedPartContent, ManagedPartKind, ManagedPlainChoice, ManagedResult, ManagedTemplate, ManagedTemplateSettings, ProjectPartChoice } from '../../shared/managed-agents-types';
+import {
+  managedPluginSelections,
+  type ManagedPartContent,
+  type ManagedPartKind,
+  type ManagedPlainChoice,
+  type ManagedPluginConstituentDetail,
+  type ManagedPluginDiscoveryCandidate,
+  type ManagedPluginDiscoveryResult,
+  type ManagedPluginImportPreview,
+  type ManagedPluginInspection,
+  type ManagedPluginSelection,
+  type ManagedResult,
+  type ManagedSetupProjectionPreview,
+  type ManagedTemplate,
+  type ManagedTemplateSettings,
+  type ProjectPartChoice,
+} from '../../shared/managed-agents-types';
+import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
+import { BUILTIN_PROVIDER_IDS } from '../../shared/providers/descriptors';
+import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
+import { buildWildcardContext } from '../services/agent-wildcards';
 import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
 import { withSwitchLock } from '../services/managed-agents/auto-migrate';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
+import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
+import { prepareManagedAssetImport } from '../services/managed-agents/imports';
+import { blockingErrorMessage } from '../services/managed-agents/projection';
 import { checkTemplateSettings, ManagedError } from '../services/managed-agents/service';
 import { executableBits } from '../services/managed-agents/file-modes';
 import { addProjectPart, keepProjectPart, projectPartsInventory, reviewProjectPart, updateProjectPart } from '../services/managed-agents/project-parts';
 import { addProjectTemplate, allProjectTemplates, keepProjectTemplate, reviewProjectTemplate, updateProjectTemplate } from '../services/managed-agents/project-templates';
 import * as agentConfig from '../services/agent-config';
+import * as projectStore from '../services/project-store';
 import { resolveOrchestrator } from '../services/agent-system';
 import { appLog } from '../services/log-service';
 import { modelListFor } from '../services/model-check';
@@ -51,6 +75,7 @@ function setupShape(value: unknown): void {
   for (const key of ['blocks', 'skills', 'mcps']) {
     if (!Array.isArray(v[key]) || (v[key] as unknown[]).some((x) => typeof x !== 'string' || x.length > 128)) throw new Error(`Invalid setup ${key}`);
   }
+  if (v.plugins !== undefined) managedPluginSelections(v.plugins);
   if (v.templateId !== undefined && typeof v.templateId !== 'string') throw new Error('Invalid setup templateId');
 }
 const keyArg = () => stringArg({ maxLength: 160 });
@@ -75,7 +100,7 @@ function updateTemplateShape(value: unknown): void {
   }
 }
 
-const setupArg = () => objectArg<{ blocks: string[]; skills: string[]; mcps: string[]; templateId?: string }>({ validate: setupShape });
+const setupArg = () => objectArg<{ blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[]; templateId?: string }>({ validate: setupShape });
 
 function contentShape(value: unknown): void {
   const c = value as Record<string, unknown>;
@@ -163,11 +188,11 @@ export function registerManagedAgentsHandlers(): void {
     [stringArg(), idArg(), objectArg<ManagedPlainChoice>({ validate: plainChoiceShape })],
     (_e, projectPath, agentId, choice) => result(() => switchPlain(projectPath, agentId, choice)), IPC.MANAGED.UNMANAGE,
   ));
-  ipcMain.handle(IPC.MANAGED.PREVIEW, withHostValidatedArgs([stringArg(), idArg(), objectArg<{ blocks: string[]; skills: string[]; mcps: string[] }>({ optional: true, validate: setupShape })], (_e, projectPath, agentId, setup) => result(async () => {
+  ipcMain.handle(IPC.MANAGED.PREVIEW, withHostValidatedArgs([stringArg(), idArg(), objectArg<{ blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }>({ optional: true, validate: setupShape })], (_e, projectPath, agentId, setup) => result(async () => {
     const agent = await agentConfig.getDurableConfig(projectPath, agentId);
     if (!agent) throw new ManagedError('not_found');
     const provider = await resolveOrchestrator(projectPath, agent.orchestrator).catch((): undefined => undefined);
-    const preview = await previewManagedSetup({ service: s(), projectPath, agent, provider, ...(setup && { setup: { version: 1 as const, ...setup } }) });
+    const preview = await previewManagedSetup({ service: s(), projectPath, agent, provider, ...(setup && { setup: { version: setup.plugins?.length ? (2 as const) : (1 as const), ...setup } }) });
     // Its saved setup, while it runs on something else: what the session started with, beside it.
     const running = setup ? null : await runningSnapshotFor(projectPath, agentId).catch((): null => null);
     return running ? { ...preview, running } : preview;
@@ -176,7 +201,7 @@ export function registerManagedAgentsHandlers(): void {
   // agent that doesn't exist yet, named as the person typed it, in the folder
   // Clubhouse would give it (`.clubhouse/agents/<name>/`).
   ipcMain.handle(IPC.MANAGED.PREVIEW_DRAFT, withHostValidatedArgs(
-    [stringArg({ maxLength: 4096 }), objectArg<{ name: string; setup: { blocks: string[]; skills: string[]; mcps: string[] }; settings?: ManagedTemplateSettings }>({ validate: (v) => {
+    [stringArg({ maxLength: 4096 }), objectArg<{ name: string; setup: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; settings?: ManagedTemplateSettings }>({ validate: (v) => {
       stringArg({ maxLength: 200 })(v.name, 'name');
       setupShape(v.setup);
       // The CLI id, model, effort, orchestration fields and helper template, as a template's are checked.
@@ -199,7 +224,7 @@ export function registerManagedAgentsHandlers(): void {
         ...(settings.helperTemplateId && { helperTemplateId: settings.helperTemplateId }),
       };
       const provider = await resolveOrchestrator(projectPath, agent.orchestrator).catch((): undefined => undefined);
-      return previewManagedSetup({ service: s(), projectPath, agent, provider, setup: { version: 1 as const, ...input.setup }, projectOwnFrom: projectPath });
+      return previewManagedSetup({ service: s(), projectPath, agent, provider, setup: { version: input.setup.plugins?.length ? (2 as const) : (1 as const), ...input.setup }, projectOwnFrom: projectPath });
     }), IPC.MANAGED.PREVIEW_DRAFT,
   ));
   // The effort levels each model of a CLI takes, for the builder's Effort list. `default` is the CLI's default model's.
@@ -251,7 +276,7 @@ export function registerManagedAgentsHandlers(): void {
   ipcMain.handle(IPC.MANAGED.SET_HELPER_TEMPLATE_CHOICE, withHostValidatedArgs([booleanArg()], (_e, on) => result(() => s().setHelperTemplateChoice(on)), IPC.MANAGED.SET_HELPER_TEMPLATE_CHOICE));
 
   ipcMain.handle(IPC.MANAGED.CREATE_AGENT, withHostValidatedArgs(
-    [stringArg(), objectArg<{ name: string; color: string; templateId?: string; setup?: { blocks: string[]; skills: string[]; mcps: string[] }; settings?: ManagedTemplateSettings; creationRequestId?: string }>({ validate: (v) => {
+    [stringArg(), objectArg<{ name: string; color: string; templateId?: string; setup?: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; settings?: ManagedTemplateSettings; creationRequestId?: string }>({ validate: (v) => {
       stringArg({ maxLength: 200 })(v.name, 'name');
       stringArg({ maxLength: 64 })(v.color, 'color');
       if (v.setup !== undefined) setupShape(v.setup);
@@ -342,5 +367,258 @@ export function registerManagedAgentsHandlers(): void {
         throw new ManagedError('failed', 'Restart status is unavailable. No lifecycle action was taken.');
       }
     }), IPC.MANAGED.RESTART_STATUS));
+
+  // Managed Plugins (#6004 Phase 1): list, inspect, discover, preview import, import independent copy, and live projection/budget preview.
+  const pluginSourceForProject = (project: { id: string; name: string; path: string }): NativeAssetSource => {
+    const defaultProvider = getProvider(BUILTIN_PROVIDER_IDS[0]);
+    const conventions = defaultProvider?.conventions ?? {
+      configDir: '.claude',
+      localInstructionsFile: 'CLAUDE.md',
+      legacyInstructionsFile: 'CLAUDE.md',
+      mcpConfigFile: '.mcp.json',
+      skillsDir: 'skills',
+      agentTemplatesDir: 'agents',
+      localSettingsFile: 'settings.local.json',
+    };
+    return {
+      root: project.path,
+      conventions,
+      registeredProject: true,
+      plugins: {
+        root: project.path,
+        sourceKey: project.id,
+        projectId: project.id,
+        scope: { kind: 'project', projectId: project.id },
+      },
+    };
+  };
+
+  const registeredProjectFor = async (projectPath: string) => {
+    const projects = await projectStore.list();
+    const project = projects.find((p) => p.path === projectPath);
+    if (!project) throw new ManagedError('not_found', 'Plugin imports require a registered project.');
+    return project;
+  };
+
+  ipcMain.handle(IPC.MANAGED.LIST_PLUGINS, withHostValidatedArgs([], () => result(() => s().listInertParts('plugin')), IPC.MANAGED.LIST_PLUGINS));
+
+  ipcMain.handle(IPC.MANAGED.INSPECT_PLUGIN, withHostValidatedArgs([idArg()], (_e, id) => result(async (): Promise<ManagedPluginInspection> => {
+    const summary = await s().getInertPart(id);
+    if (!summary || summary.kind !== 'plugin') throw new ManagedError('not_found', 'Plugin not found.');
+    const bundle = await s().readPluginBundle(id);
+    if ('missing' in bundle) throw new ManagedError('not_found', 'Plugin not found.');
+    if ('corrupt' in bundle) throw new ManagedError('invalid', bundle.message);
+    const constituents: ManagedPluginConstituentDetail[] = bundle.children.map((child) => {
+      const base = {
+        key: child.constituent.key,
+        kind: child.constituent.kind,
+        assetId: child.constituent.assetId,
+        revision: child.constituent.revision,
+        sha256: child.constituent.sha256,
+      };
+      if ('corrupt' in child) {
+        return {
+          ...base,
+          name: child.constituent.key,
+          phase1Status: 'inert' as const,
+          exclusionReason: child.message,
+          corrupt: true,
+          corruptMessage: child.message,
+        };
+      }
+      if (child.kind === 'skill') {
+        return {
+          ...base,
+          name: child.name,
+          phase1Status: 'active' as const,
+          skillName: child.payload.skillName,
+          fileCount: child.payload.files.length,
+        };
+      }
+      if (child.kind === 'rule') {
+        const always = child.payload.activation === 'always';
+        return {
+          ...base,
+          name: child.name,
+          phase1Status: always ? ('active' as const) : ('inert' as const),
+          activation: child.payload.activation,
+          ...(!always && {
+            exclusionReason: `Scoped (${child.payload.activation}) rules are not activated in Phase 1. Exclude explicitly to enable this plugin's skills and always-on rules.`,
+          }),
+        };
+      }
+      if (child.kind === 'mcp') {
+        return {
+          ...base,
+          name: child.name,
+          phase1Status: 'inert' as const,
+          serverKey: child.payload.serverKey,
+          transport: child.payload.transport,
+          exclusionReason: 'Bundled MCP servers are not activated in Phase 1 (installation routes are disabled). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+        };
+      }
+      return {
+        ...base,
+        name: child.name,
+        phase1Status: 'inert' as const,
+        sourceEvent: child.payload.sourceEvent,
+        event: child.payload.event,
+        exclusionReason: 'Bundled hooks are not activated in Phase 1 (hook runner and approval review arrive in a later phase). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+      };
+    });
+    return {
+      id: bundle.id,
+      name: bundle.name,
+      description: bundle.payload.description,
+      revision: bundle.revision,
+      updatedAt: summary.updatedAt,
+      usedBy: summary.usedBy,
+      templates: summary.templates,
+      scope: bundle.payload.scope,
+      bundleSha256: bundle.payload.bundleSha256,
+      ...(bundle.payload.upstreamVersion && { upstreamVersion: bundle.payload.upstreamVersion }),
+      provenance: bundle.payload.provenance,
+      constituents,
+      remoteCapability: summary.remoteCapability ?? {
+        metadataRead: 'available',
+        mutation: 'unavailable',
+        executionReview: 'unavailable',
+        implicitMutationFallback: false,
+      },
+    };
+  }), IPC.MANAGED.INSPECT_PLUGIN));
+
+  ipcMain.handle(IPC.MANAGED.DISCOVER_PLUGINS, withHostValidatedArgs([stringArg({ optional: true, maxLength: 4096 })], (_e, projectPath) => result(async (): Promise<ManagedPluginDiscoveryResult[]> => {
+    const projects = projectPath ? [await registeredProjectFor(projectPath)] : await projectStore.list();
+    const out: ManagedPluginDiscoveryResult[] = [];
+    for (const project of projects) {
+      const discovery = await discoverManagedAssets(pluginSourceForProject(project), { includePlugins: true });
+      const candidates: ManagedPluginDiscoveryCandidate[] = discovery.candidates
+        .filter((c): c is Extract<typeof c, { kind: 'plugin' }> => c.kind === 'plugin')
+        .map((c) => ({
+          id: c.id,
+          nativeName: c.nativeName,
+          format: c.format,
+          state: c.state,
+          ...(c.problem && { problem: c.problem }),
+          diagnostics: c.diagnostics,
+        }));
+      out.push({
+        projectPath: project.path,
+        projectId: project.id,
+        projectName: project.name,
+        candidates,
+        notes: discovery.notes,
+      });
+    }
+    return out;
+  }), IPC.MANAGED.DISCOVER_PLUGINS));
+
+  ipcMain.handle(IPC.MANAGED.PREVIEW_PLUGIN_IMPORT, withHostValidatedArgs(
+    [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 128 }), stringArg({ optional: true, maxLength: 200 })],
+    (_e, projectPath, candidateId, name) => result(async (): Promise<ManagedPluginImportPreview> => {
+      const project = await registeredProjectFor(projectPath);
+      const source = pluginSourceForProject(project);
+      const discovery = await discoverManagedAssets(source, { includePlugins: true });
+      const candidate = discovery.candidates.find((c): c is Extract<typeof c, { kind: 'plugin' }> => c.kind === 'plugin' && c.id === candidateId);
+      if (!candidate) throw new ManagedError('not_found', 'The plugin candidate is no longer discoverable. Discover again.');
+      const existing = await s().listInertParts('plugin');
+      const taken = new Set(existing.map((p) => p.name.toLowerCase()));
+      let suggestedName = (name?.trim() || candidate.nativeName).slice(0, 120);
+      if (taken.has(suggestedName.toLowerCase())) {
+        for (let i = 2; ; i++) {
+          const nextName = `${suggestedName} (${i})`;
+          if (!taken.has(nextName.toLowerCase())) { suggestedName = nextName; break; }
+        }
+      }
+      const prepared = await prepareManagedAssetImport(s(), source, { candidateId, mode: 'copy', name: suggestedName }, project.id);
+      const p = prepared.preview as {
+        candidate: ManagedPluginDiscoveryCandidate;
+        scope: ManagedPluginImportPreview['scope'];
+        bundleSha256: string;
+        provenance: ManagedPluginImportPreview['provenance'];
+        constituents: ManagedPluginImportPreview['constituents'];
+        matches: ManagedPluginImportPreview['matches'];
+        droppedEnvValues: string[];
+        diagnostics: ManagedPluginImportPreview['diagnostics'];
+        note: string;
+      };
+      return {
+        candidate: p.candidate,
+        suggestedName,
+        scope: p.scope,
+        bundleSha256: p.bundleSha256,
+        provenance: p.provenance,
+        constituents: p.constituents,
+        matches: p.matches,
+        sharedReimportDisabled: true,
+        droppedEnvValues: p.droppedEnvValues,
+        diagnostics: p.diagnostics,
+        note: p.note,
+      };
+    }), IPC.MANAGED.PREVIEW_PLUGIN_IMPORT,
+  ));
+
+  ipcMain.handle(IPC.MANAGED.IMPORT_PLUGIN, withHostValidatedArgs(
+    [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 128 }), stringArg({ maxLength: 200 })],
+    (_e, projectPath, candidateId, name) => result(async () => {
+      const project = await registeredProjectFor(projectPath);
+      const prepared = await prepareManagedAssetImport(s(), pluginSourceForProject(project), { candidateId, mode: 'copy', name }, project.id);
+      return prepared.commit('user');
+    }), IPC.MANAGED.IMPORT_PLUGIN,
+  ));
+
+  ipcMain.handle(IPC.MANAGED.PREVIEW_SETUP, withHostValidatedArgs(
+    [objectArg<{ setup: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; provider?: string; projectPath?: string; agentId?: string; agentName?: string }>({ validate: (v) => {
+      setupShape(v.setup);
+      if (v.provider !== undefined) stringArg({ maxLength: 64 })(v.provider, 'provider');
+      if (v.projectPath !== undefined) stringArg({ maxLength: 4096 })(v.projectPath, 'projectPath');
+      if (v.agentId !== undefined) idArg()(v.agentId, 'agentId');
+      if (v.agentName !== undefined) stringArg({ minLength: 0, maxLength: 200 })(v.agentName, 'agentName');
+    } })],
+    (_e, input) => result(async (): Promise<ManagedSetupProjectionPreview> => {
+      let providerId = input.provider;
+      let agent: DurableAgentConfig | null = null;
+      if (input.projectPath && input.agentId) {
+        agent = await agentConfig.getDurableConfig(input.projectPath, input.agentId);
+        if (!providerId) {
+          const resolved = await resolveOrchestrator(input.projectPath, agent?.orchestrator).catch((): undefined => undefined);
+          providerId = resolved?.id ?? agent?.orchestrator;
+        }
+      }
+      const targetProvider = providerId || BUILTIN_PROVIDER_IDS[0];
+      const projectId = input.projectPath ? await s().projectIdForPath(input.projectPath, agent?.worktreePath) : undefined;
+      let renderInstructions: ((raw: string) => string) | undefined;
+      let estimatedBudget = true;
+      if (input.projectPath && agent) {
+        const ctx = buildWildcardContext(agent, input.projectPath);
+        renderInstructions = (raw: string) => replaceManagedWildcards(raw, ctx);
+        estimatedBudget = false;
+      } else if (input.projectPath && !input.agentId) {
+        const draftAgent: DurableAgentConfig = {
+          id: 'new-agent',
+          name: input.agentName?.trim() || 'new-agent',
+          color: 'gray',
+          createdAt: '',
+          ...(targetProvider === ANTIGRAVITY_PROVIDER_ID && { orchestrator: ANTIGRAVITY_PROVIDER_ID }),
+        };
+        const ctx = buildWildcardContext(draftAgent, input.projectPath);
+        renderInstructions = (raw: string) => replaceManagedWildcards(raw, ctx);
+        estimatedBudget = false;
+      }
+      const plan = await s().projectSetup(input.setup, {
+        provider: targetProvider,
+        projectId,
+        ...(renderInstructions && { renderInstructions }),
+        estimatedBudget,
+      });
+      return {
+        pluginProjection: plan.summary,
+        antigravityBudget: plan.antigravityBudget,
+        blocked: plan.blocked,
+        ...(plan.blocked && { refusalMessage: blockingErrorMessage(plan) }),
+      };
+    }), IPC.MANAGED.PREVIEW_SETUP,
+  ));
 
 }
