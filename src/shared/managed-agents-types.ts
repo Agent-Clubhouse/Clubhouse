@@ -19,6 +19,11 @@ export function executionPlanDigest(sha256: string): ExecutionPlanDigest {
 }
 export interface ManagedPluginSelection { id: string; enabled: boolean; excludedConstituents: string[] }
 
+/** Explicit future setup schemas cannot be normalized into an older setup. */
+export function supportedManagedSetupVersion(version: unknown): version is undefined | 1 | 2 {
+  return version === undefined || version === 1 || version === 2;
+}
+
 /** Strict persisted selection reader; old setups have an empty ordered selection. */
 export function managedPluginSelections(value: unknown): ManagedPluginSelection[] {
   if (value === undefined) return [];
@@ -146,6 +151,14 @@ export interface ManagedPartSummary {
    * its name while it's registered. The repository's copy never updates it by itself.
    */
   project?: { projectId: string; projectName?: string };
+}
+
+/** Safe summaries for catalog kinds whose execution/content inspection is not admitted yet. */
+export interface InertManagedPartSummary extends Omit<ManagedPartSummary, 'kind'> {
+  kind: import('./asset-catalog-types').AssetKind;
+  projection: import('./asset-catalog-types').AssetProjection;
+  inert: true;
+  activation: 'unavailable';
 }
 
 /** Why two skills can't share a setup: they install to one folder. Builder, setup checks and templates all say this. */

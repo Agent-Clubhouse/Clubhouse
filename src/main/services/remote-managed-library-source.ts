@@ -57,6 +57,7 @@ function bundled() {
 }
 function capture(root: string) {
   const catalog = primary(root, 'asset-catalog', 'catalog.json', LIMIT.catalogBytes), state = primary(root, 'managed-agents', 'state.json', LIMIT.stateBytes);
+  // State v2 may contain plugin selections; this legacy remote DTO intentionally remains unavailable for that state.
   if (!state.missing && state.raw!.version !== 1 || !catalog.missing && (catalog.raw!.version !== 2 && catalog.raw!.version !== ASSET_CATALOG_VERSION)) return fail('unsupported');
   const saved = state.raw ?? {}, metadata = saved.parts ?? {}, templates = saved.templates ?? {};
   if (!object(metadata) || !object(templates)) return fail('invalid');

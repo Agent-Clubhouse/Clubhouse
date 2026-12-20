@@ -1559,7 +1559,7 @@ describe('template Context retention and scoped pushes (#4273)', () => {
 describe('managed plugin scope and inert admission (#6004)', () => {
   async function plugin(scope: import('../../../shared/asset-catalog-types').ManagedPluginScope) {
     const hash = 'a'.repeat(64), catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
-    return user(() => catalog.createAsset({ kind: 'plugin', name: 'Review plugin', payload: { schemaVersion: 1, scope, description: 'Review', constituents: [], bundleSha256: hash,
+    return user(() => catalog.createAsset({ kind: 'plugin', name: 'Review plugin', payload: { schemaVersion: 1, scope, description: 'Review', inventoryFiles: [], constituents: [], bundleSha256: hash,
       provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } } }));
   }
   const selection = (id: string) => [{ id, enabled: false, excludedConstituents: [] }];
@@ -1602,5 +1602,27 @@ describe('plugin-safe legacy setup/template edits (#6004)', () => {
     expect(stored.templates.legacy).toEqual({ ...template, setup: { ...template.setup, plugins: [] } });
     expect(stored.parts).toEqual({ identity: { description: 'Original' } });
     expect(stored.defaultHelperTemplateId).toBe('legacy');
+  });
+});
+
+describe('future template setup schema refusal (#6004)', () => {
+  const futureSetup = { version: 99, blocks: [], skills: [], mcps: [] };
+  it('refuses stored future setup versions without normalizing or rewriting their selections', async () => {
+    const dir = path.join(root, 'future-template-state'); fs.mkdirSync(dir);
+    const raw = JSON.stringify({ version: 2, parts: {}, templates: { future: { id: 'future', name: 'Future', setup: { ...futureSetup, plugins: [{ id: 'future-plugin', enabled: false, excludedConstituents: [] }] }, settings: {} } } });
+    fs.writeFileSync(path.join(dir, 'state.json'), raw);
+    await expect(createManagedStateStore(dir).read()).rejects.toThrow('setup version is unsupported');
+    expect(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).toBe(raw);
+  });
+  it('refuses explicit future setup versions at save and template expansion boundaries', async () => {
+    const input = { name: 'Future', description: '', setup: futureSetup, settings: {} };
+    await expect(user(() => service.saveTemplate(input))).rejects.toMatchObject({ code: 'invalid' });
+    vi.spyOn(service, 'getTemplate').mockResolvedValueOnce({ id: 'future', builtin: false, ...input });
+    await expect(service.setupFromTemplate('future')).rejects.toMatchObject({ code: 'invalid' });
+  });
+  it.each([undefined, 1, 2])('keeps admitted explicit template setup versions compatible: %s', async version => {
+    const setup = { ...futureSetup, version };
+    const template = await user(() => service.saveTemplate({ name: 'Supported version', description: '', setup, settings: {} }));
+    expect((await service.setupFromTemplate(template.id)).setup.plugins).toEqual([]);
   });
 });

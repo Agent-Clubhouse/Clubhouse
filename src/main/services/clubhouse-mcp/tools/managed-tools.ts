@@ -46,7 +46,7 @@ import { isDispatcherAgent } from '../dispatcher-gate';
 import { isCrossProjectEnabled } from '../orchestration-gate';
 import { optionalBoolean, optionalString, requireString } from './validation';
 import { canonicalHash } from '../../asset-catalog/canonical-hash';
-import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, type ManagedPartContent, type ManagedPartKind, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
+import { CLUBHOUSE_MCP_PART_ID, CLUBHOUSE_PART_ALWAYS_ON, isListed, type ManagedPartSummary, type InertManagedPartSummary, type ManagedPartContent, type ManagedPartKind, type ManagedTemplateSettings } from '../../../../shared/managed-agents-types';
 import type { DurableAgentConfig, Project } from '../../../../shared/types';
 import { agentRegistry } from '../../agent-registry';
 import { capToHolder, checkToolGrant } from '../grant-check';
@@ -534,7 +534,7 @@ export function registerManagedTools(): void {
         const confirm = optionalString(args, 'confirm');
         if (!confirm) return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), ...plan.preview });
         redeemConfirm(callerId, confirm, digest);
-        const part = await withAgentActivity(t.agentId, () => asDispatcher(callerId, () => plan.commit(ACTOR, async (assertSnapshot) => {
+        const part = await withAgentActivity<ManagedPartSummary | InertManagedPartSummary>(t.agentId, () => asDispatcher<ManagedPartSummary | InertManagedPartSummary>(callerId, () => plan.commit(ACTOR, async (assertSnapshot) => {
           const stableArgs = { ...args, project: t.project.path, agent: t.agentId };
           const targets = await resolveArgTargets(callerId, IMPORT_GRANTS, stableArgs);
           await assertSnapshot();

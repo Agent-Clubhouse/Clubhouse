@@ -505,3 +505,14 @@ unavailable; legacy writers cannot discard existing selections. Static source
 pins and deterministic test definitions are review evidence only. The
 orchestrator owns gated test/typecheck/lint execution; independent security and
 runtime/device acceptance remain separate.
+
+The Phase 1A review correction makes `inventoryFiles` a required, bounded part
+of every composite revision, including hook-free imports. Exact-content reuse
+compares that persisted inventory as well as child pins and refuses missing or
+unreadable strict consumer evidence. Helper starts and quick runs explicitly
+refuse plugin-bearing setups until those routes support them. Template setup
+versions are checked on migration, save and expansion; selected metadata reads
+check that selected row while preserving isolation from unrelated malformed
+rows. Catalog v3 legacy-only metadata remains readable through the legacy remote
+library DTO; managed state v2 and plugin-bearing metadata remain unavailable on
+that route. Execution of the new regressions remains delegated to the gate.

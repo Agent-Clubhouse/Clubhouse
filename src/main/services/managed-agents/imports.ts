@@ -2,7 +2,7 @@ import { readPluginCandidate } from './plugin-import';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { nameIssues, safePluginMetadata } from '../asset-catalog/validation';
 import { redactSecretValues } from '../../telemetry/diag-redaction';
-import type { ManagedPartContent, ManagedPartSummary } from '../../../shared/managed-agents-types';
+import type { ManagedPartContent, ManagedPartSummary, InertManagedPartSummary } from '../../../shared/managed-agents-types';
 import type { ManagedAgentsService } from './service';
 import { ManagedError } from './service';
 import { readDiscoveredManagedAsset, type NativeAssetSource } from './discovery';
@@ -30,7 +30,7 @@ async function preparePluginImport(service: ManagedAgentsService, source: Native
   const matches = await service.pluginImportMatches(snapshot);
   const shared = request.mode === 'reuse' ? matches.find(p => p.id === request.partId) : undefined;
   if (request.mode === 'reuse' && !shared) throw new ManagedError('stale', 'The selected plugin does not exactly match. Import an independent disabled copy.');
-  if (shared && (shared.usedBy.length || shared.templates.length)) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
+  const reuseConsumers = shared ? await service.pluginReuseFingerprint(shared.id) : undefined;
   const preview = { candidate: snapshot.candidate, mode: request.mode, name: request.name?.trim(),
     matches: matches.map(p => ({ id: p.id, name: p.name, revision: p.revision, consumers: p.usedBy.length, templates: p.templates.length })),
     constituents: snapshot.constituentOrder.map(key => {
@@ -43,9 +43,9 @@ async function preparePluginImport(service: ManagedAgentsService, source: Native
     providerCompatibility: 'not_confirmed', providerLoaded: 'not_confirmed',
     note: 'Import is inert. No hook, command or MCP is run. No agent or template changes. Plugin activation is unavailable in Phase 1A. Command conversions are explicitly listed for review.',
   };
-  const fingerprint = canonicalHash({ source: snapshot.fingerprint, request, projectId, library, preview });
+  const fingerprint = canonicalHash({ source: snapshot.fingerprint, request, projectId, library, preview, reuseConsumers });
   return { preview, fingerprint,
-    async commit(actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<NonNullable<Awaited<ReturnType<ManagedAgentsService['getInertPart']>>>> {
+    async commit(actor: string, prepareAuthorization?: (assertSnapshot: () => Promise<void>) => Promise<() => void>): Promise<InertManagedPartSummary> {
       const assertSnapshot = async () => {
         const current = await preparePluginImport(service, source, request, projectId);
         if (current.fingerprint !== fingerprint) throw new ManagedError('stale', 'The source or library changed. Preview again; nothing was imported.');

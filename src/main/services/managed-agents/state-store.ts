@@ -10,7 +10,7 @@ import { randomUUID } from 'crypto';
 import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, replaceFile, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
 import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { getBaseDirPath } from '../base-dir';
-import { managedPluginSelections, type ManagedTemplate } from '../../../shared/managed-agents-types';
+import { managedPluginSelections, supportedManagedSetupVersion, type ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
 import { readMissedPushes, type MissedPushes } from './missed-pushes';
 
@@ -70,6 +70,7 @@ function migrateTemplates(raw: unknown): Record<string, ManagedTemplate> {
   if (!isRecord(raw)) throw new Error('Managed templates are unreadable.');
   return Object.fromEntries(Object.entries(raw).map(([id, template]) => {
     if (!isRecord(template) || !isRecord(template.setup)) throw new Error('Managed templates are unreadable.');
+    if (!supportedManagedSetupVersion(template.setup.version)) throw new Error('Managed template setup version is unsupported.');
     const plugins = managedPluginSelections(template.setup.plugins);
     return [id, { ...template, setup: { ...template.setup, plugins } } as unknown as ManagedTemplate];
   }));
@@ -80,7 +81,8 @@ function displayTemplates(parsed: PeekedSettings): Pick<ManagedState, 'templates
   if (parsed === 'unreadable' || (parsed.version !== 1 && parsed.version !== 2) || parsed.templates !== undefined && !isRecord(parsed.templates)) {
     throw new Error('Managed template metadata is unavailable.');
   }
-  return { templates: migrateTemplates(parsed.templates) };
+  // Display admits one selected metadata row in service; unrelated malformed setups must stay isolated.
+  return { templates: (parsed.templates ?? {}) as Record<string, ManagedTemplate> };
 }
 
 export function createManagedStateStore(dir: string = managedStateDir()): ManagedStateStore {

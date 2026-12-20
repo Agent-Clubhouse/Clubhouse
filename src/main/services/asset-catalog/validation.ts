@@ -410,7 +410,7 @@ function validateHook(raw: Record<string, unknown>, issues: Issues): HookAssetPa
 }
 
 function validatePlugin(raw: Record<string, unknown>, issues: Issues): ManagedPluginPayload | null {
-  issues.closed(raw, ['schemaVersion', 'scope', 'description', 'upstreamVersion', 'sourceIntent', 'constituents', 'bundleSha256', 'provenance'], '');
+  issues.closed(raw, ['schemaVersion', 'scope', 'description', 'upstreamVersion', 'sourceIntent', 'constituents', 'inventoryFiles', 'bundleSha256', 'provenance'], '');
   if (raw.schemaVersion !== 1) issues.add('invalid_shape', 'schemaVersion');
   if (!isRecord(raw.scope) || (raw.scope.kind === 'app' ? Object.keys(raw.scope).length !== 1
     : raw.scope.kind !== 'project' || Object.keys(raw.scope).length !== 2 || !isCatalogId(raw.scope.projectId))) issues.add('invalid_shape', 'scope');
@@ -452,7 +452,18 @@ function validatePlugin(raw: Record<string, unknown>, issues: Issues): ManagedPl
       }
     }
   }
-  return raw as unknown as ManagedPluginPayload;
+  const inventory = validateSkill({ skillName: 'plugin-inventory', files: raw.inventoryFiles }, issues, false, false);
+  if (inventory) {
+    const entries = new Set<string>();
+    for (const file of inventory.files) {
+      const segments = file.path.split('/');
+      if (segments.length - 1 > 16) issues.add('too_large', 'inventoryFiles');
+      for (let i = 1; i <= segments.length; i++) entries.add(collisionKey(segments.slice(0, i).join('/')));
+      if ((file.path === 'plugin.json' || file.path === '.claude-plugin/plugin.json') && decodedSize(file) > 1024 * 1024) issues.add('too_large', 'inventoryFiles');
+    }
+    if (entries.size > 2000) issues.add('too_large', 'inventoryFiles');
+  }
+  return inventory ? { ...raw, inventoryFiles: inventory.files } as unknown as ManagedPluginPayload : null;
 }
 
 // ── Entry points ─────────────────────────────────────────────────────────

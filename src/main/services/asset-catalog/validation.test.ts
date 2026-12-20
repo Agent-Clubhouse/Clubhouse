@@ -311,7 +311,7 @@ describe('names and provenance', () => {
 
 describe('canonical managed plugin schemas (#6004)', () => {
   const hash = 'a'.repeat(64);
-  const plugin = { schemaVersion: 1, scope: { kind: 'app' }, description: 'Review', constituents: [], bundleSha256: hash,
+  const plugin = { schemaVersion: 1, scope: { kind: 'app' }, description: 'Review', inventoryFiles: [], constituents: [], bundleSha256: hash,
     provenance: { format: 'claude-code', importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } };
   it('keeps application plugin sources distinct from managed imports', () => {
     expect(sourceIssues({ kind: 'managed-plugin-import', format: 'claude-code', sourceKey: 'source-1' })).toEqual([]);
@@ -352,5 +352,31 @@ describe('canonical managed plugin schemas (#6004)', () => {
     if (result.ok) expect(result.projection).toEqual({ kind: 'rule', bytes: 9, activation: 'glob' });
     expect(validatePayload('rule', { ...rule, globs: ['../outside'] }).ok).toBe(false);
     expect(validatePayload('rule', { ...rule, activation: 'glob', globs: [] }).ok).toBe(false);
+  });
+});
+
+describe('canonical composite inventory validation (#6004 review)', () => {
+  const hash = 'a'.repeat(64);
+  const plugin = { schemaVersion: 1, scope: { kind: 'app' }, description: '', constituents: [], bundleSha256: hash,
+    inventoryFiles: [{ path: 'support.bin', content: 'AP8R', encoding: 'base64', executable: true }],
+    provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'source', manifestSha256: hash, sourceSnapshotSha256: hash } };
+  it('requires a bounded immutable inventory and keeps it out of projections', () => {
+    const result = validatePayload('plugin', plugin);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.payload.inventoryFiles).toEqual(plugin.inventoryFiles);
+      expect(result.projection).not.toHaveProperty('inventoryFiles');
+    }
+    expect(validatePayload('plugin', { ...plugin, inventoryFiles: undefined }).ok).toBe(false);
+    for (const inventoryFiles of [
+      [{ path: '../escape', content: 'x' }],
+      [{ path: '/absolute', content: 'x' }],
+      [{ path: 'Support', content: 'x' }, { path: 'support', content: 'y' }],
+      [{ path: 'caf\u00e9', content: 'x' }, { path: 'cafe\u0301', content: 'y' }],
+      [{ path: 'plugin.json', content: 'x'.repeat(1024 * 1024 + 1) }],
+      [{ path: `${Array(17).fill('deep').join('/')}/data`, content: 'x' }],
+      Array.from({ length: 1001 }, (_, i) => ({ path: `f${i}`, content: 'x' })),
+      Array.from({ length: 501 }, (_, i) => ({ path: `a${i}/b/c/data`, content: 'x' })),
+    ]) expect(validatePayload('plugin', { ...plugin, inventoryFiles }).ok).toBe(false);
   });
 });

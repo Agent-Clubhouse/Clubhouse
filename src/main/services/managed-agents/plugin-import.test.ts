@@ -199,7 +199,7 @@ describe('snapshot completeness and canonical identity', () => {
     fs.rmSync(path.join(root, base, 'data'), { recursive: true });
     for (let i = 0; i < 6; i++) { write(`${base}/data/f${i}`, ''); fs.truncateSync(path.join(root, base, 'data', `f${i}`), PLUGIN_LIMITS.fileBytes); }
     expect((await discoverPluginCandidates(source()))[0].state).toBe('refused');
-  }, 30_000);
+  }, 30_000); // Real bounded filesystem inventory scans include 1000 members and a 25 MiB cap fixture.
   it('keeps an explicit existing-catalog pin in manifest order, without resolving its head', async () => {
     json('.clubhouse/plugins/review/plugin.json', { schemaVersion: 1, id: 'review', name: 'Review', description: '', constituents: [
       { key: 'pinned', kind: 'skill', assetId: 'existing-skill', revision: 3, sha256: 'a'.repeat(64) },

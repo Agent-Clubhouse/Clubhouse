@@ -308,6 +308,17 @@ describe('deletion', { timeout: REAL_IO_TIMEOUT_MS }, () => {
     fs.writeFileSync(file, JSON.stringify(index));
   }
 
+  it.each([
+    { kind: 'copy', originAssetId: '../escape', originRevision: 1 },
+    { kind: 'copy', originAssetId: 'origin', originRevision: 0 },
+    { kind: 'copy', originAssetId: 'origin', originRevision: 1.5 },
+    { kind: 'copy', originAssetId: 'origin', originRevision: 1, extra: 'unknown' },
+  ])('refuses malformed stored copy provenance without permitting caller-claimed copies: %j', async source => {
+    const entry = await store.createAsset({ kind: 'block', name: 'Stored copy', payload: doc() });
+    amend(index => { index.assets[entry.id].source = source as never; });
+    await expect(store.read()).rejects.toMatchObject({ code: 'catalog_corrupt' });
+  });
+
   it('keeps the revision a saved copy started from, until the copy goes, and the deleted asset takes no more edits', async () => {
     const origin = await store.createAsset({ kind: 'skill', name: 'Skill', payload: skillOf('s', 'one') });
     await store.saveRevision({ assetId: origin.id, expectedRevision: 1, payload: skillOf('s', 'two') });
@@ -315,7 +326,10 @@ describe('deletion', { timeout: REAL_IO_TIMEOUT_MS }, () => {
     amend((index) => { index.assets[copy.id].source = { kind: 'copy', originAssetId: origin.id, originRevision: 1 }; });
 
     await store.deleteAsset({ assetId: origin.id, expectedRevision: 2 });
-    expect((await store.read()).assets[origin.id].revisions.map((record) => record.revision)).toEqual([1]);
+    const retained = (await store.read()).assets[origin.id];
+    expect(retained.headRevision).toBe(2);
+    expect(retained.deletedAt).toBeDefined();
+    expect(retained.revisions.map((record) => record.revision)).toEqual([1]);
     expect(await store.readRevision(origin.id, 1)).toEqual(skillOf('s', 'one'));
     expect(await code(store.readRevision(origin.id, 2))).toBe('revision_unavailable');
     expect(await code(store.saveRevision({ assetId: origin.id, expectedRevision: 2, payload: skillOf('s') }))).toBe('asset_deleted');
@@ -606,7 +620,7 @@ describe('the audit', { timeout: REAL_IO_TIMEOUT_MS }, () => {
 
 describe('managed composite storage (#6004)', () => {
   const hash = 'a'.repeat(64);
-  const plugin = { schemaVersion: 1 as const, scope: { kind: 'app' as const }, description: 'Review', bundleSha256: hash,
+  const plugin = { schemaVersion: 1 as const, scope: { kind: 'app' as const }, description: 'Review', inventoryFiles: [], bundleSha256: hash,
     provenance: { format: 'clubhouse' as const, importerVersion: 1, sourceKey: 'selected-source', manifestSha256: hash, sourceSnapshotSha256: hash } };
   it('migrates v2 in memory without rewriting any legacy payload or delivery projection', async () => {
     const entry = await store.createAsset({ kind: 'block', name: 'Legacy block', payload: doc() });

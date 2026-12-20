@@ -11,7 +11,7 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
  * Everything the UI and the builder MCP tools do goes through here, so the
  * two can't drift (#2900).
  */
-import { managedPluginSelections } from '../../../shared/managed-agents-types';
+import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import type { PluginSnapshot } from './plugin-import';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
@@ -42,6 +42,7 @@ import {
   type ManagedPartContent,
   type ManagedPartKind,
   type ManagedPartSummary,
+  type InertManagedPartSummary,
   type ManagedPersonaCopies,
   type ManagedPersonaCopiesRemoval,
   type ManagedTemplate,
@@ -316,7 +317,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     return entry && !entry.deletedAt && (entry.source.kind === 'managed-plugin-import' || ['rule', 'hook', 'plugin'].includes(entry.kind)) ? entry : null;
   }
 
-  async function inertSummary(entry: CatalogEntry) {
+  async function inertSummary(entry: CatalogEntry): Promise<InertManagedPartSummary> {
     const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id))
       .map(({ projectPath, projectName, agent }) => ({ projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) }));
     const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
@@ -853,9 +854,39 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         const actualPins = payload.constituents.map(({ key, kind, sha256 }) => ({ key, kind, sha256 }));
         if (payload.bundleSha256 === snapshot.plugin.bundleSha256 && canonicalHash(payload.scope) === canonicalHash(snapshot.plugin.scope)
           && canonicalHash(actualPins) === canonicalHash(expectedPins) && payload.description === snapshot.plugin.description
+          && canonicalHash(payload.inventoryFiles) === canonicalHash(snapshot.plugin.inventoryFiles)
           && payload.upstreamVersion === snapshot.plugin.upstreamVersion && canonicalHash(payload.sourceIntent ?? null) === canonicalHash(snapshot.plugin.sourceIntent ?? null)) matches.push(await inertSummary(entry));
       }
       return matches;
+    },
+
+    /** Reuse admission must prove absence of consumers, never infer it from a partial display scan. */
+    async pluginReuseFingerprint(id: string): Promise<string> {
+      const unavailable = () => new ManagedError('failed', 'Plugin consumer state is unavailable. Import an independent disabled copy instead.');
+      if (!deps.listProjectsChecked || !deps.listAgentsChecked) throw unavailable();
+      try {
+        const registered = await deps.listProjectsChecked({ strict: true });
+        if (!registered.readable) throw unavailable();
+        const consumers: Array<{ projectPath: string; selections: Array<{ agentId: string; plugins: ReturnType<typeof managedPluginSelections> }> }> = [];
+        for (const project of registered.projects) {
+          const read = await deps.listAgentsChecked(project.path, { strict: true });
+          if (!read.readable) throw unavailable();
+          const selections: Array<{ agentId: string; plugins: ReturnType<typeof managedPluginSelections> }> = [];
+          for (const agent of read.agents) {
+            if (agent.disposedAt || !agent.managed) continue;
+            const setup = withClubhouseSetup(agent.managed);
+            selections.push({ agentId: agent.id, plugins: setup.plugins ?? [] });
+            if (setup.plugins?.some(p => p.id === id)) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
+          }
+          consumers.push({ projectPath: project.path, selections });
+        }
+        const templates = await allTemplates();
+        if (templates.some(t => t.setup.plugins?.some(p => p.id === id))) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
+        return canonicalHash({ projects: registered.projects, consumers, templates: templates.map(t => ({ id: t.id, plugins: managedPluginSelections(t.setup.plugins) })) });
+      } catch (error) { // telemetry-exempt: unknown consumer evidence refuses reuse without exposing host paths or parser details
+        if (error instanceof ManagedError && error.code === 'in_use') throw error;
+        throw unavailable();
+      }
     },
 
     async pluginLibraryFingerprint(): Promise<string> { return canonicalHash(await catalog.read()); },
@@ -1287,6 +1318,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (typeof template !== 'object' || Array.isArray(template) || template.id !== id || typeof template.name !== 'string' || !template.name.trim()
           || template.updatedBy !== undefined && typeof template.updatedBy !== 'string'
           || template.updatedAt !== undefined && typeof template.updatedAt !== 'string') throw new ManagedError('failed', 'Managed template metadata is unavailable.');
+        if (template.setup && typeof template.setup === 'object' && !supportedManagedSetupVersion((template.setup as { version?: unknown }).version)) throw new ManagedError('failed', 'Managed template setup version is unsupported.');
         const label = (value: string) => replaceAsciiControl(value).slice(0, 240);
         return { name: label(template.name), ...(template.updatedBy !== undefined && { updatedBy: label(template.updatedBy) }),
           ...(template.updatedAt !== undefined && { updatedAt: label(template.updatedAt) }), source: fromBuiltin ? 'builtin' as const : 'primary' as const,
@@ -1319,6 +1351,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       /** Agents whose pushed settings are now on them, cleared from the retry list in this same write. */
       applied: readonly PushedAgent[] = [],
     ): Promise<ManagedTemplate> {
+      if (!supportedManagedSetupVersion((input.setup as { version?: unknown }).version)) throw new ManagedError('invalid', 'Managed template setup version is unsupported.');
       if (input.id && BUILTIN_TEMPLATES.has(input.id)) throw new ManagedError('builtin_read_only', 'Built-in templates can\'t be edited. Make your copy instead.');
       const name = input.name.trim();
       if (!name) throw new ManagedError('invalid', 'Give it a name.');
@@ -1613,6 +1646,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     /** The setup a template gives a new agent: only parts that still exist. */
     async setupFromTemplate(id: string): Promise<{ setup: ManagedAgentSetup; settings: ManagedTemplateSettings }> {
       const t = await api.getTemplate(id);
+      if (!supportedManagedSetupVersion((t.setup as { version?: unknown }).version)) throw new ManagedError('invalid', 'Managed template setup version is unsupported.');
       const live = await liveEntries();
       const keep = (ids: string[]) => ids.filter((x) => live[x]);
       const plugins = await checkedPluginSelections(t.setup.plugins, t.source?.projectId);

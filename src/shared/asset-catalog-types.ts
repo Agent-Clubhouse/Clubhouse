@@ -112,6 +112,8 @@ export interface ManagedPluginPayload {
   /** Import intent only; grants no activation authority. */
   sourceIntent?: { disabled?: boolean; metadata?: Record<string, unknown> };
   constituents: ManagedPluginConstituent[];
+  /** Complete immutable sanitized bundle inventory, including manifests and non-executable support data. Never projected. */
+  inventoryFiles: SkillFile[];
   bundleSha256: string;
   provenance: ManagedPluginProvenance;
 }

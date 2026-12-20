@@ -25,14 +25,20 @@ export function isProjection(kind: AssetKind, raw: unknown): raw is AssetProject
       && ['claude-code', 'antigravity', 'copilot', 'codex', 'clubhouse'].includes(String(raw.sourceContract))
       && strings(raw.filePaths) && raw.filePaths.every(confinedPluginPath) && strings(raw.envVars) && raw.envVars.every(v => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(v));
     case 'plugin': return closed(raw, ['kind', 'scope', 'constituents', 'bundleSha256']) && validatePayload('plugin', {
-      schemaVersion: 1, scope: raw.scope, description: '', constituents: raw.constituents, bundleSha256: raw.bundleSha256,
+      schemaVersion: 1, scope: raw.scope, description: '', constituents: raw.constituents, inventoryFiles: [], bundleSha256: raw.bundleSha256,
       provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'metadata', manifestSha256: '0'.repeat(64), sourceSnapshotSha256: '0'.repeat(64) },
     }).ok;
   }
 }
+/** Saved copies are readable provenance; sourceIssues still refuses callers claiming a copy on writes. */
+function storedSource(raw: unknown): boolean {
+  if (record(raw) && raw.kind === 'copy') return closed(raw, ['kind', 'originAssetId', 'originRevision']) && isAssetId(raw.originAssetId)
+    && Number.isSafeInteger(raw.originRevision) && (raw.originRevision as number) >= 1;
+  return sourceIssues(raw, true).length === 0;
+}
 export function isCatalogEntry(key: string, raw: unknown): raw is CatalogEntry {
   if (!isAssetId(key) || !record(raw) || raw.id !== key || !closed(raw, ['id', 'kind', 'name', 'owner', 'source', 'createdAt', 'headRevision', 'revisions', 'deletedAt'])
-    || !(ASSET_KINDS as readonly unknown[]).includes(raw.kind) || nameIssues(raw.name).length || ownerIssues(raw.owner).length || sourceIssues(raw.source, true).length
+    || !(ASSET_KINDS as readonly unknown[]).includes(raw.kind) || nameIssues(raw.name).length || ownerIssues(raw.owner).length || !storedSource(raw.source)
     || typeof raw.createdAt !== 'string' || !Number.isSafeInteger(raw.headRevision) || (raw.headRevision as number) < 1
     || raw.deletedAt !== undefined && typeof raw.deletedAt !== 'string' || !Array.isArray(raw.revisions) || raw.revisions.length === 0) return false;
   let previous = 0;

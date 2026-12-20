@@ -212,3 +212,17 @@ it('exports real managed evidence receipts for later Details awaits without seri
   await mutateHead(first.id, 'revise'); expect.soft(receipts.some((receipt) => !receipt.current())).toBe(true);
   expect.soft(JSON.stringify(result.body)).not.toMatch(/setupMetadata|libraryEvidence|receipts|SYNTHETIC/);
 });
+
+it('refuses an unsupported selected template setup version while isolating unrelated future templates', async () => {
+  const file = path.join(root, 'managed', 'state.json'); await fs.mkdir(path.dirname(file), { recursive: true });
+  const chosen = { id: 'chosen', name: 'Chosen template', setup: { version: 1, blocks: [], skills: [], mcps: [] } };
+  await fs.writeFile(file, JSON.stringify({ version: 1, templates: { chosen, other: { id: 'other', name: 'Other', setup: { version: 99 } } } }));
+  const receipts: Array<{ current(): boolean }> = [];
+  expect(await service.getTemplateForDisplay('chosen', { receipts })).toMatchObject({ name: 'Chosen template' });
+  expect(receipts[0].current()).toBe(true);
+  await fs.writeFile(file, JSON.stringify({ version: 1, templates: { chosen: { ...chosen, setup: { ...chosen.setup, version: 99 } } } }));
+  const before = await disk();
+  expect(receipts[0].current()).toBe(false);
+  await expect(service.getTemplateForDisplay('chosen')).rejects.toThrow('setup version is unsupported');
+  expect(await disk()).toEqual(before);
+});

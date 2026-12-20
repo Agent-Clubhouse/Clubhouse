@@ -100,7 +100,7 @@ async function locations(source: RegisteredPluginSource): Promise<Location[]> {
   }
   if (source.bundleRoot && await exists('plugin.json')) {
     const manifest = pluginJson((await readFile(source.root, 'plugin.json', PLUGIN_LIMITS.manifestBytes)).bytes.toString('utf8'));
-    if (!record(manifest)) refuse('plugin_schema');
+    if (!record(manifest)) return refuse('plugin_schema');
     add({ base: '', manifest: 'plugin.json', format: manifest.schemaVersion === 1 && manifest.id !== undefined ? 'clubhouse' : 'antigravity', name: 'plugin' });
   }
   return found;
@@ -209,6 +209,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     return { names: names.sort(), truncated };
   };
   await walk(loc.base, 0);
+  inventory.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const get = (member: string) => inventory.find(f => f.path === member);
   const json = (member: string) => { const file = get(member); return file ? pluginJson(text(file)) : undefined; };
   if (!validatePayload('hook', { event: 'unknown', sourceEvent: 'import-inventory', sourceContract: loc.format, files: inventory }).ok) return refuse('plugin_secret');
@@ -387,7 +388,8 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
     ...(manifest.version !== undefined && { upstreamVersion: safeText(manifest.version) }),
     ...(loc.format === 'antigravity' && { sourceIntent: { ...(manifest.disabled !== undefined && { disabled: manifest.disabled as boolean }),
       metadata: Object.fromEntries(Object.entries(manifest).filter(([key]) => ['author', 'license', 'keywords', 'displayName'].includes(key))) } }),
-    bundleSha256: canonicalHash({ version: PLUGIN_IMPORT_VERSION, format: loc.format, inventory, children, existingConstituents, constituentOrder }),
+    inventoryFiles: inventory.map(f => ({ ...f })),
+    bundleSha256: canonicalHash({ version: PLUGIN_IMPORT_VERSION, format: loc.format, inventoryFiles: inventory, children, existingConstituents, constituentOrder }),
     provenance: { format: loc.format, importerVersion: PLUGIN_IMPORT_VERSION, sourceKey: source.sourceKey,
       ...(source.projectId && { projectId: source.projectId }), manifestSha256: manifestOriginal.hash, sourceSnapshotSha256: snapshotHash,
       ...(manifest.repositoryUrl !== undefined && { repositoryUrl: safeText(manifest.repositoryUrl) }), ...(manifest.commit !== undefined && { commit: safeText(manifest.commit) }) } };

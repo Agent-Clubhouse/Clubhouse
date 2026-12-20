@@ -11,7 +11,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 import { createAssetCatalogStore, type AssetCatalogStore } from '../asset-catalog/store';
 import { _resetSettingsAuditForTesting, withSettingsSurface } from '../settings-audit';
 import { createManagedStateStore, type ManagedStateStore } from './state-store';
-import { createManagedAgentsService, type ManagedAgentsService } from './service';
+import { createManagedAgentsService, type ManagedAgentsService, type ManagedAgentsDeps } from './service';
 import { discoverManagedAssets } from './discovery';
 import { prepareManagedAssetImport, type ManagedAssetImportRequest } from './imports';
 
@@ -22,9 +22,12 @@ const conventions: OrchestratorConventions = {
 let root: string, service: ManagedAgentsService, candidateId: string;
 const user = <T>(fn: () => T) => withSettingsSurface('ui', undefined, fn);
 const prepare = (request: ManagedAssetImportRequest) => prepareManagedAssetImport(service, { root, conventions }, request, 'project-1');
-const makeService = (catalog: AssetCatalogStore, state: ManagedStateStore) => createManagedAgentsService({
+const makeService = (catalog: AssetCatalogStore, state: ManagedStateStore, overrides: Partial<ManagedAgentsDeps> = {}) => createManagedAgentsService({
   catalog, state, listProjects: async () => [], listAgents: async () => [], getAgent: async () => null,
   setManagedSetup: async () => { throw new Error('Import must not assign or convert anything.'); }, isRunning: () => false,
+  listProjectsChecked: async () => ({ readable: true, projects: [] }),
+  listAgentsChecked: async () => ({ readable: true, agents: [] }),
+  ...overrides,
 });
 
 beforeEach(async () => {
@@ -254,4 +257,98 @@ describe('atomic inert managed plugin imports (#6004)', () => {
     expect(await catalog.readRevision(skill.assetId, skill.revision)).toMatchObject({ skillName: 'review-skill-check' });
     expect((await catalog.readRevision(imported.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload).constituents).toEqual(plugin.constituents);
   });
+});
+
+describe('complete hook-free plugin inventory (#6004 review)', () => {
+  it.each(['mcp', 'rule'] as const)('persists every source byte and mode for a %s-only bundle independently of hook children', async kind => {
+    const base = path.join(root, '.agents/plugins/hook-free');
+    fs.mkdirSync(path.join(base, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'assets'), { recursive: true });
+    const manifest = JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'hook-free', description: 'Complete inventory' });
+    fs.writeFileSync(path.join(base, 'plugin.json'), manifest);
+    fs.writeFileSync(path.join(base, 'assets/data.bin'), Buffer.from([0, 255, 17]));
+    fs.writeFileSync(path.join(base, 'support.json'), '{ "support": true }\n');
+    fs.writeFileSync(path.join(base, 'scripts/server.js'), 'process.stdout.write("support bytes");\n');
+    fs.chmodSync(path.join(base, 'scripts/server.js'), 0o755);
+    if (kind === 'mcp') fs.writeFileSync(path.join(base, 'mcp_config.json'), JSON.stringify({ mcpServers: { server: { command: 'node', args: ['scripts/server.js'] } } }));
+    else { fs.mkdirSync(path.join(base, 'rules')); fs.writeFileSync(path.join(base, 'rules/style.md'), 'Be clear.\n'); }
+    const source = { root, conventions, plugins: { root, sourceKey: 'registered-source', projectId: 'project-1' } };
+    const candidate = (await discoverManagedAssets(source, { includePlugins: true })).candidates.find(c => c.kind === 'plugin')!;
+    const request = { candidateId: candidate.id, mode: 'copy' as const, name: `Hook-free ${kind}` };
+    const plan = await prepareManagedAssetImport(service, source, request, 'project-1');
+    const imported = await user(() => plan.commit('Dispatcher'));
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const payload = await catalog.readRevision(imported.id, 1) as import('../../../shared/asset-catalog-types').ManagedPluginPayload;
+    expect(payload.constituents.map(c => c.kind)).toEqual([kind]);
+    expect(payload.inventoryFiles).toEqual(expect.arrayContaining([
+      { path: 'plugin.json', content: manifest },
+      { path: 'assets/data.bin', content: 'AP8R', encoding: 'base64' },
+      { path: 'support.json', content: '{ "support": true }\n' },
+      { path: 'scripts/server.js', content: 'process.stdout.write("support bytes");\n', ...(process.platform !== 'win32' && { executable: true }) },
+    ]));
+    const metadata = (await catalog.read()).assets[imported.id].revisions[0].projection;
+    expect(metadata).not.toHaveProperty('inventoryFiles');
+    expect(JSON.stringify(metadata)).not.toContain('support bytes');
+    expect(JSON.stringify(plan.preview)).not.toContain('support bytes');
+    const reuseRequest = { candidateId: candidate.id, mode: 'reuse' as const, partId: imported.id };
+    const reuse = await prepareManagedAssetImport(service, source, reuseRequest, 'project-1');
+    expect((await user(() => reuse.commit('Dispatcher'))).id).toBe(imported.id);
+    // A claimed bundle digest alone cannot authorize reuse when persisted support bytes differ.
+    await user(() => catalog.saveRevision({ assetId: imported.id, expectedRevision: 1, payload: { ...payload,
+      inventoryFiles: payload.inventoryFiles.map(f => f.path === 'support.json' ? { ...f, content: '{ "support": false }\n' } : f),
+    } }));
+    await expect(prepareManagedAssetImport(service, source, reuseRequest, 'project-1')).rejects.toThrow('does not exactly match');
+  });
+});
+
+describe('strict plugin reuse consumer evidence (#6004 review)', () => {
+  async function fixture() {
+    const base = path.join(root, '.agents/plugins/inert'); fs.mkdirSync(base, { recursive: true });
+    fs.writeFileSync(path.join(base, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'inert', description: '' }));
+    const source = { root, conventions, plugins: { root, sourceKey: 'registered-source', projectId: 'project-1' } };
+    const candidate = (await discoverManagedAssets(source, { includePlugins: true })).candidates.find(c => c.kind === 'plugin')!;
+    const copy = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name: 'Strict reuse' }, 'project-1');
+    const imported = await user(() => copy.commit('Dispatcher'));
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') }), state = createManagedStateStore(path.join(root, 'managed'));
+    return { source, catalog, state, request: { candidateId: candidate.id, mode: 'reuse' as const, partId: imported.id } };
+  }
+  it.each(['registry', 'agents', 'throw', 'missing'] as const)('refuses reuse when %s consumer evidence is unavailable, even if display reports no consumers', async failure => {
+    const { source, catalog, state, request } = await fixture();
+    const unavailable = new Error('PRIVATE_SOURCE_PATH');
+    service = makeService(catalog, state, {
+      listProjects: async () => [{ path: '/unreadable', name: 'Unreadable' }], listAgents: async () => { throw unavailable; },
+      listProjectsChecked: failure === 'missing' ? undefined : async () => ({ readable: failure !== 'registry', projects: [{ path: '/unreadable', name: 'Unreadable' }] }),
+      listAgentsChecked: async () => { if (failure === 'throw') throw unavailable; return { readable: false, agents: [] }; },
+    });
+    expect((await service.getInertPart(request.partId))?.usedBy).toEqual([]);
+    const error = await prepareManagedAssetImport(service, source, request, 'project-1').catch((e: Error) => e);
+    expect(error).toMatchObject({ code: 'failed', message: expect.stringContaining('consumer state is unavailable') });
+    expect(String(error)).not.toContain('PRIVATE_SOURCE_PATH');
+    expect(await service.listInertParts('plugin')).toHaveLength(1);
+  });
+  it('rechecks strict consumer evidence at confirm and refuses when it becomes unreadable', async () => {
+    const { source, catalog, state, request } = await fixture(); let readable = true;
+    service = makeService(catalog, state, {
+      listProjectsChecked: async () => ({ readable: true, projects: [{ path: '/registered', name: 'Registered' }] }),
+      listAgentsChecked: async () => ({ readable, agents: [] }),
+    });
+    const plan = await prepareManagedAssetImport(service, source, request, 'project-1');
+    readable = false;
+    await expect(user(() => plan.commit('Dispatcher'))).rejects.toThrow('consumer state is unavailable');
+    expect(await service.listInertParts('plugin')).toHaveLength(1);
+  });
+});
+
+it('refuses known shared plugin consumers discovered by the strict scan even when the display scan omits them', async () => {
+  const base = path.join(root, '.agents/plugins/referenced'); fs.mkdirSync(base, { recursive: true });
+  fs.writeFileSync(path.join(base, 'plugin.json'), JSON.stringify({ $schema: 'https://antigravity.google/schemas/v1/plugin.json', name: 'referenced', description: '' }));
+  const source = { root, conventions, plugins: { root, sourceKey: 'registered-source', projectId: 'project-1' } };
+  const candidate = (await discoverManagedAssets(source, { includePlugins: true })).candidates.find(c => c.kind === 'plugin')!;
+  const copy = await prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'copy', name: 'Strict reference' }, 'project-1');
+  const saved = await user(() => copy.commit('Dispatcher'));
+  service = makeService(createAssetCatalogStore({ dir: path.join(root, 'catalog') }), createManagedStateStore(path.join(root, 'managed')), {
+    listProjectsChecked: async () => ({ readable: true, projects: [{ path: '/registered', name: 'Registered' }] }),
+    listAgentsChecked: async () => ({ readable: true, agents: [{ id: 'consumer', name: 'Consumer', color: '', createdAt: '', managed: { version: 2, blocks: [], skills: [], mcps: [], plugins: [{ id: saved.id, enabled: false, excludedConstituents: [] }] } }] }),
+  });
+  await expect(prepareManagedAssetImport(service, source, { candidateId: candidate.id, mode: 'reuse', partId: saved.id }, 'project-1')).rejects.toMatchObject({ code: 'in_use' });
 });
