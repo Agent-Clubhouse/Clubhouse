@@ -50,7 +50,9 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
     const savedTemplates = record(saved) && record(saved.templates) ? saved.templates : {};
     const clean = (raw: unknown, id: string, builtin: boolean): HostTemplate => {
       if (!record(raw)) return fail('unavailable');
-      const draft = { name: raw.name, description: raw.description ?? '', setup: raw.setup, settings: raw.settings ?? {} };
+      if (record(raw.setup) && raw.setup.plugins !== undefined && (!Array.isArray(raw.setup.plugins) || raw.setup.plugins.length > 0)) return fail('unavailable');
+      const setup = record(raw.setup) ? Object.fromEntries(Object.entries(raw.setup).filter(([k]) => k !== 'plugins')) : raw.setup;
+      const draft = { name: raw.name, description: raw.description ?? '', setup, settings: raw.settings ?? {} };
       if (!isTemplateDraft(draft)) return fail('unavailable'); validateStoredExecutionPolicy(draft.settings);
       return { id, builtin, ...structuredClone(draft), settings: withAccess(draft.settings, mode) };
     };

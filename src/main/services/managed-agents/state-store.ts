@@ -10,7 +10,7 @@ import { randomUUID } from 'crypto';
 import { peekMetadataFileForDisplay, peekMetadataFileForDisplaySync, replaceFile, type PeekedSettings, type SettingsCommitPrecondition } from '../settings-store';
 import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { getBaseDirPath } from '../base-dir';
-import type { ManagedTemplate } from '../../../shared/managed-agents-types';
+import { managedPluginSelections, supportedManagedSetupVersion, type ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
 import { readMissedPushes, type MissedPushes } from './missed-pushes';
 
@@ -29,7 +29,7 @@ export interface PartMeta {
 }
 
 export interface ManagedState {
-  version: 1;
+  version: 1 | 2;
   parts: Record<string, PartMeta>;
   templates: Record<string, ManagedTemplate>;
   defaultHelperTemplateId?: string;
@@ -65,11 +65,23 @@ export interface ManagedStateStore {
   update<T>(fn: (state: ManagedState) => T | Promise<T>, precondition?: SettingsCommitPrecondition): Promise<T>;
 }
 
+function migrateTemplates(raw: unknown): Record<string, ManagedTemplate> {
+  if (raw === undefined) return {};
+  if (!isRecord(raw)) throw new Error('Managed templates are unreadable.');
+  return Object.fromEntries(Object.entries(raw).map(([id, template]) => {
+    if (!isRecord(template) || !isRecord(template.setup)) throw new Error('Managed templates are unreadable.');
+    if (!supportedManagedSetupVersion(template.setup.version)) throw new Error('Managed template setup version is unsupported.');
+    const plugins = managedPluginSelections(template.setup.plugins);
+    return [id, { ...template, setup: { ...template.setup, plugins } } as unknown as ManagedTemplate];
+  }));
+}
+
 function displayTemplates(parsed: PeekedSettings): Pick<ManagedState, 'templates'> {
   if (parsed === 'missing') return { templates: {} };
-  if (parsed === 'unreadable' || parsed.version !== 1 || parsed.templates !== undefined && !isRecord(parsed.templates)) {
+  if (parsed === 'unreadable' || (parsed.version !== 1 && parsed.version !== 2) || parsed.templates !== undefined && !isRecord(parsed.templates)) {
     throw new Error('Managed template metadata is unavailable.');
   }
+  // Display admits one selected metadata row in service; unrelated malformed setups must stay isolated.
   return { templates: (parsed.templates ?? {}) as Record<string, ManagedTemplate> };
 }
 
@@ -89,11 +101,11 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
     try { parsed = JSON.parse(raw) as Partial<ManagedState>; } catch {
       throw new Error('Managed state is unreadable. Check local storage before retrying; no stored content was returned.');
     }
-    if (parsed.version !== 1) throw new Error('managed state version not supported');
+    if ((parsed.version !== 1 && parsed.version !== 2)) throw new Error('managed state version not supported');
     return {
-      version: 1,
+      version: parsed.version,
       parts: parsed.parts && typeof parsed.parts === 'object' ? parsed.parts : {},
-      templates: parsed.templates && typeof parsed.templates === 'object' ? parsed.templates : {},
+      templates: migrateTemplates(parsed.templates),
       ...(typeof parsed.defaultHelperTemplateId === 'string' ? { defaultHelperTemplateId: parsed.defaultHelperTemplateId } : {}),
       ...(parsed.helperTemplateChoice === true ? { helperTemplateChoice: true } : {}),
       ...(parsed.migrations && typeof parsed.migrations === 'object' && !Array.isArray(parsed.migrations)
@@ -113,6 +125,7 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
   }
 
   async function save(state: ManagedState, precondition?: SettingsCommitPrecondition): Promise<void> {
+    if (Object.values(state.templates).some(t => t.setup.plugins?.length)) state.version = 2;
     if (precondition) { await precondition.prepare(); precondition.check(); }
     await fsp.mkdir(dir, { recursive: true });
     if (precondition) { await replaceFile(file, JSON.stringify(state, null, 2), undefined, precondition); return; }
@@ -149,7 +162,7 @@ export async function readRestartReceiptForDisplay(agentId: string, dir: string 
   let parsed: unknown;
   try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(source.bytes)); }
   catch { throw new Error('Restart history unavailable.'); } // telemetry-exempt: caller shows uncertainty, never source content
-  if (!isRecord(parsed) || parsed.version !== 1 || parsed.restarts !== undefined && (!Array.isArray(parsed.restarts) || parsed.restarts.length > 100)) throw new Error('Restart history unavailable.');
+  if (!isRecord(parsed) || (parsed.version !== 1 && parsed.version !== 2) || parsed.restarts !== undefined && (!Array.isArray(parsed.restarts) || parsed.restarts.length > 100)) throw new Error('Restart history unavailable.');
   const receipts = (parsed.restarts ?? []) as unknown[];
   const checked = receipts.map(readRestartReceipt);
   if (checked.some(receipt => receipt === null)) throw new Error('Restart history unavailable.');

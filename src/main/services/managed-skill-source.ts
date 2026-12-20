@@ -54,7 +54,7 @@ export function createManagedSkillSource(overrides: Partial<ManagedSkillSourceDe
       const catalogFile = path.join(deps.catalogDir(), 'catalog.json'), stateFile = path.join(deps.stateDir(), 'state.json');
       let catalog = readTemplatePrimary(catalogFile), metadata = readTemplatePrimary(stateFile, true);
       const index = catalog.value, state = metadata.value;
-      if (!record(index) || index.version !== ASSET_CATALOG_VERSION || !record(index.assets)
+      if (!record(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !record(index.assets)
         || state !== null && (!record(state) || state.version !== 1 || state.parts !== undefined && !record(state.parts) || state.templates !== undefined && !record(state.templates))) return fail('unavailable');
       const parts = record(state) && record(state.parts) ? state.parts : {};
       let part: ManagedSkill | null = null, content: ReturnType<typeof readManagedSkillPrimary> | undefined;

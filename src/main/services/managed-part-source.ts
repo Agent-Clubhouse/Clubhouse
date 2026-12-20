@@ -84,7 +84,7 @@ export function createManagedPartSource(overrides: Partial<ManagedPartSourceDeps
       const catalogFile = path.join(deps.catalogDir(), 'catalog.json'), stateFile = path.join(deps.stateDir(), 'state.json');
       let catalog = read(catalogFile, 4 * 1024 * 1024), metadata = read(stateFile, 4 * 1024 * 1024, true);
       const index = catalog.value;
-      if (!record(index) || index.version !== ASSET_CATALOG_VERSION || !record(index.assets)) return fail('unavailable');
+      if (!record(index) || (index.version !== 2 && index.version !== ASSET_CATALOG_VERSION) || !record(index.assets)) return fail('unavailable');
       const state = metadata.value;
       if (state !== null && (!record(state) || state.version !== 1 || state.parts !== undefined && !record(state.parts) || state.templates !== undefined && !record(state.templates))) return fail('unavailable');
       const metaParts = state && record(state) && record(state.parts) ? state.parts : {};

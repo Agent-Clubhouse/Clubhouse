@@ -15,3 +15,16 @@ describe('canonicalHash', () => {
     expect(canonicalHash([1, 2])).not.toBe(canonicalHash([2, 1]));
   });
 });
+
+describe('versioned execution-plan admission digest (#6004)', () => {
+  it('binds support bytes, modes, order, explicit defaults and host generations in one canonical preimage', async () => {
+    const { digestExecutionPlan } = await import('./canonical-hash');
+    const plan = { plugins: [{ id: 'review', enabled: false, excludedConstituents: [] }], files: [{ path: 'support.json', bytes: 'e30=', executable: false }], policyGeneration: 1 };
+    const digest = digestExecutionPlan(plan);
+    expect(digest).toMatchObject({ version: 1, algorithm: 'sha256', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(digestExecutionPlan({ policyGeneration: 1, files: plan.files, plugins: plan.plugins })).toEqual(digest);
+    expect(digestExecutionPlan({ ...plan, files: [{ ...plan.files[0], bytes: 'eyJhIjoxfQ==' }] })).not.toEqual(digest);
+    expect(digestExecutionPlan({ ...plan, files: [{ ...plan.files[0], executable: true }] })).not.toEqual(digest);
+    expect(digestExecutionPlan({ ...plan, policyGeneration: 2 })).not.toEqual(digest);
+  });
+});

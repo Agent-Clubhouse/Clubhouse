@@ -57,7 +57,8 @@ function bundled() {
 }
 function capture(root: string) {
   const catalog = primary(root, 'asset-catalog', 'catalog.json', LIMIT.catalogBytes), state = primary(root, 'managed-agents', 'state.json', LIMIT.stateBytes);
-  if (!state.missing && state.raw!.version !== 1 || !catalog.missing && catalog.raw!.version !== ASSET_CATALOG_VERSION) return fail('unsupported');
+  // State v2 may contain plugin selections; this legacy remote DTO intentionally remains unavailable for that state.
+  if (!state.missing && state.raw!.version !== 1 || !catalog.missing && (catalog.raw!.version !== 2 && catalog.raw!.version !== ASSET_CATALOG_VERSION)) return fail('unsupported');
   const saved = state.raw ?? {}, metadata = saved.parts ?? {}, templates = saved.templates ?? {};
   if (!object(metadata) || !object(templates)) return fail('invalid');
   const assets = catalog.missing ? {} : catalog.raw!.assets;
@@ -67,6 +68,7 @@ function capture(root: string) {
   for (const [id, raw] of Object.entries(assets)) {
     if (!object(raw)) return fail('invalid');
     if (raw.kind === 'subagent' || raw.kind === 'template') continue;
+    if (['plugin', 'rule', 'hook'].includes(String(raw.kind)) || object(raw.source) && raw.source.kind === 'managed-plugin-import') return fail('unsupported');
     if (!['block', 'skill', 'mcp'].includes(raw.kind as string) || !isAssetId(id) || raw.id !== id || !object(raw.source) || !['builtin', 'user', 'import', 'plugin', 'project', 'copy'].includes(raw.source.kind as string)) return fail('invalid');
     if (raw.deletedAt !== undefined) { if (typeof raw.deletedAt !== 'string' || !raw.deletedAt) return fail('invalid'); continue; }
     if (!Array.isArray(raw.revisions)) return fail('invalid');

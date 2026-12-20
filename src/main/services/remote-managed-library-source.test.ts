@@ -70,10 +70,11 @@ describe('passive fixed-source managed-library metadata', () => {
     expect(source.current()).toBe(false); fixture.home = home; fs.writeFileSync(file, bytes); expect(source.current()).toBe(false);
   });
   it.each([
-    [{ version: 3, assets: {} }, { version: 1 }, 'unsupported'],
+    [{ version: 4, assets: {} }, { version: 1 }, 'unsupported'],
     [{ version: 2 }, { version: 1 }, 'invalid'],
     [{ version: 2, assets: { broken: { kind: 'block' } } }, { version: 1 }, 'invalid'],
-    [{ version: 2, assets: {} }, { version: 2 }, 'unsupported'],
+    [{ version: 2, assets: {} }, { version: 2 }, 'unsupported'], // Plugin-bearing state v2 is intentionally outside this legacy remote DTO.
+    [{ version: 3, assets: {} }, { version: 3 }, 'unsupported'],
     [{ version: 2, assets: {} }, { version: 1, templates: [] }, 'invalid'],
   ])('never normalizes malformed or newer metadata to an empty library (%#)', (catalog, state, reason) => {
     write(catalog, state); expect(captureManagedLibraryMetadata().page({ kind: 'block' })).toEqual({ version: 1, state: 'unavailable', reason });
@@ -114,4 +115,9 @@ describe('passive fixed-source managed-library metadata', () => {
     write(); const elsewhere = path.join(home, 'elsewhere'); fs.writeFileSync(elsewhere, fs.readFileSync(catalogFile())); fs.unlinkSync(catalogFile()); fs.symlinkSync(elsewhere, catalogFile());
     expect(captureManagedLibraryMetadata().page({ kind: 'block' })).toMatchObject({ state: 'unavailable', reason: 'unreadable' });
   });
+});
+
+it('accepts catalog v3 legacy-only metadata while retaining state v1 as the remote release boundary', () => {
+  write({ version: 3, assets: {} }, { version: 1, parts: {}, templates: {} });
+  expect(captureManagedLibraryMetadata().page({ kind: 'block' })).toMatchObject({ state: 'recorded', total: 0, rows: [] });
 });

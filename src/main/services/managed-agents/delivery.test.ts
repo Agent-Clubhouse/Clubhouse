@@ -72,6 +72,7 @@ import {
   setGrantedSkills,
   rootFileExcludes,
   quickManagedLaunch,
+  quickRunSetup,
   removeManagedClaudeExcludes,
   resolveManagedMcpServers,
 } from './delivery';
@@ -1383,4 +1384,26 @@ it('refuses later skill and MCP writes when remote restart authority ends after 
     () => deliverManagedSetup({ service, projectPath: project, agent, provider: selected }))).rejects.toThrow('remote revoked');
   expect(fs.readFileSync(path.join(skills, 'build', 'SKILL.md'), 'utf8')).toBe('local original');
   expect(fs.existsSync(path.join(agent.worktreePath!, '.mcp.json'))).toBe(false);
+});
+
+describe('quick plugin route admission (#6004)', () => {
+  it.each([{}, { addParts: [BUILTIN_BLOCK_IDS.basics] }, { removeParts: [BUILTIN_BLOCK_IDS.basics] }])('refuses a plugin-bearing quick setup before part modifications: %j', async choice => {
+    const working = { blocks: [BUILTIN_BLOCK_IDS.basics], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], plugins: [
+      { id: 'project-plugin', enabled: false, excludedConstituents: ['hook:0'] },
+      { id: 'app-plugin', enabled: false, excludedConstituents: [] },
+    ] };
+    const before = JSON.stringify(working), read = vi.spyOn(service, 'liveEntries');
+    await expect(quickRunSetup(service, working, choice)).rejects.toThrow('Managed plugins are unsupported for quick runs');
+    expect(read).not.toHaveBeenCalled();
+    expect(JSON.stringify(working)).toBe(before);
+  });
+  it('refuses plugin-bearing templates before even requesting a quick launch setup', async () => {
+    const template = await user(() => service.saveTemplate({ name: 'Quick plugin refusal', description: '', setup: { blocks: [], skills: [], mcps: [] }, settings: {} }));
+    vi.spyOn(service, 'getTemplate').mockResolvedValueOnce({ ...template, setup: { ...template.setup, plugins: [{ id: 'project-plugin', enabled: false, excludedConstituents: [] }] } });
+    const fromTemplate = vi.spyOn(service, 'setupFromTemplate');
+    const before = fs.readdirSync(project).sort();
+    await expect(quickManagedLaunch({ service, projectPath: project, cwd: project, agentId: 'quick-plugin', agentName: 'quick-plugin', templateId: template.id, addParts: [BUILTIN_BLOCK_IDS.basics] })).rejects.toThrow('Managed plugins are unsupported for quick runs');
+    expect(fromTemplate).not.toHaveBeenCalled();
+    expect(fs.readdirSync(project).sort()).toEqual(before);
+  });
 });
