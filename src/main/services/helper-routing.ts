@@ -1,11 +1,19 @@
 import { providerAvailabilityForDisplay } from './provider-availability-display';
-import { antigravityAutoQuota, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
+import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
-import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
+import { AUTO_RESERVE_PROVIDERS, autoReserve, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { forecastHistory } from '../telemetry/helper-decision-ledger';
 import type { PressureDecision } from '../../shared/helper-burn-pressure';
+import { getSharedQuotaPools } from './annex-settings';
+import { quotaHistoryV2 } from './quota-history';
+import {
+  aggregateLocalAndPeerForecasts,
+  computeBurnDecomposition,
+  peekCachedPeerForecastsForProvider,
+  peekLocalActivePoolCounts,
+} from './quota-burn-forecast';
 /**
  * Helper presets and what a start decides from them (#2671,
  * docs/helper-auto-routing.md). Stage 2: `difficulty` picks a model and effort on
@@ -574,7 +582,13 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   const options: AutoOption[] = [];
   const poolSkips: PoolSkip[] = [];
   const cooldownCleared: Record<string, QuotaCooldownClearReason> = {};
-  await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
+  const sharedPoolsRefresh = Object.keys(getSharedQuotaPools()).length > 0
+    ? import('./quota-forecast-host').then((host) => host.refreshSharedPeerForecasts(Date.now())).catch((err: unknown) => {
+      // telemetry-exempt: logged; unreachable peer degrades cleanly to partial/local-only forecasting.
+      appLog('core:usage', 'warn', 'Auto: could not refresh shared peer quota forecasts', { meta: { error: errorType(err) } });
+    })
+    : Promise.resolve();
+  await Promise.all([sharedPoolsRefresh, ...AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));
     if (policySkip) { skipped[provider] = policySkip; return; }
@@ -600,7 +614,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
-  }));
+  }))]);
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
@@ -760,6 +774,7 @@ function autoDecisionRecord(args: {
       quota: recordQuota(option.quota, option.cell.cell.model),
       ...(evaluation?.budget && { autoBudget: evaluation.budget }),
       ...(evaluation?.pacing && { pacing: evaluation.pacing }),
+      ...(evaluation?.burnPacing && { burnPacing: evaluation.burnPacing }),
       accountKnown: false,
       ...(evaluation?.tier && { tier: AUTO_TIERS.indexOf(evaluation.tier) }),
       ...(evaluation && {
@@ -794,6 +809,7 @@ function autoDecisionRecord(args: {
   return {
     decisionId,
     ...(args.pressure && { pressure: args.pressure }),
+    ...(decision?.ok && decision.burnPacing && { burnPacing: decision.burnPacing }),
     ...(args.taskProfile && { taskProfile: args.taskProfile }),
     decidedAtMs: now,
     policyVersion: HELPER_ROUTING_POLICY_VERSION,
@@ -912,7 +928,15 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const total = (provider: string) => (load[provider]?.live ?? 0) + (load[provider]?.reserved ?? 0);
   const decisionId = randomUUID();
   const history = forecastHistory();
+  const budgetRules = orchestrationSettings.getAutoBudgetRules();
   const pressures = new Map<string, PressureDecision>();
+  const weeklyHistoryKeyFor = (o: AutoOption, pool: string): string => {
+    if (o.provider === 'antigravity-cli' && o.quota.buckets?.length) {
+      const weeklyBucket = o.quota.buckets.find((b) => b.group === pool && antigravityBucketWindowName(b.window) === 'week');
+      if (weeklyBucket) return `bucket:${weeklyBucket.group}|${weeklyBucket.window}|${weeklyBucket.bucket}`;
+    }
+    return 'weekly';
+  };
   const candidates: AutoCandidate[] = eligible.map((o) => {
     const weekly = o.quota.weekly;
     const fiveHour = o.quota.fiveHour;
@@ -931,23 +955,82 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     if (pressure) pressures.set(o.key, pressure);
     const qualified = pressure && pressure.windows.every((w) => w.band)
       && !o.quota.unreadableWindows?.length && !o.quota.otherWindows?.length && !o.quota.modelWindows?.length;
-    const modelGroup = primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
+    const modelGroup = o.pool ?? primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
     const pacingRatio = fiveHour ? peekQuotaPacingRatio(o.provider, planIdentity?.plan, modelGroup, now) : undefined;
+    const weeklyUsedBp = percentBp(weekly?.usedPercent);
+    const weeklyResetsAtMs = epochOf(weekly?.resetsAt) ?? null;
+    const fiveHourUsedBp = percentBp(fiveHour?.usedPercent);
+    const fiveHourResetsAtMs = epochOf(fiveHour?.resetsAt) ?? null;
+    const reserveProvider = AUTO_RESERVE_PROVIDERS.find((p) => p === o.provider);
+    const reserveCeilingBp = budgetRules && budgetRules.mode !== 'invalid' && reserveProvider
+      ? 10_000 - autoReserve(budgetRules.reserves, reserveProvider) * 100
+      : QUOTA_NEAR_LIMIT_PERCENT * 100;
+    const burnForecast = !o.untried && weeklyUsedBp !== undefined && o.quota.state !== 'unknown'
+      ? (() => {
+        const windowKey = weeklyHistoryKeyFor(o, modelGroup);
+        const samples = quotaHistoryV2(o.provider)[windowKey] ?? [];
+        const localCounts = peekLocalActivePoolCounts(o.provider, modelGroup, o.quota);
+        const localBurn = computeBurnDecomposition({
+          provider: o.provider,
+          pool: modelGroup,
+          windowKey,
+          now,
+          usedBp: weeklyUsedBp,
+          ceilingBp: reserveCeilingBp,
+          resetsAtMs: weeklyResetsAtMs,
+          samples,
+          activeFixedCount: localCounts.fixedActive,
+          activeHelperCount: Math.max(localCounts.helperActive, total(o.provider)),
+        });
+        const configuredPeers = peekCachedPeerForecastsForProvider(o.provider, now);
+        const aggregated = aggregateLocalAndPeerForecasts({
+          local: localBurn,
+          localCalibrationPlan: planIdentity?.plan ?? null,
+          ...(fiveHourUsedBp !== undefined && {
+            localFiveHour: {
+              usedBp: fiveHourUsedBp,
+              resetsAtMs: fiveHourResetsAtMs,
+              ...(fiveHour?.limitReached && { limitReached: true }),
+            },
+          }),
+          configuredPeers,
+          now,
+        });
+        return {
+          pool: aggregated.pool,
+          confidence: aggregated.confidence,
+          effectiveUsedBp: aggregated.effectiveUsedBp,
+          ...(aggregated.effectiveFiveHourUsedBp !== undefined && { effectiveFiveHourUsedBp: aggregated.effectiveFiveHourUsedBp }),
+          ...(aggregated.peerLimitReached && { peerLimitReached: true }),
+          localFixedRateBpPerHr: aggregated.localFixedRateBpPerHr,
+          localHelperRateBpPerHr: aggregated.localHelperRateBpPerHr,
+          localResidualRateBpPerHr: aggregated.localResidualRateBpPerHr,
+          localTotalRateBpPerHr: aggregated.localTotalRateBpPerHr,
+          combinedFixedRateBpPerHr: aggregated.combinedFixedRateBpPerHr,
+          combinedTotalRateBpPerHr: aggregated.combinedTotalRateBpPerHr,
+          combinedActiveHelperLoad: aggregated.combinedActiveHelperLoad,
+          peerCoverage: aggregated.peerCoverage,
+          matchedPeerCount: aggregated.matchedPeerCount,
+          ...(aggregated.mismatchedPeerCount > 0 && { mismatchedPeerCount: aggregated.mismatchedPeerCount }),
+        };
+      })()
+      : undefined;
     return {
       ...(qualified && { expectedBurnBp: pressure.windows.find((w) => w.name === 'weekly')?.band?.meanBp,
         remainingPressure: pressure.windows.map((w) => ({ name: w.name, resetsAtMs: w.resetsAtMs, usedBp: w.usedBp, upperBp: w.band!.upperBp })) }),
       budgetQuota: { ...observed, windows: observed.windows ?? [],
         complete: !o.quota.unreadableWindows?.length && !o.quota.incompleteWindows?.length },
+      ...(burnForecast && { burnForecast }),
       key: o.key,
       provider: o.provider,
       quotaState: o.quota.state,
       ...(o.quota.unknownReason && { quotaUnknownReason: o.quota.unknownReason }),
       ...(o.quota.limitingWindow && { quotaLimitingWindow: o.quota.limitingWindow }),
-      ...(weekly && { weekly: { usedPercent: weekly.usedPercent, resetsAtMs: epochOf(weekly.resetsAt) ?? null } }),
+      ...(weekly && { weekly: { usedPercent: weekly.usedPercent, resetsAtMs: weeklyResetsAtMs } }),
       ...((fiveHour || fiveHourUnreadable) && {
         fiveHour: {
           usedPercent: fiveHour?.usedPercent ?? null,
-          resetsAtMs: epochOf(fiveHour?.resetsAt) ?? null,
+          resetsAtMs: fiveHourResetsAtMs,
           ...(fiveHourUnreadable && { unreadable: true }),
         },
       }),
@@ -957,7 +1040,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(o.untried && { untried: true as const }),
     };
   });
-  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
+  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: budgetRules, providerRules: orchestrationSettings.getHelperAutoRules() } });
   const poolContext = { keySkipped, ...(poolSkips && { poolSkips }) };
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...poolContext, ...(cooldownCleared && { cooldownCleared }) });
   const chosen = options.find((o) => o.key === decision.key)!;
@@ -995,6 +1078,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       autoBudget: decision.evaluations.find((e) => e.key === decision.key)!.budget,
     }),
     ...(decision.pacing && { pacing: decision.pacing }),
+    ...(decision.burnPacing && { burnPacing: decision.burnPacing }),
     fallback: cell.fallback !== 'none' ? cell.fallback : Object.values(allSkipped).some((code) => code !== 'auto_not_supported') ? 'candidate_skipped' : 'none',
     context: { status: 'none' },
     load: Object.fromEntries([...shown.values()].map((o) => [o.provider, total(o.provider)])),

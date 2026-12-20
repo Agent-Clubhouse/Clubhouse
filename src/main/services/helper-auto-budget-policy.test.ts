@@ -166,6 +166,169 @@ it('reports which window held a provider back for observed and predicted reserve
   });
 });
 
+describe('burn-rate-aware coast-to-reset pacing (#5935 Phase 2)', () => {
+  function withBurn(
+    c: AutoCandidate,
+    overrides: Partial<NonNullable<AutoCandidate['burnForecast']>> = {},
+  ): AutoCandidate {
+    const weeklyBp = c.budgetQuota?.windows.find((w) => w.name === 'weekly')?.usedBp ?? 0;
+    const fiveHourBp = c.budgetQuota?.windows.find((w) => w.name === 'fiveHour')?.usedBp;
+    return {
+      ...c,
+      burnForecast: {
+        pool: 'default',
+        confidence: 'qualified',
+        effectiveUsedBp: weeklyBp,
+        ...(fiveHourBp !== undefined && { effectiveFiveHourUsedBp: fiveHourBp }),
+        localFixedRateBpPerHr: 0,
+        localHelperRateBpPerHr: 50,
+        localResidualRateBpPerHr: null,
+        localTotalRateBpPerHr: 50,
+        combinedFixedRateBpPerHr: 0,
+        combinedTotalRateBpPerHr: 50,
+        combinedActiveHelperLoad: c.load,
+        peerCoverage: 'local_only',
+        matchedPeerCount: 0,
+        ...overrides,
+      },
+    };
+  }
+
+  it('demotes a provider whose fixed orchestrator/Dispatcher load consumes all steerable headroom, without hard-excluding single-provider setups', () => {
+    // Provider A resets sooner (20h) with 60% used (3000 bp usable under 90% ceiling),
+    // BUT its pinned orchestrator burns 200 bp/hr -> 4000 bp fixed to reset -> steerableHeadroomBp = 0!
+    // Provider B resets in 5 days (120h) with 50% used (4000 bp usable) and 0 fixed burn -> steerableHeadroomBp = 4000!
+    const a = withBurn(candidate(A, 60, 20), {
+      localFixedRateBpPerHr: 200,
+      combinedFixedRateBpPerHr: 200,
+      localTotalRateBpPerHr: 200,
+      combinedTotalRateBpPerHr: 200,
+    });
+    const b = withBurn(candidate(B, 50, 120), {
+      localFixedRateBpPerHr: 0,
+      combinedFixedRateBpPerHr: 0,
+      localTotalRateBpPerHr: 10,
+      combinedTotalRateBpPerHr: 10,
+    });
+
+    const multi = decide([a, b], { usePacing: true });
+    expect(multi).toMatchObject({ ok: true, key: B, reason: 'better_quota_tier' });
+    expect(multi.evaluations[0].burnPacing).toMatchObject({
+      confidence: 'qualified',
+      usedForRanking: true,
+      steerableHeadroomBp: 0,
+      demotedNoSteerableHeadroom: true,
+    });
+    expect(multi.evaluations[1].burnPacing).toMatchObject({
+      confidence: 'qualified',
+      usedForRanking: true,
+      steerableHeadroomBp: 4000,
+    });
+
+    // Single-provider setup: A is still admitted while below its reserve ceiling.
+    const single = decide([a], { usePacing: true });
+    expect(single).toMatchObject({ ok: true, key: A, reason: 'only_candidate' });
+    expect(single.burnPacing).toMatchObject({ steerableHeadroomBp: 0, demotedNoSteerableHeadroom: true });
+  });
+
+  it('ranks qualified candidates by coast-to-reset pressure, favoring surplus over overshoot across staggered resets', () => {
+    // A: 50% used, 36h left, totalRate 50 bp/hr -> projectedUsed = 6800, surplus = 2200 bp.
+    // B: 30% used, 144h left, totalRate 50 bp/hr -> projectedUsed = 10200, overshoot = 1200 bp.
+    const a = withBurn(candidate(A, 50, 36), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    const b = withBurn(candidate(B, 30, 144), { localTotalRateBpPerHr: 50, combinedTotalRateBpPerHr: 50 });
+    const result = decide([a, b], { usePacing: true });
+    expect(result).toMatchObject({ ok: true, key: A, reason: 'pacing_end_of_week' });
+    expect(result.burnPacing).toMatchObject({
+      projectedSurplusBp: 2200,
+      projectedOvershootBp: 0,
+      usedForRanking: true,
+    });
+    expect(result.evaluations[1].burnPacing).toMatchObject({
+      projectedSurplusBp: 0,
+      projectedOvershootBp: 1200,
+    });
+  });
+
+  it('never promotes a provider whose 5-hour window is >= 80% for spend-down, and enforces peer-merged reserves first', () => {
+    // A has large weekly surplus and resets soon, but its 5-hour window is at 82% (>= 80% protection).
+    const a = withBurn(candidate(A, 40, 24), {
+      effectiveFiveHourUsedBp: 8200,
+      localTotalRateBpPerHr: 40,
+      combinedTotalRateBpPerHr: 40,
+    });
+    const b = withBurn(candidate(B, 40, 120), {
+      effectiveFiveHourUsedBp: 2000,
+      localTotalRateBpPerHr: 40,
+      combinedTotalRateBpPerHr: 40,
+    });
+    const fiveHourProtected = decide([a, b], { usePacing: true });
+    expect(fiveHourProtected).toMatchObject({ ok: true, key: B });
+
+    // Peer-merged effectiveUsedBp >= ceilingBp trips hard reserve exclusion immediately.
+    const peerBreached = withBurn(candidate(A, 70, 24), {
+      effectiveUsedBp: 9100,
+      peerCoverage: 'complete',
+      matchedPeerCount: 1,
+    });
+    const gated = decide([peerBreached, b], { usePacing: true });
+    expect(gated).toMatchObject({ ok: true, key: B });
+    expect(gated.evaluations[0]).toMatchObject({
+      excluded: 'auto_reserve',
+      budget: { block: 'observed_reserve', blockingWindow: 'weekly' },
+    });
+  });
+
+  it('falls back deterministically on cold start when any measured candidate is unqualified, and preserves HelperAutoRule precedence', () => {
+    const aQualified = withBurn(candidate(A, 60, 48), { confidence: 'qualified', localTotalRateBpPerHr: 20, combinedTotalRateBpPerHr: 20 });
+    const bCold = withBurn(candidate(B, 20, 120), {
+      confidence: 'insufficient',
+      localFixedRateBpPerHr: null,
+      localHelperRateBpPerHr: null,
+      localTotalRateBpPerHr: null,
+      combinedFixedRateBpPerHr: null,
+      combinedTotalRateBpPerHr: null,
+    });
+    // Cold start falls back to existing budget urgency (A is within_48h, B is none) without fabricating zero rates for B.
+    const fallback = decide([aQualified, bCold], { usePacing: true });
+    expect(fallback).toMatchObject({ ok: true, key: A, reason: 'reset_urgency' });
+    expect(fallback.evaluations[0].burnPacing?.usedForRanking).toBe(false);
+    expect(fallback.evaluations[1].burnPacing).toMatchObject({
+      confidence: 'insufficient',
+      usedForRanking: false,
+      projectedSurplusBp: null,
+      steerableHeadroomBp: null,
+    });
+
+    // Explicit HelperAutoRule overrides qualified burn pacing while preserving hard reserve checks.
+    const bQualified = withBurn(candidate(B, 60, 120), { localTotalRateBpPerHr: 60, combinedTotalRateBpPerHr: 60 });
+    const ruled = decide([aQualified, bQualified], {
+      usePacing: true,
+      providerRules: [{ id: 'r1', provider: B, startMs: NOW - HOUR, endMs: NOW + HOUR, createdAtMs: NOW - 2 * HOUR, zone: 'UTC' }],
+    });
+    expect(ruled).toMatchObject({ ok: true, key: B, reason: 'scheduled_provider' });
+    expect(ruled.burnPacing?.usedForRanking).toBe(false);
+  });
+
+  it('uses combinedActiveHelperLoad across matched Annex peers to break coast-to-reset ties', () => {
+    const a = withBurn(candidate(A, 40, 72), {
+      localTotalRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 50,
+      combinedActiveHelperLoad: 3, // 0 local + 3 on paired peer
+      peerCoverage: 'complete',
+      matchedPeerCount: 1,
+    });
+    const b = withBurn(candidate(B, 40, 72), {
+      localTotalRateBpPerHr: 50,
+      combinedTotalRateBpPerHr: 50,
+      combinedActiveHelperLoad: 0,
+      peerCoverage: 'local_only',
+      matchedPeerCount: 0,
+    });
+    const result = decide([a, b], { usePacing: true });
+    expect(result).toMatchObject({ ok: true, key: B, reason: 'lower_load', tie: { byLoad: true } });
+  });
+});
+
 it('provider rules cannot bypass observed or predicted reserves', () => {
   const preference = { id: 'reserve', provider: 'claude-code' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
   for (const a of [candidate(A, 95), forecast(candidate(A, 90), 100, 600)]) {
