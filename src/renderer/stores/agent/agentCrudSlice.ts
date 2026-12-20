@@ -3,6 +3,7 @@ import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { AgentCrudSlice, AgentState, GetAgentState, SetAgentState } from './types';
 import { isCreatingPlaceholderId, markFoundRunning, removeAgentsFromState } from './agentUtils';
 import { clearPendingActivityTimer } from './activityTimers';
+import { clearPendingQuickDeleteFallback } from './agentLifecycleSlice';
 import { parentLinkFields } from './parentLink';
 
 /** A loaded durable agent's status: creating or failed while its creation is unfinished (#2226), else asleep. */
@@ -94,6 +95,7 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
 
     removeAgent: (id) => {
       clearPendingActivityTimer(id);
+      clearPendingQuickDeleteFallback(id);
       set((s) => removeAgentsFromState(s, [id]));
     },
 

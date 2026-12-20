@@ -13,6 +13,29 @@ import { isRemoteProjectId } from '../remoteProjectStore';
 import { createRunGit } from '../../features/agents/states/run-git';
 import { tel } from '../../telemetry';
 
+// Exit completion owns the quick row while its summary/transcript read is pending.
+const pendingQuickDeleteFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightQuickExits = new Set<string>();
+
+export function clearPendingQuickDeleteFallback(agentId: string): void {
+  const timer = pendingQuickDeleteFallbacks.get(agentId);
+  if (timer !== undefined) clearTimeout(timer);
+  pendingQuickDeleteFallbacks.delete(agentId);
+}
+
+export function beginQuickExit(agentId: string): void {
+  inFlightQuickExits.add(agentId);
+  clearPendingQuickDeleteFallback(agentId);
+}
+
+export function endQuickExit(agentId: string): void {
+  inFlightQuickExits.delete(agentId);
+}
+
+export function isQuickExitInFlight(agentId: string): boolean {
+  return inFlightQuickExits.has(agentId);
+}
+
 export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): AgentLifecycleSlice {
   return {
     cancelledAgentIds: {},
@@ -419,7 +442,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
           }
           if (!active || !(child.mission || child.headless)) {
             get().removeAgent(child.id);
-          } else if (get().agents[child.id]) {
+          } else if (get().agents[child.id] && !isQuickExitInFlight(child.id)) {
             // onExit captures the row before awaiting summary/transcript reads.
             // Give a queued renderer exit a short grace period after main's
             // waitForExit. Main can also resolve without emitting an exit, so
@@ -427,7 +450,10 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
             const spawnedAt = get().agentSpawnedAt[child.id];
             // This one-shot belongs to the store, not the delete dialog: it
             // expires even after the dialog unmounts and never reschedules.
-            setTimeout(() => {
+            clearPendingQuickDeleteFallback(child.id);
+            const timer = setTimeout(() => {
+              pendingQuickDeleteFallbacks.delete(child.id);
+              if (isQuickExitInFlight(child.id)) return;
               const state = get();
               const current = state.agents[child.id];
               if (current?.kind === 'quick' && current.status === 'sleeping'
@@ -435,6 +461,7 @@ export function createLifecycleSlice(set: SetAgentState, get: GetAgentState): Ag
                 state.removeAgent(child.id);
               }
             }, 1_000);
+            pendingQuickDeleteFallbacks.set(child.id, timer);
           }
         }
       }

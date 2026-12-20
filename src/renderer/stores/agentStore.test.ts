@@ -1797,6 +1797,17 @@ describe('agentStore', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('clears the quick-delete fallback when a child is removed early', async () => {
+      vi.useFakeTimers();
+      seedAgent({ id: 'child', kind: 'quick', parentAgentId: 'target', mission: 'inspect' });
+      await getState().executeDelete('target', 'force', projectPath);
+      expect(vi.getTimerCount()).toBe(1);
+
+      getState().removeAgent('child');
+      expect(getState().agents.child).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('does not prune a child restarted during the exit grace period', async () => {
       vi.useFakeTimers();
       seedAgent({ id: 'child', kind: 'quick', parentAgentId: 'target', mission: 'inspect' });
