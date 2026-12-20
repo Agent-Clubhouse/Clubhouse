@@ -504,6 +504,9 @@ async function startActionsNow(): Promise<void> {
     }
     engine?.handleEvent(event);
   }));
+  const onSuspend = () => engine?.suspend();
+  powerMonitor.on('suspend', onSuspend);
+  unsubs.push(() => powerMonitor.removeListener('suspend', onSuspend));
   const onResume = () => engine?.resume();
   powerMonitor.on('resume', onResume);
   unsubs.push(() => powerMonitor.removeListener('resume', onResume));
