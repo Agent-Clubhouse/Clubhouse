@@ -425,7 +425,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"173ffd4cc1e98ec6478de2fd5b19eafee8eb5163c9f9d181103b1e081f7e4c70"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"9db2ac9e0d5a362790da517327c73eda540326e5159a136bb2f067eb90faf34d"},
-    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"38c5bdb6997fe861722a2abbccda21ea2b2aeb8e226854d95e53df17ebe2e185"},
+    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"0c27b0943abe6f9e4278c698124d4a9f5c92c04e04d98ad5fb752bf73de5d490"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"a5c53f7f970d68ae05804f48f29f5f7ac7fafb8e5642a8319970b2341930d7d9"}
   ],
   "deferred": [

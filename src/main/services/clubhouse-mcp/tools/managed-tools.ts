@@ -496,7 +496,7 @@ export function registerManagedTools(): void {
 
   tool('discover_agent_assets', [IMPORT_GRANTS[0], IMPORT_GRANTS[1]],
     'With includePlugins: true, also discover inert Claude Code, Antigravity native v1 and Clubhouse bundles across formats. source registered-project selects its registered project anchor and requires project read authority; agent is still the authorization context. No path arguments. Discover skill folders and local MCP definitions in a registered agent\'s effective-provider folder, without executing anything or changing files. Plain agents remain plain. Only this agent folder is inspected, not global/inherited configuration. Discovered does not mean configured, desired, running or provider-confirmed loaded. Use import_agent_asset to preview a complete bundle.',
-    { project: PROJECT, agent: AGENT, includePlugins: { type: 'boolean', default: false }, source: { type: 'string', enum: ['registered-project'] } }, ['project', 'agent'],
+    { project: PROJECT, agent: AGENT, includePlugins: { type: 'boolean', description: 'Include inert managed plugins. Defaults to false.' }, source: { type: 'string', enum: ['registered-project'] } }, ['project', 'agent'],
     async (_c, args) => {
       if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
       if (args.source !== undefined && (args.source !== 'registered-project' || args.includePlugins !== true)) throw new ArgError('Registered-project discovery requires includePlugins: true.');
@@ -510,7 +510,7 @@ export function registerManagedTools(): void {
 
   tool('import_agent_asset', IMPORT_GRANTS,
     'Preview, then explicitly confirm importing one discovered asset into the shared part library. project/agent name the source, not a target to change. candidateId comes from discover_agent_assets. mode copy requires name and makes an independent bundle; reuse requires an exactly matching partId and follows that shared part. No assignment, conversion, restart or probe. Supporting/binary files and executable flags are kept; links, unsafe paths, credentials and unsupported fields refuse the whole import. Preview returns no content or source paths. Confirm with identical arguments and the single-use token; source/library changes require a new preview.',
-    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse'] }, partId: S, name: S, confirm: S, includePlugins: { type: 'boolean', default: false }, source: { type: 'string', enum: ['registered-project'] } },
+    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse'] }, partId: S, name: S, confirm: S, includePlugins: { type: 'boolean', description: 'Include inert managed plugins. Defaults to false.' }, source: { type: 'string', enum: ['registered-project'] } },
     ['project', 'agent', 'candidateId', 'mode'],
     async (callerId, args) => {
       if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
