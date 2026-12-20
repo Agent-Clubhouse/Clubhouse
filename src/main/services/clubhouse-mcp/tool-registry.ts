@@ -502,6 +502,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     scribe_run_shadow: INTERNAL_WRITE,
     // Self-handoff for handoff-gated provider moves (#5886).
     write_move_handoff: INTERNAL_WRITE,
+    // Optional sanitized helper closeout report (#5937).
+    write_helper_closeout: INTERNAL_WRITE,
   },
 };
 

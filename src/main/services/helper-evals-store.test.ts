@@ -454,3 +454,114 @@ describe('fail-soft capture boundary', () => {
     expect((await store.read('helper'))?.execution.wakeCount).toBe(1);
   });
 });
+
+describe('optional sanitized closeout Markdown writer (#5937 Phase 2)', () => {
+  it('writes scrubbed Markdown strictly inside closeouts/<evalId>.md and updates eval metadata', async () => {
+    await start('helper', 'Implement closeout writer');
+    const secret = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';
+    const url = 'https://github.com/org/repo/blob/main/app/(auth)/page.tsx';
+    const res = await store.writeCloseout('helper', {
+      summary: `Completed with token=${secret} at /Users/alice/private/repo and \\\\nas.internal\\share\\notes.txt — see ${url}`,
+      artifacts: [
+        { kind: 'pr', ref: 'https://github.com/org/repo/pull/99' },
+        { kind: 'artifact', ref: '/Users/alice/secret.txt' },
+        { kind: 'artifact', ref: 'docs/notes.md' },
+      ],
+      learnings: [`Reuse sanitizer for ${url}`],
+      gotchas: ['Avoid C:\\Users\\alice\\temp and /home/bob/cache'],
+      reviewFeedback: { rounds: 2, notes: ['Checked edge cases'] },
+    });
+
+    expect(res.file).toBe(`${res.evalId}.md`);
+    expect(res.bytes).toBeGreaterThan(0);
+    expect(res.bytes).toBeLessThanOrEqual(16 * 1024);
+    expect(res.redactionCount).toBeGreaterThan(0);
+    expect(res.reviewRounds).toBe(2);
+
+    const diskPath = path.join(store.closeoutsRoot, res.file);
+    const md = await fsp.readFile(diskPath, 'utf8');
+    expect(md).toContain(`# Helper Closeout: ${res.evalId}`);
+    expect(md).toContain('**Review Rounds:** 2');
+    expect(md).toContain(url);
+    expect(md).toContain('https://github.com/org/repo/pull/99');
+    expect(md).toContain('docs/notes.md');
+    expect(md).toContain('[local-path]');
+    for (const forbidden of [secret, '/Users/alice', 'nas.internal', 'C:\\Users\\alice', '/home/bob']) {
+      expect(md).not.toContain(forbidden);
+    }
+
+    const record = await store.read('helper');
+    expect(record?.outcome.closeout).toEqual({
+      present: true,
+      writtenAtMs: res.writtenAtMs,
+      bytes: res.bytes,
+      redactionCount: res.redactionCount,
+      file: res.file,
+    });
+    expect(record?.outcome.reviewRounds).toBe(2);
+    expect(record?.outcome.artifacts).toEqual(expect.arrayContaining([
+      { kind: 'pr', ref: 'https://github.com/org/repo/pull/99' },
+      { kind: 'artifact', ref: 'docs/notes.md' },
+    ]));
+    expect(await store.readCloseout(res.evalId)).toBe(md);
+  });
+
+  it('enforces the 16 KiB UTF-8 byte ceiling before writing bytes to disk', async () => {
+    await start('helper', 'Multi-byte UTF-8 stress');
+    // 4-byte emoji repeated so char counts stay within per-field caps while UTF-8 bytes exceed 16 KiB.
+    const emoji4 = '😀';
+    const bigSummary = emoji4.repeat(1_800); // 7,200 UTF-8 bytes
+    const bigItem = emoji4.repeat(350); // 1,400 UTF-8 bytes each
+    await expect(store.writeCloseout('helper', {
+      summary: bigSummary,
+      learnings: Array.from({ length: 8 }, () => bigItem), // 11,200 UTF-8 bytes -> total > 16 KiB
+    })).rejects.toThrow('16 KiB UTF-8 size cap');
+
+    const record = await store.read('helper');
+    expect(record?.outcome.closeout).toBeUndefined();
+    const closeoutsExists = await fsp.lstat(store.closeoutsRoot).then(() => true, () => false);
+    expect(closeoutsExists).toBe(false);
+  });
+
+  it('rejects symlinks at closeouts root, symlinks at closeout target file, and path traversal IDs', async () => {
+    await start('helper', 'Symlink defense');
+    const record = (await store.read('helper'))!;
+    const outside = path.join(baseDir, 'outside-closeouts');
+    await fsp.mkdir(outside);
+
+    // Symlink at closeouts/ directory itself
+    await fsp.symlink(outside, store.closeoutsRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(store.writeCloseout('helper', { summary: 'Should not escape' })).rejects.toThrow();
+    expect(await fsp.readdir(outside)).toEqual([]);
+
+    // Replace with real closeouts dir, then symlink the target file
+    await fsp.unlink(store.closeoutsRoot);
+    await fsp.mkdir(store.closeoutsRoot, { mode: 0o700 });
+    const outsideFile = path.join(outside, 'escape.md');
+    await fsp.writeFile(outsideFile, 'original');
+    await fsp.symlink(outsideFile, path.join(store.closeoutsRoot, `${record.evalId}.md`));
+    await expect(store.writeCloseout('helper', { summary: 'Should not follow file symlink' })).rejects.toThrow();
+    expect(await fsp.readFile(outsideFile, 'utf8')).toBe('original');
+
+    // Path traversal IDs refused on readCloseout
+    for (const badId of ['../index', '../../etc/passwd', 'not-a-uuid', `${record.evalId}.md`]) {
+      await expect(store.readCloseout(badId)).rejects.toThrow();
+    }
+  });
+
+  it('allows clean disposal when no closeout was written and rejects closeout after disposal', async () => {
+    await start('helper', 'No closeout task');
+    await store.handoff('helper', { how: 'pushed', at: new Date(now).toISOString(), note: 'Done' });
+    await store.dispose('helper', false, { dirty: 0, unpushed: 0, unmerged: 0 });
+    const record = await store.read('helper');
+    expect(record?.outcome.runOutcome).toBe('completed');
+    expect(record?.outcome.closeout).toBeUndefined();
+    await expect(store.writeCloseout('helper', { summary: 'Too late' })).rejects.toThrow('disposed');
+  });
+
+  it('listAll returns empty array without creating directories when store root does not exist', async () => {
+    expect(await store.listAll()).toEqual([]);
+    const exists = await fsp.lstat(store.root).then(() => true, () => false);
+    expect(exists).toBe(false);
+  });
+});

@@ -4,8 +4,18 @@ import fs, { constants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import {
+  HELPER_ARTIFACT_KINDS,
+  HELPER_CLOSEOUT_MAX_ARTIFACTS,
+  HELPER_CLOSEOUT_MAX_BYTES,
+  HELPER_CLOSEOUT_MAX_ITEM_CHARS,
+  HELPER_CLOSEOUT_MAX_LIST_ITEMS,
+  HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS,
+  HELPER_CLOSEOUT_MAX_SUMMARY_CHARS,
   HELPER_EVAL_SCHEMA_VERSION,
+  type HelperArtifactKind,
   type HelperArtifactRef,
+  type HelperCloseoutInput,
+  type HelperCloseoutWriteResult,
   type HelperEvalIndexEntry,
   type HelperLifecycleEvalRecord,
   type HelperRoutingSnapshot,
@@ -29,6 +39,14 @@ const REPLAY_CHUNK_BYTES = 64 * 1024;
 const DAY_MS = 86_400_000;
 const SEGMENT_RE = /^records-\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CLOSEOUT_FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.md$/i;
+const ARTIFACT_KIND_LABELS: Record<HelperArtifactKind, string> = {
+  pr: 'PR',
+  commit: 'Commit',
+  branch: 'Branch',
+  issue: 'Issue',
+  artifact: 'Artifact',
+};
 
 export interface HelperEvalsStoreOptions {
   baseDir?: string;
@@ -82,28 +100,46 @@ function httpUrlSpans(text: string): Array<{ start: number; end: number }> {
   return spans;
 }
 
-function stripLocalPaths(text: string): string {
-  return text.replace(
+function stripLocalPathsWithCount(text: string): { text: string; count: number } {
+  let count = 0;
+  const cleaned = text.replace(
     /(?:(^|[\s[\](){}:;,"'`=<>*_~])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])|\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b|[A-Za-z]:[\\/])[^\s<>"'`[\](){};,]*/gi,
-    (_match, prefix: string | undefined) => `${prefix ?? ''}[local-path]`,
+    (_match, prefix: string | undefined) => {
+      count++;
+      return `${prefix ?? ''}[local-path]`;
+    },
   );
+  return { text: cleaned, count };
 }
 
 /** Bound before regexes, scrub secrets, then strip paths outside complete HTTP(S) spans. */
-function cleanText(value: string, maxChars: number): string {
+export function cleanHelperEvalText(value: string, maxChars: number): { text: string; redactionCount: number } {
   const bounded = value.slice(0, 32_768);
-  const text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
+  const scrubbed = scrubScribeText(bounded, { maxChars, mode: 'structured' });
+  const text = scrubbed.text;
   const spans = httpUrlSpans(text);
   const pieces: string[] = [];
   let cursor = 0;
+  let pathRedactions = 0;
   for (const { start, end } of spans) {
-    pieces.push(stripLocalPaths(text.slice(cursor, start)), text.slice(start, end));
+    const stripped = stripLocalPathsWithCount(text.slice(cursor, start));
+    pathRedactions += stripped.count;
+    pieces.push(stripped.text, text.slice(start, end));
     cursor = end;
   }
-  pieces.push(stripLocalPaths(text.slice(cursor)));
+  const tail = stripLocalPathsWithCount(text.slice(cursor));
+  pathRedactions += tail.count;
+  pieces.push(tail.text);
   // Original URL slices are restored directly, without collision-prone textual
   // placeholders. Secrets were scrubbed before any span was protected.
-  return pieces.join('').slice(0, maxChars);
+  return {
+    text: pieces.join('').slice(0, maxChars),
+    redactionCount: scrubbed.redactionCount + pathRedactions,
+  };
+}
+
+function cleanText(value: string, maxChars: number): string {
+  return cleanHelperEvalText(value, maxChars).text;
 }
 
 /** Scribe's recursive secret rules plus local-path stripping, without changing Scribe. */
@@ -192,9 +228,82 @@ function statusFor(record: HelperLifecycleEvalRecord): HelperEvalIndexEntry['sta
   return record.outcome.handoff ? 'completed' : 'abandoned';
 }
 
+function outcomeLabelFor(record: HelperLifecycleEvalRecord): string {
+  if (record.outcome.handoff) {
+    if (record.outcome.dispose) {
+      return `${record.outcome.handoff.how} (${record.outcome.dispose.forced ? 'forced disposal' : 'clean disposal'})`;
+    }
+    return `${record.outcome.handoff.how} (pre-disposal)`;
+  }
+  return record.outcome.runOutcome === 'unknown' ? 'in progress' : record.outcome.runOutcome;
+}
+
+function sanitizeCloseoutList(
+  items: readonly string[] | undefined,
+  label: string,
+): { items: string[]; redactionCount: number } {
+  if (items === undefined) return { items: [], redactionCount: 0 };
+  if (!Array.isArray(items)) throw new Error(`${label} must be an array of strings`);
+  if (items.length > HELPER_CLOSEOUT_MAX_LIST_ITEMS) {
+    throw new Error(`${label} exceeds maximum of ${HELPER_CLOSEOUT_MAX_LIST_ITEMS} items`);
+  }
+  const cleaned: string[] = [];
+  let redactionCount = 0;
+  for (const raw of items) {
+    if (typeof raw !== 'string') throw new Error(`${label} items must be strings`);
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const singleLine = trimmed.replace(/[\r\n]+/g, ' ');
+    const result = cleanHelperEvalText(singleLine, HELPER_CLOSEOUT_MAX_ITEM_CHARS);
+    redactionCount += result.redactionCount;
+    if (result.text.trim()) cleaned.push(result.text.trim());
+  }
+  return { items: cleaned, redactionCount };
+}
+
+function renderCloseoutMarkdown(params: {
+  record: HelperLifecycleEvalRecord;
+  summary: string;
+  artifacts: readonly HelperArtifactRef[];
+  learnings: readonly string[];
+  gotchas: readonly string[];
+  reviewRounds: number | null;
+  reviewNotes: readonly string[];
+}): string {
+  const lines: string[] = [
+    `# Helper Closeout: ${params.record.evalId}`,
+    `- **Task Profile:** ${params.record.mission.taskProfile} | **Difficulty:** ${params.record.mission.difficulty ?? 'unspecified'}`,
+    `- **Outcome:** ${outcomeLabelFor(params.record)}`,
+  ];
+  if (params.reviewRounds !== null) {
+    lines.push(`- **Review Rounds:** ${params.reviewRounds}`);
+  }
+  if (params.artifacts.length > 0) {
+    lines.push('', '## Links & Artifacts');
+    for (const artifact of params.artifacts) {
+      lines.push(`- ${ARTIFACT_KIND_LABELS[artifact.kind]}: ${artifact.ref}`);
+    }
+  }
+  lines.push('', '## Summary', params.summary);
+  if (params.learnings.length > 0) {
+    lines.push('', '## Learnings');
+    for (const item of params.learnings) lines.push(`- ${item}`);
+  }
+  if (params.gotchas.length > 0) {
+    lines.push('', '## Gotchas');
+    for (const item of params.gotchas) lines.push(`- ${item}`);
+  }
+  if (params.reviewNotes.length > 0) {
+    lines.push('', '## Review Feedback');
+    for (const note of params.reviewNotes) lines.push(`- ${note}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** One writer per base directory in the main process. JSONL is authoritative after a crash. */
 export class HelperEvalsStore {
   readonly root: string;
+  readonly closeoutsRoot: string;
   private readonly baseDir: string;
   private readonly now: () => number;
   private readonly retentionMs: number;
@@ -205,10 +314,12 @@ export class HelperEvalsStore {
   private loaded = false;
   private records = new Map<string, HelperLifecycleEvalRecord>();
   private rootIdentity?: ExactFileIdentity;
+  private closeoutsIdentity?: ExactFileIdentity;
 
   constructor(options: HelperEvalsStoreOptions = {}) {
     this.baseDir = path.resolve(options.baseDir ?? getBaseDirPath());
     this.root = path.join(this.baseDir, 'helper-evals');
+    this.closeoutsRoot = path.join(this.root, 'closeouts');
     this.now = options.now ?? Date.now;
     this.retentionMs = (options.retentionDays ?? DEFAULT_HELPER_EVAL_RETENTION_DAYS) * DAY_MS;
     this.maxRecords = options.maxRecords ?? DEFAULT_HELPER_EVAL_MAX_RECORDS;
@@ -262,6 +373,76 @@ export class HelperEvalsStore {
     await this.assertOutsideGitWorktree();
     const identity = await verifyExistingContainedDir(this.baseDir, this.root);
     if (!sameExactFileIdentity(identity, this.rootIdentity)) throw new Error('Helper eval directory identity changed');
+  }
+
+  private closeoutFile(name: string): string {
+    validateScribeId(name, 'helper eval closeout filename');
+    if (!CLOSEOUT_FILE_RE.test(name)) throw new Error('Invalid helper eval closeout filename');
+    const file = path.join(this.closeoutsRoot, name);
+    if (!isPathContainedIn(this.closeoutsRoot, file) || !isPathContainedIn(this.root, file)) {
+      throw new Error('Helper eval closeout path escapes closeouts root');
+    }
+    return file;
+  }
+
+  private async ensureCloseoutsDir(): Promise<void> {
+    await this.verifyRoot();
+    const identity = await ensureContainedPrivateDir(this.root, this.closeoutsRoot);
+    if (this.closeoutsIdentity && !sameExactFileIdentity(identity, this.closeoutsIdentity)) {
+      throw new Error('Helper eval closeouts directory identity changed');
+    }
+    this.closeoutsIdentity = identity;
+  }
+
+  private async verifyCloseoutsDir(): Promise<void> {
+    await this.verifyRoot();
+    const identity = await verifyExistingContainedDir(this.root, this.closeoutsRoot);
+    if (this.closeoutsIdentity && !sameExactFileIdentity(identity, this.closeoutsIdentity)) {
+      throw new Error('Helper eval closeouts directory identity changed');
+    }
+    this.closeoutsIdentity = identity;
+  }
+
+  private async closeoutStat(name: string) {
+    await this.verifyCloseoutsDir();
+    const stat = await fsp.lstat(this.closeoutFile(name), { bigint: true }).catch((err: NodeJS.ErrnoException): undefined => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+    if (stat && (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n)) throw new Error('Unsafe helper eval closeout file');
+    return stat;
+  }
+
+  private async atomicWriteCloseout(name: string, body: string): Promise<void> {
+    const byteLength = Buffer.byteLength(body, 'utf8');
+    if (byteLength > HELPER_CLOSEOUT_MAX_BYTES) {
+      throw new Error('Helper closeout exceeds 16 KiB UTF-8 size cap');
+    }
+    await this.ensureCloseoutsDir();
+    await this.closeoutStat(name);
+    const tempName = `${name}.${randomUUID()}.tmp`;
+    validateScribeId(tempName, 'helper eval closeout temporary filename');
+    const tempPath = path.join(this.closeoutsRoot, tempName);
+    if (!isPathContainedIn(this.closeoutsRoot, tempPath) || !isPathContainedIn(this.root, tempPath)) {
+      throw new Error('Helper eval closeout path escapes closeouts root');
+    }
+    const targetPath = this.closeoutFile(name);
+    const handle = await fs.promises.open(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      try {
+        await this.verifyCloseoutsDir();
+        await handle.writeFile(body, 'utf8');
+        await handle.sync();
+      } finally { await handle.close(); }
+      await this.closeoutStat(name);
+      await this.verifyCloseoutsDir();
+      await fsp.rename(tempPath, targetPath);
+    } finally {
+      await this.verifyCloseoutsDir();
+      await fsp.unlink(tempPath).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+    }
   }
 
   private async fileStat(name: string) {
@@ -427,6 +608,7 @@ export class HelperEvalsStore {
     if (this.loaded) { await this.verifyRoot(); return; }
     await this.assertOutsideGitWorktree();
     this.rootIdentity = await ensureContainedPrivateDir(this.baseDir, this.root);
+    this.closeoutsIdentity = undefined;
     this.records.clear();
     this.segmentLines.clear();
     await this.fileStat('index.json'); // Refuse symlinks even when rebuilding an index.
@@ -563,10 +745,111 @@ export class HelperEvalsStore {
         how: handoff.how, atMs: Number.isFinite(atMs) ? atMs : this.now(), note: cleanText(handoff.note, 2_000),
         ...cleanValue({ headSha: handoff.headSha, landingCommit: handoff.landingCommit }),
       };
-      const supplied: HelperArtifactRef[] = [];
+      const supplied: HelperArtifactRef[] = [...record.outcome.artifacts];
       if (branch) supplied.push({ kind: 'branch', ref: branch });
       for (const sha of [handoff.headSha, handoff.landingCommit]) if (sha) supplied.push({ kind: 'commit', ref: sha });
       record.outcome.artifacts = helperArtifactRefs(handoff.note, supplied);
+    });
+  }
+
+  writeCloseout(helperId: string, input: HelperCloseoutInput): Promise<HelperCloseoutWriteResult> {
+    return this.serial(async () => {
+      safeId(helperId, 'helperId');
+      const existing = this.records.get(helperId);
+      if (!existing) throw new Error('Helper eval record not found');
+      if (existing.execution.disposedAtMs !== null) throw new Error('Cannot write closeout for a disposed helper');
+      if (typeof input.summary !== 'string' || !input.summary.trim()) {
+        throw new Error('Closeout summary must be a non-empty string');
+      }
+      if (input.artifacts !== undefined) {
+        if (!Array.isArray(input.artifacts)) throw new Error('Closeout artifacts must be an array');
+        if (input.artifacts.length > HELPER_CLOSEOUT_MAX_ARTIFACTS) {
+          throw new Error(`Closeout artifacts exceed maximum of ${HELPER_CLOSEOUT_MAX_ARTIFACTS} items`);
+        }
+        for (const artifact of input.artifacts) {
+          if (!artifact || typeof artifact !== 'object'
+            || !(HELPER_ARTIFACT_KINDS as readonly string[]).includes(artifact.kind)
+            || typeof artifact.ref !== 'string' || !artifact.ref.trim()) {
+            throw new Error('Invalid closeout artifact entry');
+          }
+        }
+      }
+      let reviewRounds: number | null = existing.outcome.reviewRounds ?? null;
+      let reviewNotes: string[] = [];
+      let redactionCount = 0;
+      if (input.reviewFeedback !== undefined) {
+        if (!input.reviewFeedback || typeof input.reviewFeedback !== 'object' || Array.isArray(input.reviewFeedback)) {
+          throw new Error('Closeout reviewFeedback must be an object');
+        }
+        if (input.reviewFeedback.rounds !== undefined) {
+          if (typeof input.reviewFeedback.rounds !== 'number'
+            || !Number.isSafeInteger(input.reviewFeedback.rounds)
+            || input.reviewFeedback.rounds < 0
+            || input.reviewFeedback.rounds > HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS) {
+            throw new Error(`Closeout reviewFeedback.rounds must be an integer between 0 and ${HELPER_CLOSEOUT_MAX_REVIEW_ROUNDS}`);
+          }
+          reviewRounds = input.reviewFeedback.rounds;
+        }
+        const cleanedNotes = sanitizeCloseoutList(input.reviewFeedback.notes, 'reviewFeedback.notes');
+        reviewNotes = cleanedNotes.items;
+        redactionCount += cleanedNotes.redactionCount;
+      }
+
+      const cleanedSummary = cleanHelperEvalText(input.summary.trim(), HELPER_CLOSEOUT_MAX_SUMMARY_CHARS);
+      redactionCount += cleanedSummary.redactionCount;
+      const cleanedLearnings = sanitizeCloseoutList(input.learnings, 'learnings');
+      redactionCount += cleanedLearnings.redactionCount;
+      const cleanedGotchas = sanitizeCloseoutList(input.gotchas, 'gotchas');
+      redactionCount += cleanedGotchas.redactionCount;
+
+      const suppliedArtifacts: HelperArtifactRef[] = [];
+      for (const artifact of input.artifacts ?? []) {
+        const cleanedRef = cleanHelperEvalText(artifact.ref.trim(), 500);
+        redactionCount += cleanedRef.redactionCount;
+        suppliedArtifacts.push({ kind: artifact.kind, ref: artifact.ref.trim() });
+      }
+      const artifacts = helperArtifactRefs('', [...existing.outcome.artifacts, ...suppliedArtifacts]);
+      const record = structuredClone(existing);
+      const markdown = renderCloseoutMarkdown({
+        record,
+        summary: cleanedSummary.text,
+        artifacts,
+        learnings: cleanedLearnings.items,
+        gotchas: cleanedGotchas.items,
+        reviewRounds,
+        reviewNotes,
+      });
+      const bytes = Buffer.byteLength(markdown, 'utf8');
+      if (bytes > HELPER_CLOSEOUT_MAX_BYTES) {
+        throw new Error('Helper closeout exceeds 16 KiB UTF-8 size cap');
+      }
+
+      const file = `${record.evalId}.md`;
+      const writtenAtMs = this.now();
+      await this.atomicWriteCloseout(file, markdown);
+
+      record.outcome.artifacts = artifacts;
+      if (reviewRounds !== null) record.outcome.reviewRounds = reviewRounds;
+      record.outcome.closeout = {
+        present: true,
+        writtenAtMs,
+        bytes,
+        redactionCount,
+        file,
+      };
+      await this.append(record);
+      await this.prune();
+      await this.writeIndex();
+      return {
+        evalId: record.evalId,
+        helperId: record.helperId,
+        file,
+        writtenAtMs,
+        bytes,
+        redactionCount,
+        artifactCount: artifacts.length,
+        reviewRounds,
+      };
     });
   }
 
@@ -590,10 +873,88 @@ export class HelperEvalsStore {
     });
   }
 
+  /** Read-only snapshot of all retained eval records without creating storage directories if absent. */
+  async listAll(): Promise<HelperLifecycleEvalRecord[]> {
+    await this.tail;
+    if (!this.loaded) {
+      await this.assertOutsideGitWorktree();
+      const rootStat = await fsp.lstat(this.root).catch((err: NodeJS.ErrnoException): undefined => {
+        if (err.code === 'ENOENT') return undefined;
+        throw err;
+      });
+      if (!rootStat) return [];
+    }
+    return this.serial(async () => (
+      [...this.records.values()]
+        .sort((a, b) => a.execution.createdAtMs - b.execution.createdAtMs)
+        .map((record) => structuredClone(record))
+    ));
+  }
+
+  /** Read-only closeout Markdown reader with no-follow, identity, and 16 KiB size checks. */
+  async readCloseout(evalId: string): Promise<string | undefined> {
+    if (!UUID_RE.test(evalId)) throw new Error('Invalid helper eval closeout identifier');
+    await this.tail;
+    await this.assertOutsideGitWorktree();
+    const rootStat = await fsp.lstat(this.root).catch((err: NodeJS.ErrnoException): undefined => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+    if (!rootStat) return undefined;
+    const closeoutsStat = await fsp.lstat(this.closeoutsRoot).catch((err: NodeJS.ErrnoException): undefined => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+    if (!closeoutsStat) return undefined;
+    const rootId = await verifyExistingContainedDir(this.baseDir, this.root);
+    if (this.rootIdentity && !sameExactFileIdentity(rootId, this.rootIdentity)) {
+      throw new Error('Helper eval directory identity changed');
+    }
+    const closeoutsId = await verifyExistingContainedDir(this.root, this.closeoutsRoot);
+    if (this.closeoutsIdentity && !sameExactFileIdentity(closeoutsId, this.closeoutsIdentity)) {
+      throw new Error('Helper eval closeouts directory identity changed');
+    }
+    const fileName = `${evalId}.md`;
+    const filePath = this.closeoutFile(fileName);
+    const expected = await fsp.lstat(filePath, { bigint: true }).catch((err: NodeJS.ErrnoException): undefined => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+    if (!expected) return undefined;
+    if (expected.isSymbolicLink() || !expected.isFile() || expected.nlink !== 1n) {
+      throw new Error('Unsafe helper eval closeout file');
+    }
+    if (expected.size > BigInt(HELPER_CLOSEOUT_MAX_BYTES)) {
+      throw new Error('Helper closeout exceeds 16 KiB UTF-8 size cap');
+    }
+    const handle = await fs.promises.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const actual = await handle.stat({ bigint: true });
+      if (!sameExactFileIdentity(expected, actual) || actual.nlink !== 1n) {
+        throw new Error('Helper eval closeout file identity changed');
+      }
+      if (actual.size > BigInt(HELPER_CLOSEOUT_MAX_BYTES)) {
+        throw new Error('Helper closeout exceeds 16 KiB UTF-8 size cap');
+      }
+      const data = await handle.readFile();
+      if (data.length > HELPER_CLOSEOUT_MAX_BYTES) {
+        throw new Error('Helper closeout exceeds 16 KiB UTF-8 size cap');
+      }
+      return data.toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  }
+
   async flush(): Promise<void> { await this.tail; }
 }
 
 let defaultStore: HelperEvalsStore | undefined;
+
+export function getHelperEvalsStore(): HelperEvalsStore {
+  defaultStore ??= new HelperEvalsStore();
+  return defaultStore;
+}
 
 /** No disk await on a lifecycle tool's critical path, including synchronous setup failures. */
 export function captureHelperEval(operation: (store: HelperEvalsStore) => Promise<void>): void {
