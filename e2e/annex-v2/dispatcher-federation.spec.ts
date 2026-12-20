@@ -319,7 +319,7 @@ test('remote requests triage locally, send correlated outcomes and wait once acr
       sourceRequest: await capture(async () => (await remoteRequests(a.controller)).find((r) => r.id === sent.id)),
       outboxDiagnostics: await capture(async () => {
         const safeString = (value: unknown): string | undefined =>
-          typeof value === 'string' && value.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(value) ? value : undefined;
+          typeof value === 'string' && value.length <= 128 && ![...value].some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || (c >= 0x7f && c <= 0x9f); }) ? value : undefined;
         const safeBoolean = (value: unknown): boolean | undefined => typeof value === 'boolean' ? value : undefined;
         const safeRecord = (value: unknown): value is Record<string, unknown> =>
           value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
