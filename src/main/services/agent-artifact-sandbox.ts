@@ -3,6 +3,10 @@ import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
 import { app, BrowserWindow, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import { createHash, randomUUID } from 'crypto';
 import { once } from 'node:events';
+import * as http from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network';
 import { HtmlPreviewBudget } from './html-preview-budget';
 import { artifactJson, artifactOperation, type ArtifactOperation } from './agent-artifact/validation';
@@ -54,7 +58,7 @@ export interface ArtifactEntry { name: string; bytes: Uint8Array }
 /** Admitted bytes only: never resolves, opens or falls back to a filesystem path. */
 export class AgentArtifactManifest {
   private readonly files = new Map<string, { bytes: Buffer; mime: string }>();
-  readonly origin = `https://${randomUUID()}.agent-artifact.invalid`;
+  readonly origin = `http://${randomUUID()}.agent-artifact.invalid`;
   readonly binding: Readonly<ArtifactBinding>;
   constructor(binding: ArtifactBinding, entries: readonly ArtifactEntry[]) {
     this.binding = Object.freeze({ ...binding });
@@ -93,6 +97,93 @@ export class AgentArtifactManifest {
     return new Response(new Uint8Array(entry.bytes), { headers });
   }
 }
+/** A per-view authenticated HTTP transport keeps companions inside Chromium's real CorsURLLoader. */
+export class AgentArtifactManifestProxy {
+  private readonly server: http.Server;
+  private readonly sockets = new Set<Socket>();
+  private closed = false;
+  private closing?: Promise<void>;
+  private pending = 0;
+  constructor(private readonly options: { live(): boolean; respond(request: Request): Promise<Response> }, token: string) {
+    const authorization = 'Basic ' + Buffer.from('clubhouse:' + token).toString('base64');
+    this.server = http.createServer({ maxHeaderSize: 8192 }, (incoming, outgoing) => {
+      void (async () => {
+        if (incoming.headers['proxy-authorization'] !== authorization) {
+          outgoing.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="Agent Artifact"', Connection: 'close' });
+          outgoing.end(); return;
+        }
+        if (this.closed || !this.options.live() || incoming.method !== 'GET' || incoming.headers.cookie !== undefined || incoming.headers.authorization !== undefined || incoming.headers['transfer-encoding'] !== undefined || Number(incoming.headers['content-length'] || 0) !== 0 || this.pending >= 16) {
+          outgoing.writeHead(403); outgoing.end(); return;
+        }
+        let url: URL;
+        try { url = new URL(incoming.url || ''); }
+        catch { // telemetry-exempt: malformed private proxy targets receive a bounded denial.
+          outgoing.writeHead(403); outgoing.end(); return;
+        }
+        if (url.protocol !== 'http:' || url.username || url.password || url.hash || url.href !== incoming.url || incoming.headers.host !== url.host) {
+          outgoing.writeHead(403); outgoing.end(); return;
+        }
+        this.pending++;
+        try {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(incoming.headers)) {
+            if (value !== undefined && !['proxy-authorization', 'proxy-connection', 'connection', 'host'].includes(key)) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+          }
+          const response = await this.options.respond(new Request(url.href, { headers, credentials: 'omit' }));
+          if (outgoing.destroyed || this.closed || !this.options.live()) { await response.body?.cancel(); outgoing.destroy(); return; }
+          if (response.type === 'error') { outgoing.writeHead(403); outgoing.end(); return; }
+          const responseHeaders: Record<string, string> = Object.create(null);
+          response.headers.forEach((value, key) => { responseHeaders[key] = value; });
+          outgoing.writeHead(response.status, responseHeaders);
+          if (response.body) await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>), outgoing, { signal: AbortSignal.timeout(15000) });
+          else outgoing.end();
+        } finally { this.pending--; }
+      })().catch(() => { // telemetry-exempt: private proxy failures never export resource URLs, bodies or native errors.
+        if (outgoing.destroyed) return;
+        if (outgoing.headersSent) outgoing.destroy();
+        else { outgoing.writeHead(403); outgoing.end(); }
+      });
+    });
+    this.server.maxConnections = 16;
+    this.server.requestTimeout = 15000;
+    this.server.headersTimeout = 10000;
+    this.server.on('connection', (socket) => {
+      this.sockets.add(socket);
+      socket.once('close', () => this.sockets.delete(socket));
+      socket.on('error', () => { /* telemetry-exempt: socket failures are private transport refusals. */ });
+    });
+    this.server.on('connect', (_request, socket) => socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+    this.server.on('upgrade', (_request, socket) => socket.destroy());
+    this.server.on('clientError', (_error, socket) => socket.destroy());
+  }
+  async start(): Promise<number> {
+    if (this.closed) throw new Error('agent-artifact:retired');
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(0, '127.0.0.1', () => { this.server.off('error', reject); resolve(); });
+    });
+    return (this.server.address() as AddressInfo).port;
+  }
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
+    if (!this.server.listening) return Promise.resolve();
+    this.closing = once(this.server, 'close', { signal: AbortSignal.timeout(5000) }).then(() => {});
+    this.server.close();
+    return this.closing;
+  }
+}
+
+/** Electron's HTTPS protocol interception bypasses native CORS; never synthesize upstream permission. */
+export function agentArtifactRemoteCorsAllowed(request: Request, response: Response): boolean {
+  const mode = request.headers.get('sec-fetch-mode'), destination = request.headers.get('sec-fetch-dest');
+  if (mode === 'no-cors' && destination && destination !== 'empty') return true;
+  const origin = response.headers.get('access-control-allow-origin');
+  return request.credentials !== 'include' && (origin === '*' || origin === 'null');
+}
+
 export interface ArtifactAuthorization {
   guest: WebContents; frame: WebFrameMain; documentGeneration: string; url: string; live: boolean;
 }
@@ -164,6 +255,7 @@ export interface AgentArtifactSandbox {
   readonly guest: BrowserWindow;
   readonly manifest: AgentArtifactManifest;
   readonly documentGeneration: string;
+  readonly manifestPort: number;
   /** Host UI only; changing consent always destroys the old document and fences callbacks. */
   load(remote?: boolean): Promise<void>;
   notify(revision: number): void;
@@ -203,12 +295,36 @@ export async function openAgentArtifactSandbox(options: {
   const live = () => !closed && !options.owner.isDestroyed() && options.owner.mainFrame === ownerFrame && options.owner.getOSProcessId() === ownerPid;
   const retire = () => { void close().catch(() => { console.warn('Agent artifact session scrub failed; slot retired'); }); };
   const proxy = new HtmlPreviewProxy({ allowed: () => live() && remote, exceeded: retire }, randomUUID());
+  const manifestToken = randomUUID();
+  let manifestPort = 0;
+  const serve = async (request: Request): Promise<Response> => {
+    if (!live()) return new Response('', { status: 410 });
+    if (request.url === manifest.origin + '/bootstrap' && request.method === 'GET') return new Response('<!doctype html><title>Preparing Agent Artifact</title>', { headers: { ...agentArtifactHeaders(false, 'text/html'), 'Content-Security-Policy': agentArtifactCsp(false).replace(/script-src [^;]+/, "script-src 'none'") } });
+    if (request.url.startsWith(manifest.origin + '/')) {
+      servedBytes += manifest.bytesFor(request.url);
+      if (++resourceCount > 1024 || servedBytes > 32 * 1024 * 1024) { retire(); return new Response('', { status: 413 }); }
+      return manifest.response(request, remote);
+    }
+    if (!remote || new URL(request.url).hostname.endsWith('.agent-artifact.invalid') || !htmlPreviewNetworkUrl(request.url)) return new Response('', { status: 403 });
+    try {
+      const response = await proxy.resource(request, controller.signal);
+      if (new URL(request.url).protocol === 'https:' && !agentArtifactRemoteCorsAllowed(request, response)) {
+        await response.body?.cancel();
+        return Response.error();
+      }
+      return response;
+    } catch { // telemetry-exempt: bounded denial; never report private URLs, bodies or native network errors.
+      return Response.error();
+    }
+  };
+  const manifestProxy = new AgentArtifactManifestProxy({ live, respond: serve }, manifestToken);
   const close = (): Promise<void> => {
     if (closed) return closing || Promise.resolve();
     closed = true;
     credit = null;
     controller.abort();
     proxy.close();
+    const manifestClosed = manifestProxy.close().then(() => true, () => false);
     if (timer) clearInterval(timer);
     options.owner.off('destroyed', ownerGone);
     options.owner.off('render-process-gone', ownerGone);
@@ -229,6 +345,7 @@ export async function openAgentArtifactSandbox(options: {
         throw new Error('agent-artifact:termination');
       }
       await waitForAgentArtifactTermination(child);
+      if (!(await manifestClosed)) throw new Error('agent-artifact:termination');
       await ses.closeAllConnections();
       await ses.clearData();
       await ses.clearStorageData();
@@ -237,7 +354,6 @@ export async function openAgentArtifactSandbox(options: {
       await ses.clearHostResolverCache();
       await ses.clearAuthCache();
       ses.protocol.unhandle('https');
-      ses.protocol.unhandle('http');
       acquiredSlot.state = 'available';
     })().then(finish, fail);
     return closing;
@@ -245,7 +361,8 @@ export async function openAgentArtifactSandbox(options: {
   const ownerGone = retire;
   try {
     const port = await proxy.start();
-    await ses.setProxy({ mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port};socks=127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' });
+    manifestPort = await manifestProxy.start();
+    await ses.setProxy({ mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${manifestPort};https=127.0.0.1:${port};socks=127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' });
     ses.setPermissionRequestHandler((_guest, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
     ses.setDevicePermissionHandler(() => false);
@@ -266,7 +383,7 @@ export async function openAgentArtifactSandbox(options: {
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
       const headers = { ...details.requestHeaders };
       const speculative = Object.entries(headers).some(([key, value]) => /^(sec-)?purpose$/i.test(key) && /prefetch|prerender/i.test(String(value)));
-      for (const key of Object.keys(headers)) if (/^(cookie|authorization|proxy-authorization|referer)$/i.test(key)) delete headers[key];
+      for (const key of Object.keys(headers)) if (/^(cookie|authorization|referer)$/i.test(key) || (/^proxy-authorization$/i.test(key) && new URL(details.url).protocol !== 'http:')) delete headers[key];
       callback({ cancel: !live() || speculative, requestHeaders: headers });
     });
     ses.webRequest.onHeadersReceived((details, callback) => {
@@ -274,20 +391,8 @@ export async function openAgentArtifactSandbox(options: {
       for (const key of Object.keys(headers)) if (/^set-cookie2?$/i.test(key)) delete headers[key];
       callback({ responseHeaders: headers });
     });
-    for (const scheme of ['https', 'http']) ses.protocol.handle(scheme, async (request) => {
-      if (!live()) return new Response('', { status: 410 });
-      if (request.url === manifest.origin + '/bootstrap' && request.method === 'GET') return new Response('<!doctype html><title>Preparing Agent Artifact</title>', { headers: { ...agentArtifactHeaders(false, 'text/html'), 'Content-Security-Policy': agentArtifactCsp(false).replace(/script-src [^;]+/, "script-src 'none'") } });
-      if (request.url.startsWith(manifest.origin + '/')) {
-        servedBytes += manifest.bytesFor(request.url);
-        if (++resourceCount > 1024 || servedBytes > 32 * 1024 * 1024) { retire(); return new Response('', { status: 413 }); }
-        return manifest.response(request, remote);
-      }
-      if (!remote || new URL(request.url).hostname.endsWith('.agent-artifact.invalid') || !htmlPreviewNetworkUrl(request.url)) return new Response('', { status: 403 });
-      try { return await proxy.resource(request, controller.signal); }
-      catch { // telemetry-exempt: bounded denial; never report private URLs/paths/page content.
-        return new Response('', { status: 403 });
-      }
-    });
+    // HTTP companions must traverse NetworkService/CorsURLLoader, never protocol.handle.
+    ses.protocol.handle('https', serve);
     if (!live()) throw new Error('agent-artifact:owner');
     window = new BrowserWindow({ show: false, webPreferences: {
       session: ses, preload: options.preload, sandbox: true, contextIsolation: true, webSecurity: true,
@@ -297,6 +402,11 @@ export async function openAgentArtifactSandbox(options: {
       additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
     } });
     const child = window.webContents;
+    child.on('login', (event, _details, authInfo, callback) => {
+      event.preventDefault();
+      if (live() && authInfo.isProxy && authInfo.host === '127.0.0.1' && authInfo.port === manifestPort && authInfo.scheme.toLowerCase() === 'basic') callback('clubhouse', manifestToken);
+      else callback();
+    });
     child.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     child.setWindowOpenHandler(() => ({ action: 'deny' }));
     child.on('will-navigate', (event) => event.preventDefault());
@@ -346,7 +456,7 @@ export async function openAgentArtifactSandbox(options: {
     }, 1000);
     timer.unref();
     const result: AgentArtifactSandbox = {
-      guest: window, manifest,
+      guest: window, manifest, manifestPort,
       get documentGeneration() { return generation; },
       load: async (consent = false) => {
         if (!live()) throw new Error('agent-artifact:retired');

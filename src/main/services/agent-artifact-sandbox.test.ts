@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import * as http from 'node:http';
 vi.mock('electron', () => ({ app: {}, BrowserWindow: vi.fn(), ipcMain: {}, session: {}, webContents: {} }));
-import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
+import { AGENT_ARTIFACT_GUARD, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
 import { artifactJson, artifactOperation, artifactKey } from './agent-artifact/validation';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 
@@ -46,7 +47,7 @@ describe('agent artifact sealed opaque profile', () => {
 
 describe('agent artifact native document authorization', () => {
   const make = () => {
-    const frame = { parent: null, url: 'https://view.agent-artifact.invalid/index.html' };
+    const frame = { parent: null, url: 'http://view.agent-artifact.invalid/index.html' };
     const guest = { mainFrame: frame, isDestroyed: () => false };
     const authorization = { guest, frame, url: frame.url, documentGeneration: 'host-generation', live: true } as unknown as ArtifactAuthorization;
     const event = { sender: guest, senderFrame: frame } as unknown as IpcMainInvokeEvent;
@@ -76,7 +77,7 @@ describe('agent artifact native document authorization', () => {
     Object.defineProperty(authorization.guest, 'isDestroyed', { value: () => true, configurable: true });
     expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
     Object.defineProperty(authorization.guest, 'isDestroyed', { value: () => false });
-    Object.defineProperty(authorization.frame, 'url', { value: 'https://replaced.agent-artifact.invalid/index.html', configurable: true });
+    Object.defineProperty(authorization.frame, 'url', { value: 'http://replaced.agent-artifact.invalid/index.html', configurable: true });
     expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
     Object.defineProperty(authorization.frame, 'url', { get: () => { throw new Error('Detached native frame'); } });
     expect(authorizeAgentArtifact(authorization, event, 'host-generation')).toBe(false);
@@ -150,5 +151,91 @@ describe('agent artifact native termination fence', () => {
     const refused = expect(waitForAgentArtifactTermination(child as unknown as WebContents)).rejects.toThrow('agent-artifact:termination');
     child.emit('destroyed');
     await refused;
+  });
+});
+
+
+function manifestRequest(port: number, url: string, headers: Record<string, string> = {}, method = 'GET') {
+  return new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+    const request = http.request({ host: '127.0.0.1', port, path: url, method, agent: false,
+      headers: { Host: new URL(url).host, ...headers }, signal: AbortSignal.timeout(5000) }, response => {
+      let body = '';
+      response.setEncoding('utf8'); response.on('data', chunk => { body += chunk; });
+      response.once('error', reject);
+      response.once('end', () => resolve({ status: response.statusCode!, headers: response.headers, body }));
+    });
+    request.once('error', reject); request.end();
+  });
+}
+describe('agent artifact authenticated manifest HTTP transport', () => {
+  it.each([false, true])('serves only sealed credentialless companions after exact proxy authentication (remote=%s)', async remote => {
+    const manifest = new AgentArtifactManifest(binding, entries());
+    const respond = vi.fn(async (request: Request) => manifest.response(request, remote));
+    const proxy = new AgentArtifactManifestProxy({ live: () => true, respond }, 'proof-token');
+    const port = await proxy.start();
+    const authorization = { 'Proxy-Authorization': 'Basic ' + Buffer.from('clubhouse:proof-token').toString('base64') };
+    try {
+      expect(manifest.origin).toMatch(/^http:\/\/[a-z0-9-]+\.agent-artifact\.invalid$/);
+      const challenge = await manifestRequest(port, manifest.origin + '/data.json');
+      expect(challenge.status).toBe(407); expect(challenge.headers['proxy-authenticate']).toBe('Basic realm="Agent Artifact"');
+      expect((await manifestRequest(port, manifest.origin + '/data.json', { 'Proxy-Authorization': 'Basic wrong' })).status).toBe(407);
+      expect(respond).not.toHaveBeenCalled();
+      const accepted = await manifestRequest(port, manifest.origin + '/data.json', { ...authorization, Origin: 'null' });
+      expect(accepted.status).toBe(200); expect(accepted.body).toBe('{"ok":true}');
+      expect(accepted.headers['access-control-allow-origin']).toBe('null');
+      expect(accepted.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(respond.mock.calls[0][0].headers.has('proxy-authorization')).toBe(false);
+      for (const headers of [{ Cookie: 'secret' }, { Cookie: '' }, { Authorization: 'secret' }, { Authorization: '' }]) {
+        expect((await manifestRequest(port, manifest.origin + '/data.json', { ...authorization, ...headers })).status).toBe(403);
+      }
+      expect(respond).toHaveBeenCalledOnce();
+      expect((await manifestRequest(port, manifest.origin + '/data.json', authorization, 'POST')).status).toBe(403);
+      expect((await manifestRequest(port, manifest.origin + '/app.js?version=old', authorization)).status).toBe(403);
+      expect((await manifestRequest(port, 'http://other.agent-artifact.invalid/data.json', authorization)).status).toBe(403);
+      expect((await manifestRequest(port, manifest.origin + '/folder/../data.json', authorization)).status).toBe(403);
+    } finally { await proxy.close(); }
+  });
+  it('destroys in-flight loopback sockets before its close fence resolves and never restarts', async () => {
+    const manifest = new AgentArtifactManifest(binding, entries());
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const proxy = new AgentArtifactManifestProxy({ live: () => true, respond: async request => {
+      entered(); await held; return manifest.response(request, false);
+    } }, 'proof-token');
+    const port = await proxy.start();
+    const refused = expect(manifestRequest(port, manifest.origin + '/data.json', { 'Proxy-Authorization': 'Basic ' + Buffer.from('clubhouse:proof-token').toString('base64') })).rejects.toThrow();
+    try {
+      await started; await proxy.close(); release(); await refused;
+      await expect(proxy.start()).rejects.toThrow('agent-artifact:retired');
+    } finally { release(); await proxy.close(); }
+  });
+  it('refuses live requests after owner revocation without consulting admitted resources', async () => {
+    let live = true;
+    const manifest = new AgentArtifactManifest(binding, entries());
+    const respond = vi.fn(async (request: Request) => manifest.response(request, false));
+    const proxy = new AgentArtifactManifestProxy({ live: () => live, respond }, 'proof-token');
+    const port = await proxy.start(); live = false;
+    try {
+      const reply = await manifestRequest(port, manifest.origin + '/data.json', { 'Proxy-Authorization': 'Basic ' + Buffer.from('clubhouse:proof-token').toString('base64') });
+      expect(reply.status).toBe(403); expect(respond).not.toHaveBeenCalled();
+    } finally { await proxy.close(); }
+  });
+});
+describe('agent artifact HTTPS interception explicit CORS boundary', () => {
+  const request = (mode = 'cors', destination = 'empty', credentials: RequestCredentials = 'omit') => new Request('https://public.example/data', { credentials, headers: { 'sec-fetch-mode': mode, 'sec-fetch-dest': destination } });
+  it.each(['*', 'null'])('honors only upstream credentialless ACAO %s', origin => {
+    expect(agentArtifactRemoteCorsAllowed(request(), new Response('public', { headers: { 'Access-Control-Allow-Origin': origin } }))).toBe(true);
+  });
+  it('rejects omitted/mismatched/duplicate ACAO and credentialed requests', () => {
+    expect(agentArtifactRemoteCorsAllowed(request(), new Response('private'))).toBe(false);
+    expect(agentArtifactRemoteCorsAllowed(new Request('https://public.example/data'), new Response('private'))).toBe(false);
+    for (const origin of ['https://other.example', 'null, *']) expect(agentArtifactRemoteCorsAllowed(request(), new Response('private', { headers: { 'Access-Control-Allow-Origin': origin } }))).toBe(false);
+    expect(agentArtifactRemoteCorsAllowed(request('cors', 'empty', 'include'), new Response('private', { headers: { 'Access-Control-Allow-Origin': '*' } }))).toBe(false);
+    expect(agentArtifactRemoteCorsAllowed(request('no-cors'), new Response('private'))).toBe(false);
+    expect(agentArtifactRemoteCorsAllowed(request('cors', 'font'), new Response('font'))).toBe(false);
+  });
+  it('keeps classic no-CORS resource loads distinct from fetch/XHR permission', () => {
+    expect(agentArtifactRemoteCorsAllowed(request('no-cors', 'script'), new Response('classic'))).toBe(true);
   });
 });

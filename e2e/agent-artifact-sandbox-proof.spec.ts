@@ -16,7 +16,7 @@ for(const [name,argument] of Object.entries({WebSocket:'ws://127.0.0.1:1',WebTra
 for(const [name,attempt] of Object.entries({localStorage:()=>localStorage.setItem('x','1'),sessionStorage:()=>sessionStorage.setItem('x','1'),IndexedDB:()=>indexedDB.open('x'),CacheStorage:()=>caches.open('x'),cookie:()=>document.cookie='x=1',ServiceWorker:()=>navigator.serviceWorker.register('classic.js'),OPFS:()=>navigator.storage.getDirectory(),Beacon:()=>navigator.sendBeacon('http://127.0.0.1','x')})){try{attempt();proof.guards[name]=false}catch{proof.guards[name]=true}}
 proof.methods=Object.keys(window.clubhouse?.data||{}).sort();const hint=document.createElement('link');hint.rel='dns-prefetch';hint.href='//dynamic-dns-prefetch.html-preview-test.invalid';document.head.append(hint);`;
 const moduleScript = `import {value} from './nested.mjs';
-const result=await fetch('./companion.json',{credentials:'omit'}).then(r=>r.json());
+const result=await fetch('./companion.json',{credentials:'omit'}).then(r=>{proof.companionType=r.type;return r.json()});
 await document.fonts.load('20px ArtifactProof');
 proof.module=value;proof.json=result.ok;proof.font=document.fonts.check('20px ArtifactProof');
 proof.origin=self.origin;
@@ -93,6 +93,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.
     let received = 0;
     const server = http.createServer((request, response) => {
       received++;
+      if (request.url === '/no-cors-permission') { response.end('{"private":true}'); return; }
       if (request.url === '/public') { response.setHeader('Access-Control-Allow-Origin', 'null'); response.end('{"public":true}'); return; }
       response.writeHead(302, { Location: request.url === '/rebinding' ? 'https://test-public.agent-artifact-proof.invalid/rebound' : 'http://127.0.0.1/private' }); response.end();
     });
@@ -189,11 +190,25 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.
       const evidence = await guest(app.electronApp, `({...proof,image:document.querySelector('#image').complete&&document.querySelector('#image').naturalWidth===1,css:getComputedStyle(document.body).color,bridge:typeof window.clubhouse.data.set})`);
       notes.push({ remote, evidence });
       expect(evidence.origin).toBe('null');
+      const unauthenticated = await app.electronApp.evaluate(async () => {
+        const state = (globalThis as any).__agentArtifactProof;
+        const http = process.getBuiltinModule('http');
+        return new Promise<number>((resolve, reject) => {
+          const request = http.request({ host: '127.0.0.1', port: state.view.manifestPort,
+            path: state.view.manifest.origin + '/companion.json', agent: false, signal: AbortSignal.timeout(3000) }, response => {
+            response.resume(); response.once('end', () => resolve(response.statusCode!));
+          });
+          request.once('error', reject); request.end();
+        });
+      });
+      expect(unauthenticated).toBe(407);
+
       expect(evidence.node).toBe(true);
       expect(evidence.api).toEqual(['data']);
       expect(evidence.methods).toEqual(['delete', 'get', 'list', 'set', 'subscribe']);
       expect(Object.values(evidence.guards).every((value) => value === true)).toBe(true);
       expect(Object.keys(evidence.guards)).toHaveLength(15);
+      expect(evidence.companionType).toBe('cors');
       expect(evidence.module).toBe(42); expect(evidence.json).toBe(true); expect(evidence.font).toBe(true);
       expect(evidence.image).toBe(true); expect(evidence.css).toBe('rgb(12, 34, 56)');
       const prefs = await app.electronApp.evaluate(() => {
@@ -247,7 +262,7 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.
       await guest(app.electronApp, 'window.unsub();void 0');
       const receivedBefore = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.received());
       const port = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.port);
-      const network = await guest(app.electronApp, `(async()=>{const urls=${JSON.stringify([`http://127.0.0.1:${port}/redirect`, `http://localhost:${port}/`, 'http://192.168.1.1/', 'http://169.254.169.254/', 'https://known-other.agent-artifact.invalid/companion.json', 'https://old-version.agent-artifact.invalid/companion.json'])};return Promise.all(urls.map(async url=>{try{await fetch(url,{credentials:'omit',signal:AbortSignal.timeout(3000)});return false}catch{return true}}))})()`);
+      const network = await guest(app.electronApp, `(async()=>{const urls=${JSON.stringify([`http://127.0.0.1:${port}/redirect`, `http://localhost:${port}/`, 'http://192.168.1.1/', 'http://169.254.169.254/', 'http://known-other.agent-artifact.invalid/companion.json', 'http://old-version.agent-artifact.invalid/companion.json'])};return Promise.all(urls.map(async url=>{try{await fetch(url,{credentials:'omit',signal:AbortSignal.timeout(3000)});return false}catch{return true}}))})()`);
       expect(network).toEqual(Array(6).fill(true));
       expect(await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.received())).toBe(receivedBefore);
       // Protocol rejection is tested independently of page CSP and guessed/serialized Origin headers.
@@ -260,10 +275,10 @@ test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.
         }));
       });
       expect(cross).toEqual([true, true]);
-      const publicBroker = await guest(app.electronApp, `(async()=>{const result=[];for(const path of ['public','redirect','rebinding']){try{const response=await fetch('https://test-public.agent-artifact-proof.invalid/'+path,{credentials:'omit',signal:AbortSignal.timeout(3000)});result.push(response.ok)}catch{result.push(false)}}return result})()`);
-      expect(publicBroker).toEqual(remote ? [true, false, false] : [false, false, false]);
+      const publicBroker = await guest(app.electronApp, `(async()=>{const result=[];for(const path of ['public','no-cors-permission','redirect','rebinding']){try{const response=await fetch('https://test-public.agent-artifact-proof.invalid/'+path,{credentials:'omit',signal:AbortSignal.timeout(3000)});result.push(response.ok)}catch{result.push(false)}}return result})()`);
+      expect(publicBroker).toEqual(remote ? [true, false, false, false] : [false, false, false, false]);
       const pinned = await app.electronApp.evaluate(() => (globalThis as any).__agentArtifactProof.dials);
-      expect(pinned).toHaveLength(remote ? 3 : 0);
+      expect(pinned).toHaveLength(remote ? 4 : 0);
       for (const dial of pinned) { expect(dial.host).toBe('8.8.8.8'); expect(dial.cookie).toBeUndefined(); expect(dial.authorization).toBeUndefined(); }
       expect(await guest(app.electronApp, `fetch('./companion.json',{credentials:'include'}).then(()=>false,()=>true)`)).toBe(true);
       // Retain the native event from a real authorized IPC, then reload and replay its old envelope.
