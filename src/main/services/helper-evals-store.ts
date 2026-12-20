@@ -1,6 +1,6 @@
 /** Device-local, deterministic lifecycle capture (#5937). No model calls or content telemetry. */
 import { randomUUID } from 'crypto';
-import { constants } from 'fs';
+import fs, { constants } from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import {
@@ -234,7 +234,7 @@ export class HelperEvalsStore {
     const missing: string[] = [];
     let canonical = this.root;
     while (true) {
-      const resolved = await fsp.realpath(ancestor).catch((err: NodeJS.ErrnoException) => {
+      const resolved = await fsp.realpath(ancestor).catch((err: NodeJS.ErrnoException): undefined => {
         if (err.code === 'ENOENT') return undefined;
         throw err;
       });
@@ -248,7 +248,7 @@ export class HelperEvalsStore {
     for (const base of [this.root, canonical]) {
       for (let cursor = base; !checked.has(cursor); cursor = path.dirname(cursor)) {
         checked.add(cursor);
-        const marker = await fsp.lstat(path.join(cursor, '.git')).catch((err: NodeJS.ErrnoException) => {
+        const marker = await fsp.lstat(path.join(cursor, '.git')).catch((err: NodeJS.ErrnoException): undefined => {
           if (err.code === 'ENOENT') return undefined;
           throw err;
         });
@@ -266,7 +266,7 @@ export class HelperEvalsStore {
 
   private async fileStat(name: string) {
     await this.verifyRoot();
-    const stat = await fsp.lstat(this.file(name), { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+    const stat = await fsp.lstat(this.file(name), { bigint: true }).catch((err: NodeJS.ErrnoException): undefined => {
       if (err.code === 'ENOENT') return undefined;
       throw err;
     });
@@ -279,7 +279,7 @@ export class HelperEvalsStore {
     const expected = await this.fileStat(name);
     if (!expected) return;
     if (expected.size > BigInt(this.segmentMaxBytes)) throw new Error('Helper eval segment exceeds byte limit');
-    const handle = await fsp.open(this.file(name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const handle = await fs.promises.open(this.file(name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const actual = await handle.stat({ bigint: true });
       if (!sameExactFileIdentity(expected, actual) || actual.nlink !== 1n) throw new Error('Helper eval file identity changed');
@@ -317,7 +317,7 @@ export class HelperEvalsStore {
   private async atomicWrite(name: string, body: string): Promise<void> {
     await this.fileStat(name);
     const temporary = `${name}.${randomUUID()}.tmp`;
-    const handle = await fsp.open(this.file(temporary), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    const handle = await fs.promises.open(this.file(temporary), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
     try {
       try {
         await this.verifyRoot();
@@ -357,7 +357,7 @@ export class HelperEvalsStore {
       await this.compact(name);
       return;
     }
-    const handle = await fsp.open(this.file(name), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
+    const handle = await fs.promises.open(this.file(name), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
     try {
       const actual = await handle.stat({ bigint: true });
       const opened = await this.fileStat(name);
@@ -478,7 +478,7 @@ export class HelperEvalsStore {
 
   private serial<T>(operation: () => Promise<T>): Promise<T> {
     const pending = this.tail.then(async () => { await this.initialize(); return operation(); });
-    this.tail = pending.then(() => undefined, () => { this.loaded = false; });
+    this.tail = pending.then((): void => undefined, (): void => { this.loaded = false; });
     return pending;
   }
 

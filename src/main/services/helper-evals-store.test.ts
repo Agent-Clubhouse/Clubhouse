@@ -1,3 +1,4 @@
+import fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -400,7 +401,7 @@ describe('bounded routing, segments and restart replay', () => {
     const oldIndex = await fsp.readFile(path.join(store.root, 'index.json'), 'utf8');
     await fsp.truncate(file, HELPER_EVAL_MAX_SEGMENT_BYTES + 1);
     const reopened = new HelperEvalsStore({ baseDir, now: () => now });
-    const open = vi.spyOn(fsp, 'open');
+    const open = vi.spyOn(fs.promises, 'open');
     await expect(reopened.wake('helper')).rejects.toThrow('Helper eval segment exceeds byte limit');
     expect(open).not.toHaveBeenCalled();
     expect((await fsp.stat(file)).size).toBe(HELPER_EVAL_MAX_SEGMENT_BYTES + 1);
@@ -446,7 +447,7 @@ describe('fail-soft capture boundary', () => {
 
   it('recovers after a failed disk append and does not publish an index for missing data', async () => {
     await start();
-    const open = vi.spyOn(fsp, 'open').mockRejectedValueOnce(Object.assign(new Error('write failed'), { code: 'ENOSPC' }));
+    const open = vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(Object.assign(new Error('write failed'), { code: 'ENOSPC' }));
     await expect(store.wake('helper')).rejects.toThrow();
     open.mockRestore();
     await store.wake('helper');
