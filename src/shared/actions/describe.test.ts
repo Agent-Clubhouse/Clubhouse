@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cronToPresetFields, describeAction, describeStep, describeTrigger, presetToCron, suggestActionName, type ActionNames } from './describe';
+import { cronToPresetFields, EVENT_LABELS, eventPhrase, describeAction, describeStep, describeTrigger, presetToCron, suggestActionName, type ActionNames } from './describe';
 import type { ActionStep, ActionTrigger } from './types';
 
 const names: ActionNames = {
@@ -20,6 +20,17 @@ describe('presets', () => {
 });
 
 describe('describeTrigger', () => {
+  it('describes no progress with its threshold, source and suggested name', () => {
+    const trigger = { kind: 'event', event: 'agent.no_progress', source: { kind: 'agent', agentId: 'a1' }, delayMinutes: 5 } as const;
+    expect(eventPhrase('agent.no_progress')).toBe('makes no progress');
+    expect(EVENT_LABELS['agent.no_progress']).toBe('Makes no progress for a while');
+    expect(describeTrigger(trigger, names)).toBe('release-lead makes no progress for 5 minutes');
+    expect(describeTrigger({ ...trigger, delayMinutes: undefined, delaySeconds: 30, source: { kind: 'project', projectId: 'p1' } }, names))
+      .toBe('any agent in web makes no progress for 30 seconds');
+    expect(suggestActionName({ trigger, steps: [{ kind: 'notify', text: 'Check' }] }, names))
+      .toBe('When release-lead makes no progress, notify you');
+  });
+
   it('describes seconds debounce, general coalescing and sliding throttle', () => {
     const trigger = { kind: 'event', event: 'git.commit', source: { kind: 'project', projectId: 'p1' } } as const;
     expect(describeTrigger({ ...trigger, delaySeconds: 30, throttle: { maxRuns: 2, perMinutes: 5 } }, names))

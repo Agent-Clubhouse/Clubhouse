@@ -110,6 +110,7 @@ const EVENT_PHRASES: Record<ActionEventKind, string> = {
   'agent.turn_ended': 'finishes a turn',
   'agent.turn_failed': 'has a turn fail',
   'agent.idle': 'goes idle',
+  'agent.no_progress': 'makes no progress',
   'agent.waiting': 'waits on you',
   'agent.error': 'hits an error',
   'agent.compacted': 'compacts its context',
@@ -144,6 +145,7 @@ export const EVENT_LABELS: Record<ActionEventKind, string> = {
   'agent.turn_ended': 'Finishes a turn',
   'agent.turn_failed': 'Has a turn fail',
   'agent.idle': 'Goes idle for a while',
+  'agent.no_progress': 'Makes no progress for a while',
   'agent.waiting': 'Waits on you',
   'agent.error': 'Hits an error',
   'agent.compacted': 'Compacts its context',
@@ -203,6 +205,7 @@ export function describeTrigger(trigger: ActionTrigger, names: ActionNames = NO_
     : trigger.delayMinutes ? formatMinutes(trigger.delayMinutes) : undefined;
   let description = trigger.event === 'agent.idle'
     ? `${subject} goes idle for ${delay ?? formatMinutes(0)}`
+    : trigger.event === 'agent.no_progress' ? `${subject} makes no progress for ${delay ?? formatMinutes(0)}`
     : delay ? `${delay} after ${what}` : `When ${what}`;
   if (src.kind === 'any') description += `, grouped for ${trigger.coalesceSeconds ?? DEFAULT_COALESCE_SECONDS} seconds from the first ${trigger.event === 'agent.quick_finished' ? 'finish' : 'turn'}`;
   else if (trigger.coalesceSeconds !== undefined) description += `, grouped for ${trigger.coalesceSeconds} seconds from the first event`;
@@ -277,7 +280,7 @@ export function suggestActionName(a: { trigger: ActionTrigger; steps: ActionStep
   let lead: string;
   if (t.kind === 'schedule') lead = describeTrigger(t, names);
   else if (t.kind === 'once') lead = 'Once';
-  else if (t.event === 'agent.idle') lead = `When ${sourceText(t.source, names)} goes idle`;
+  else if (t.event === 'agent.idle' || t.event === 'agent.no_progress') lead = `When ${sourceText(t.source, names)} ${eventPhrase(t.event)}`;
   else lead = `After ${describeTrigger({ ...t, delayMinutes: undefined, delaySeconds: undefined }, names).replace(/^When /, '')}`;
   const name = `${lead}, ${firstLower}`;
   return name.length > 80 ? `${name.slice(0, 79)}…` : name;
