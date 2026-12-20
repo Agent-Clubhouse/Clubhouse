@@ -1,10 +1,13 @@
+import { requestCanvasHubSelection as requestCanvasSelection } from './canvasHubNavigation';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCanvasStore } from '../plugins/builtin/canvas/canvas-store';
-import { applyCanvasSelection, requestCanvasSelection, canvasSelectionToken, cancelCanvasSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
+import { applyCanvasSelection, canvasSelectionToken, cancelCanvasSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
+import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 
 function request() {
+  useChromeStore.setState({ newAgent: null });
   useProjectStore.setState({ activeProjectId: 'project-a' });
   useUIStore.setState({ explorerTab: 'plugin:canvas', activeHostId: null, dispatcherOpen: false });
   requestCanvasSelection('project-a');

@@ -1,4 +1,5 @@
 import { CanvasHubView } from './CanvasHubView';
+import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
 import { useEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
@@ -44,7 +45,7 @@ const SURFACE_FOR_MODE: Record<SidebarMode, ChromeSurface> = {
 
 function AppPluginContent({ pluginId }: { pluginId: string }) {
   // A core app view (Group Projects) is the app's own: no plugin gating, and it never reaches the plugin host.
-  const CoreView = pluginId === 'canvas' ? CanvasHubView : coreAppViewFor(pluginId);
+  const CoreView = pluginId === CANVAS_HUB_VIEW_ID ? CanvasHubView : coreAppViewFor(pluginId);
   return CoreView ? <CoreView /> : <GatedAppPlugin pluginId={pluginId} />;
 }
 

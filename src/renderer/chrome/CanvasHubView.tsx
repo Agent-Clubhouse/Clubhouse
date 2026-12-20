@@ -3,7 +3,8 @@ import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { createScopedStorage } from '../plugins/plugin-api-storage';
 import { getProjectCanvasStore, useAppCanvasStore } from '../plugins/builtin/canvas/main';
-import { requestCanvasSelection } from '../plugins/builtin/canvas/canvas-hub-selection';
+import { requestCanvasHubSelection } from './canvasHubNavigation';
+import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { rendererLog } from '../plugins/renderer-logger';
 import { switchHost } from './hosts';
 import { openAppView } from './openAppView';
@@ -11,10 +12,11 @@ import { openAppView } from './openAppView';
 interface Board { id: string; name: string }
 interface Section { projectId?: string; name: string; boards: Board[]; error?: boolean }
 const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue';
-export function openCanvasHub() { openAppView('canvas'); }
+export function openCanvasHub() { openAppView(CANVAS_HUB_VIEW_ID); }
 function openCanvas(projectId?: string, canvasId?: string) {
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
-  const sameView = useUIStore.getState().explorerTab === 'plugin:canvas' && useProjectStore.getState().activeProjectId === (projectId ?? null) && useUIStore.getState().activeHostId === null;
+  const route = projectId ? 'plugin:canvas' : 'plugin:app:canvas';
+  const sameView = useUIStore.getState().explorerTab === route && useProjectStore.getState().activeProjectId === (projectId ?? null) && useUIStore.getState().activeHostId === null;
   if (sameView && store.getState().loadError) return;
   switchHost(null);
   if (sameView && store.getState().loaded && !store.getState().loadError) {
@@ -22,8 +24,8 @@ function openCanvas(projectId?: string, canvasId?: string) {
     else store.getState().addCanvas();
   }
   useProjectStore.getState().setActiveProject(projectId ?? null);
-  useUIStore.getState().setExplorerTab('plugin:canvas', projectId);
-  if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasSelection(projectId, canvasId);
+  useUIStore.getState().setExplorerTab(route, projectId);
+  if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasHubSelection(projectId, canvasId);
 }
 function useSections() {
   const projects = useProjectStore(s => s.projects);
@@ -32,7 +34,7 @@ function useSections() {
     let cancelled = false;
     const scopes = [{ projectId: undefined as string | undefined, name: 'App canvases', path: undefined as string | undefined },
       ...projects.map(p => ({ projectId: p.id, name: p.displayName || p.name, path: p.path }))];
-    setSections(scopes.map(scope => ({ ...scope, boards: [] })));
+    setSections(scopes.map(scope => ({ ...scope, boards: [] as Board[] })));
     const unsubscribes = scopes.map(scope => {
       const store = scope.projectId ? getProjectCanvasStore(scope.projectId) : useAppCanvasStore;
       let revision = 0;
@@ -46,6 +48,7 @@ function useSections() {
           const boards = Array.isArray(raw) ? raw.filter((b): b is Board => !!b && typeof b.id === 'string' && typeof b.name === 'string') : [];
           section = { ...scope, boards };
         } catch (error) {
+          // telemetry-exempt: This read-only inventory logs the failed scope through the renderer logger and displays an inline error.
           rendererLog('canvas', 'error', 'Canvas hub inventory failed', { meta: { error: String(error) } });
           section = { ...scope, boards: [], error: true };
         }

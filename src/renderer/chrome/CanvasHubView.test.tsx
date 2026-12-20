@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { openAppView } from './openAppView';
 import { CanvasHubView, CanvasSwitcher } from './CanvasHubView';
 import { useProjectStore } from '../stores/projectStore';
 import { useAppCanvasStore } from '../plugins/builtin/canvas/main';
@@ -34,4 +35,11 @@ describe.each(['hub', 'switcher'] as const)('live Canvas inventory in the %s', s
     act(() => { useAppCanvasStore.getState().removeCanvas(id); });
     expect(screen.queryByRole(role, { name: label('Renamed board') })).toBeNull();
   });
+});
+
+it('opens the distinct hub route from All canvases', async () => {
+  await act(async () => { render(<CanvasSwitcher />); });
+  fireEvent.click(screen.getByRole('button', { name: /^Switch canvas:/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^All canvases$/ }));
+  expect(openAppView).toHaveBeenCalledWith('canvas-hub');
 });
