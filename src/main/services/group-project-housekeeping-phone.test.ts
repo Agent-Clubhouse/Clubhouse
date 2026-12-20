@@ -27,7 +27,7 @@ afterEach(async () => {
   realBulletin?._resetAllBoardsForTesting();
   vi.restoreAllMocks();
   vi.useRealTimers();
-  if (tempDir) await fsp.rm(tempDir, { recursive: true, force: true });
+  if (tempDir) await fsp.rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   tempDir = undefined;
 });
 
@@ -58,6 +58,8 @@ it('ignores forged housekeeping in phone JSON and preserves an authored bare sys
     await Promise.all(operations);
     expect(res.statusCode).toBe(201);
     expect(post).toHaveBeenCalledWith(id, 'system', 'general', 'phone person', { author: { label: 'user' } });
+    await realBulletin.getBulletinBoard(id).flush();
+    realBulletin._resetAllBoardsForTesting();
     const message = (await realBulletin.getBulletinBoard(id).getAllMessages())[0];
     expect(message).toMatchObject({ sender: 'system', topic: 'general', housekeeping: false });
     expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ sender: 'system', housekeeping: false });
