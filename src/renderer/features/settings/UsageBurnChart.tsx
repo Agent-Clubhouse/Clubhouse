@@ -97,6 +97,14 @@ function buildGeometry(samples: readonly QuotaHistorySampleV2[]): ChartGeometry 
   };
 }
 
+function validSamples(samples: readonly QuotaHistorySampleV2[] | undefined): QuotaHistorySampleV2[] {
+  if (!Array.isArray(samples)) return [];
+  return samples.filter(
+    (s) => !!s && typeof s.at === 'number' && Number.isFinite(s.at) && s.at >= 0
+      && typeof s.usedPercent === 'number' && Number.isFinite(s.usedPercent),
+  );
+}
+
 export interface UsageBurnChartProps {
   providerName: string;
   quotaKind: 'reader' | 'unknown';
@@ -106,7 +114,7 @@ export interface UsageBurnChartProps {
 
 export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: UsageBurnChartProps) {
   const list = series ?? [];
-  const defaultIndex = Math.max(0, list.findIndex((s) => s.samples.length >= 2));
+  const defaultIndex = Math.max(0, list.findIndex((s) => validSamples(s.samples).length >= 2));
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   if (quotaKind === 'unknown') {
@@ -118,10 +126,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
   }
 
   const activeSeries = list.find((s) => s.windowKey === selectedKey) ?? list[defaultIndex];
-  const samples = activeSeries?.samples ?? [];
-  const validCeiling = ceiling !== undefined && Number.isFinite(ceiling) && ceiling >= 0 && ceiling <= 100 ? Math.round(ceiling) : undefined;
-
-  if (!activeSeries || samples.length < 2) {
+  if (!activeSeries) {
     return (
       <p className={`${settingsHelp} py-2`} data-testid="usage-burn-chart-empty">
         Not enough quota history yet. At least 2 readings are needed to plot a 15-day burn chart.
@@ -129,8 +134,43 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
     );
   }
 
-  const geo = buildGeometry(samples);
+  const samples = validSamples(activeSeries.samples);
   const windowName = seriesDisplayName(activeSeries);
+  const validCeiling = ceiling !== undefined && Number.isFinite(ceiling) && ceiling >= 0 && ceiling <= 100 ? Math.round(ceiling) : undefined;
+
+  const header = list.length > 1 ? (
+    <div className="flex flex-wrap gap-1.5 mb-2" role="group" aria-label="Burn history window">
+      {list.map((item) => {
+        const selected = item.windowKey === activeSeries.windowKey;
+        return (
+          <button
+            key={item.windowKey}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => setSelectedKey(item.windowKey)}
+            className={`px-2 py-0.5 text-xs rounded border ${selected ? 'bg-surface-1 border-surface-2 text-ctp-text' : 'border-surface-1 text-ctp-subtext0'}`}
+          >
+            {seriesDisplayName(item)}
+          </button>
+        );
+      })}
+    </div>
+  ) : (
+    <div className="text-xs text-ctp-subtext0 mb-1.5">{windowName}</div>
+  );
+
+  if (samples.length < 2) {
+    return (
+      <div className="py-2">
+        {list.length > 1 && header}
+        <p className={`${settingsHelp} py-2`} data-testid="usage-burn-chart-empty">
+          Not enough quota history yet. At least 2 readings are needed to plot a 15-day burn chart.
+        </p>
+      </div>
+    );
+  }
+
+  const geo = buildGeometry(samples);
   const ceilingY = validCeiling !== undefined ? PAD_TOP + ((100 - validCeiling) / 100) * PLOT_H : undefined;
   const resetSummary = geo.resetLines.length > 0
     ? `, ${geo.resetLines.length} ${geo.resetLines.length === 1 ? 'reset' : 'resets'}`
@@ -140,26 +180,7 @@ export function UsageBurnChart({ providerName, quotaKind, series, ceiling }: Usa
 
   return (
     <div className="py-2" data-testid="usage-burn-chart">
-      {list.length > 1 ? (
-        <div className="flex flex-wrap gap-1.5 mb-2" role="group" aria-label="Burn history window">
-          {list.map((item) => {
-            const selected = item.windowKey === activeSeries.windowKey;
-            return (
-              <button
-                key={item.windowKey}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => setSelectedKey(item.windowKey)}
-                className={`px-2 py-0.5 text-xs rounded border ${selected ? 'bg-surface-1 border-surface-2 text-ctp-text' : 'border-surface-1 text-ctp-subtext0'}`}
-              >
-                {seriesDisplayName(item)}
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="text-xs text-ctp-subtext0 mb-1.5">{windowName}</div>
-      )}
+      {header}
 
       <svg
         role="img"

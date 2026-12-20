@@ -83,4 +83,54 @@ describe('UsageBurnChart', () => {
     fireEvent.click(screen.getByRole('button', { name: /5-hour/i }));
     expect(screen.getByTestId('usage-burn-summary')).toHaveTextContent('Latest: 55% used');
   });
+
+  it('keeps the window selector visible when switching to a 1-point window so the user can switch back', () => {
+    const series: ProviderQuotaHistorySeries[] = [
+      {
+        windowKey: 'weekly',
+        label: 'Weekly',
+        samples: [
+          { at: BASE - DAY_MS, usedPercent: 15, resetsAt: BASE + 6 * DAY_MS },
+          { at: BASE, usedPercent: 42, resetsAt: BASE + 6 * DAY_MS },
+        ],
+      },
+      {
+        windowKey: 'fiveHour',
+        label: '5-hour',
+        samples: [
+          { at: BASE, usedPercent: 10, resetsAt: BASE + 5 * 3_600_000 },
+        ],
+      },
+    ];
+
+    render(<UsageBurnChart providerName="Codex" quotaKind="reader" series={series} />);
+    expect(screen.getByTestId('usage-burn-summary')).toHaveTextContent('Latest: 42% used');
+
+    fireEvent.click(screen.getByRole('button', { name: /5-hour/i }));
+    expect(screen.getByTestId('usage-burn-chart-empty')).toBeVisible();
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getByRole('button', { name: /Weekly/i })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: /Weekly/i }));
+    expect(screen.getByTestId('usage-burn-chart')).toBeVisible();
+    expect(screen.getByTestId('usage-burn-summary')).toHaveTextContent('Latest: 42% used');
+  });
+
+  it('filters non-finite sample coordinates defensively before plotting SVG', () => {
+    const series: ProviderQuotaHistorySeries[] = [{
+      windowKey: 'weekly',
+      label: 'Weekly',
+      samples: [
+        { at: Number.NaN, usedPercent: 50, resetsAt: null },
+        { at: BASE - DAY_MS, usedPercent: Number.POSITIVE_INFINITY, resetsAt: null },
+        { at: BASE - DAY_MS, usedPercent: 20, resetsAt: BASE + 6 * DAY_MS },
+        { at: BASE, usedPercent: 120, resetsAt: BASE + 6 * DAY_MS },
+      ],
+    }];
+
+    render(<UsageBurnChart providerName="Codex" quotaKind="reader" series={series} />);
+    const line = screen.getByTestId('usage-burn-line');
+    expect(line.getAttribute('points')).not.toContain('NaN');
+    expect(screen.getByTestId('usage-burn-summary')).toHaveTextContent('Latest: 100% used · Peak: 100% used · 2 readings');
+  });
 });

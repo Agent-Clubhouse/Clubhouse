@@ -29,7 +29,7 @@ import * as quotaHistoryService from './quota-history';
 const DAY_MS = 24 * 60 * 60_000;
 const HISTORY_LOOKBACK_MS = 15 * DAY_MS;
 const MAX_HISTORY_SERIES_PER_PROVIDER = 12;
-const MAX_HISTORY_SAMPLES_PER_SERIES = 240;
+const MAX_HISTORY_SAMPLES_PER_SERIES = 360;
 
 /**
  * The parsed `core:usage` lines of the local log files; an unreadable line is
@@ -106,6 +106,22 @@ function sanitizeHistorySample(raw: QuotaHistorySampleV2): QuotaHistorySampleV2 
   };
 }
 
+function selectUniformIndices(sortedIndices: readonly number[], limit: number): number[] {
+  if (sortedIndices.length <= limit) return [...sortedIndices];
+  if (limit <= 1) return [sortedIndices[0]];
+  if (limit === 2) return [sortedIndices[0], sortedIndices[sortedIndices.length - 1]];
+  const out: number[] = [sortedIndices[0]];
+  const lastIdx = sortedIndices.length - 1;
+  for (let k = 1; k < limit - 1; k++) {
+    const pos = Math.round((k * lastIdx) / (limit - 1));
+    const clamped = Math.min(lastIdx - 1, Math.max(1, pos));
+    const value = sortedIndices[clamped];
+    if (value !== out[out.length - 1]) out.push(value);
+  }
+  out.push(sortedIndices[lastIdx]);
+  return out;
+}
+
 function boundHistorySamples(samples: readonly QuotaHistorySampleV2[], maxSamples: number): QuotaHistorySampleV2[] {
   const ordered = samples
     .map(sanitizeHistorySample)
@@ -119,14 +135,17 @@ function boundHistorySamples(samples: readonly QuotaHistorySampleV2[], maxSample
       keep.add(i);
     }
   }
+  const sortedKeep = [...keep].sort((a, b) => a - b);
+  if (sortedKeep.length > maxSamples) {
+    return selectUniformIndices(sortedKeep, maxSamples).map((i) => ordered[i]);
+  }
   if (keep.size < maxSamples) {
     const step = (ordered.length - 1) / (maxSamples - 1);
     for (let k = 1; k < maxSamples - 1 && keep.size < maxSamples; k++) {
       keep.add(Math.round(k * step));
     }
   }
-  const kept = [...keep].sort((a, b) => a - b).map((i) => ordered[i]);
-  return kept.length > maxSamples ? kept.slice(-maxSamples) : kept;
+  return [...keep].sort((a, b) => a - b).map((i) => ordered[i]);
 }
 
 function historyWindowMeta(windowKey: string, bars: readonly QuotaBar[]): { label: string; group?: string } {

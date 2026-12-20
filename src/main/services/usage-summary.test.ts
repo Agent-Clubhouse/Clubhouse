@@ -193,4 +193,31 @@ describe('readUsageSummary', () => {
     expect(byId['copilot-cli']).not.toHaveProperty('quotaHistory');
     expect(historyV2).not.toHaveBeenCalledWith('copilot-cli', expect.anything());
   });
+
+  it('uniformly thins dense multi-reset 15-day series without truncating the oldest days or endpoints', async () => {
+    const DAY_MS = 24 * 60 * 60_000;
+    const start = NOW - 15 * DAY_MS;
+    const epochs = 200; // >360 boundary-adjacent points across 15 days
+    const step = (15 * DAY_MS) / epochs;
+    const dense = Array.from({ length: epochs }, (_, e) => {
+      const epochStart = Math.round(start + e * step);
+      const epochEnd = Math.round(start + (e + 1) * step);
+      return [
+        { at: epochStart, usedPercent: 5 + (e % 20), resetsAt: epochEnd },
+        { at: Math.round(epochStart + step * 0.5), usedPercent: 80, resetsAt: epochEnd },
+      ];
+    }).flat();
+    dense[dense.length - 1] = { at: NOW, usedPercent: 64, resetsAt: NOW + 3_600_000 };
+
+    const historyV2 = vi.fn((id: string) => (id === 'codex-cli' ? { fiveHour: dense } : {}));
+    const summary = await readUsageSummary(1, { dir, now: NOW, readQuota: vi.fn(async () => quota), historyV2: historyV2 as never, linesRecorded: true });
+    const series = summary.providers.find((p) => p.id === 'codex-cli')?.quotaHistory?.[0];
+
+    expect(series).toBeDefined();
+    expect(series!.samples.length).toBeLessThanOrEqual(360);
+    expect(series!.samples[0]).toEqual(dense[0]);
+    expect(series!.samples[series!.samples.length - 1]).toEqual(dense[dense.length - 1]);
+    // Full 15-day span is preserved (never tail-truncated).
+    expect(series!.samples[series!.samples.length - 1].at - series!.samples[0].at).toBe(15 * DAY_MS);
+  });
 });
