@@ -30,6 +30,16 @@ import type { AccessLevel } from '../../../shared/agent-access';
 import type { HelperDifficulty, HelperRouting } from '../../../shared/helper-routing';
 import type { QuickAgentOwner } from '../../../shared/types';
 
+type DeliveryOptions = Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'beforeInput' | 'stillAllowed' | 'clientQueue' | 'restartQueue'>;
+type DeliveryMessage = ReturnType<typeof actionMessage> & { admission?: () => boolean };
+
+/** Use retained queue release checks only for a payload containing pending interaction text. */
+export function guardedMessageOptions(options?: DeliveryOptions, admission?: () => boolean): DeliveryOptions | undefined {
+  if (!admission) return options;
+  const check = () => { if (!admission()) throw new Error('The pending interaction or its read permission changed before delivery.'); };
+  return { delivery: 'queued', ...options, clientQueue: true, restartQueue: true, beforeInput: check, stillAllowed: check };
+}
+
 export interface StepDeps {
   remoteMessage?(target: string, message: string, ctx: StepContext): Promise<ActionStepResult>;
   agentExists(agentId: string): boolean;
@@ -38,7 +48,7 @@ export interface StepDeps {
   isRunning(agentId: string): boolean;
   project(projectId: string): { id: string; path: string; orchestrator?: string; name: string } | undefined;
   /** wakeWiredAgent's JSON result: status, and whether a mission was delivered. */
-  wake(req: { callerId: string; targetId: string; targetName: string; mission?: string; missionRouted?: RoutedMessagePart[] }): Promise<{ ok: boolean; status?: string; messageDelivered?: boolean; text: string }>;
+  wake(req: { callerId: string; targetId: string; targetName: string; mission?: string; missionRouted?: RoutedMessagePart[]; admission?: () => boolean }): Promise<{ ok: boolean; status?: string; messageDelivered?: boolean; text: string }>;
   sleep(req: { callerId: string; targetId: string; targetName: string }): Promise<{ ok: boolean; status?: string; text: string }>;
   startQuick(req: { project: { id: string; path: string }; cwd: string; prompt: string; orchestrator: string; model?: string; difficulty?: HelperDifficulty; owner: ActionOwner; access: AccessLevel; headless: true; requiresClubhouseTools?: boolean; name: string; quickOwner: QuickAgentOwner; parentAgentId?: string; chain: string[] }): Promise<{ id: string; name: string; routing?: HelperRouting }>;
   notify(title: string, body: string): { shown: boolean; reason?: string };
@@ -68,6 +78,9 @@ export interface StepDeps {
 }
 
 export interface DispatcherStepDelivery {
+  /** Delivery-only refresh after an asynchronous app gate. */
+  stallSummary?: StepContext['stallSummary'];
+  stallAdmission?: () => boolean;
   /** Whose grants the wake follows: the owning agent, or the Dispatcher itself for its own and Clubhouse's actions. */
   senderId: string;
   targetId: string;
@@ -78,7 +91,7 @@ export interface DispatcherStepDelivery {
   owner: ActionOwner;
   text: string;
   routed: RoutedMessagePart[];
-  messageOptions?: Pick<RuntimeSendOptions, 'delivery' | 'actionQueue'>;
+  messageOptions?: DeliveryOptions;
 }
 
 const BUSY: ReadonlySet<ChatSessionState> = new Set(['starting', 'running', 'waiting_permission', 'waiting_input']);
@@ -89,7 +102,7 @@ const SLEEP_WAIT_MS = 10 * 60 * 1000;
 type Delivered = 'delivered' | 'queued' | 'not_running' | 'stopping';
 
 /** Send text to a running agent. A busy chat agent gets it queued for its next turn. */
-async function deliver(targetId: string, text: string, routed: RoutedMessagePart[], options?: Pick<RuntimeSendOptions, 'delivery' | 'actionQueue'>): Promise<Delivered> {
+async function deliver(targetId: string, text: string, routed: RoutedMessagePart[], options?: DeliveryOptions): Promise<Delivered> {
   const runtime = getAgentRuntime(targetId);
   if (!runtime?.isRunning()) return 'not_running';
   const busy = runtime.kind === 'chat' && BUSY.has(runtime.getState());
@@ -151,6 +164,14 @@ function happenedOf(ctx: StepContext): string | undefined {
   return ctx.trigger?.kind === 'event' ? ctx.trigger.detail : undefined;
 }
 
+async function deliveryMessage(ctx: StepContext, text: string): Promise<DeliveryMessage> {
+  const stall = ctx.stallSummary ? await ctx.stallSummary() : undefined;
+  const happened = stall ? stall.summary : happenedOf(ctx);
+  return { ...actionMessage(ctx.action.name, text, happened, !!(stall || ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device),
+    ...(stall?.admission && { admission: stall.admission }),
+  };
+}
+
 export function createStepRunner(deps: StepDeps): StepRunner {
   const fail = (step: ActionStep, detail: string, agentId?: string): ActionStepResult => ({ kind: step.kind, outcome: 'failed', detail, ...(agentId && { agentId }) });
   const done = (step: ActionStep, detail: string, extra: { agentId?: string; projectId?: string; delivery?: ActionStepResult['delivery']; routing?: HelperRouting } = {}): ActionStepResult => ({ kind: step.kind, outcome: 'done', detail, ...extra });
@@ -160,7 +181,7 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       ? deps.waitForRunning(id, ms)
       : waitForRunning(id, ms, inputReadiness ? (agentId) => inputReadiness(agentId) === 'running' : undefined);
 
-  function messageOptions(step: ActionStep, ctx: StepContext): Pick<RuntimeSendOptions, 'delivery' | 'actionQueue'> | undefined {
+  function messageOptions(step: ActionStep, ctx: StepContext): DeliveryOptions | undefined {
     if (step.kind !== 'message') return undefined;
     return {
       ...(step.delivery === 'steer' && { delivery: 'auto' as const }),
@@ -180,7 +201,9 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     const callerId = `action:${ctx.action.id}`;
     // Its next events count as caused by this run, for loop protection.
     setAgentChain(id, ctx.chain);
-    const msg = text ? actionMessage(ctx.action.name, text, happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device) : undefined;
+    const bodyText = text || (ctx.stallSummary ? 'This action woke you.' : undefined);
+    let msg: DeliveryMessage | undefined = bodyText ? ctx.stallSummary ? await deliveryMessage(ctx, bodyText)
+      : actionMessage(ctx.action.name, bodyText, happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device) : undefined;
     if (deps.dispatcher?.is(id)) {
       if (step.kind === 'message' && !deps.isRunning(id)) {
         const refused = deps.wakeRefusal?.(ctx.action.owner, id);
@@ -194,8 +217,9 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         if (!await waitUntilRunning(id, START_WAIT_MS)) {
           return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
         }
+        if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
       }
-      const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
+      const delivery = await deliver(id, msg.text, msg.routed, guardedMessageOptions(messageOptions(step, ctx), msg.admission));
       if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
       if (delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
       if (delivery === 'stopping') return fail(step, `Couldn’t deliver the message: ${name} was going to sleep.`, id);
@@ -203,7 +227,12 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     }
     const refused = step.kind === 'message' ? deps.wakeRefusal?.(ctx.action.owner, id) : null;
     if (refused) return { ...fail(step, `${name} is asleep, so the message wasn\u2019t sent. ${refused}`, id), refusal: 'rights_refused' };
-    const wake = () => deps.wake({ callerId, targetId: id, targetName: name, ...(msg && { mission: msg.text, missionRouted: msg.routed }) });
+    const wake = async () => {
+      if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
+      // Guarded summaries enter through sendMessage after wake, so even a concurrent
+      // wake/next-turn queue retains its final release checks. No pending text is a mission.
+      return deps.wake({ callerId, targetId: id, targetName: name, ...(msg && !msg.admission && { mission: msg.text, missionRouted: msg.routed }), ...(msg?.admission && { admission: msg.admission }) });
+    };
     let result = await wake();
     if (result.ok && result.status === 'stopping') {
       await new Promise<void>((resolve) => setTimeout(resolve, STOP_RETRY_MS));
@@ -215,9 +244,16 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if (!await waitUntilRunning(id, START_WAIT_MS)) {
         return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
       }
-      const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
+      if (ctx.stallSummary && bodyText) msg = await deliveryMessage(ctx, bodyText);
+      const delivery = await deliver(id, msg.text, msg.routed, guardedMessageOptions(messageOptions(step, ctx), msg.admission));
       if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
       if (delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
+      return fail(step, `Couldn’t deliver the message to ${name}: it stopped before delivery.`, id);
+    }
+    if (msg?.admission && bodyText) {
+      msg = await deliveryMessage(ctx, bodyText);
+      const delivery = await deliver(id, msg.text, msg.routed, guardedMessageOptions(messageOptions(step, ctx), msg.admission));
+      if (delivery === 'queued' || delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
       return fail(step, `Couldn’t deliver the message to ${name}: it stopped before delivery.`, id);
     }
     if (msg && result.messageDelivered === false) return fail(step, `Couldn’t deliver the message to ${name}.`, id);
@@ -225,10 +261,10 @@ export function createStepRunner(deps: StepDeps): StepRunner {
   }
 
   /** A wake or message for the Dispatcher, through its one delivery path (#3037). */
-  async function toDispatcher(step: ActionStep, ctx: StepContext, id: string, name: string, msg: { text: string; routed: RoutedMessagePart[] } | undefined): Promise<ActionStepResult> {
+  async function toDispatcher(step: ActionStep, ctx: StepContext, id: string, name: string, msg: DeliveryMessage | undefined): Promise<ActionStepResult> {
     if (!msg && deps.isRunning(id)) return done(step, `${name} was already awake`, { agentId: id });
     const owner = ctx.action.owner;
-    const body = msg ?? actionMessage(ctx.action.name, 'This action woke you.', happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device);
+    const body: DeliveryMessage = msg ?? actionMessage(ctx.action.name, 'This action woke you.', happenedOf(ctx), !!(ctx.trigger?.agentIds || ctx.trigger?.sourceAgentId || ctx.trigger?.events || ctx.trigger?.device), ctx.trigger?.device);
     const options = messageOptions(step, ctx);
     try {
       const delivery = await deps.dispatcher!.deliver({
@@ -239,6 +275,8 @@ export function createStepRunner(deps: StepDeps): StepRunner {
         actionId: ctx.action.id,
         actionName: ctx.action.name,
         owner,
+        ...(ctx.stallSummary && { stallSummary: ctx.stallSummary }),
+        ...(body.admission && { stallAdmission: body.admission }),
         text: body.text,
         routed: body.routed,
         ...(options && { messageOptions: options }),
@@ -263,7 +301,9 @@ export function createStepRunner(deps: StepDeps): StepRunner {
       if ('agentId' in step && parseAgentAddress(step.agentId).machine) {
         if (step.kind !== 'message') return fail(step, 'Remote targets support message steps only.', step.agentId);
         if (!deps.remoteMessage) return fail(step, 'Remote message delivery is unavailable.', step.agentId);
-        const msg = actionMessage(ctx.action.name, step.text, happenedOf(ctx), true, ctx.trigger?.device);
+        // Annex outbox delivery cannot retain the local source fence. Never materialize
+        // pending question/permission text for a remote target, even while authorized.
+        const msg = actionMessage(ctx.action.name, step.text, ctx.stallGenericSummary ?? happenedOf(ctx), true, ctx.trigger?.device);
         return deps.remoteMessage(step.agentId, msg.text, ctx);
       }
       switch (step.kind) {
@@ -340,7 +380,8 @@ export function createStepRunner(deps: StepDeps): StepRunner {
           }
         }
         case 'notify': {
-          const shown = deps.notify(ctx.action.name, step.text);
+          const text = ctx.stallSummary ? (await deliveryMessage(ctx, step.text)).text : step.text;
+          const shown = deps.notify(ctx.action.name, text);
           return done(step, shown.shown ? 'Notified you' : `Not shown: ${shown.reason ?? 'notifications are off'}`);
         }
       }

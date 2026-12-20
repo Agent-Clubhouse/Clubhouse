@@ -68,6 +68,7 @@ global:sleep_helper readOnly=false destructive=true openWorld=false
 global:wake_helper readOnly=false destructive=false openWorld=false
 global:list_projects readOnly=true destructive=false openWorld=false
 global:message_parent readOnly=false destructive=false openWorld=false
+global:write_helper_closeout readOnly=false destructive=false openWorld=false
 global:transfer_helper readOnly=false destructive=false openWorld=false
 global:list_models readOnly=true destructive=false openWorld=true
 global:list_agents readOnly=true destructive=false openWorld=false

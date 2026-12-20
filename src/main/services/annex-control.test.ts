@@ -2642,6 +2642,23 @@ describe('capacity-providers feature (#3799)', () => {
   });
 });
 
+describe('quota-forecasts feature (#5935)', () => {
+  it('is agreed when both sides offer it, and fails closed when closed or unnegotiated', async () => {
+    const { requesterWs } = await connected(['request', 'quota-forecasts']);
+    expect(control.peerAgreedFeature(TARGET, 'quota-forecasts')).toBe(true);
+    expect(control.peerAgreedFeature(REQUESTER, 'quota-forecasts')).toBe(true);
+    requesterWs.close(1000, '');
+    await flush();
+    expect(control.peerAgreedFeature(TARGET, 'quota-forecasts')).toBe(false);
+  });
+
+  it('is not agreed with an older peer that never offers quota-forecasts', async () => {
+    await connected(['request', 'subscribe', 'ws-control', 'bulk', 'capacity-providers']);
+    expect(control.peerAgreedFeature(TARGET, 'quota-forecasts')).toBe(false);
+    expect(control.peerAgreedFeature(REQUESTER, 'quota-forecasts')).toBe(false);
+  });
+});
+
 describe('read-only live control status (#3961)', () => {
   it('projects negotiated features and subscription lifetime, with no credentials or endpoints', async () => {
     const { requesterWs } = await connected(['request', 'subscribe']);

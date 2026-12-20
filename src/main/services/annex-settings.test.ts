@@ -222,3 +222,50 @@ describe('passive Annex status settings (#3961)', () => {
     expect(fs.promises.writeFile).not.toHaveBeenCalled();
   });
 });
+
+describe('opt-in sharedQuotaPools setting (#5935)', () => {
+  const peerA = Array(32).fill('aa').join(':');
+  const peerB = Array(32).fill('bb').join(':');
+
+  beforeEach(() => {
+    resetAllSettingsStoresForTests();
+    vi.clearAllMocks();
+  });
+
+  it('defaults to empty/off and never auto-merges peers', async () => {
+    const { getSharedQuotaPools, sharedQuotaPeersForProvider } = await import('./annex-settings');
+    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    expect(getSharedQuotaPools()).toEqual({});
+    expect(sharedQuotaPeersForProvider('claude-code')).toEqual([]);
+  });
+
+  it('normalizes fingerprints, deduplicates providers, and drops invalid entries', async () => {
+    const { getSharedQuotaPools, sharedQuotaPeersForProvider } = await import('./annex-settings');
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
+      enableServer: true,
+      enableClient: true,
+      sharedQuotaPools: {
+        [peerA.toUpperCase()]: ['codex-cli', 'claude-code', 'claude-code', 'bad@email.com', '__proto__'],
+        'not-a-fingerprint': ['claude-code'],
+        [peerB]: [],
+      },
+    }));
+    expect(getSharedQuotaPools()).toEqual({ [peerA]: ['claude-code', 'codex-cli'] });
+    expect(sharedQuotaPeersForProvider('claude-code')).toEqual([peerA]);
+    expect(sharedQuotaPeersForProvider('antigravity-cli')).toEqual([]);
+  });
+
+  it('toggles per-peer/per-provider opt-in cleanly and omits empty map on save', async () => {
+    const { getSharedQuotaPools, setSharedQuotaPool, sharedQuotaPeersForProvider } = await import('./annex-settings');
+    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    await setSharedQuotaPool(peerA.toUpperCase(), 'claude-code', true);
+    expect(getSharedQuotaPools()).toEqual({ [peerA]: ['claude-code'] });
+    expect(sharedQuotaPeersForProvider('claude-code')).toEqual([peerA]);
+    await setSharedQuotaPool(peerA, 'claude-code', false);
+    expect(getSharedQuotaPools()).toEqual({});
+    const lastWritten = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[vi.mocked(fs.promises.writeFile).mock.calls.length - 1][1] as string);
+    expect(lastWritten.sharedQuotaPools).toBeUndefined();
+    await expect(setSharedQuotaPool('invalid-fp', 'claude-code', true)).rejects.toThrow('Invalid machine fingerprint');
+    await expect(setSharedQuotaPool(peerA, 'user@example.com', true)).rejects.toThrow('Invalid quota provider');
+  });
+});

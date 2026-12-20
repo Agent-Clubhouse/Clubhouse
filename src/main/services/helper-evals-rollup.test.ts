@@ -1,0 +1,332 @@
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HelperLifecycleEvalRecord } from '../../shared/helper-evals';
+import type { HelperDecisionRecord } from '../../shared/telemetry/helper-usage-contract';
+import {
+  blindHelperEvalRollup,
+  buildBlindedHelperEvalPacket,
+  buildHelperEvalRollup,
+  getHelperEvalRollup,
+} from './helper-evals-rollup';
+import { HelperEvalsStore } from './helper-evals-store';
+import { getScribeCalibrationSummary, ScribeBlindingSession } from './scribe/scribe-synthesis';
+import type { ScribeStore } from './scribe/scribe-store';
+
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+
+const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
+
+function makeRecord(overrides: Partial<HelperLifecycleEvalRecord> & {
+  helperId: string;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  mappingRevision?: string;
+}): HelperLifecycleEvalRecord {
+  const provider = overrides.provider !== undefined ? overrides.provider : 'codex-cli';
+  const model = overrides.model !== undefined ? overrides.model : 'gpt-5.4';
+  const effort = overrides.effort !== undefined ? overrides.effort : 'high';
+  const mappingRevision = overrides.mappingRevision ?? 'map-2';
+  return {
+    schemaVersion: 1,
+    evalId: overrides.evalId ?? '11111111-1111-4111-8111-111111111111',
+    helperId: overrides.helperId,
+    parentAgentId: overrides.parentAgentId ?? 'orch-1',
+    projectId: overrides.projectId !== undefined ? overrides.projectId : 'proj-1',
+    crossProject: overrides.crossProject ?? false,
+    mission: overrides.mission ?? {
+      summary: 'Implement feature safely',
+      taskProfile: 'implementation',
+      difficulty: 'medium',
+    },
+    routing: overrides.routing ?? [{
+      decisionId: `dec-${overrides.helperId}`,
+      atMs: NOW,
+      event: 'start',
+      mode: 'auto',
+      policyVersion: 9,
+      mappingRevision,
+      requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium', taskProfile: 'implementation' },
+      resolved: { provider, model, effort, difficulty: 'medium' },
+    }],
+    transferredCount: overrides.transferredCount ?? 0,
+    execution: overrides.execution ?? {
+      createdAtMs: NOW,
+      firstStartedAtMs: NOW + 1_000,
+      disposedAtMs: NOW + 60_000,
+      wallDurationMs: 60_000,
+      activeRunDurationMs: 40_000,
+      runCount: 1,
+      wakeCount: 0,
+      spawnResult: 'started',
+      turns: 4,
+      turnsWithoutUsage: 0,
+      tokens: { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null },
+      tokenCoverage: 'none',
+    },
+    outcome: overrides.outcome ?? {
+      runOutcome: 'completed',
+      handoff: { how: 'pushed', atMs: NOW + 55_000, note: 'Pushed PR' },
+      dispose: {
+        status: 'disposed',
+        atMs: NOW + 60_000,
+        forced: false,
+        checks: { dirty: 0, unpushed: 0, unmerged: 0, hadCheckError: false },
+      },
+      artifacts: [],
+    },
+  };
+}
+
+function makeDecision(provider: string, model: string, effort: string): HelperDecisionRecord {
+  return {
+    decisionId: `dec-${provider}-${model}`,
+    decidedAtMs: NOW,
+    policyVersion: 9,
+    mode: 'auto',
+    outcome: 'chosen',
+    taskProfile: 'implementation',
+    requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
+    resolved: { provider, model, effort, difficulty: 'medium' },
+    mappingRevision: 'map-4',
+    settings: { autoEnabled: true, enabledProviders: 2 },
+    candidates: [{ provider, eligible: true, chosen: true, load: { live: 0, reserved: 0 } }],
+  };
+}
+
+describe('deterministic zero-token helper eval rollup (#5937 Phase 3)', () => {
+  it('groups by (taskProfile, difficulty, provider, model, effort, mappingRevision) and preserves honest null/not_supported token coverage', () => {
+    const records: HelperLifecycleEvalRecord[] = [
+      // Group 1: codex-cli / gpt-5.4 / high / map-2 (2 records: 1 clean landing, 1 forced disposal; partial/none tokens)
+      makeRecord({
+        helperId: 'h1',
+        execution: {
+          createdAtMs: NOW,
+          firstStartedAtMs: NOW,
+          disposedAtMs: NOW + 30_000,
+          wallDurationMs: 30_000,
+          activeRunDurationMs: 20_000,
+          runCount: 1,
+          wakeCount: 0,
+          spawnResult: 'started',
+          turns: 4,
+          turnsWithoutUsage: 0,
+          tokens: { input: 1_000, cachedInput: null, cacheWrite: null, output: 500, reasoning: null },
+          tokenCoverage: 'complete',
+          quotaBurnBp: { weekly: 120, fiveHour: 40, attribution: 'interval_isolated' },
+        },
+        outcome: {
+          runOutcome: 'completed',
+          handoff: { how: 'pushed', atMs: NOW + 28_000, note: 'PR ready' },
+          dispose: { status: 'disposed', atMs: NOW + 30_000, forced: false, checks: { dirty: 0, unpushed: 0, unmerged: 0, hadCheckError: false } },
+          artifacts: [],
+          reviewRounds: 1,
+          closeout: { present: true, writtenAtMs: NOW + 25_000, bytes: 420, redactionCount: 0, file: '11111111-1111-4111-8111-111111111111.md' },
+        },
+      }),
+      makeRecord({
+        helperId: 'h2',
+        execution: {
+          createdAtMs: NOW + 1_000,
+          firstStartedAtMs: NOW + 1_000,
+          disposedAtMs: NOW + 91_000,
+          wallDurationMs: 90_000,
+          activeRunDurationMs: 60_000,
+          runCount: 2,
+          wakeCount: 1,
+          spawnResult: 'started',
+          turns: 8,
+          turnsWithoutUsage: 8,
+          tokens: { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null },
+          tokenCoverage: 'none',
+          quotaBurnBp: { weekly: 200, fiveHour: 80, attribution: 'interval_isolated' },
+        },
+        outcome: {
+          runOutcome: 'disposed',
+          dispose: { status: 'forced', atMs: NOW + 91_000, forced: true, checks: { dirty: 2, unpushed: 1, unmerged: null, hadCheckError: false } },
+          artifacts: [],
+          reviewRounds: 3,
+        },
+      }),
+      // Group 2: claude-code / claude-sonnet-4-6 / medium / map-2 (all tokens not_supported -> MUST stay null, NEVER 0!)
+      makeRecord({
+        helperId: 'h3',
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        mission: { summary: 'Review diff', taskProfile: 'review', difficulty: 'hard' },
+        execution: {
+          createdAtMs: NOW + 2_000,
+          firstStartedAtMs: NOW + 2_000,
+          disposedAtMs: NOW + 52_000,
+          wallDurationMs: 50_000,
+          activeRunDurationMs: null,
+          runCount: 1,
+          wakeCount: 0,
+          spawnResult: 'started',
+          turns: 0,
+          turnsWithoutUsage: 0,
+          tokens: { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null },
+          tokenCoverage: 'not_supported',
+        },
+      }),
+    ];
+
+    const rollup = buildHelperEvalRollup(records, { now: NOW });
+    expect(rollup.totalRecords).toBe(3);
+    expect(rollup.applyMode).toBe('proposal_only');
+    expect(rollup.requiresUserApproval).toBe(true);
+    expect(rollup.autoApplied).toBe(false);
+    expect(rollup.memoryMutated).toBe(false);
+    expect(rollup.buckets).toHaveLength(2);
+
+    const codexBucket = rollup.buckets.find((b) => b.provider === 'codex-cli')!;
+    expect(codexBucket).toMatchObject({
+      taskProfile: 'implementation',
+      difficulty: 'medium',
+      provider: 'codex-cli',
+      model: 'gpt-5.4',
+      effort: 'high',
+      mappingRevision: 'map-2',
+      sampleCount: 2,
+      completedCount: 1,
+      cleanLandingCount: 1,
+      cleanLandingRate: 0.5,
+      forcedDisposalCount: 1,
+      forcedDisposalRate: 0.5,
+      closeoutCount: 1,
+      medianActiveDurationMs: 40_000,
+      p90ActiveDurationMs: 60_000,
+      medianTurns: 6,
+      p90Turns: 8,
+      medianReviewRounds: 2,
+      medianQuotaBurnWeeklyBp: 160,
+      medianQuotaBurnFiveHourBp: 60,
+      tokenCoverage: 'partial',
+      tokenCoverageCounts: { complete: 1, partial: 0, none: 1, not_supported: 0 },
+    });
+    // Absent fields stay null even when other token fields were reported.
+    expect(codexBucket.tokens).toEqual({
+      input: 1_000,
+      cachedInput: null,
+      cacheWrite: null,
+      output: 500,
+      reasoning: null,
+    });
+
+    const claudeBucket = rollup.buckets.find((b) => b.provider === 'claude-code')!;
+    expect(claudeBucket.tokenCoverage).toBe('not_supported');
+    expect(claudeBucket.tokens).toEqual({
+      input: null,
+      cachedInput: null,
+      cacheWrite: null,
+      output: null,
+      reasoning: null,
+    });
+    expect(claudeBucket.medianActiveDurationMs).toBeNull();
+    expect(claudeBucket.medianTurns).toBeNull();
+  });
+});
+
+describe('ScribeBlindingSession adapter, calibration bridge & zero-auto-burn invariant', () => {
+  let baseDir: string;
+  let store: HelperEvalsStore;
+
+  beforeEach(async () => {
+    baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'helper-evals-rollup-test-'));
+    store = new HelperEvalsStore({ baseDir, now: () => NOW });
+  });
+
+  afterEach(async () => {
+    await store.flush();
+    await fsp.rm(baseDir, { recursive: true, force: true });
+  });
+
+  it('blinds provider/model/effort/agent/project identities and closeout excerpts into proposal-only packets with zero LLM calls', async () => {
+    await store.start({
+      helperId: 'helper-codex-1',
+      parentAgentId: 'orch-alpha',
+      projectId: 'proj-secret-name',
+      crossProject: false,
+      task: 'Implement cache with codex-cli and gpt-5.4',
+      decision: makeDecision('codex-cli', 'gpt-5.4', 'high'),
+    });
+    await store.writeCloseout('helper-codex-1', {
+      summary: 'Finished codex-cli work on gpt-5.4 for orch-alpha.',
+      learnings: ['Check tokenCoverage before aggregating.'],
+    });
+    await store.handoff('helper-codex-1', { how: 'pushed', at: new Date(NOW).toISOString(), note: 'Pushed PR' });
+    await store.dispose('helper-codex-1', false, { dirty: 0, unpushed: 0, unmerged: 0 });
+
+    const blinding = new ScribeBlindingSession();
+    const packet = await buildBlindedHelperEvalPacket(blinding, {
+      store,
+      includeCloseoutExcerpts: true,
+      now: () => NOW,
+    });
+
+    expect(packet.applyMode).toBe('proposal_only');
+    expect(packet.requiresUserApproval).toBe(true);
+    expect(packet.autoApplied).toBe(false);
+    expect(packet.memoryMutated).toBe(false);
+    expect(packet.totalRecords).toBe(1);
+    expect(packet.buckets).toHaveLength(1);
+    expect(packet.buckets[0].candidateLabel).toMatch(/^Candidate [A-Z]+$/);
+    expect(packet.buckets[0].effort).toBeNull();
+    expect(packet.records[0].helperAlias).toMatch(/^Agent \d+$/);
+    expect(packet.records[0].parentAlias).toMatch(/^Agent \d+$/);
+    expect(packet.records[0].projectAlias).toMatch(/^Project \d+$/);
+    expect(packet.records[0].closeoutPresent).toBe(true);
+    expect(packet.records[0].closeoutExcerpt).toBeDefined();
+
+    const serialized = JSON.stringify(packet);
+    for (const rawIdentity of ['codex-cli', 'gpt-5.4', 'helper-codex-1', 'orch-alpha', 'proj-secret-name']) {
+      expect(serialized).not.toContain(rawIdentity);
+    }
+
+    // Also verify blindHelperEvalRollup directly
+    const rawRollup = await getHelperEvalRollup({}, { store, now: () => NOW });
+    const blindedBuckets = blindHelperEvalRollup(rawRollup, new ScribeBlindingSession());
+    expect(blindedBuckets[0].effort).toBeNull();
+    expect(JSON.stringify(blindedBuckets)).not.toContain('codex-cli');
+  });
+
+  it('attaches zero-token helperEvals to getScribeCalibrationSummary only when includeHelperEvals is true', async () => {
+    await store.start({
+      helperId: 'helper-1',
+      parentAgentId: 'orch-1',
+      projectId: 'proj-1',
+      crossProject: false,
+      task: 'Run deterministic calibration check',
+      decision: makeDecision('claude-code', 'claude-sonnet-4-6', 'medium'),
+    });
+
+    const emptyScribeStore = {
+      listScribes: vi.fn(async () => []),
+      readRaw: vi.fn(async () => ({ items: [], total: 0 })),
+      readEpisodes: vi.fn(async () => ({ items: [], total: 0 })),
+      listFindings: vi.fn(async () => ({ items: [], total: 0 })),
+    } as unknown as ScribeStore;
+
+    // Default (includeHelperEvals omitted): preserves existing shape without helperEvals
+    const withoutBridge = await getScribeCalibrationSummary({}, { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW });
+    expect(withoutBridge.helperEvals).toBeUndefined();
+    expect(withoutBridge.applyMode).toBe('proposal_only');
+    expect(withoutBridge.autoApplied).toBe(false);
+    expect(withoutBridge.memoryMutated).toBe(false);
+
+    // Opt-in bridge: includes zero-token helperEvals rollup
+    const withBridge = await getScribeCalibrationSummary(
+      { includeHelperEvals: true },
+      { store: emptyScribeStore, helperEvalsStore: store, now: () => NOW },
+    );
+    expect(withBridge.helperEvals).toBeDefined();
+    expect(withBridge.helperEvals?.totalRecords).toBe(1);
+    expect(withBridge.helperEvals?.applyMode).toBe('proposal_only');
+    expect(withBridge.helperEvals?.autoApplied).toBe(false);
+    expect(withBridge.helperEvals?.memoryMutated).toBe(false);
+    expect(withBridge.helperEvals?.buckets[0].provider).toBe('claude-code');
+  });
+});

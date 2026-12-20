@@ -14,7 +14,7 @@ const PLUGIN_ID_REGEX = /^[a-z0-9-]+$/;
  * shadow, the core view: no manifest may claim them. A validation rule, not
  * plugin API surface.
  */
-export const RESERVED_APP_VIEW_IDS: readonly string[] = ['group-projects'];
+export const RESERVED_APP_VIEW_IDS: readonly string[] = ['group-projects', 'canvas-hub'];
 
 /**
  * True when `id` is a well-formed plugin id. The allowlist (lowercase

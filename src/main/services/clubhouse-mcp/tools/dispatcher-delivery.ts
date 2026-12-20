@@ -104,7 +104,7 @@ export interface DispatcherDeliveryRequest {
   admission?: () => boolean;
   /** Wake an asleep controller idle first, then deliver through runtime.sendMessage so messageOptions (such as source: 'voice') and messageId are preserved. */
   wakeBeforeSend?: true;
-  messageOptions?: Partial<Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'source'>>;
+  messageOptions?: Partial<Pick<RuntimeSendOptions, 'delivery' | 'actionQueue' | 'stillAllowed' | 'clientQueue' | 'restartQueue' | 'source'>>;
 }
 
 export type DispatcherDelivery =
@@ -415,7 +415,8 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
   if (rollover.refused) return { delivered: false, text: rollover.refused };
   const coldStarted = rollover.coldStarted;
   appLog('core:mcp', 'info', 'send_message: waking the Dispatcher to deliver', { meta });
-  const stillAllowed = req.wakeBeforeSend ? req.messageOptions?.stillAllowed : undefined;
+  // A mission passed directly to wakeController needs the same final fence as wake-before-send.
+  const stillAllowed = req.messageOptions?.stillAllowed;
   const wakeAdmission = (heldForRestart || req.admission || stillAllowed)
     ? () => {
       try {

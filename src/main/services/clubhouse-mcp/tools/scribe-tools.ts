@@ -16,6 +16,7 @@
  * additionally scoped to their own `scribeId`.
  */
 
+import { HELPER_TASK_PROFILES } from '../../../../shared/telemetry/helper-usage-contract';
 import { getDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
 import { appLog } from '../../log-service';
 import type { ScribeTarget } from '../../scribe/event-collector';
@@ -863,6 +864,8 @@ export function registerScribeTools(): void {
           machineId: { type: 'string', description: 'Optional machine filter.' },
           fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
           toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+          includeHelperEvals: { type: 'boolean', description: 'Optional: include deterministic zero-token local helper-eval rollup metrics (default false).' },
+          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
         },
       },
     },
@@ -878,6 +881,8 @@ export function registerScribeTools(): void {
           machineId: optionalString(args, 'machineId'),
           fromTs: optionalNumber(args, 'fromTs'),
           toTs: optionalNumber(args, 'toTs'),
+          ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
+          ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
         });
         return jsonResult(summary);
       } catch (err) {
@@ -958,6 +963,8 @@ export function registerScribeTools(): void {
           machineId: { type: 'string', description: 'Optional machine filter.' },
           fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
           toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+          includeHelperEvals: { type: 'boolean', description: 'Optional: include blinded local helper-eval rollup metrics in the synthesis evidence packet (default false).' },
+          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
           preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
           budget: JUDGE_BUDGET_SCHEMA,
         },
@@ -979,6 +986,8 @@ export function registerScribeTools(): void {
             machineId: optionalString(args, 'machineId'),
             fromTs: optionalNumber(args, 'fromTs'),
             toTs: optionalNumber(args, 'toTs'),
+            ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
+            ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
           },
           preferredProvider: optionalString(args, 'preferredProvider'),
           budget: parseBudgetArg(args.budget),
@@ -1016,6 +1025,8 @@ export function registerScribeTools(): void {
           machineId: { type: 'string', description: 'Optional machine filter.' },
           fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
           toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+          includeHelperEvals: { type: 'boolean', description: 'Optional: include blinded local helper-eval rollup metrics in the shadow comparison evidence packet (default false).' },
+          taskProfile: { type: 'string', enum: [...HELPER_TASK_PROFILES], description: 'Optional helper task profile filter when includeHelperEvals is true.' },
           preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
           budget: JUDGE_BUDGET_SCHEMA,
         },
@@ -1041,6 +1052,8 @@ export function registerScribeTools(): void {
             machineId: optionalString(args, 'machineId'),
             fromTs: optionalNumber(args, 'fromTs'),
             toTs: optionalNumber(args, 'toTs'),
+            ...(args.includeHelperEvals === true ? { includeHelperEvals: true } : {}),
+            ...(args.taskProfile !== undefined ? { taskProfile: optionalEnum(args, 'taskProfile', HELPER_TASK_PROFILES) } : {}),
           },
           preferredProvider: optionalString(args, 'preferredProvider'),
           budget: parseBudgetArg(args.budget),

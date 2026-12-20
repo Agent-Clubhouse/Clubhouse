@@ -1281,6 +1281,13 @@ export interface AnnexSettings {
   networkEnabled?: boolean;
   /** Accept offers from other Annex Network computers. On when absent. */
   acceptHandoffs?: boolean;
+  /**
+   * Explicit opt-in per-peer/per-provider shared subscription pools for Annex
+   * local quota forecasting (#5935). Maps lowercase Annex machine fingerprint to
+   * provider IDs sharing a subscription login. Default off/empty; distinct
+   * accounts are never auto-merged.
+   */
+  sharedQuotaPools?: Record<string, string[]>;
 }
 
 export interface AnnexPeerStoreProblem {
