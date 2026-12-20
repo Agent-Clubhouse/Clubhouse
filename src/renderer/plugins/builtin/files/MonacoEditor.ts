@@ -176,11 +176,18 @@ interface MonacoEditorProps {
   onScrolledTo?: () => void;
   /** Called when the cursor position changes (line, column) */
   onCursorChange?: (line: number, column: number) => void;
+  /** Optional panel host controls. Programmatic reveals never count as a user selection. */
+  onLineSelection?: (selection: { startLine: number; endLine: number } | null) => void;
+  onUserEdit?: () => void;
+  changedLines?: { startLine: number; endLine: number }[];
+  /** A background host must respect any modal above it before taking focus. */
+  canFocusEditor?: () => boolean;
 }
 
 export function MonacoEditor({
   value, language, onSave, onDirtyChange, filePath,
   initialScrollState, onScrollStateChange, scrollTo, onScrolledTo, onCursorChange,
+  onLineSelection, onUserEdit, changedLines, canFocusEditor,
 }: MonacoEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<any>(null);
@@ -206,6 +213,9 @@ export function MonacoEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const contentChangeDisposableRef = useRef<any>(null);
   const cursorChangeDisposableRef = useRef<any>(null);
+  const selectionDisposableRef = useRef<any>(null);
+  const hostCallbacks = useRef({ onLineSelection, onUserEdit, canFocusEditor });
+  hostCallbacks.current = { onLineSelection, onUserEdit, canFocusEditor };
 
   onSaveRef.current = onSave;
   onDirtyChangeRef.current = onDirtyChange;
@@ -346,8 +356,16 @@ export function MonacoEditor({
       });
 
       // Track dirty state
-      contentChangeDisposableRef.current = editor.onDidChangeModelContent(() => {
+      contentChangeDisposableRef.current = editor.onDidChangeModelContent((event: { isFlush?: boolean }) => {
         checkDirty();
+        if (!event?.isFlush) hostCallbacks.current.onUserEdit?.();
+      });
+      selectionDisposableRef.current = editor.onDidChangeCursorSelection?.((event: { source: string; selection: { startLineNumber: number; endLineNumber: number; isEmpty(): boolean } }) => {
+        if (event.source !== 'mouse' && event.source !== 'keyboard') return;
+        const selection = event.selection;
+        hostCallbacks.current.onLineSelection?.(selection.isEmpty() ? null : {
+          startLine: selection.startLineNumber, endLine: selection.endLineNumber,
+        });
       });
 
       // Track cursor/scroll for state preservation and status bar
@@ -372,7 +390,7 @@ export function MonacoEditor({
       // A place asked for while Monaco was loading wins over the restored one.
       if (scrollToRef.current) {
         revealLocation(editor, scrollToRef.current);
-        editor.focus();
+        if (hostCallbacks.current.canFocusEditor?.() !== false) editor.focus();
         onScrolledToRef.current?.();
       }
       checkDirty();
@@ -390,6 +408,7 @@ export function MonacoEditor({
       saveScrollState();
       contentChangeDisposableRef.current?.dispose();
       cursorChangeDisposableRef.current?.dispose();
+      selectionDisposableRef.current?.dispose();
       if (editorRef.current) {
         editorRef.current.dispose();
         editorRef.current = null;
@@ -432,8 +451,9 @@ export function MonacoEditor({
 
     // Re-attach content change listener for the new model
     contentChangeDisposableRef.current?.dispose();
-    contentChangeDisposableRef.current = editorRef.current.onDidChangeModelContent(() => {
+    contentChangeDisposableRef.current = editorRef.current.onDidChangeModelContent((event: { isFlush?: boolean }) => {
       checkDirty();
+      if (!event?.isFlush) hostCallbacks.current.onUserEdit?.();
     });
 
     // Check initial dirty state
@@ -478,9 +498,20 @@ export function MonacoEditor({
   useEffect(() => {
     if (!scrollTo || !editorRef.current) return;
     revealLocation(editorRef.current, scrollTo);
-    editorRef.current.focus();
+    if (hostCallbacks.current.canFocusEditor?.() !== false) editorRef.current.focus();
     onScrolledToRef.current?.();
   }, [scrollTo]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || !changedLines) return;
+    const decorations = editor.createDecorationsCollection(changedLines.map(lines => ({
+      range: { startLineNumber: lines.startLine, startColumn: 1, endLineNumber: lines.endLine, endColumn: 1 },
+      options: { isWholeLine: true, linesDecorationsClassName: 'border-l-2 border-ctp-success',
+        overviewRuler: { color: 'var(--ctp-green)', position: 1 } },
+    })));
+    return () => decorations.clear();
+  }, [changedLines, filePath, loading]);
 
   return React.createElement('div', {
     ref: containerRef,

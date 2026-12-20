@@ -7,13 +7,16 @@ export const PANEL_STORAGE_KEY = 'clubhouse_agent_panels_v1';
 export const PANEL_SURFACES = ['files', 'changes', 'terminal', 'browser', 'artifacts'] as const;
 export type PanelSurface = typeof PANEL_SURFACES[number];
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string }
-export interface PanelTab { id: string; title: string; changed?: boolean }
+export interface ChangedLines { startLine: number; endLine: number }
+export interface PanelTab { id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
   open: boolean;
   width: number;
   surface: PanelSurface;
   follow: boolean;
+  changesScope?: PanelChangesScope;
   expanded: boolean;
   sheet: boolean;
   innerTabs: Partial<Record<PanelSurface, SurfaceTabs>>;
@@ -42,12 +45,13 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
         const saved = p.innerTabs?.[surface];
         if (!saved || !Array.isArray(saved.tabs)) continue;
         const tabs = saved.tabs.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string')
-          .map(t => ({ id: t.id, title: t.title, changed: t.changed === true }));
+          .map(t => ({ id: t.id, title: t.title, changed: t.changed === true, follow: t.follow !== false }));
         innerTabs[surface] = { tabs, activeTab: tabs.some(t => t.id === saved.activeTab) ? saved.activeTab : tabs[0]?.id ?? null };
       }
       result[key] = { ...DEFAULT_PANEL, open: p.open === true, width: Number.isFinite(p.width) ? Math.max(280, p.width!) : 420,
         surface: isSurface(p.surface) ? p.surface : 'files', follow: p.follow !== false, expanded: p.expanded === true,
-        sheet: p.sheet === true, innerTabs, changed: Object.fromEntries(PANEL_SURFACES.map(s => [s, p.changed?.[s] === true])) };
+        sheet: p.sheet === true, changesScope: p.changesScope === 'branch' || p.changesScope === 'turn' ? p.changesScope : 'uncommitted',
+        innerTabs, changed: Object.fromEntries(PANEL_SURFACES.map(s => [s, p.changed?.[s] === true])) };
     }
     return result;
   } catch {
@@ -67,6 +71,9 @@ interface PanelStore {
   update: (scope: AgentPanelScope, patch: Partial<AgentPanelState>) => void;
   toggle: (scope: AgentPanelScope, surface?: PanelSurface) => void;
   markChanged: (scope: AgentPanelScope, surface: PanelSurface) => void;
+  openFile: (scope: AgentPanelScope, path: string) => void;
+  setFileFollow: (scope: AgentPanelScope, follow: boolean) => void;
+  agentEdited: (scope: AgentPanelScope, path: string, lines: ChangedLines[]) => void;
 }
 export const useAgentPanelStore = create<PanelStore>((set, get) => ({
   panels: loadAgentPanels(), activeScope: null,
@@ -88,6 +95,33 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
     if (current.open && current.surface === surface) return;
     get().update(scope, { changed: { ...current.changed, [surface]: true } });
+  },
+  openFile: (scope, path) => {
+    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
+    const files = current.innerTabs.files ?? { tabs: [], activeTab: null };
+    const tabs = files.tabs.some(t => t.id === path) ? files.tabs : [...files.tabs, { id: path, title: path, follow: true }];
+    get().update(scope, { innerTabs: { ...current.innerTabs, files: { activeTab: path, tabs: tabs.map(t => t.id === path ? { ...t, changed: false } : t) } } });
+  },
+  setFileFollow: (scope, follow) => {
+    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
+    const files = current.innerTabs.files;
+    if (!files) { get().update(scope, { follow }); return; }
+    get().update(scope, { innerTabs: { ...current.innerTabs, files: { ...files, tabs: files.tabs.map(t => t.id === files.activeTab ? { ...t, follow } : t) } } });
+  },
+  agentEdited: (scope, path, lines) => {
+    const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
+    const files = current.innerTabs.files ?? { tabs: [], activeTab: null };
+    const existing = files.tabs.find(t => t.id === path);
+    const showing = current.open && current.surface === 'files';
+    const follow = existing?.follow !== false;
+    const next = { id: path, title: path, ...existing, follow, changed: !showing || !follow,
+      changedLines: lines, revision: (existing?.revision ?? 0) + 1 };
+    get().update(scope, {
+      innerTabs: { ...current.innerTabs, files: { tabs: existing ? files.tabs.map(t => t.id === path ? next : t) : [...files.tabs, next],
+        activeTab: showing && follow ? path : files.activeTab } },
+      changed: { ...current.changed, files: !showing || !follow || current.changed.files,
+        changes: !(current.open && current.surface === 'changes') || current.changed.changes },
+    });
   },
 }));
 

@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
+import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
+import { AgentPanelChangesSurface } from './AgentPanelChangesSurface';
+import { useAgentPanelEditBridge } from './agentPanelChatBridge';
 
 export const PANEL_MIN = 280;
 export const CHAT_MIN = 320;
@@ -20,6 +23,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   scope: AgentPanelScope | null; children: ReactNode; pluginSlot?: ReactNode;
   renderSurface?: (surface: PanelSurface, scope: AgentPanelScope) => ReactNode;
 }) {
+  useAgentPanelEditBridge(scope);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
@@ -110,6 +114,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   }, [modal, key]);
 
   const tabs = state.innerTabs[state.surface];
+  const fileTab = state.innerTabs.files?.tabs.find(tab => tab.id === state.innerTabs.files?.activeTab);
   const label = SURFACE_LABELS[state.surface];
   const resize = (value: number) => patch({ width: Math.round(Math.max(PANEL_MIN, Math.min(max, value))) });
   return <div ref={root} className="relative flex h-full min-w-0 min-h-0" data-testid="agent-panel-shell">
@@ -141,7 +146,12 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       style={expanded ? undefined : { width: overlay ? Math.min(width, Math.max(0, available - RAIL_WIDTH)) : width }}>
       <div className="flex flex-wrap items-center gap-1 p-2 border-b border-surface-0 text-xs">
         <strong className="mr-auto">{label}</strong>
-        <label className={control}><input type="checkbox" checked={state.follow} onChange={event => patch({ follow: event.target.checked })} /> Follow</label>
+        {state.surface !== 'changes' && <label className={control}><input type="checkbox" role="switch" checked={state.surface === 'files' ? fileTab?.follow ?? state.follow : state.follow}
+          onChange={event => state.surface === 'files' ? useAgentPanelStore.getState().setFileFollow(scope!, event.target.checked) : patch({ follow: event.target.checked })} /> Follow</label>}
+        {state.surface === 'changes' && <label className={control}>Scope <select aria-label="Changes scope" value={state.changesScope ?? 'uncommitted'}
+          onChange={event => patch({ changesScope: event.target.value as AgentPanelState['changesScope'] })}>
+          <option value="uncommitted">Uncommitted</option><option value="branch">Branch</option><option value="turn">Last turn</option>
+        </select></label>}
         <button type="button" className={control} aria-label={expanded ? 'Restore chat and panel' : 'Expand panel'} aria-pressed={expanded}
           onClick={() => patch({ expanded: !state.expanded })}>{expanded ? 'Restore' : 'Expand'}</button>
         <button type="button" className={control} aria-label="Pin panel beside chat" aria-pressed={!overlay}
@@ -158,10 +168,12 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
             event.preventDefault();
             const index = all.findIndex(t => t.id === tab.id);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
-            patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id } } });
+            if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, all[next].id);
+            else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id } } });
             (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
           }}
-          onClick={() => patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id } } })}>
+          onClick={() => state.surface === 'files' ? useAgentPanelStore.getState().openFile(scope!, tab.id)
+            : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id } } })}>
           {tab.title}{tab.changed && <span aria-label="New activity"> ●</span>}
         </button>)}
         {(state.surface === 'terminal' || state.surface === 'browser') && <button type="button" className={control} aria-label={`New ${label.toLowerCase()} tab`}
@@ -174,7 +186,10 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
         {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
           hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
           {renderSurface(entry.surface, entry.scope)}
-        </div>) : <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
+        </div>) : scope && (state.surface === 'files' || state.surface === 'changes') ? <>
+          <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>
+          <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>
+        </> : <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
       </div>
     </section>
     {scope && <AgentPanelRail state={state} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}

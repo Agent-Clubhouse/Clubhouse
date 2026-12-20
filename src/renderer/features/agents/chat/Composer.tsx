@@ -20,6 +20,7 @@ import type { EditorView } from 'prosemirror-view';
 import { PromptEditor, type PromptEditorHandle, type PromptToken } from './PromptEditor';
 import { editingKey, indentItems, softReturn } from './prompt-editor';
 import { composerModes, LEVEL_DESCRIPTIONS, LEVEL_LABELS, modelLabel, type SendAction } from './view-model';
+import { referenceLabel, usePanelChatReferences } from '../../../chrome/agentPanelChatBridge';
 
 const ACTION_LABELS: Record<SendAction, string> = {
   send: 'Send',
@@ -553,6 +554,7 @@ export function Composer(props: ComposerProps) {
   const { capabilities, running, disabled, text, onTextChange: setText } = props;
   const attachments = props.attachments ?? NO_ATTACHMENTS;
   const agentId = props.attachmentAgentId;
+  const panelReferences = usePanelChatReferences(agentId);
   const canAttach = !!props.onAttachmentsChange && !!agentId;
   const [cmdIndex, setCmdIndex] = useState(0);
   // The caret, tagged with the draft it was read from. The draft is owned by the
@@ -654,12 +656,13 @@ export function Composer(props: ComposerProps) {
   };
 
   const submit = (action: SendAction) => {
-    const trimmed = text.trim();
+    const trimmed = [text.trim(), ...panelReferences.references.map(referenceLabel)].filter(Boolean).join('\n');
     if ((!trimmed && !attachments.length) || disabled || props.sending) return;
     const accepted = attachments.length
       ? props.onSend(trimmed, action, attachments.map((a) => a.id))
       : props.onSend(trimmed, action);
     if (accepted === false) return;
+    panelReferences.remove(panelReferences.references.map(reference => reference.id));
     setText('');
     // A failed send restores this same text from outside; the caret read from it no longer counts.
     setCaretAt(null);
@@ -718,7 +721,7 @@ export function Composer(props: ComposerProps) {
     return true;
   };
 
-  const empty = !text.trim() && !attachments.length;
+  const empty = !text.trim() && !attachments.length && !panelReferences.references.length;
   const placeholder = disabled
     ? props.disabledReason ?? 'This session has ended'
     : `Message ${props.agentName}…${capabilities?.slashCommands ? ' / for commands' : ''}`;
@@ -831,6 +834,14 @@ export function Composer(props: ComposerProps) {
   );
 
   const editor = (
+    <>
+      {panelReferences.references.length > 0 && <div className="flex flex-wrap gap-1 px-3 pt-2" aria-label="File references">
+        {panelReferences.references.map(reference => <span key={reference.id} className="rounded bg-surface-0 px-2 py-1 text-xs" data-testid="chat-file-reference"
+          data-path={reference.path} data-start-line={reference.startLine} data-end-line={reference.endLine}>
+          {referenceLabel(reference)} <button type="button" disabled={disabled} aria-label={`Remove ${referenceLabel(reference)}`}
+            onClick={() => panelReferences.remove([reference.id])}>×</button>
+        </span>)}
+      </div>}
     <PromptEditor
       ref={area}
       text={text}
@@ -843,6 +854,7 @@ export function Composer(props: ComposerProps) {
       description={`${isMac() ? 'Cmd' : 'Ctrl'}+B bold, ${isMac() ? 'Cmd' : 'Ctrl'}+I italic. Type - , * or 1. followed by a space to start a list. Shift+Enter or Alt+Enter splits an item; an empty item exits or outdents. Tab indents; Shift+Tab outdents. Enter sends.`}
       line={line}
     />
+    </>
   );
   const attachErrorNote = attachError && <p className="px-3.5 pb-1 text-[11.5px] text-ctp-red" role="alert" data-testid="chat-attach-error">{attachError}</p>;
 

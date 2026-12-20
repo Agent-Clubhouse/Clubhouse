@@ -24,6 +24,7 @@ function validHookEntry(event: string, value: unknown): boolean {
       const requiresHttps = ['preToolUse', 'PreToolUse', 'permissionRequest', 'PermissionRequest'].includes(event) || item.allowedEnvVars !== undefined;
       return !requiresHttps || url.protocol === 'https:';
     } catch {
+      // telemetry-exempt: An invalid URL is a rejected hook document entry, returned as false.
       return false;
     }
   }

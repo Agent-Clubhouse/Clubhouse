@@ -1,3 +1,4 @@
+import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from '../services/remote-management-authority';
 import { constants } from 'fs';
 import { replaceInstructionFileIfUnchanged } from './instruction-file-replace';
@@ -159,6 +160,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
       await this.findBinaryAsync();
       return { available: true };
     } catch (err: unknown) {
+      // telemetry-exempt: Binary availability is returned to the caller with the lookup error.
       return {
         available: false,
         error: err instanceof Error ? err.message : `Could not find ${this.displayName}`,
@@ -176,7 +178,10 @@ export abstract class BaseProvider implements OrchestratorProvider {
     const filePath = this.getInstructionsPath(worktreePath);
     try {
       return await fsp.readFile(filePath, 'utf-8');
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null | undefined)?.code !== 'ENOENT') {
+        tel.exception(Object.assign(new Error('orchestrator_instructions_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
+      }
       return '';
     }
   }
@@ -329,6 +334,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
         if (models?.length) return { models, source: 'live', via: 'handshake', fetchedAt: Date.now() };
         liveError = 'the CLI listed no models';
       } catch (err) {
+        tel.exception(Object.assign(new Error('orchestrator_live_models_failed'), { stack: undefined }), { origin: 'main', handled: true });
         liveError = err instanceof Error ? err.message : String(err);
       }
       appLog('core:orchestrator', 'warn', 'Live model list unavailable; using the fallback', {
@@ -352,6 +358,7 @@ export abstract class BaseProvider implements OrchestratorProvider {
         const parsed = this.modelFetchConfig.parser(stdout);
         if (parsed) return fallback('command', parsed);
       } catch {
+        tel.exception(Object.assign(new Error('orchestrator_model_command_failed'), { stack: undefined }), { origin: 'main', handled: true });
         // Fall back to static list
       }
     }

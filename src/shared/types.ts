@@ -983,6 +983,16 @@ export interface ProjectConfigBreakdown {
   orphanedPluginIds: string[];
 }
 
+/** Optional narrower boundary for a desktop file view; main retains its host/path checks. */
+export interface FileAccessOptions {
+  withinRoot?: string;
+}
+
+export interface FileTreeOptions extends FileAccessOptions {
+  includeHidden?: boolean;
+  depth?: number;
+}
+
 export interface FileNode {
   name: string;
   path: string;

@@ -50,6 +50,7 @@ export type ActionEventKind =
   | 'agent.turn_ended'
   | 'agent.turn_failed'
   | 'agent.idle'
+  | 'agent.no_progress'
   | 'agent.waiting'
   | 'agent.error'
   | 'agent.compacted'
@@ -74,7 +75,7 @@ export type ActionEventKind =
 
 export const AGENT_EVENT_KINDS: readonly ActionEventKind[] = [
   'agent.woke', 'agent.slept', 'agent.created', 'agent.deleted', 'agent.turn_ended', 'agent.turn_failed',
-  'agent.idle', 'agent.waiting', 'agent.error', 'agent.compacted', 'agent.quick_finished', 'helper.finished',
+  'agent.idle', 'agent.no_progress', 'agent.waiting', 'agent.error', 'agent.compacted', 'agent.quick_finished', 'helper.finished',
 ];
 export const GIT_EVENT_KINDS: readonly ActionEventKind[] = ['git.commit', 'git.branch_switched', 'git.remote_updated'];
 export const APP_EVENT_KINDS: readonly ActionEventKind[] = ['app.started', 'app.returned', 'project.added', 'project.removed'];
@@ -109,7 +110,7 @@ export interface EventTrigger {
   /**
    * Minutes to wait before running. When the wait ends the condition is
    * checked again, and the run is cancelled if it no longer holds. For
-   * `agent.idle` this is the idle time; either minutes or seconds is required.
+   * `agent.idle` and `agent.no_progress` this is the quiet time; either minutes or seconds is required.
    */
   delayMinutes?: number;
   /** Trailing debounce in seconds, instead of delayMinutes. Uses the same persisted wait and re-check. */
