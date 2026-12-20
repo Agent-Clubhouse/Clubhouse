@@ -499,7 +499,7 @@ describe('stall delivery details (#5508)', () => {
     let revoked = false;
     const pendingStallSummary = vi.fn(async () => ({ pendingPermission: permission }));
     const h = deliveryHarness({
-      running: new Set(['lead']), waiting: new Set(['lead']), facts: { pendingStallSummary },
+      running: new Set(['lead']), waiting: new Set(['lead']), facts: { pendingStallSummary, agentsInProject: (id: string) => id === 'p1' ? ['lead', 'pm'] : ['other'] },
       refuseSource: (trigger) => revoked && trigger.kind === 'event' && trigger.source.kind === 'agent' ? 'agent.read revoked' : null,
     });
     h.engine.start();
@@ -523,7 +523,7 @@ describe('stall delivery details (#5508)', () => {
     let revoked = false;
     const h = deliveryHarness({
       waiting, running: new Set(['lead']),
-      facts: { pendingStallSummary: async () => { revoked = true; return { pendingPermission: permission }; } },
+      facts: { agentsInProject: (id: string) => id === 'p1' ? ['lead', 'pm'] : ['other'], pendingStallSummary: async () => { revoked = true; return { pendingPermission: permission }; } },
       refuseSource: (trigger) => revoked && trigger.kind === 'event' && trigger.source.kind === 'agent' ? 'agent.read revoked' : null,
     });
     h.engine.start();
