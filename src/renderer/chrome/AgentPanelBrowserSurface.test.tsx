@@ -10,6 +10,12 @@ vi.mock('./agentPanelChatBridge', () => ({ resolvePanelTarget: (scope: { agentId
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 const api = { registerTab: vi.fn().mockResolvedValue({}), unregisterTab: vi.fn().mockResolvedValue(undefined), unregisterAgent: vi.fn().mockResolvedValue(undefined), listState: vi.fn().mockResolvedValue([]), onStateChanged: vi.fn((_callback: (states: PanelBrowserState[]) => void) => vi.fn()), setTakeOver: vi.fn().mockResolvedValue(undefined) };
 beforeEach(() => {
+  api.registerTab.mockResolvedValue({});
+  api.unregisterTab.mockResolvedValue(undefined);
+  api.unregisterAgent.mockResolvedValue(undefined);
+  api.listState.mockResolvedValue([]);
+  api.setTakeOver.mockResolvedValue(undefined);
+  api.onStateChanged.mockImplementation((_callback: (states: PanelBrowserState[]) => void) => vi.fn());
   Object.assign(window.clubhouse, { panelBrowser: api });
   usePluginStore.setState({ pluginSettings: {} });
   useAgentPanelStore.setState({ panels: {} });

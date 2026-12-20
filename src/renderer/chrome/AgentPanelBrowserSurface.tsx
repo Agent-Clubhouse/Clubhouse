@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type WebViewHTMLAttributes } from 'react';
 import type { PanelBrowserState } from '../../shared/panel-browser';
 import { normalizeAddress, validateUrl } from '../plugins/builtin/browser/url-validation';
 import { usePluginStore } from '../plugins/plugin-store';
@@ -107,7 +107,7 @@ function Page({ scope, id, initialUrl, focused, state, activity }: {
       void useChatStore.getState().send(target.agentId, `Page comment: ${title || pageUrl}\n${pageUrl}\n\n${note.trim()}`).then(() => setNote(null)).catch(report);
     }}><label>Page note<textarea maxLength={2000} value={note} onChange={event => setNote(event.target.value)} /></label>
       <button type="submit">Send comment</button><button type="button" onClick={() => setNote(null)}>Cancel</button></form>}
-    {valid ? <webview ref={guest} src={url} partition="persist:plugin-browser" className="flex-1 w-full" {...{ nodeintegration: 'false', sandbox: 'true', contextIsolation: 'true' }} /> : <p className="p-4">Enter an allowed URL to browse.</p>}
+    {valid ? <webview ref={guest} src={url} partition="persist:plugin-browser" className="flex-1 w-full" {...({ nodeintegration: 'false', sandbox: 'true', contextIsolation: 'true' } as unknown as WebViewHTMLAttributes<HTMLWebViewElement>)} /> : <p className="p-4">Enter an allowed URL to browse.</p>}
   </div>;
 }
 export function AgentPanelBrowserSurface({ scope }: { scope: AgentPanelScope }) {
