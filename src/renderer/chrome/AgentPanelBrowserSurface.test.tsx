@@ -68,16 +68,6 @@ it('pins page notes to the scoped agent and loaded URL', async () => {
   send.mockRestore();
 });
 
-it.each(['http://localhost:3000', 'file:///etc/passwd'])('refuses guest link navigation to %s', destination => {
-  const view = render(<AgentPanelBrowserSurface scope={scope} />);
-  const guest = view.container.querySelector('webview')!;
-  const event = Object.assign(new Event('will-navigate'), { url: destination });
-  fireEvent(guest, event);
-  expect(event.defaultPrevented).toBe(true);
-  expect(screen.getByRole('alert')).toHaveTextContent('disabled');
-  expect(guest).toHaveAttribute('src', 'https://example.com');
-  expect(screen.getByLabelText('Address')).toHaveValue('https://example.com');
-});
 it.each([
   ['will-navigate', 'http://localhost:3000'],
   ['will-navigate', 'file:///etc/passwd'],
