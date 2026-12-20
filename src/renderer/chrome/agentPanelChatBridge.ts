@@ -29,7 +29,7 @@ export function resolvePanelTarget(scope: AgentPanelScope): PanelTarget | null {
     if (!agent || !project || agent.projectId !== project.id || agent.kind !== 'durable' || !agent.worktreePath) return null;
     return { scope, root: agent.worktreePath, agentId: agent.id, projectId: project.id };
   }
-  const satellite = useAnnexClientStore.getState().satellites.find(s => `remote:${s.fingerprint.toLowerCase()}` === scope.hostId);
+  const satellite = useAnnexClientStore.getState().satellites.find(s => !!s.fingerprint && `remote:${s.fingerprint.toLowerCase()}` === scope.hostId);
   if (!satellite || satellite.state !== 'connected' || satellite.needsPairing) return null;
   const agentId = namespacedAgentId(satellite.id, scope.agentId);
   const projectId = namespacedProjectId(satellite.id, scope.projectId);
@@ -56,12 +56,19 @@ export function panelTargetCurrent(target: PanelTarget): boolean {
   return !!current && current.root === target.root && current.satelliteId === target.satelliteId && current.generation === target.generation;
 }
 
+function hasControlOrColon(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    if (value.charCodeAt(index) < 32 || value[index] === ':') return true;
+  }
+  return false;
+}
+
 /** Tool paths and persisted tabs are untrusted; only worktree-relative paths survive. */
 export function relativePanelPath(root: string, value: string): string | null {
   const base = root.replace(/\\/g, '/').replace(/\/+$/, '');
   const path = value.replace(/\\/g, '/');
   const relative = path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
-  if (!relative || relative.startsWith('/') || /[\x00-\x1f:]/.test(relative) || relative.split('/').some(p => !p || p === '.' || p === '..')) return null;
+  if (!relative || relative.startsWith('/') || hasControlOrColon(relative) || relative.split('/').some(p => !p || p === '.' || p === '..')) return null;
   return relative;
 }
 
@@ -276,6 +283,7 @@ function composerPanelScope(agentId: string): AgentPanelScope | null {
   const remote = useRemoteProjectStore.getState().remoteAgents[agentId];
   if (!remote) return null;
   for (const host of useAnnexClientStore.getState().satellites) {
+    if (!host.fingerprint || !remote.projectId) continue;
     const prefix = `remote||${host.id}||`;
     if (agentId.startsWith(prefix) && remote.projectId.startsWith(prefix)) return {
       hostId: `remote:${host.fingerprint.toLowerCase()}`, projectId: remote.projectId.slice(prefix.length), agentId: agentId.slice(prefix.length),

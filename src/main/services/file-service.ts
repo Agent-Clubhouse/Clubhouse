@@ -1,5 +1,6 @@
 import * as fs from 'fs/promises';
-import { constants, type BigIntStats } from 'fs';
+import type { BigIntStats } from 'fs';
+import * as fsSync from 'fs';
 import * as path from 'path';
 import { shell } from 'electron';
 import type { FileAccessOptions, FileNode, FileTreeOptions } from '../../shared/types';
@@ -29,8 +30,8 @@ interface PinnedPath { path: string; stat: BigIntStats }
 interface ResolvedPath { path: string; target?: BigIntStats; pins: PinnedPath[] }
 type ScopedPath = RootBoundary & ResolvedPath;
 const MAX_SYMLINK_HOPS = 40;
-// Windows may lack this flag; lstat/type and inode checks still run after open.
-const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+// Only scoped I/O needs flags; importing the service must not eagerly access them.
+function fsFlags(): typeof fsSync.constants { return fsSync.constants; }
 const pathChanged = () => Object.assign(new Error('The selected worktree path changed during file access'), { code: 'EACCES' });
 const sameIdentity = (before: BigIntStats, after: BigIntStats) => before.dev === after.dev && before.ino === after.ino
   && before.isSymbolicLink() === after.isSymbolicLink() && before.isDirectory() === after.isDirectory() && before.isFile() === after.isFile();
@@ -230,7 +231,8 @@ export async function readFile(filePath: string, options?: FileAccessOptions): P
   if (!scoped.target?.isFile()) throw pathChanged();
   // Node fs lacks openat2(RESOLVE_NO_SYMLINKS): races between consecutive user-space syscalls
   // remain outside its boundary. No-follow handles plus identity rechecks close leaf-link and stale-path I/O here.
-  const handle = await fs.open(scoped.path, constants.O_RDONLY | NOFOLLOW);
+  const flags = fsFlags();
+  const handle = await fs.open(scoped.path, flags.O_RDONLY | (flags.O_NOFOLLOW ?? 0));
   try {
     await verifyHandle(scoped, handle);
     return await handle.readFile('utf8');
@@ -244,7 +246,8 @@ export async function writeFile(filePath: string, content: string, options?: Fil
   const scoped = await scopedPath(filePath, options.withinRoot, true);
   if (scoped.target && !scoped.target.isFile()) throw pathChanged();
   const creating = scoped.target === undefined;
-  const flags = constants.O_WRONLY | NOFOLLOW | (creating ? constants.O_CREAT | constants.O_EXCL : 0);
+  const constants = fsFlags();
+  const flags = constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (creating ? constants.O_CREAT | constants.O_EXCL : 0);
   const handle = await fs.open(scoped.path, flags);
   let created: BigIntStats | undefined;
   let verified = false;

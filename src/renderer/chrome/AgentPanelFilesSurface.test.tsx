@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent, Project } from '../../shared/types';
 import type { ChatEvent } from '../../shared/chat';
@@ -14,7 +14,7 @@ import { Composer } from '../features/agents/chat/Composer';
 import { promptSource } from '../features/agents/chat/prompt-editor.testing';
 import { AgentPanelShell } from './AgentPanelShell';
 import { panelScopeKey, useAgentPanelStore, type AgentPanelScope } from './agentPanelStore';
-import { changedLinesFromPatch, relativePanelPath, resolvePanelTarget, usePanelChatBridge } from './agentPanelChatBridge';
+import { changedLinesFromPatch, relativePanelPath, resolvePanelTarget, usePanelChatBridge, usePanelChatReferences } from './agentPanelChatBridge';
 
 vi.mock('../plugins/builtin/files/MonacoEditor', async importOriginal => ({
   ...await importOriginal<typeof import('../plugins/builtin/files/MonacoEditor')>(),
@@ -34,9 +34,9 @@ const agent = { id: 'agent', name: 'Agent', projectId: 'project', kind: 'durable
 let receive: (event: ChatEvent) => void;
 let hook: (id: string, event: { kind: string; toolName: string; toolInput: Record<string, unknown>; timestamp: number }) => void;
 let satelliteEvent: (event: { satelliteId: string; type: string; payload: unknown }) => void;
-let offChat: ReturnType<typeof vi.fn>;
-let offHook: ReturnType<typeof vi.fn>;
-let offSatellite: ReturnType<typeof vi.fn>;
+let offChat: () => void;
+let offHook: () => void;
+let offSatellite: () => void;
 let seq = 0;
 const state = () => useAgentPanelStore.getState().panels[panelScopeKey(scope)];
 
@@ -57,10 +57,10 @@ beforeEach(() => {
   useAnnexClientStore.setState({ satellites: [] });
   useChatStore.setState({ agents: {} });
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
-  offChat = vi.fn(); offHook = vi.fn(); offSatellite = vi.fn();
-  vi.spyOn(window.clubhouse.chat, 'onEvent').mockImplementation(callback => { receive = callback; return offChat; });
-  vi.spyOn(window.clubhouse.agent, 'onHookEvent').mockImplementation(callback => { hook = callback; return offHook; });
-  vi.spyOn(window.clubhouse.annexClient, 'onSatelliteEvent').mockImplementation(callback => { satelliteEvent = callback; return offSatellite; });
+  offChat = vi.fn<() => void>(); offHook = vi.fn<() => void>(); offSatellite = vi.fn<() => void>();
+  vi.spyOn(window.clubhouse.chat, 'onEvent').mockImplementation(callback => { receive = callback; return (): void => { offChat(); }; });
+  vi.spyOn(window.clubhouse.agent, 'onHookEvent').mockImplementation(callback => { hook = callback; return (): void => { offHook(); }; });
+  vi.spyOn(window.clubhouse.annexClient, 'onSatelliteEvent').mockImplementation(callback => { satelliteEvent = callback; return (): void => { offSatellite(); }; });
   vi.spyOn(window.clubhouse.file, 'readTree').mockResolvedValue([{ name: 'first.ts', path: '/work/agent/first.ts', isDirectory: false }]);
   vi.spyOn(window.clubhouse.file, 'stat').mockResolvedValue({ size: 20, isFile: true, isDirectory: false, modifiedAt: 1 });
   vi.spyOn(window.clubhouse.file, 'read').mockResolvedValue('one\ntwo\nthree\nfour\nfive');
@@ -72,6 +72,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('agent panel Files host', () => {
+  it('ignores unpinned satellite entries and remote agents without a project when resolving composer references', () => {
+    const remoteId = 'remote||paired||agent';
+    const remoteScope = { hostId: 'remote:pinned', projectId: 'project', agentId: 'agent' };
+    const remoteAgent = { ...agent, id: remoteId, projectId: 'remote||paired||project' };
+    useRemoteProjectStore.setState({ remoteAgents: { [remoteId]: remoteAgent },
+      satelliteProjects: { paired: [{ id: remoteAgent.projectId, path: '/host/project' } as never] } });
+    useAnnexClientStore.setState({ satellites: [{ id: 'paired', state: 'connected' } as never] });
+    usePanelChatBridge.setState({ references: { [panelScopeKey(remoteScope)]: [{ id: 'reference', path: 'first.ts', startLine: 1, endLine: 2 }] } });
+    const { result } = renderHook(() => usePanelChatReferences(remoteId));
+    expect(result.current.references).toEqual([]);
+    expect(resolvePanelTarget(remoteScope)).toBeNull();
+    act(() => useAnnexClientStore.setState({ satellites: [{ id: 'paired', fingerprint: 'PINNED', state: 'connected' } as never] }));
+    expect(result.current.references).toHaveLength(1);
+    act(() => useRemoteProjectStore.setState({ remoteAgents: { [remoteId]: { ...remoteAgent, projectId: undefined } as never } }));
+    expect(result.current.references).toEqual([]);
+  });
+
   it('follows a completed live edit into a new tab and gives the shared editor changed lines', async () => {
     useAgentPanelStore.getState().toggle(scope, 'files');
     render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
@@ -250,6 +267,8 @@ describe('agent panel Files host', () => {
   it('uses worktree-relative paths and marks changed lines without including hunk context', () => {
     expect(relativePanelPath('/work/agent', '/work/agent/src/a.ts')).toBe('src/a.ts');
     for (const path of ['/work/agent2/a.ts', '/elsewhere/a.ts', '../a.ts', 'src/../../a.ts', 'C:\\elsewhere\\a.ts']) expect(relativePanelPath('/work/agent', path)).toBeNull();
+    for (let code = 0; code < 32; code++) expect(relativePanelPath('/work/agent', `src/${String.fromCharCode(code)}name.ts`)).toBeNull();
+    expect(relativePanelPath('/work/agent', 'src/name:stream.ts')).toBeNull();
     expect(changedLinesFromPatch('@@ -8,4 +8,4 @@\n same\n-old\n+new\n same\n same')).toEqual([{ startLine: 9, endLine: 9 }]);
   });
 
