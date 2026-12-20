@@ -5,6 +5,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { closeProjectFromUi } from '../projects/close-project';
 import { useAgentStore } from '../../stores/agentStore';
 import { usePanelStore } from '../../stores/panelStore';
+import { PANEL_SURFACES, toggleActiveAgentPanel, useAgentPanelStore } from '../../chrome/agentPanelStore';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../agents/AgentTerminal';
@@ -127,7 +128,7 @@ export function getCommandActions(): CommandAction[] {
     });
   }
 
-  // tab-1..9: the new shell's title-bar tabs, in order (⌘1 is Agents).
+  // Follow-up (#5994): retain shipped tab routing until every replacement panel surface is available.
   for (let i = 1; i <= 9; i++) {
     actions.push({
       id: `tab-${i}`,
@@ -138,6 +139,15 @@ export function getCommandActions(): CommandAction[] {
         useUIStore.getState().setExplorerTab(tab.id, activeProjectId);
       },
     });
+  }
+
+  if (isNewChromeEnabled() && useAgentPanelStore.getState().activeScope) {
+    for (const [index, surface] of PANEL_SURFACES.entries()) {
+      actions.push({ id: `panel-surface-${index + 1}`, global: true,
+        execute: () => toggleActiveAgentPanel(surface) });
+    }
+    actions.push({ id: 'toggle-agent-panel', global: true,
+      execute: () => toggleActiveAgentPanel() });
   }
 
   // switch-project-1..9

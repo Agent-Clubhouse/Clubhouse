@@ -8,6 +8,12 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 /** Explicit snapshot: never derive entries from IPC at runtime. New channels must be classified.
  * Route paths are concrete matching examples; IDs stand in for a host-resolved target.
  * Remote means an equivalent exists, not proof of device/runtime acceptance. */
+// #5995 agent panel shell (ChromeBody/AgentPanelShell/agentPanelStore): renderer-only
+// presentation, no new or changed IPC channels. Local preferences use host key
+// `local`; paired agents use `remote:<pinned satellite fingerprint>` + original
+// project/agent IDs. Missing paired identity refuses a scope. Surface content
+// and tools remain separate slices; this shell adds no remote content route,
+// artifact guest, phone UI or host authority. Live Annex acceptance is deferred.
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "mcp-install:list": { kind: 'host-only', reason: 'Only the local desktop can display installation reviews.' },
   "mcp-install:answer": { kind: 'host-only', reason: 'One-use installation decisions require the local desktop review.' },

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { getCommandActions } from './command-actions';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { useChromeStore } from '../../chrome/chromeStore';
+import { useAgentPanelStore, panelScopeKey } from '../../chrome/agentPanelStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -30,7 +31,22 @@ beforeEach(() => {
 afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('new-shell shortcut actions', () => {
-  it('tab-N selects the Nth title-bar tab, skipping disabled and missing ones', () => {
+  it('retains tab-N and registers configurable panel slots and toggle alongside it', () => {
+    const scope = { hostId: 'local', projectId: 'p1', agentId: 'd1' };
+    useAgentPanelStore.setState({ panels: {}, activeScope: scope });
+    expect(getCommandActions().filter(a => a.id.startsWith('tab-'))).toHaveLength(9);
+    run('panel-surface-4');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'browser' });
+    run('panel-surface-5');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'artifacts' });
+    run('toggle-agent-panel');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].open).toBe(false);
+    useAgentPanelStore.getState().setActiveScope(null);
+    expect(getCommandActions().some(a => a.id === 'panel-surface-1')).toBe(false);
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].surface).toBe('artifacts');
+  });
+
+  it('tab-N still routes to project tabs, skipping disabled and missing entries', () => {
     run('tab-2');
     expect(useUIStore.getState().explorerTab).toBe('plugin:files');
     run('tab-3');

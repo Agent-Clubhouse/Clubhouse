@@ -9,6 +9,8 @@ import { PluginContentView } from '../panels/PluginContentView';
 import { AnnexDisabledView } from '../panels/AnnexDisabledView';
 import { HelpView } from '../features/help/HelpView';
 import { ChromeSidebar } from './ChromeSidebar';
+import { AgentPanelShell } from './AgentPanelShell';
+import { useAgentPanelScope } from './agentPanelScope';
 import { coreAppViewFor } from './coreAppViews';
 import { useChromeStore, syncProjectScopeWithActiveAgent, syncProjectActivityWithAgents, syncCollapsedAgentsWithAgents } from './chromeStore';
 import { useSidebarMode, type SidebarMode } from './listTabs';
@@ -71,6 +73,8 @@ function useShowsStartPage(projectId: string | null): boolean {
 }
 
 export function ChromeBody() {
+  const panelScope = useAgentPanelScope();
+  // Follow-up (#5994): migrate saved title-bar routes only when their replacement surfaces land.
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projectsError = useProjectStore((s) => s.projectsError);
@@ -232,7 +236,7 @@ export function ChromeBody() {
         collapseDirection="left"
       />
       <div className="flex-1 min-w-0 min-h-0 bg-ctp-base">
-        {content}
+        <AgentPanelShell scope={panelScope}>{content}</AgentPanelShell>
       </div>
     </div>
   );
