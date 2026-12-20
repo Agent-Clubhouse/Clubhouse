@@ -11,7 +11,7 @@ import { HtmlPreviewProxy, htmlPreviewNetworkUrl } from './html-preview-network'
 import { HtmlPreviewBudget } from './html-preview-budget';
 import { artifactJson, artifactOperation, type ArtifactOperation } from './agent-artifact/validation';
 
-export const AGENT_ARTIFACT_ELECTRON = '45.5.0';
+export const AGENT_ARTIFACT_ELECTRON = '45.6.1';
 export const AGENT_ARTIFACT_GUARD = `(()=>{
 'use strict';
 const deny=()=>{throw new DOMException('Unavailable in Agent Artifact','SecurityError');};

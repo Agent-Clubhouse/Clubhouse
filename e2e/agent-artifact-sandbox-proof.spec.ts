@@ -78,10 +78,10 @@ test.afterAll(async () => {
   } finally { if (compiled) await fs.rm(compiled, { recursive: true, force: true }); }
 });
 
-test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.5.0', async () => {
+test('combined opaque-origin companion/CORS/bridge/guard proof on Electron 45.6.1', async () => {
   test.slow();
   const version = await app.electronApp.evaluate(() => process.versions.electron);
-  expect(version, 'P1-A fails closed on any unreviewed engine').toBe('45.5.0');
+  expect(version, 'P1-A fails closed on any unreviewed engine').toBe('45.6.1');
   const fontPath = process.platform === 'win32' ? path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'arial.ttf') : process.platform === 'darwin' ? '/System/Library/Fonts/Supplemental/Arial.ttf' : '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
   const font = (await fs.readFile(fontPath)).toString('base64');
   await app.electronApp.evaluate(async ({ BrowserWindow, ipcMain }, input) => {

@@ -338,7 +338,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/shared/ipc-channels.ts","sha256":"cbb939c456aade8b14aa22b4bae1ebcdfe8b94cfb5965dac039fd58139018453"},
     {"file":"src/shared/remote-parity-inventory.ts","sha256":"048b53f6eff737247fbe7836ae7ff35b9519dcb3ee51eba214d1957d3cba41ef"},
-    {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"c495607b0abb487b8859c8d902e0cf6382e22286344e4785bbbba22aa843bb54"},
+    {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"2a71005be15af380e41d7260dc6dc6d99595d5a5d6309ccc8ca47b866c6618aa"},
     {"file":"src/main/services/agent-artifact/validation.ts","sha256":"6372008fdd5aa973baf3468057607e3a138f2b15ba7ff2a1f938a8faa7a95a29"},
     {"file":"src/preload/agent-artifact-data.ts","sha256":"c6c306f600c150a24068e517a639940b3069bffae8bd213559c5675a61c1ed2e"},
     {"file":"src/renderer/features/command-palette/command-actions.ts","sha256":"5f5f102a67defbb774f977e130abe6f8968cdb2c3086c90f86dbe15269b6f448"},

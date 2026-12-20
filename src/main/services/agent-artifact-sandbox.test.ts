@@ -6,7 +6,7 @@ const native = vi.hoisted(() => ({ window: vi.fn(), partition: vi.fn(), on: vi.f
 vi.mock('electron', () => ({ app: { getAppMetrics: vi.fn(() => []) }, BrowserWindow: native.window,
   ipcMain: { on: native.on, handle: native.handle }, session: { fromPartition: native.partition },
   webContents: { getAllWebContents: native.all, fromFrame: native.fromFrame } }));
-import { AGENT_ARTIFACT_ELECTRON, AGENT_ARTIFACT_GUARD, openAgentArtifactSandbox, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
+import { AGENT_ARTIFACT_GUARD, openAgentArtifactSandbox, AgentArtifactManifest, AgentArtifactManifestProxy, agentArtifactRemoteCorsAllowed, agentArtifactCsp, authorizeAgentArtifact, waitForAgentArtifactTermination, type ArtifactAuthorization } from './agent-artifact-sandbox';
 import { artifactJson, artifactOperation, artifactKey } from './agent-artifact/validation';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { AGENT_ARTIFACT_IPC } from '../../shared/ipc-channels';
@@ -301,7 +301,7 @@ function isolatedNativeGuest(id: number) {
 describe('agent artifact sandbox shutdown fault containment', () => {
   it('revokes the live bridge and destroys the guest before socket/server close faults, keeping one rejected fence', async () => {
     const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron');
-    Object.defineProperty(process.versions, 'electron', { configurable: true, value: AGENT_ARTIFACT_ELECTRON });
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: '45.6.1' });
     const listening = vi.spyOn(http.Server.prototype, 'listen');
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
