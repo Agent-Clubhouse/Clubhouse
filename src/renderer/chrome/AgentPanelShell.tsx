@@ -3,6 +3,8 @@ import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } fro
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
+import { AgentPanelTerminalSurface } from './AgentPanelTerminalSurface';
+import { AgentPanelBrowserSurface } from './AgentPanelBrowserSurface';
 import { AgentPanelChangesSurface } from './AgentPanelChangesSurface';
 import { useAgentPanelEditBridge } from './agentPanelChatBridge';
 
@@ -176,6 +178,10 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
             : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id } } })}>
           {tab.title}{tab.changed && <span aria-label="New activity"> ●</span>}
         </button>)}
+        {(state.surface === 'terminal' || state.surface === 'browser') && tabs?.tabs.map(tab => <button key={`close:${tab.id}`} aria-label={`Close ${tab.title}`} className={control} onClick={() => {
+          const remaining = tabs.tabs.filter(t => t.id !== tab.id);
+          patch({ innerTabs: { ...state.innerTabs, [state.surface]: { tabs: remaining, activeTab: tabs.activeTab === tab.id ? remaining[0]?.id ?? null : tabs.activeTab } } });
+        }}>×</button>)}
         {(state.surface === 'terminal' || state.surface === 'browser') && <button type="button" className={control} aria-label={`New ${label.toLowerCase()} tab`}
           onClick={() => {
             const id = crypto.randomUUID();
@@ -186,10 +192,13 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
         {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
           hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
           {renderSurface(entry.surface, entry.scope)}
-        </div>) : scope && (state.surface === 'files' || state.surface === 'changes') ? <>
+        </div>) : scope ? <>
           <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>
           <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>
-        </> : <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
+          {state.surface === 'artifacts' && <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
+          <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>
+          <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} /></div>
+        </> : null}
       </div>
     </section>
     {scope && <AgentPanelRail state={state} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}

@@ -5,6 +5,8 @@ import { AgentPanelShell, panelGeometry } from './AgentPanelShell';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { Modal } from '../components/Modal';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
+vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => null }));
+vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => null }));
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 let available = 1000;
 beforeEach(() => {
