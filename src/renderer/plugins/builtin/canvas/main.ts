@@ -1,4 +1,4 @@
-import { applyCanvasSelection } from './canvas-hub-selection';
+import { applyCanvasSelection, canvasSelectionToken, cancelCanvasSelection } from './canvas-hub-selection';
 import React, { useEffect, useCallback, useRef, useState } from 'react';
 import type { PluginContext, PluginAPI, PluginModule, CanvasWidgetFilter } from '../../../../shared/plugin-types';
 import type { CanvasMutation } from '../../../../shared/types';
@@ -262,6 +262,7 @@ export function MainPanel({ api }: { api: PluginAPI }) {
   const remoteHydrationReadyRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
+    const selectionToken = canvasSelectionToken(isAppMode ? undefined : projectId);
     setHydrated(false);
     remoteHydrationReadyRef.current = false;
     if (navigationHandoff) {
@@ -301,12 +302,13 @@ export function MainPanel({ api }: { api: PluginAPI }) {
       // Keep the only in-memory copy of edits whose last save failed.
       if (!restored && (!store.getState().autosaveFailed || store.getState().dataOrigin !== 'local')) {
         await store.getState().loadCanvas(storage);
+        if (store.getState().loadError) cancelCanvasSelection(selectionToken);
         if (cancelled) return;
         await store.getState().loadWires(storage);
       }
       if (!cancelled) { applyCanvasSelection(store.getState(), isAppMode ? undefined : projectId); setHydrated(true); }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; cancelCanvasSelection(selectionToken); };
   }, [store, storage, isRemote, projectId, isRemoteApp, activeHostId, flushSave, navigationHandoff]);
 
   // Subscribe to live remote canvas state updates (project-level)

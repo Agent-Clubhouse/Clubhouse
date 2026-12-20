@@ -15,13 +15,15 @@ export function openCanvasHub() { openAppView('canvas'); }
 function openCanvas(projectId?: string, canvasId?: string) {
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
   const sameView = useUIStore.getState().explorerTab === 'plugin:canvas' && useProjectStore.getState().activeProjectId === (projectId ?? null) && useUIStore.getState().activeHostId === null;
+  if (sameView && store.getState().loadError) return;
   switchHost(null);
   if (sameView && store.getState().loaded && !store.getState().loadError) {
     if (canvasId) store.getState().setActiveCanvas(canvasId);
     else store.getState().addCanvas();
-  } else requestCanvasSelection(projectId, canvasId);
+  }
   useProjectStore.getState().setActiveProject(projectId ?? null);
   useUIStore.getState().setExplorerTab('plugin:canvas', projectId);
+  if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasSelection(projectId, canvasId);
 }
 function useSections() {
   const projects = useProjectStore(s => s.projects);
@@ -30,20 +32,33 @@ function useSections() {
     let cancelled = false;
     const scopes = [{ projectId: undefined as string | undefined, name: 'App canvases', path: undefined as string | undefined },
       ...projects.map(p => ({ projectId: p.id, name: p.displayName || p.name, path: p.path }))];
-    void Promise.all(scopes.map(async scope => {
+    setSections(scopes.map(scope => ({ ...scope, boards: [] })));
+    const unsubscribes = scopes.map(scope => {
       const store = scope.projectId ? getProjectCanvasStore(scope.projectId) : useAppCanvasStore;
-      try {
-        const state = store.getState();
-        const raw = state.loaded && state.dataOrigin === 'local' ? state.canvases
-          : await createScopedStorage('canvas', scope.projectId ? 'project-local' : 'global', scope.path).read('canvas-instances');
-        const boards = Array.isArray(raw) ? raw.filter((b): b is Board => !!b && typeof b.id === 'string' && typeof b.name === 'string') : [];
-        return { ...scope, boards };
-      } catch (error) {
-        rendererLog('canvas', 'error', 'Canvas hub inventory failed', { meta: { error: String(error) } });
-        return { ...scope, boards: [], error: true };
-      }
-    })).then(result => { if (!cancelled) setSections(result); });
-    return () => { cancelled = true; };
+      let revision = 0;
+      const refresh = async () => {
+        const current = ++revision;
+        let section: Section;
+        try {
+          const state = store.getState();
+          const raw = state.loaded && state.dataOrigin === 'local' ? state.canvases
+            : await createScopedStorage('canvas', scope.projectId ? 'project-local' : 'global', scope.path).read('canvas-instances');
+          const boards = Array.isArray(raw) ? raw.filter((b): b is Board => !!b && typeof b.id === 'string' && typeof b.name === 'string') : [];
+          section = { ...scope, boards };
+        } catch (error) {
+          rendererLog('canvas', 'error', 'Canvas hub inventory failed', { meta: { error: String(error) } });
+          section = { ...scope, boards: [], error: true };
+        }
+        // A live edit or a newer read wins over an older disk response.
+        if (!cancelled && current === revision) setSections(previous => previous.map(entry => entry.projectId === scope.projectId ? section : entry));
+      };
+      const unsubscribe = store.subscribe((state, previous) => {
+        if (state.canvases !== previous.canvases || state.loaded !== previous.loaded || state.dataOrigin !== previous.dataOrigin) void refresh();
+      });
+      void refresh();
+      return unsubscribe;
+    });
+    return () => { cancelled = true; unsubscribes.forEach(unsubscribe => unsubscribe()); };
   }, [projects]);
   return sections;
 }

@@ -330,10 +330,10 @@ describe('ChromeSidebar', () => {
       expect(items).toEqual(['Goobers']);
     });
 
-    it('stays when Canvas is off', async () => {
+    it('keeps both core items when no app plugins are enabled', async () => {
       act(() => { usePluginStore.setState({ appEnabled: [] }); });
       await renderSidebar(<ChromeSidebar />);
-      expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Group Projects']);
+      expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Group Projects']);
     });
 
     describe('collapse rule', () => {
