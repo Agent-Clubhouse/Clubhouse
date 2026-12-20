@@ -159,6 +159,28 @@ describe('pre-write scrubbing and confinement', () => {
     expect((await reopened.read('helper'))?.outcome.artifacts).toContainEqual({ kind: 'pr', ref: https });
   });
 
+  it.each([
+    'https://github.com/org/repo/blob/main/app/(auth)/page.tsx',
+    'https://example.com/diff?files=/opt/a,/opt/b',
+    'http://example.com/path;/opt/acme/report.txt',
+    'https://example.com/wiki/Function_(math)',
+  ])('preserves complete HTTP(S) URL spans beside emphasized local paths: %s', async (url) => {
+    await start('helper', `See **${url}** beside _/opt/private-output.txt_ and **C:\\Users\\alice\\private-report.txt**`);
+    await store.handoff('helper', {
+      how: 'copied', at: new Date(now).toISOString(),
+      note: `[Result](${url}). **/Users/alice/private-project/report.txt** and ~~//nas.internal/share/private-report.txt~~`,
+    });
+    const disk = (await Promise.all((await fsp.readdir(store.root)).map((file) => fsp.readFile(path.join(store.root, file), 'utf8')))).join('\n');
+    expect(disk).toContain(url);
+    for (const forbidden of ['/opt/private-output.txt', 'alice', 'nas.internal']) expect(disk).not.toContain(forbidden);
+    const reopened = new HelperEvalsStore({ baseDir, now: () => now });
+    const record = (await reopened.read('helper'))!;
+    expect(record.mission.summary).toContain(url);
+    expect(record.mission.summary).toContain('[local-path]');
+    expect(record.outcome.handoff?.note).toContain(`[Result](${url}).`);
+    expect(record.outcome.handoff?.note).toContain('[local-path]');
+  });
+
   it.each(['file', 'directory'])('rejects explicit storage inside an ancestor git %s without creating a base directory', async (kind) => {
     const repo = path.join(baseDir, 'repo');
     await fsp.mkdir(repo);

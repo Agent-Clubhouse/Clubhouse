@@ -54,19 +54,56 @@ export interface StartHelperEvalInput {
   decision: HelperDecisionRecord;
 }
 
-/** Bound before regexes, scrub secrets, then strip home/absolute local paths. */
+/** Capture URL spans before path stripping, with balanced URL/Markdown delimiters. */
+function httpUrlSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  const starts = /https?:\/\//gi;
+  for (let match = starts.exec(text); match; match = starts.exec(text)) {
+    const contentStart = starts.lastIndex;
+    let end = contentStart;
+    let parentheses = 0;
+    let brackets = 0;
+    while (end < text.length) {
+      const char = text[end];
+      if (/[\s<>"'`\\{}]/.test(char) || (char === ')' && parentheses === 0) || (char === ']' && brackets === 0)) break;
+      if (char === '(') parentheses++;
+      else if (char === ')') parentheses--;
+      else if (char === '[') brackets++;
+      else if (char === ']') brackets--;
+      end++;
+    }
+    starts.lastIndex = end;
+    // Balanced closing parentheses/brackets belong to the URL; unmatched
+    // Markdown closers already stopped the scan. Commas/semicolons are legal
+    // internally, while sentence/emphasis punctuation at the end is external.
+    while (end > contentStart && /[.,;:!?*_~]/.test(text[end - 1])) end--;
+    if (end > contentStart) spans.push({ start: match.index, end });
+  }
+  return spans;
+}
+
+function stripLocalPaths(text: string): string {
+  return text.replace(
+    /(?:(^|[\s[\](){}:;,"'`=<>*_~])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])|\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b|[A-Za-z]:[\\/])[^\s<>"'`[\](){};,]*/gi,
+    (_match, prefix: string | undefined) => `${prefix ?? ''}[local-path]`,
+  );
+}
+
+/** Bound before regexes, scrub secrets, then strip paths outside complete HTTP(S) spans. */
 function cleanText(value: string, maxChars: number): string {
   const bounded = value.slice(0, 32_768);
-  let text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
-  // Match HTTP URLs first so their slashes (including /Users/... paths) are
-  // preserved. Known home/drive paths are always stripped; other absolute paths
-  // need a prose/Markdown delimiter or start.
-  // Input is already bounded before this linear token scan.
-  text = text.replace(
-    /(https?:\/\/[^\s<>"'`[\](){};,]+)|(?:(^|[\s[\](){}:;,"'`=<>*_~])(?:(?:file:\/\/)?\/+|[A-Za-z]:[\\/]|\\\\|~[\\/])|\/(?:Users|home|root|private|tmp|var|Volumes|mnt)\b|[A-Za-z]:[\\/])[^\s<>"'`[\](){};,]*/gi,
-    (_match, url: string | undefined, prefix: string | undefined) => url ?? `${prefix ?? ''}[local-path]`,
-  );
-  return text.slice(0, maxChars);
+  const text = scrubScribeText(bounded, { maxChars, mode: 'structured' }).text;
+  const spans = httpUrlSpans(text);
+  const pieces: string[] = [];
+  let cursor = 0;
+  for (const { start, end } of spans) {
+    pieces.push(stripLocalPaths(text.slice(cursor, start)), text.slice(start, end));
+    cursor = end;
+  }
+  pieces.push(stripLocalPaths(text.slice(cursor)));
+  // Original URL slices are restored directly, without collision-prone textual
+  // placeholders. Secrets were scrubbed before any span was protected.
+  return pieces.join('').slice(0, maxChars);
 }
 
 /** Scribe's recursive secret rules plus local-path stripping, without changing Scribe. */
