@@ -29,7 +29,7 @@ import { knownGroupProjectTools } from '../../shared/group-project-permissions';
 
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type {
-  AutoJoinPreview, GroupProject, GroupProjectDeliveryMember, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
+  AutoJoinPreview, GroupProject, GroupProjectDeliveryMember, GroupProjectMembershipOptions, GroupProjectExclusion, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
 } from '../../shared/group-project-types';
 import { GroupProjectHostError, groupProjectHost, requireExactLeavingReview } from './group-project-host';
 import { GroupProjectError } from './group-project-errors';
@@ -139,6 +139,41 @@ function quickRunId(agentId: string, startedAtMs: number): string {
 export function quickMemberName(name: string, agentId: string): string {
   const suffix = agentId.replace(/[^A-Za-z0-9]/g, '').slice(-4).toLowerCase();
   return suffix ? `${name}-${suffix}` : name;
+}
+
+/** Display metadata only: membership still uses the exact saved address. */
+async function remoteExclusionLabels(gp: GroupProject) {
+  const [linked, { getSatellites }, { peekPeerAlias }] = await Promise.all([
+    linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine)),
+    import('./annex-client'),
+    import('./annex-peers'),
+  ]);
+  const satellites = getSatellites();
+  return {
+    agents: new Map(linked.available.map((agent) => [agent.agentId, agent])),
+    computerName(machine: string): string | undefined {
+      const satellite = satellites.find((sat) => sat.fingerprint.toLowerCase() === machine);
+      return peekPeerAlias(machine)?.trim() || satellite?.alias?.trim() || satellite?.snapshot?.machine?.name?.trim() || undefined;
+    },
+  };
+}
+
+/** Matches generated durable ids from agent-config.ts (`durable_<timestamp>_<rand>`). */
+const GENERATED_DURABLE_ID_RE = /^durable_\d+_[a-z0-9]+$/;
+
+/** Old records may have saved an internal id or address as their name. Do not present it as a label. */
+function remoteDisplayName(address: string, ...candidates: unknown[]): string | undefined {
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === address || GENERATED_DURABLE_ID_RE.test(trimmed)) continue;
+    return trimmed;
+  }
+  return undefined;
+}
+
+function savedComputerName(entry: GroupProjectExclusion): string | undefined {
+  return typeof entry.computerName === 'string' && entry.computerName.trim() ? entry.computerName.trim() : undefined;
 }
 
 // ── Resolution ──────────────────────────────────────────────────────────────
@@ -1098,7 +1133,11 @@ export async function excludeMember(
   }
   const agent = inventory.agents.get(agentId);
   const quick = await liveQuickAgents();
-  const address = groupProjectHost.memberAddress(gp, agentId);
+  const address = groupProjectHost.addressOf(gp, agentId);
+  const machine = parseAgentAddress(address).machine;
+  const remoteLabels = machine ? await remoteExclusionLabels(gp) : undefined;
+  const remote = remoteLabels?.agents.get(address);
+  const computerName = machine ? remoteLabels?.computerName(machine) : undefined;
   const now = new Date().toISOString();
   await groupProjectHost.updateMembership(gp.id, (draft) => {
     const entry = draft.explicit.find((e) => e.address === address);
@@ -1107,7 +1146,10 @@ export async function excludeMember(
     // including an agent whose project can't be read now.
     const addedOnly = agent ? agent.helper : quick.has(agentId) || entry?.kind === 'helper' || entry?.kind === 'quick';
     if (!addedOnly && !draft.excluded.some((e) => e.address === address)) {
-      draft.excluded.push({ address, excludedAt: now, name: agent?.name ?? entry?.name });
+      draft.excluded.push({ address, excludedAt: now,
+        name: machine ? remoteDisplayName(address, agent?.name, remote?.name, entry?.name) : agent?.name ?? entry?.name,
+        ...(computerName && { computerName }),
+      });
     }
   }, options);
   if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
@@ -1253,6 +1295,8 @@ export async function describeMembership(groupProjectId: string): Promise<GroupP
         return { agentId: b.agentId, name: b.agentName || nameOf(b.agentId), kind, via: 'explicit' as const, ...(agent && { projectId: agent.projectId, projectName: agent.projectName }) };
       });
   }
+  const remoteLabels = membership.excluded.some((entry) => parseAgentAddress(entry.address).machine)
+    ? await remoteExclusionLabels(gp) : undefined;
   const view: GroupProjectMembershipView = {
     groupProjectId,
     managed,
@@ -1267,7 +1311,16 @@ export async function describeMembership(groupProjectId: string): Promise<GroupP
     } }),
     coverageLeaving: isReplica(gp) ? [] : coverageLeaving(gp, membership),
     members,
-    excluded: membership.excluded.map((e) => ({ agentId: e.address, name: nameOf(e.address, e.name), excludedAt: e.excludedAt })),
+    excluded: membership.excluded.map((entry) => {
+      const { agentId, machine } = parseAgentAddress(entry.address);
+      if (!machine) return { agentId: entry.address, name: nameOf(entry.address, entry.name), excludedAt: entry.excludedAt };
+      const localId = groupProjectHost.localAgentId(gp, entry.address);
+      const liveName = localId !== null ? inventory.agents.get(agentId)?.name : remoteLabels?.agents.get(entry.address)?.name;
+      const name = remoteDisplayName(entry.address, liveName, entry.savedName, entry.name) ?? 'Unavailable agent';
+      const computer = machine === groupProjectHost.selfMachine() ? 'this computer'
+        : remoteLabels?.computerName(machine) ?? savedComputerName(entry) ?? 'Unknown computer';
+      return { agentId: entry.address, name: `${name} (${computer})`, excludedAt: entry.excludedAt };
+    }),
   };
   if (membership.autoJoinOffer) {
     const current = new Set(members.map((m) => m.agentId));
