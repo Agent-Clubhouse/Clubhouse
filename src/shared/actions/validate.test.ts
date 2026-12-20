@@ -5,6 +5,20 @@ import { HISTORY_MAX_AGE_MS, type ActionRun } from './types';
 const schedule = { kind: 'schedule', preset: 'daily', cron: '0  9 * * *', missed: 'once' };
 
 describe('validateActionInput', () => {
+  it.each([{ kind: 'agent', agentId: 'a' }, { kind: 'project', projectId: 'p' }])('requires a positive no-progress delay for $kind sources', (source) => {
+    const trigger = { kind: 'event', event: 'agent.no_progress', source };
+    const input = { trigger, steps: [{ kind: 'notify', text: 'Check progress' }] };
+    for (const delay of [{ delayMinutes: 5 }, { delaySeconds: 30 }]) {
+      expect(assertActionInput({ ...input, trigger: { ...trigger, ...delay } }).trigger).toEqual({ ...trigger, ...delay });
+    }
+    for (const delay of [{}, { delayMinutes: 0 }, { delaySeconds: 0 }, { delayMinutes: -1 }, { delaySeconds: 1.5 }, { delayMinutes: 1, delaySeconds: 30 }, { coalesceSeconds: 30 }]) {
+      expect(() => assertActionInput({ ...input, trigger: { ...trigger, ...delay } })).toThrow(ActionError);
+    }
+    for (const badSource of [{ kind: 'any' }, { kind: 'app' }, { kind: 'agent', agentId: '' }, { kind: 'project', projectId: '' }]) {
+      expect(validateActionInput({ ...input, trigger: { ...trigger, source: badSource, delayMinutes: 5 } }).ok).toBe(false);
+    }
+  });
+
   it('keeps message delivery optional and validates its queue controls', () => {
     const step = { kind: 'message', agentId: 'a', text: 'hi' };
     const input = { trigger: schedule, steps: [step] };

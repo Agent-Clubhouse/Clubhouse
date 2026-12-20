@@ -7,6 +7,16 @@ const names = { agent: (id: string) => ({ pm: 'pm', lead: 'release-lead' } as Re
 const pushed: EventTrigger = { kind: 'event', event: 'git.remote_updated', source: { kind: 'project', projectId: 'p1' }, branch: 'main' };
 
 describe('subscriptions (#3042)', () => {
+  it('names and displays no-progress subscriptions naturally for minutes and seconds', () => {
+    const trigger: EventTrigger = { kind: 'event', event: 'agent.no_progress', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 };
+    const steps = [subscriptionStep('pm', 'Check progress')];
+    expect(isSubscriptionShape({ trigger, steps }, 'pm')).toBe(true);
+    expect(suggestSubscriptionName(trigger, 'pm', names)).toBe('Tell pm when release-lead makes no progress for 5 minutes');
+    expect(suggestSubscriptionName({ ...trigger, delayMinutes: undefined, delaySeconds: 30 }, 'pm', names))
+      .toBe('Tell pm when release-lead makes no progress for 30 seconds');
+    expect(describeAction({ trigger, steps, subscription: true }, names)).toBe('release-lead makes no progress for 5 minutes → Tell pm');
+  });
+
   it('suggests a name that says who is told and when', () => {
     expect(suggestSubscriptionName(pushed, 'pm', names)).toBe('Tell pm when web is pushed, pulled or fetched (main)');
     expect(suggestSubscriptionName({ kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, 'pm', names))

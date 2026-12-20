@@ -306,7 +306,7 @@ export const MAX_TIMER_MS = 60 * 1000;
 /** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
 export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
-  'agent.idle', 'agent.waiting', 'group_project.board_idle', 'device.offline',
+  'agent.idle', 'agent.no_progress', 'agent.waiting', 'group_project.board_idle', 'device.offline',
 ]);
 /** Runs waiting behind a running one, at most. */
 export const MAX_QUEUED_RUNS = 10;
@@ -336,6 +336,8 @@ interface Occurrence {
   /** For the history line: "release-lead goes to sleep". */
   subject: string;
   actionIds?: string[];
+  /** A finished turn or commit replaces a no-progress deadline; a turn start keeps it. */
+  progress?: boolean;
 }
 
 /** Whether two owners are the same person, Dispatcher, agent or Clubhouse. */
@@ -411,6 +413,8 @@ export class ActionsEngine {
   /** When each agent's last turn ended in this session: with lastTurnStart, whether it is idle now (#5504). */
   private lastTurnEnd = new Map<string, number>();
   private lastAgentEvent = new Map<string, string>();
+  /** Includes repo-owner commits for the opt-in trigger, without changing existing idle summaries. */
+  private lastNoProgressEvent = new Map<string, string>();
   private waitingSummaries = new Map<string, StallPendingSummary>();
   private stallDeliveries = new WeakMap<ActionRunTrigger, { agentId: string; summary: string }>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
@@ -917,6 +921,7 @@ export class ActionsEngine {
     delete this.state.nextAt[id];
     if (next.enabled && next.trigger.kind === 'schedule') this.armSchedule(next);
     this.armBoardIdle(next);
+    if (next.trigger.kind === 'event' && next.trigger.event === 'agent.no_progress') this.armHeldState(next);
     this.persist();
     return next;
   }
@@ -1211,6 +1216,7 @@ export class ActionsEngine {
     this.noteState(event);
     if ('agentId' in event && typeof event.agentId === 'string') {
       this.lastAgentEvent.set(event.agentId, event.type);
+      this.lastNoProgressEvent.set(event.agentId, event.type);
       if (event.type === 'agent.waiting') {
         this.waitingSummaries.set(event.agentId, {
           ...(event.pendingQuestion && { pendingQuestion: event.pendingQuestion }),
@@ -1225,6 +1231,9 @@ export class ActionsEngine {
       this.lastTurnStart.set(event.agentId, event.at);
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
       this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isIdleAction(w.actionId), true);
+    }
+    if (event.type === 'agent.asleep' || event.type === 'agent.deleted' || event.type === 'agent.quick_finished') {
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isNoProgressAction(w.actionId), false);
     }
     const occurrences = this.occurrencesFor(event);
     const chain = event.chain ?? [];
@@ -1250,9 +1259,10 @@ export class ActionsEngine {
   /**
    * A repeated report of a state that has held since its wait began keeps the first deadline, so
    * repeats can't postpone the run (#5501). Event-like kinds (turns, errors, posts, git, app and
-   * project events) restart the wait on each one, as a trailing debounce.
+   * project events) restart the wait on each one, as a trailing debounce. No-progress waits keep
+   * the first deadline on turn starts and repeated wakes; only finished turns and commits reset it.
    */
-  private keepsFirstDeadline(action: Action, wait: PersistedWait): boolean {
+  private keepsFirstDeadline(action: Action, wait: PersistedWait, occ: Occurrence): boolean {
     if (action.trigger.kind !== 'event') return false;
     const kind = action.trigger.event;
     const heldSince = (key: string, value: string) => {
@@ -1260,6 +1270,8 @@ export class ActionsEngine {
       return !!since && since.value === value && since.at <= wait.startedAt;
     };
     switch (kind) {
+      case 'agent.no_progress':
+        return !occ.progress && this.conditionHolds(action, wait);
       // A new turn already drops an idle wait. Nothing reports the end of a wait on you, so its
       // current state decides.
       case 'agent.idle':
@@ -1282,6 +1294,11 @@ export class ActionsEngine {
     return a?.trigger.kind === 'event' && a.trigger.event === 'agent.idle';
   }
 
+  private isNoProgressAction(actionId: string): boolean {
+    const a = this.actions.get(actionId);
+    return a?.trigger.kind === 'event' && a.trigger.event === 'agent.no_progress';
+  }
+
   private agentSubject(agentId: string, fallbackName?: string): string {
     return this.deps.facts.agentName(agentId) ?? fallbackName ?? 'An agent';
   }
@@ -1291,9 +1308,12 @@ export class ActionsEngine {
     const agentOcc = (kind: ActionEventKind, agentId: string, name?: string): Occurrence => ({
       kind, agentId, projectId: f.agentProjectId(agentId), subject: this.agentSubject(agentId, name),
     });
+    const noProgress = (agentId: string | undefined, progress = false): Occurrence[] =>
+      agentId && f.agentExists(agentId) && f.isRunning(agentId)
+        ? [{ ...agentOcc('agent.no_progress', agentId), progress }] : [];
     switch (event.type) {
       case 'agent.awake':
-        return f.agentExists(event.agentId) ? [agentOcc('agent.woke', event.agentId)] : [];
+        return f.agentExists(event.agentId) ? [agentOcc('agent.woke', event.agentId), ...noProgress(event.agentId)] : [];
       case 'agent.asleep':
         return f.agentExists(event.agentId) ? [agentOcc('agent.slept', event.agentId)] : [];
       case 'agent.created':
@@ -1301,9 +1321,11 @@ export class ActionsEngine {
         const kind = event.type === 'agent.created' ? 'agent.created' : 'agent.deleted';
         return [{ kind, agentId: event.agentId, projectId: f.projectIdForPath(event.projectPath), subject: this.agentSubject(event.agentId, event.name) }];
       }
+      case 'turn.started':
+        return noProgress(event.agentId);
       case 'turn.ended': {
         if (!f.agentExists(event.agentId)) return [];
-        const out = [agentOcc('agent.turn_ended', event.agentId), agentOcc('agent.idle', event.agentId)];
+        const out = [agentOcc('agent.turn_ended', event.agentId), agentOcc('agent.idle', event.agentId), ...noProgress(event.agentId, true)];
         if (event.outcome === 'failed') out.push(agentOcc('agent.turn_failed', event.agentId));
         return out;
       }
@@ -1327,9 +1349,12 @@ export class ActionsEngine {
       case 'git.branch_switched':
       case 'git.remote_updated': {
         const owner = f.repoOwner(event.repoPath);
-        if (!owner.projectId && !owner.agentId) return [];
+        const agentId = event.type === 'git.commit' ? event.agentId ?? owner.agentId : undefined;
+        if (agentId) this.lastNoProgressEvent.set(agentId, event.type);
+        const progress = event.type === 'git.commit' ? noProgress(agentId, true) : [];
+        if (!owner.projectId && !owner.agentId) return progress;
         const subject = owner.agentId ? `${this.agentSubject(owner.agentId)}’s worktree` : f.projectName(owner.projectId!) ?? 'A project';
-        return [{ kind: event.type, agentId: owner.agentId, projectId: owner.projectId, branch: event.branch, repoPath: event.repoPath, subject }];
+        return [{ kind: event.type, agentId: owner.agentId, projectId: owner.projectId, branch: event.branch, repoPath: event.repoPath, subject }, ...progress];
       }
       case 'app.started':
         return [{ kind: 'app.started', subject: 'Clubhouse' }];
@@ -1388,7 +1413,7 @@ export class ActionsEngine {
     }
     const now = this.now();
     const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.device?.id === occ.device?.id);
-    if (existing && this.keepsFirstDeadline(action, existing)) return;
+    if (existing && this.keepsFirstDeadline(action, existing, occ)) return;
     const wait: PersistedWait = {
       actionId: action.id,
       ...(occ.agentId && { agentId: occ.agentId }),
@@ -1548,6 +1573,7 @@ export class ActionsEngine {
     switch (kind) {
       case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
+      case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
       case 'agent.woke': return !!agentId && f.isRunning(agentId);
       // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
@@ -1670,7 +1696,7 @@ export class ActionsEngine {
       ...(wait.device && { device: wait.device }),
     };
     if (!branchHolds || !this.conditionHolds(action, wait)) {
-      if (atLaunch) {
+      if (atLaunch || this.isNoProgressAction(action.id)) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
         return;
       }
@@ -1680,7 +1706,7 @@ export class ActionsEngine {
       return;
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
-    if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.waiting')) {
+    if (wait.agentId && action.trigger.kind === 'event' && (action.trigger.event === 'agent.idle' || action.trigger.event === 'agent.no_progress' || action.trigger.event === 'agent.waiting')) {
       const delay = action.trigger.delaySeconds !== undefined ? action.trigger.delaySeconds * 1000 : (action.trigger.delayMinutes ?? 0) * 60_000;
       // #5505 moves dueAt across sleep while startedAt stays fixed. Recover active elapsed
       // from the remaining countdown, including ordinary timer lateness, without saved fields.
@@ -1688,8 +1714,8 @@ export class ActionsEngine {
       const id = stallText(wait.agentId, 200);
       const name = this.deps.facts.agentName(wait.agentId);
       const who = name ? `${stallText(name, 200)} (${id})` : id;
-      const context = action.trigger.event === 'agent.waiting' ? 'waiting on user input or permission' : 'idle';
-      const last = this.lastAgentEvent.get(wait.agentId);
+      const context = action.trigger.event === 'agent.waiting' ? 'waiting on user input or permission' : action.trigger.event === 'agent.no_progress' ? 'no progress' : 'idle';
+      const last = (action.trigger.event === 'agent.no_progress' ? this.lastNoProgressEvent : this.lastAgentEvent).get(wait.agentId);
       const summary = `${who} has been quiet for ${Math.floor(quietMs / 60_000)}m (${context}; trigger: ${action.trigger.event}).${last ? ` Last observed: ${last}.` : ''}`;
       this.stallDeliveries.set(trigger, { agentId: wait.agentId, summary });
     }
@@ -1754,7 +1780,8 @@ export class ActionsEngine {
     const f = this.deps.facts;
     switch (kind) {
       case 'agent.slept': return !f.isRunning(agentId);
-      case 'agent.woke': return f.isRunning(agentId);
+      case 'agent.woke':
+      case 'agent.no_progress': return f.isRunning(agentId);
       case 'agent.waiting': return f.isWaiting?.(agentId) === true;
       case 'agent.idle': {
         // #5506's idle: running, or asleep only because it went idle. And only if a turn ended in this

@@ -253,7 +253,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const loadDevices = useAnnexStore((s) => s.loadDevices);
   const eventIsDevice = DEVICE_EVENT_KINDS.includes(draft.event);
   const eventIsGroup = GROUP_PROJECT_EVENT_KINDS.includes(draft.event);
-  const eventIsIdle = draft.event === 'agent.idle' || draft.event === 'group_project.board_idle';
+  const eventIsIdle = draft.event === 'agent.idle' || draft.event === 'agent.no_progress' || draft.event === 'group_project.board_idle';
   const localGroupProjects = useGroupProjectStore((s) => s.projects);
   const groupProjects = host ? host.options?.groupProjects ?? [] : localGroupProjects;
   const loadGroupProjects = useGroupProjectStore((s) => s.loadProjects);
@@ -470,7 +470,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                 }
                 // App events take no agent; project events may name a project.
                 const keep = APP_EVENT_KINDS.includes(event) ? (event.startsWith('project.') && draft.source.startsWith('project:') ? draft.source : '') : draft.source.startsWith('project:') || draft.source.startsWith('agent:') || (draft.source === 'any' && ANY_AGENT_EVENT_KINDS.includes(event)) ? draft.source : '';
-                set({ event, source: keep, ...(event === 'agent.idle' && { timing: 'delay' }) });
+                set({ event, source: keep, ...((event === 'agent.idle' || event === 'agent.no_progress') && { timing: 'delay' }) });
               }}>
                 <optgroup label="Agent">{AGENT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
                 <optgroup label="Group project">{GROUP_PROJECT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
@@ -509,7 +509,9 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                   className={`${settingsInput} w-32`} value={draft.absenceMinutes} onChange={(e) => set({ absenceMinutes: e.target.value })} />
               </Field>
             )}
-            <Field label="Timing" htmlFor={`${uid}-timing`} help={eventIsDevice
+            <Field label="Timing" htmlFor={`${uid}-timing`} help={draft.event === 'agent.no_progress'
+              ? 'Counts while the agent is awake. A finished turn or commit restarts the wait; starting a turn keeps the deadline. Computer sleep does not count.'
+              : eventIsDevice
               ? 'Device waits and grouping windows are independent. Delay re-checks the current state; grouping records events. Throttle limits the whole action.'
               : 'Choose no wait, a trailing delay with a re-check, or a fixed grouping window. Throttle is checked when a run starts.'}>
               <select id={`${uid}-timing`} className={`${selectClass} w-full`} value={draft.source === 'any' ? 'coalesce' : eventIsIdle ? 'delay' : draft.timing}
