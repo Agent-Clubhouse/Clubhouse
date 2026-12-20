@@ -259,7 +259,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       msg = JSON.parse(line);
     } catch {
       tel.exception(Object.assign(new Error('claude_malformed_json'), { stack: undefined }), { origin: 'main', handled: true });
-      this.log('warn', 'Malformed stream-json line from claude', { length: line.length });
+      this.log('warn', 'Malformed stream-json line from claude', { line: line });
       return;
     }
     if (!isObj(msg) || typeof msg.type !== 'string') {

@@ -212,7 +212,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
         this.pushWire(msg as unknown as ClaudeWireMessage);
       }
     } catch (err) {
-      // telemetry-exempt: retired installations suppress diagnostics; active streams emit a fatal error event below.
+      // telemetry-exempt: installation-backed runs suppress stream-failure diagnostics; other runs log and emit a fatal error event below.
       if (installationOf(this.opts)) return;
       reason = err instanceof Error ? err.message : String(err);
       this.log('error', 'Claude SDK stream failed', { error: reason });
