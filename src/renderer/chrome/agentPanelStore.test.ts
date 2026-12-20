@@ -100,3 +100,22 @@ describe('agent panel preferences', () => {
     expect(loadAgentPanels()[panelScopeKey({ ...scope, projectId: 'elsewhere' })].innerTabs.files?.tabs[0].follow).toBe(true);
   });
 });
+
+describe('persisted plugin surface validation', () => {
+  it.each([
+    'plugin:__proto__', 'plugin:constructor', 'plugin:prototype',
+    'plugin:my-plugin\n', 'plugin:my-plugin\r', 'plugin:my plugin', 'plugin:my\tplugin', 'plugin:my\nplugin', 'plugin:my\u0000plugin',
+    'plugin:', 'plugin', 'plugin:app:my-plugin', 'plugin:../my-plugin',
+    'plugin:MyPlugin', 'plugin:my_plugin', `plugin:${'a'.repeat(129)}`,
+  ])('falls back safely for %j without deleting saved data', surface => {
+    const stored = JSON.stringify({ version: 1, panels: { [panelScopeKey(scope)]: { ...DEFAULT_PANEL, open: true, surface } } });
+    localStorage.setItem(PANEL_STORAGE_KEY, stored);
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'files' });
+    expect(localStorage.getItem(PANEL_STORAGE_KEY)).toBe(stored);
+  });
+
+  it.each(['my-plugin', 'a'.repeat(128)])('persists and restores bounded manifest ID %s', id => {
+    useAgentPanelStore.getState().toggle(scope, `plugin:${id}`);
+    expect(loadAgentPanels()[panelScopeKey(scope)]).toMatchObject({ open: true, surface: `plugin:${id}` });
+  });
+});

@@ -1,7 +1,9 @@
+import { useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { useUIStore } from '../stores/uiStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { AgentPanelShell } from './AgentPanelShell';
-import { legacyPluginTabs } from './pluginTabSurfaces';
+import { legacyPluginTabs, useLegacyPluginTabs } from './pluginTabSurfaces';
 import { loadAgentPanels, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -25,6 +27,8 @@ const scope = { hostId: 'local', projectId: 'p', agentId: 'a' };
 const manifest: PluginManifest = { id: 'legacy', name: 'Legacy', version: '1.0.0', engine: { api: 0.6 }, scope: 'project', main: 'main.js', contributes: { tab: { label: 'Legacy' } } };
 beforeEach(() => {
   localStorage.clear();
+  useUIStore.setState({ activeHostId: null });
+  useRemoteProjectStore.setState({ pluginMatchState: {} });
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   useProjectStore.setState({ activeProjectId: 'p' });
   usePluginStore.setState({ plugins: {}, modules: {}, projectEnabled: {}, appEnabled: [] });
@@ -75,5 +79,47 @@ describe('legacy tab adapter', () => {
       expect(legacyPluginTabs({ [plugin.manifest.id]: entry }, [plugin.manifest.id], [plugin.manifest.id])).toEqual([]);
       expect(homes[plugin.manifest.id]).toBeTruthy();
     }
+  });
+});
+
+describe('remote remapped tab gating', () => {
+  it.each(['sidebar-content', 'full'] as const)('requires positive remote match evidence for %s tabs across host switches', layout => {
+    usePluginStore.getState().registerPlugin({ ...manifest, scope: 'app', contributes: { tab: { label: 'Legacy', layout } } }, 'community', '/legacy', 'activated');
+    usePluginStore.getState().enableApp('legacy');
+    const { result } = renderHook(() => useLegacyPluginTabs(null));
+    expect(result.current.map(tab => tab.id)).toEqual(['legacy']);
+
+    act(() => useUIStore.setState({ activeHostId: 'sat' }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: 'legacy', name: 'Legacy', status: 'matched', annexEnabled: true }] } }));
+    expect(result.current.map(tab => tab.id)).toEqual(['legacy']);
+    expect(result.current[0].mode).toBe('app');
+
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: 'legacy', name: 'Legacy', status: 'matched', annexEnabled: false }] } }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: 'legacy', name: 'Legacy', status: 'missing', annexEnabled: true }] } }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: 'legacy', name: 'Legacy', status: 'version_mismatch', annexEnabled: true }] } }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [] } }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: {} }));
+    expect(result.current).toEqual([]);
+
+    act(() => useUIStore.setState({ activeHostId: null }));
+    expect(result.current.map(tab => tab.id)).toEqual(['legacy']);
+    act(() => useUIStore.setState({ activeHostId: 'sat' }));
+    expect(result.current).toEqual([]);
+  });
+
+  it('uses the remote project host even before active host selection catches up', () => {
+    usePluginStore.getState().registerPlugin({ ...manifest, scope: 'app' }, 'community', '/legacy', 'activated');
+    usePluginStore.getState().enableApp('legacy');
+    const { result } = renderHook(() => useLegacyPluginTabs('remote||sat||project'));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { other: [{ id: 'legacy', name: 'Legacy', status: 'matched', annexEnabled: true }] } }));
+    expect(result.current).toEqual([]);
+    act(() => useRemoteProjectStore.setState({ pluginMatchState: { sat: [{ id: 'legacy', name: 'Legacy', status: 'matched', annexEnabled: true }] } }));
+    expect(result.current.map(tab => tab.id)).toEqual(['legacy']);
   });
 });

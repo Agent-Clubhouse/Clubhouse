@@ -24,5 +24,5 @@ export function useLegacyPluginTabs(projectId: string | null): LegacyPluginTab[]
   const hostId = (projectId ? parseNamespacedId(projectId)?.satelliteId : null) ?? activeHostId;
   const matches = useRemoteProjectStore(s => hostId ? s.pluginMatchState[hostId] : undefined);
   return legacyPluginTabs(store.plugins, projectId ? store.projectEnabled[projectId] ?? [] : [], store.appEnabled)
-    .filter(tab => !!store.modules[tab.id] && (!hostId || matches === undefined || matches.some(match => match.id === tab.id && match.status === 'matched' && match.annexEnabled)));
+    .filter(tab => !!store.modules[tab.id] && (!hostId || hostId === 'local' || matches?.some(match => match.id === tab.id && match.status === 'matched' && match.annexEnabled)));
 }
