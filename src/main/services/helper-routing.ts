@@ -498,7 +498,7 @@ async function livePoolModelList(provider: string): Promise<Awaited<ReturnType<t
  */
 function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string, buckets: NonNullable<QuotaView['buckets']>): string | undefined {
   return list?.models.find((m) => !m.hidden && m.id !== CLI_DEFAULT_MODEL && isPresetModel(m.id)
-    && antigravityGroupForModel(m.id, buckets) === pool)?.id;
+    && (antigravityGroupForModel(m.id, buckets) ?? (m.label ? antigravityGroupForModel(m.label, buckets) : undefined)) === pool)?.id;
 }
 
 /**

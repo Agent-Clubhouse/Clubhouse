@@ -181,6 +181,12 @@ describe('activity-gated quota sampler', () => {
     f.activity([{ provider: 'antigravity-cli', helper: false, model: 'gemini-3-pro' }, { provider: 'antigravity-cli', helper: true, model: 'claude-sonnet-4-5' }]);
     expect(f.sampler.activityFor('antigravity-cli', buckets[0], buckets)).toEqual({ fixedActive: 1, helperActive: 0 });
     expect(f.sampler.activityFor('antigravity-cli', buckets[1], buckets)).toEqual({ fixedActive: 0, helperActive: 1 });
+    buckets[0].models = ['Gemini Helium', 'Gemini Argon'];
+    for (const model of ['gemini-helium-high', 'gemini-future-codename', 'helium', 'argon']) {
+      f.activity([{ provider: 'antigravity-cli', helper: false, model }]);
+      expect(f.sampler.activityFor('antigravity-cli', buckets[0], buckets)).toEqual({ fixedActive: 1, helperActive: 0 });
+      expect(f.sampler.activityFor('antigravity-cli', buckets[1], buckets)).toEqual({ fixedActive: 0, helperActive: 0 });
+    }
     f.activity([{ provider: 'antigravity-cli', helper: false }]);
     expect(f.sampler.activityFor('antigravity-cli', buckets[0], buckets)).toBeUndefined();
   });

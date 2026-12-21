@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { execFile } from 'child_process';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { parseAgyUsage, probeAgyQuota } from './quota-probes';
-import { antigravityAutoQuota, autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
+import { antigravityAutoQuota, antigravityGroupForModel, autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
 import { AGY_GROUP_QUOTA_REPLY, AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), execFile: vi.fn() }));
 vi.mock('../util/process-launch', () => ({ resolveProcessLaunch: vi.fn((binary: string, args: string[]) => ({ binary, args })) }));
@@ -11,7 +11,7 @@ const reset = '2027-12-01T00:00:00.000Z';
 // Handwritten public limit fields only; no captured CLI output.
 const bucket = (window: string) => ({ id: 'weekly-limit', name: 'Gemini limit', window, remaining_fraction: 0.96, reset_time: reset });
 const fixture = (windows: string[][]) => ({ command: { data: { groups: windows.map((ws, i) => ({ name: `Models ${i}`, description: 'Plan limits', buckets: ws.map(bucket) })) } } });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => { vi.clearAllMocks(); });
 it.each([{ groups: [['weekly']] }, { groups: [['weekly', 'daily'], ['hourly']] }])('parses generic groups and windows $groups', ({ groups }) => {
   const reading = parseAgyUsage(fixture(groups), Date.now());
   expect(reading.kind).toBe('windows');
@@ -19,6 +19,7 @@ it.each([{ groups: [['weekly']] }, { groups: [['weekly', 'daily'], ['hourly']] }
   expect(reading.windows).toHaveLength(groups.flat().length);
   expect(reading.windows[0]).toMatchObject({ group: 'Models 0', bucket: 'Gemini limit', window: 'weekly', usedPercent: 4 });
   expect(JSON.stringify(reading)).not.toContain('weekly-limit');
+  expect(reading.windows[0]).not.toHaveProperty('models');
   const view = classifyQuota(reading.windows, Date.now());
   expect(view.buckets).toHaveLength(reading.windows.length);
   expect(autoPolicySkip('antigravity-cli', true)).toBeUndefined();
@@ -96,4 +97,32 @@ it.each(['invalid', 123])('rejects a supplied malformed reset time: %s', (resetT
     { name: 'Weekly limit', window: 'weekly', remaining_fraction: 0.5, reset_time: resetTime },
   ] }] } } };
   expect(() => parseAgyUsage(raw, Date.now())).toThrow('shape unavailable');
+});
+
+it('carries sanitized public membership through classification and Auto projection', () => {
+  const names = ['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Gemini Argon', 'Orchestrator (Argon)'];
+  const now = Date.parse('2027-11-30T18:00:00.000Z');
+  const reading = parseAgyUsage({ command: { data: { groups: [
+    { name: 'Gemini Models', description: `Models within this group: ${names.join(', ')}, gemini helium, , <private>, ${'x'.repeat(65)}`, buckets: [bucket('weekly')] },
+    { name: 'Claude and GPT models', description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5', buckets: [{ ...bucket('weekly'), remaining_fraction: 0.5 }] },
+  ] } } }, now);
+  if (reading.kind !== 'windows') throw new Error('expected windows');
+  expect(reading.windows[0].models).toEqual(names);
+  expect(reading.windows[1].models).toEqual(['Claude Opus 5.5', 'Claude Sonnet 5.5']);
+  expect(JSON.stringify(reading)).not.toContain('weekly-limit');
+  expect(JSON.stringify(reading)).not.toContain('<private>');
+  const view = classifyQuota(reading.windows, now);
+  for (const model of ['gemini-helium-high', 'Gemini Helium (High)', 'helium', 'neon', 'hydrogen', 'carbon', 'Orchestrator (Carbon)', 'gemini-argon-high', 'argon', 'Orchestrator (Argon)', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gpt-5']) {
+    const group = /claude|gpt/.test(model) ? 'Claude and GPT models' : 'Gemini Models';
+    expect(antigravityGroupForModel(model, view.buckets)).toBe(group);
+    const scoped = antigravityAutoQuota('antigravity-cli', { ...view, source: 'cli_query' }, now, { model });
+    expect(scoped.weekly?.usedPercent).toBe(group === 'Gemini Models' ? 4 : 50);
+  }
+});
+it('caps membership at 32 sanitized unique names', () => {
+  const raw = fixture([['weekly']]);
+  raw.command.data.groups[0].description = `Models within this group: ${Array.from({ length: 40 }, (_, i) => `Gemini Model ${i}`).join(', ')}`;
+  const reading = parseAgyUsage(raw, Date.now());
+  if (reading.kind !== 'windows') throw new Error('expected windows');
+  expect(reading.windows[0].models).toHaveLength(32);
 });

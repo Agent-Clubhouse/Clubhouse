@@ -2163,6 +2163,12 @@ describe('Auto (#2671)', () => {
       expect(chosen.decision!.candidates.filter((c) => c.provider === 'claude-code')).toEqual([expect.not.objectContaining({ pool: expect.anything() })]);
     });
 
+    it('uses a public catalog label when the model id has no family', async () => {
+      W.lists.set('antigravity-cli', live([m('future-model', [], { label: 'Gemini Helium (High)' })]));
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 100)));
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', model: 'future-model', routing: { pool: 'Gemini Models' } });
+    });
+
     it('balances the pools like any two candidates: the one with more room left wins', async () => {
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 20), pool(PARTNER, 50)));
       const home = await decided();

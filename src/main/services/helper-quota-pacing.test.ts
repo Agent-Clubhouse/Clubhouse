@@ -316,3 +316,16 @@ describe('persistable pacing cohorts', () => {
     expect(corrupt.ratioFor('codex-cli', 'plus', 'default', T0).source).toBe('default');
   });
 });
+
+it.each(['gemini-helium-high', 'gemini-future-codename', 'helium', 'argon'])('scopes pacing and unusable evidence for %s', (model) => {
+  const quota = agyView(T0, [
+    { group: 'Gemini Models', weeklyUsed: 10, weeklyReset: T0 + DAY },
+    { group: 'Claude Models', weeklyUsed: 90, weeklyReset: T0 + DAY },
+  ]);
+  quota.buckets = quota.buckets?.map((b) => ({ ...b, ...(b.group === 'Gemini Models' && { models: ['Gemini Helium', 'Gemini Argon'] }) }));
+  quota.unusableFiveHourGroups = ['Gemini Models'];
+  expect(primaryPacingModelGroup('antigravity-cli', quota, model)).toBe('Gemini Models');
+  expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', quota, model)).toBe(true);
+  quota.unusableFiveHourGroups = ['Claude Models'];
+  expect(hasUnusableAntigravityFiveHourBucket('antigravity-cli', quota, model)).toBe(false);
+});
