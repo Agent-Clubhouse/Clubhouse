@@ -2969,7 +2969,13 @@ export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOut
     try {
       do {
         syncAgain.delete(machine);
+        const connection = transport;
+        const connectionGeneration = connection?.connectionGeneration?.(machine);
         outcome = await queueConnectionExchange(machine, async () => generation === lifecycle ? exchangeShare(machine) : 'failed');
+        // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
+        // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
+        if (outcome === 'failed' && connection && transport === connection && connection.connected(machine)
+          && connection.connectionGeneration?.(machine) !== connectionGeneration) syncAgain.add(machine);
       } while (generation === lifecycle && syncAgain.has(machine));
       return outcome;
     } finally {

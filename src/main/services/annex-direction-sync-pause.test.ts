@@ -195,6 +195,41 @@ it('serializes a legacy presence update behind an in-flight direction exchange a
   }
 });
 
+describe('reconnecting with messages waiting', () => {
+  let generation = 1;
+  beforeEach(async () => {
+    generation = 1;
+    transport.connectionGeneration = () => generation;
+    // The client is off here: the message is stored, not sent.
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    expect(waitingFor(OTHER)).toHaveLength(1);
+    posts = [];
+    connected = true;
+  });
+  afterEach(() => { delete transport.connectionGeneration; });
+
+  it('sends the pass again when the connection changes under it, then what waited', async () => {
+    respond = (urlPath, body) => {
+      if (urlPath !== CONNECTIONS) return delivered(body);
+      // The direct connection replaces the reverse link's stream during the first pass.
+      if (sentDirections().length === 1) generation++;
+      return answer([]);
+    };
+    // Told once for the reachable period: the direct connection opening later tells no one.
+    connectedListener!(OTHER);
+    await eventually(() => expect(waitingFor(OTHER)).toHaveLength(0));
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS, CONNECTIONS, AGENT_CALL]);
+  });
+
+  it('does not send the pass again when it fails on an unchanged connection', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? { status: 500, body: {} } : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS]);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+  });
+});
+
 describe('membership off', () => {
   beforeEach(() => { state.membership = false; });
 
