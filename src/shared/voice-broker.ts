@@ -96,7 +96,7 @@ export type VoiceBrokerCapability = (typeof VOICE_BROKER_CAPABILITIES)[number];
 export interface VoiceBrokerStartAnswer {
   sessionId: string;
   answerSdp: string;
-  /** When the Mac ends the session at the latest (the hard lifetime cap), ISO 8601 UTC. */
+  /** 30-day compatibility sentinel, ISO 8601 UTC; no hard call-length timer. */
   expiresAt: string;
 }
 
