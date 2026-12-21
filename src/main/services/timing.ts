@@ -29,34 +29,79 @@ export function every(callback: () => void | Promise<unknown>, intervalMs: numbe
   };
 }
 
-/** Keeps the earliest requested deadline; clear permits scheduling a later one. */
-export function deadlineTimer(callback: () => void, options: { unref?: boolean; now?: () => number } = {}) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+/** The time source and native timer calls a deadline runs on. */
+export interface TimerClock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/**
+ * One pending deadline. `schedule` keeps the earliest one requested; `reschedule` and
+ * `restart` replace it, even with a later one.
+ */
+export function deadlineTimer(callback: () => void, options: {
+  unref?: boolean;
+  now?: () => number;
+  /** Used instead of the global timers and `now`. */
+  clock?: TimerClock;
+  /** The longest single wait; a later deadline is reached in steps. */
+  maxStepMs?: number;
+  /** Call back after every wait, due or not, so the owner can look again and reschedule. */
+  wakeEachStep?: boolean;
+} = {}) {
+  let timer: unknown;
   let due: number | undefined;
   let disposed = false;
-  const now = options.now ?? Date.now;
+  // Resolved on each call, so timers faked after this one was made still apply.
+  const clock: TimerClock = options.clock ?? {
+    now: options.now ?? (() => Date.now()),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+  const maxStepMs = Math.min(MAX_TIMEOUT_MS, options.maxStepMs ?? MAX_TIMEOUT_MS);
   const clear = (): void => {
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) clock.clearTimeout(timer);
     timer = undefined;
     due = undefined;
   };
-  const arm = (): void => {
-    if (due === undefined) return;
-    timer = setTimeout(() => {
+  const arm = (delayMs: number): number => {
+    const step = Math.min(maxStepMs, Math.max(0, delayMs));
+    timer = clock.setTimeout(() => {
       timer = undefined;
-      if (due !== undefined && now() < due) { arm(); return; }
+      if (!options.wakeEachStep && due !== undefined && clock.now() < due) { arm(due - clock.now()); return; }
       due = undefined;
       callback();
-    }, Math.min(MAX_TIMEOUT_MS, Math.max(0, due - now())));
-    if (options.unref) timer.unref?.();
+    }, step);
+    if (options.unref) (timer as { unref?: () => void }).unref?.();
+    return step;
+  };
+  const assertFinite = (dueAtMs: number): void => {
+    if (!Number.isFinite(dueAtMs)) throw new RangeError('Deadline must be finite');
+  };
+  const reschedule = (dueAtMs: number): void => {
+    assertFinite(dueAtMs);
+    if (disposed) return;
+    clear();
+    due = dueAtMs;
+    arm(dueAtMs - clock.now());
   };
   return {
     schedule(dueAtMs: number): void {
-      if (!Number.isFinite(dueAtMs)) throw new RangeError('Deadline must be finite');
-      if (disposed || (due !== undefined && due <= dueAtMs)) return;
+      assertFinite(dueAtMs);
+      if (due !== undefined && due <= dueAtMs) return;
+      reschedule(dueAtMs);
+    },
+    reschedule,
+    /**
+     * Replaces the deadline with one `delayMs` from now and returns the first wait armed
+     * (0 once disposed). The delay is not validated: it behaves as `setTimeout` would.
+     */
+    restart(delayMs: number): number {
+      if (disposed) return 0;
       clear();
-      due = dueAtMs;
-      arm();
+      due = clock.now() + delayMs;
+      return arm(delayMs);
     },
     clear,
     dispose(): void { clear(); disposed = true; },

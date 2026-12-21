@@ -54,6 +54,7 @@ import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from '../
 import { appLog } from '../log-service';
 import * as projectStore from '../project-store';
 import { backupUnreadableSettings, createSettingsStore } from '../settings-store';
+import { deadlineTimer } from '../timing';
 import {
   getScribeEventCollector,
   type ScribeCollectedEvent,
@@ -80,7 +81,6 @@ export const MAX_TIMER_STEP_MS = 60_000;
 export const CLOCK_JUMP_TOLERANCE_MS = 60_000;
 export const DEFAULT_RECONNECT_GRACE_MS = 90_000;
 
-const MAX_TIMER_MS = 2_147_483_647;
 const PRE_SCRUB_SLACK = 256;
 const TRUNCATED_SUFFIX = '…[truncated]';
 const COLLECTOR_REG_PREFIX = 'inactivity-rule:';
@@ -596,13 +596,16 @@ export class ScribeInactivityEngine {
   private unsubApp: (() => void) | null = null;
   private unsubChat: (() => void) | null = null;
 
-  private timer: unknown = null;
+  private readonly timer: ReturnType<typeof deadlineTimer>;
   private timerExpectedWakeAt: number | null = null;
   private lastClockAt: number;
   private alertSeq = 0;
 
   constructor(private readonly deps: ScribeInactivityEngineDeps) {
     this.lastClockAt = deps.clock.now();
+    this.timer = deadlineTimer(() => this.onTimerTick(), {
+      clock: deps.clock, maxStepMs: MAX_TIMER_STEP_MS, wakeEachStep: true,
+    });
   }
 
   private now(): number {
@@ -1540,10 +1543,7 @@ export class ScribeInactivityEngine {
   }
 
   private clearTimer(): void {
-    if (this.timer !== null) {
-      this.deps.clock.clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.timer.clear();
     this.timerExpectedWakeAt = null;
   }
 
@@ -1561,17 +1561,12 @@ export class ScribeInactivityEngine {
     const now = this.now();
     // Cap timer sleep at MAX_TIMER_STEP_MS while waits are active so OS-sleep
     // wall-clock jumps are detected accurately even without an OS resume event.
-    const rawDelay = Math.max(0, earliest - now);
-    const stepDelay = Math.min(rawDelay, MAX_TIMER_STEP_MS, MAX_TIMER_MS);
+    const stepDelay = this.timer.restart(earliest - now);
     this.timerExpectedWakeAt = now + stepDelay;
-    this.timer = this.deps.clock.setTimeout(() => {
-      this.onTimerTick();
-    }, stepDelay);
   }
 
   private onTimerTick(): void {
     const expected = this.timerExpectedWakeAt;
-    this.timer = null;
     this.timerExpectedWakeAt = null;
     if (!this.started) return;
 

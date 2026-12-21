@@ -42,6 +42,103 @@ describe('deadlineTimer', () => {
   });
 });
 
+describe('deadlineTimer replacement', () => {
+  it('replaces the pending deadline with a later or earlier one', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    timer.schedule(50); timer.reschedule(100);
+    vi.advanceTimersByTime(99);
+    expect(fire).not.toHaveBeenCalled();
+    timer.reschedule(200); timer.reschedule(120);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(21);
+    expect(fire).toHaveBeenCalledOnce();
+    expect(() => timer.reschedule(Infinity)).toThrow(RangeError);
+  });
+
+  it('restarts from now and returns the first wait armed', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire, { maxStepMs: 60 });
+    expect(timer.restart(20)).toBe(20);
+    expect(timer.restart(150)).toBe(60);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(149);
+    expect(fire).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fire).toHaveBeenCalledOnce();
+    expect(timer.restart(-5)).toBe(0);
+    vi.advanceTimersByTime(0);
+    expect(fire).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the earliest deadline against a restarted one', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    timer.restart(50); timer.schedule(100);
+    vi.advanceTimersByTime(50);
+    expect(fire).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('calls back after every step when asked, without rearming by itself', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire, { maxStepMs: 60, wakeEachStep: true });
+    timer.restart(150);
+    vi.advanceTimersByTime(60);
+    expect(fire).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('runs on an injected clock, waking even when that clock has not moved', () => {
+    let at = 1_000;
+    const pending = new Map<number, () => void>();
+    let seq = 0;
+    const clock = {
+      now: () => at,
+      setTimeout: vi.fn<(fn: () => void, ms: number) => unknown>(),
+      clearTimeout: (handle: unknown) => { pending.delete(handle as number); },
+    };
+    clock.setTimeout.mockImplementation((fn) => { pending.set(++seq, fn); return seq; });
+    const run = (): void => {
+      for (const [id, fn] of [...pending]) { pending.delete(id); fn(); }
+    };
+    const due = vi.fn();
+    const steady = deadlineTimer(due, { clock, unref: true });
+    steady.reschedule(1_500);
+    expect(clock.setTimeout).toHaveBeenLastCalledWith(expect.any(Function), 500);
+    at = 1_200; run();
+    expect(due).not.toHaveBeenCalled();
+    expect(clock.setTimeout).toHaveBeenLastCalledWith(expect.any(Function), 300);
+    at = 1_500; run();
+    expect(due).toHaveBeenCalledOnce();
+    const woke = vi.fn();
+    const stepping = deadlineTimer(woke, { clock, wakeEachStep: true });
+    stepping.restart(500); run();
+    expect(woke).toHaveBeenCalledOnce();
+    stepping.restart(500); stepping.clear();
+    expect(pending.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('follows timers faked after it was created', () => {
+    vi.useRealTimers();
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    vi.useFakeTimers({ now: 0 });
+    timer.reschedule(100);
+    vi.advanceTimersByTime(100);
+    expect(fire).toHaveBeenCalledOnce();
+  });
+
+  it('ignores replacements once disposed', () => {
+    const timer = deadlineTimer(() => {});
+    timer.dispose();
+    timer.reschedule(100);
+    expect(timer.restart(100)).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('withTimeout', () => {
   it('clears resolved and rejected operation timers', async () => {
     await expect(withTimeout(Promise.resolve(42), 100)).resolves.toBe(42);

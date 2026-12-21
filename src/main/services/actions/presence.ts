@@ -1,4 +1,5 @@
 import { DEFAULT_ABSENCE_MINUTES } from '../../../shared/actions';
+import { deadlineTimer } from '../timing';
 import type { EngineClock } from './engine';
 
 export type PresenceSignal = 'focus' | 'blur' | 'lock' | 'unlock' | 'suspend' | 'resume';
@@ -19,7 +20,7 @@ interface ReturnWatch {
 export class ActionPresence {
   private watches: ReturnWatch[] = [];
   private unlisten: (() => void) | null = null;
-  private timer: unknown = null;
+  private readonly timer: ReturnType<typeof deadlineTimer>;
   private locked = false;
   private suspended = false;
   private blockedSince: number | null = null;
@@ -33,7 +34,9 @@ export class ActionPresence {
     signals: PresenceSignals;
     used(): void;
     returned(actionIds: string[]): void;
-  }) {}
+  }) {
+    this.timer = deadlineTimer(() => this.sample(), { clock: deps.clock, wakeEachStep: true });
+  }
 
   configure(watches: ReturnWatch[]): void {
     const previous = new Map(this.watches.map((w) => [w.id, w.absenceMinutes ?? DEFAULT_ABSENCE_MINUTES]));
@@ -60,8 +63,7 @@ export class ActionPresence {
   stop(): void {
     this.unlisten?.();
     this.unlisten = null;
-    if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
-    this.timer = null;
+    this.timer.clear();
     this.awaySince = null;
     this.blockedSince = null;
     this.qualified.clear();
@@ -94,7 +96,7 @@ export class ActionPresence {
     if (!this.locked && !this.suspended) this.blockedSince = null;
     if (signal === 'blur') {
       // Another Clubhouse window may receive focus in the same event-loop turn.
-      this.arm(0);
+      this.timer.restart(0);
       return;
     }
     this.sample();
@@ -117,11 +119,6 @@ export class ActionPresence {
       }
       if (ids.length) this.deps.returned(ids);
     }
-    if (this.unlisten) this.arm(nextSample);
-  }
-
-  private arm(ms: number): void {
-    if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
-    this.timer = this.deps.clock.setTimeout(() => { this.timer = null; this.sample(); }, ms);
+    if (this.unlisten) this.timer.restart(nextSample);
   }
 }
