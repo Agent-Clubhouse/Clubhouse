@@ -19,7 +19,7 @@ import {
   type DurableAgentAutoSelectionResult,
   type DurableAutoCandidateInput,
 } from '../../shared/agent-auto-routing';
-import { accessLevelsFor } from '../../shared/agent-access';
+import { resolveLaunchPlan } from '../../shared/agent-launch-plan';
 import { executionPolicyReason, hasExecutionPolicy } from '../../shared/execution-policy';
 import {
   autoPolicySkip,
@@ -169,7 +169,6 @@ export async function resolveDurableAgentWakeProvider(
     }
 
     const access = agentAccess(config, projectPath);
-    const hasPolicy = hasExecutionPolicy(config);
 
     const candidates: DurableAutoCandidateInput[] = await collectAutoCandidates(
       providerIds, async (provider): Promise<DurableAutoCandidateInput> => {
@@ -180,15 +179,33 @@ export async function resolveDurableAgentWakeProvider(
           provider, enabled, policySkip,
           availability: () => checkProviderAvailable(provider),
           inspect: () => {
-            const resolvedRuntime = resolveRuntimeMode(provider, config.runtimeMode);
-            const runtimeKind: 'chat' | 'terminal' = resolvedRuntime.mode === 'chat' ? 'chat' : 'terminal';
-            const compatibleRuntime = runtimeKind === 'chat'
-              ? isChatEnabled() && !!resolveChatDriver(provider, resolvedRuntime.driver)
-              : true;
+            const preference = resolveRuntimeMode(provider, config.runtimeMode);
+            // Pass only what durable routing weighs. The id, parent and managed
+            // fields would add helper ceilings and managed-lane rules it never
+            // applied. The mode and Access are already resolved, so the flag and
+            // legacy mode here are inert.
+            const plan = resolveLaunchPlan(
+              {
+                orchestrator: provider,
+                runtimeMode: preference.mode,
+                sandbox: config.sandbox,
+                approvalPolicy: config.approvalPolicy,
+              },
+              { request: { kind: 'durable', access }, chatEnabled: true, providerRuntime: {}, legacyPermissionMode: 'auto' },
+            );
+            // No driver facts above: a chat preference is judged at chat's levels
+            // even when chat can't run, which is refused here as a runtime mismatch.
+            const compatibleRuntime = plan.runtime.mode !== 'chat'
+              || (isChatEnabled() && !!resolveChatDriver(provider, preference.driver));
 
             const permissionsSupported = instance?.getCapabilities().permissions ?? true;
-            const accessSupported = permissionsSupported && accessLevelsFor(provider, runtimeKind).includes(access);
-            const executionPolicySupported = !hasPolicy || executionPolicyReason(provider, runtimeKind, config, false) === undefined;
+            // A level the runtime would lower is not supported by it.
+            const accessSupported = permissionsSupported && plan.access.effective === plan.access.requested;
+            // A start refuses an invalid saved policy outright. Routing has only
+            // ever checked whether the CLI can apply it, so keep that answer.
+            const executionPolicySupported = plan.refusal === 'saved_execution_policy_invalid'
+              ? !hasExecutionPolicy(config) || executionPolicyReason(provider, plan.runtime.mode, config) === undefined
+              : plan.refusal !== 'execution_policy';
             const compatibleAccess = accessSupported && executionPolicySupported;
 
             const coolingDown = isProviderCoolingDownNow(provider, now);

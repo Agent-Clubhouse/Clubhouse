@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DurableAgentConfig } from '../../shared/types';
+import { accessLevelsFor, savedAccess, type AccessLevel } from '../../shared/agent-access';
+import { executionPolicyReason, hasExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
+import type { DurableAgentConfig, FreeAgentPermissionMode } from '../../shared/types';
 import type { QuotaView } from '../../shared/helper-routing';
 import type { AutoLevelResolution } from './helper-routing';
 
@@ -15,6 +17,7 @@ const M = vi.hoisted(() => ({
   chatEnabled: true,
   runtimeMode: { mode: 'chat' as 'chat' | 'terminal', driver: 'sdk' },
   hasChatDriver: new Map<string, boolean>(),
+  permissions: true,
 }));
 
 vi.mock('./agent-settings-service', () => ({
@@ -35,7 +38,7 @@ vi.mock('../orchestrators', () => ({
     return {
       id,
       checkAvailability: vi.fn(async () => ({ available: M.available.get(id) === true })),
-      getCapabilities: () => ({ permissions: true }),
+      getCapabilities: () => ({ permissions: M.permissions }),
     };
   }),
 }));
@@ -68,7 +71,11 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
+import { getProvider } from '../orchestrators';
+import { resolveChatDriver } from './agent-runtime/chat-drivers';
 import { readProjectAgentDefaults } from './agent-settings-service';
+import { resolveRuntimeMode } from './chat-runtime-settings';
+import { agentAccess } from './free-agent-settings';
 import { resolveAutoLevel } from './helper-routing';
 import { readProviderQuota } from './provider-quota';
 import {
@@ -100,6 +107,7 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     M.available = new Map([['claude-code', true], ['codex-cli', true], ['copilot-cli', true]]);
     M.coolingDown = new Set();
     M.access = 'auto';
+    M.permissions = true;
     M.chatEnabled = true;
     M.runtimeMode = { mode: 'chat', driver: 'sdk' };
     M.hasChatDriver = new Map([['claude-code', true], ['codex-cli', true], ['copilot-cli', true]]);
@@ -210,5 +218,148 @@ describe('durable-agent-auto-routing service (#4766)', () => {
     });
     expect(cooling).toMatchObject({ action: 'stay', provider: 'claude-code', reason: 'no_eligible_candidate' });
     expect(cooling.evaluations.find((e) => e.provider === 'codex-cli')?.excluded).toBe('cooling_down');
+  });
+});
+
+describe('durable Auto compatibility through resolveLaunchPlan (#5462)', () => {
+  const PROVIDERS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] as const;
+  type Provider = typeof PROVIDERS[number];
+  type Exclusion = 'incompatible_access' | 'incompatible_runtime' | null;
+
+  interface AccessCase {
+    saved: Pick<DurableAgentConfig, 'access' | 'freeAgentMode'>;
+    legacyMode: FreeAgentPermissionMode;
+  }
+  const ACCESS_CASES: AccessCase[] = [
+    ...(['plan', 'ask', 'auto_edit', 'auto', 'full_access'] as AccessLevel[]).map((access): AccessCase => ({
+      saved: { access, freeAgentMode: access === 'auto' || access === 'full_access' }, legacyMode: 'auto',
+    })),
+    { saved: {}, legacyMode: 'skip-all' },
+    { saved: { freeAgentMode: true }, legacyMode: 'auto' },
+    { saved: { freeAgentMode: true }, legacyMode: 'skip-all' },
+    { saved: { freeAgentMode: false }, legacyMode: 'skip-all' },
+    { saved: { access: 'plan', freeAgentMode: true }, legacyMode: 'skip-all' },
+  ];
+  const POLICIES: ExecutionPolicy[] = [
+    {},
+    { sandbox: 'workspace-write' },
+    { sandbox: 'danger-full-access', approvalPolicy: 'never' },
+    { approvalPolicy: 'on-request' },
+    { approvalPolicy: 'untrusted' },
+    // Saved values a start would refuse.
+    { sandbox: 'bogus' as ExecutionPolicy['sandbox'] },
+    { sandbox: 'bogus' as ExecutionPolicy['sandbox'], approvalPolicy: 'untrusted' },
+    { sandbox: null as unknown as ExecutionPolicy['sandbox'] },
+    { sandbox: null as unknown as ExecutionPolicy['sandbox'], approvalPolicy: 'never' },
+    { approvalPolicy: '' as ExecutionPolicy['approvalPolicy'] },
+  ];
+
+  beforeEach(() => {
+    _resetDurableAgentAutoRoutingForTesting();
+    vi.clearAllMocks();
+    M.projectDefaults = {};
+    M.enabledProviders = [...PROVIDERS];
+    M.copilotAuto = true;
+    M.available = new Map(PROVIDERS.map((p) => [p, true]));
+    M.coolingDown = new Set();
+    M.permissions = true;
+    M.chatEnabled = true;
+    M.hasChatDriver = new Map();
+    M.presets = new Map(PROVIDERS.map((p): [string, AutoLevelResolution] => [
+      `${p}:hard`, { ok: true, provider: p, level: 'hard', model: 'default', effort: null, source: 'builtin_mapping', fallback: 'none' },
+    ]));
+    M.quotas = new Map(PROVIDERS.map((p): [string, QuotaView] => [
+      p, { state: 'known', source: 'cli_query', asOf: '2026-12-05T12:00:00.000Z', weekly: { usedPercent: 10, resetsAt: null } },
+    ]));
+  });
+
+  async function exclusionFor(provider: Provider, config: DurableAgentConfig, legacyMode: FreeAgentPermissionMode = 'auto'): Promise<Exclusion> {
+    vi.mocked(agentAccess).mockImplementationOnce((record) => savedAccess(record, legacyMode));
+    vi.mocked(resolveRuntimeMode).mockImplementationOnce((_p, override) => (
+      M.chatEnabled ? { mode: override ?? 'chat' } : { mode: 'terminal' }
+    ));
+    const res = await resolveDurableAgentWakeProvider({ agentId: 'agent-1', projectPath: '/proj', config, currentProvider: null });
+    expect(res.evaluations).toHaveLength(1);
+    return (res.evaluations[0].excluded ?? null) as Exclusion;
+  }
+
+  function autoConfig(provider: Provider, overrides: Partial<DurableAgentConfig>): DurableAgentConfig {
+    return Object.freeze(baseConfig({
+      autoRouting: { enabled: true, providerOrder: [provider], level: 'hard' },
+      ...overrides,
+    }));
+  }
+
+  /** The derivation durable routing made itself before it used the launch plan. */
+  function previous(provider: Provider, config: DurableAgentConfig, legacyMode: FreeAgentPermissionMode, driver: boolean): Exclusion {
+    const mode = M.chatEnabled ? config.runtimeMode ?? 'chat' : 'terminal';
+    const access = M.permissions && accessLevelsFor(provider, mode).includes(savedAccess(config, legacyMode));
+    const policy = !hasExecutionPolicy(config) || executionPolicyReason(provider, mode, config, false) === undefined;
+    if (!access || !policy) return 'incompatible_access';
+    return mode === 'chat' && !driver ? 'incompatible_runtime' : null;
+  }
+
+  it.each(PROVIDERS)('matches the previous derivation for every saved combination on %s', async (provider) => {
+    const actual: string[] = [];
+    const expected: string[] = [];
+    for (const runtimeMode of [undefined, 'chat', 'terminal'] as const) {
+      for (const [chatEnabled, driver] of [[true, true], [true, false], [false, true], [false, false]]) {
+        for (const { saved, legacyMode } of ACCESS_CASES) {
+          for (const policy of POLICIES) {
+            for (const permissions of [true, false]) {
+              M.chatEnabled = chatEnabled;
+              M.hasChatDriver = new Map([[provider, driver]]);
+              M.permissions = permissions;
+              // The saved CLI is another one: the candidate is what gets judged.
+              const config = autoConfig(provider, {
+                orchestrator: provider === 'claude-code' ? 'codex-cli' : 'claude-code', runtimeMode, ...saved, ...policy,
+              });
+              const before = JSON.stringify(config);
+              const name = JSON.stringify({ runtimeMode, chatEnabled, driver, saved, legacyMode, policy, permissions });
+              actual.push(`${name} ${await exclusionFor(provider, config, legacyMode)}`);
+              expected.push(`${name} ${previous(provider, config, legacyMode, driver)}`);
+              expect(JSON.stringify(config)).toBe(before);
+            }
+          }
+        }
+      }
+    }
+    expect(actual).toEqual(expected);
+  }, 30_000);
+
+  const PINNED: Array<[string, Provider, Partial<DurableAgentConfig>, boolean, Exclusion]> = [
+    ['chat without a driver is a runtime mismatch', 'claude-code', { access: 'ask' }, false, 'incompatible_runtime'],
+    ['chat without a driver still judges chat levels', 'codex-cli', { access: 'plan' }, false, 'incompatible_runtime'],
+    ['terminal Codex has no plan', 'codex-cli', { access: 'plan', runtimeMode: 'terminal' }, true, 'incompatible_access'],
+    ['chat Copilot has no Auto', 'copilot-cli', { access: 'auto', freeAgentMode: true }, true, 'incompatible_access'],
+    ['chat Antigravity has no Auto', 'antigravity-cli', { access: 'auto', freeAgentMode: true }, true, 'incompatible_access'],
+    ['Codex policy on Codex', 'codex-cli', { access: 'ask', sandbox: 'workspace-write' }, true, null],
+    ['Codex policy on Claude', 'claude-code', { access: 'ask', sandbox: 'workspace-write' }, true, 'incompatible_access'],
+    ['a helper gets no ceiling', 'codex-cli',
+      { parentAgentId: 'parent', access: 'full_access', freeAgentMode: true, sandbox: 'danger-full-access' }, true, null],
+    ['managed fields are not weighed', 'codex-cli',
+      { providerTransition: {} as DurableAgentConfig['providerTransition'], access: 'ask' }, true, null],
+  ];
+  it.each(PINNED)('%s', async (_name, provider, overrides, driver, expected) => {
+    M.hasChatDriver = new Map([[provider, driver]]);
+    expect(await exclusionFor(provider, autoConfig(provider, overrides))).toBe(expected);
+  });
+
+  it.each<[string, DurableAgentConfig['autoRouting'], 'off' | undefined]>([
+    ['off', { enabled: false, providerOrder: ['codex-cli'] }, undefined],
+    ['paused', { enabled: true, paused: true, providerOrder: ['codex-cli'] }, undefined],
+    ['off for the project', { enabled: true, providerOrder: ['codex-cli'] }, 'off'],
+  ])('inspects and probes nothing when Auto is %s', async (_name, autoRouting, helperAuto) => {
+    M.projectDefaults = { helperAuto };
+    const config = Object.freeze(baseConfig({ autoRouting }));
+    const before = JSON.stringify(config);
+    await resolveDurableAgentWakeProvider({ agentId: 'agent-1', projectPath: '/proj', config, currentProvider: 'claude-code' });
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(agentAccess).not.toHaveBeenCalled();
+    expect(resolveRuntimeMode).not.toHaveBeenCalled();
+    expect(resolveChatDriver).not.toHaveBeenCalled();
+    expect(resolveAutoLevel).not.toHaveBeenCalled();
+    expect(readProviderQuota).not.toHaveBeenCalled();
+    expect(JSON.stringify(config)).toBe(before);
   });
 });
