@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FederationController } from './dispatcher-federation';
-import type { ReplicaNetworkOptions } from './replica-network';
 
-vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./annex-agent-calls', () => ({ captureControllerPublication: vi.fn() }));
-vi.mock('./annex-identity', () => ({ getIdentity: () => null }));
-vi.mock('./pairing-bindings', () => ({ capturePairing: vi.fn() }));
-vi.mock('./dispatcher-federation', () => ({ learnFederationController: vi.fn(), localFederationController: vi.fn() }));
-vi.mock('./dispatcher/dispatcher-service', () => ({ onDispatcherChanged: vi.fn() }));
+vi.mock('./log-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./log-service')>(),
+  appLog: vi.fn(),
+}));
 
 import {
   FEDERATION_CONTROLLER_REPLICA as spec, federationControllerCapabilities, receiveFederationController,
@@ -46,7 +43,7 @@ type Desktop = ReturnType<typeof desktop>;
 function options(local: Desktop, remote: Desktop, supported = true) {
   const posted: Array<{ path: string; body: Record<string, unknown> }> = [];
   let connected: ((machine: string) => void) | undefined;
-  const value: ReplicaNetworkOptions & { host: FederationControllerReplicaHost } = {
+  const value: Parameters<typeof startFederationControllerNetwork>[0] = {
     host: local.owner, members: () => [remote.machine], isMember: () => local.owner.publication(remote.machine).current(), pairing: () => 'pin',
     onMembershipChanged: () => () => {},
     transport: {
@@ -59,7 +56,7 @@ function options(local: Desktop, remote: Desktop, supported = true) {
       },
     },
   };
-  return { value, posted, reconnect: () => { connected?.(remote.machine); } };
+  return { value, posted, upgrade: () => { supported = true; }, reconnect: () => { connected?.(remote.machine); } };
 }
 const stops: Array<() => void> = [];
 afterEach(() => { for (const stop of stops.splice(0)) stop(); });
@@ -87,13 +84,46 @@ describe('controller-only pinned desktop replica', () => {
     expect(a.saves).toBe(2); expect(b.saves).toBe(2);
   });
 
-  it('skips old desktops without replacing the legacy controller exchange', async () => {
+  it('uses the legacy exchange for each local change until the peer reconnects with replica support', async () => {
     const a = desktop(A, B), b = desktop(B, A), ab = options(a, b, false);
+    const fallback = vi.fn(async (machine: string, current: () => boolean) => {
+      expect(current()).toBe(true);
+      expect(machine).toBe(B);
+      await b.owner.learn(A, a.owner.local(), b.owner.publication(A));
+    });
+    ab.value.onLegacyPeer = fallback;
     stops.push(startFederationControllerNetwork(ab.value));
-    await vi.waitFor(() => expect(ab.posted).toHaveLength(1));
-    expect(ab.posted[0].path).toBe(spec.capabilitiesPath);
-    expect(a.saves).toBe(0); expect(b.saves).toBe(0);
-    ab.reconnect(); await vi.waitFor(() => expect(ab.posted).toHaveLength(2));
+    await vi.waitFor(() => expect(b.controllers.get(A)).toEqual(a.owner.local()));
+    a.change({ ...a.owner.local(), state: 'working' });
+    await vi.waitFor(() => expect(b.controllers.get(A)).toEqual(a.owner.local()));
+    expect(ab.posted.map(row => row.path)).toEqual([spec.capabilitiesPath]);
+    expect(fallback).toHaveBeenCalledTimes(2);
+
+    ab.upgrade();
+    ab.reconnect();
+    await vi.waitFor(() => expect(a.controllers.get(B)).toEqual(b.owner.local()));
+    ab.posted.length = 0;
+    a.change({ ...a.owner.local(), state: 'asleep' });
+    await vi.waitFor(() => expect(b.controllers.get(A)).toEqual(a.owner.local()));
+    expect(ab.posted.map(row => row.path)).toEqual([spec.syncPath, spec.syncPath]);
+    expect(fallback).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards a delayed legacy probe from an earlier private pairing incarnation', async () => {
+    const a = desktop(A, B), b = desktop(B, A), ab = options(a, b, false);
+    let reply!: (response: { status: number; body: unknown }) => void;
+    const response = new Promise<{ status: number; body: unknown }>(resolve => { reply = resolve; });
+    const probe = vi.fn(() => response);
+    const synced = vi.fn(), fallback = vi.fn(async () => {});
+    ab.value.transport.post = probe;
+    ab.value.onSynced = synced;
+    ab.value.onLegacyPeer = fallback;
+    stops.push(startFederationControllerNetwork(ab.value));
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledWith(B, spec.capabilitiesPath, {}));
+    a.repin();
+    reply({ status: 404, body: {} });
+    await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(B, false));
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it.each(['sender', 'receiver'] as const)('refuses an earlier %s pairing without learning or activating', async key => {
@@ -150,9 +180,12 @@ describe('controller-only pinned desktop replica', () => {
   it.each([{ version: 2, maxRecords: 1 }, { version: 1, maxRecords: 1, extra: true }, { version: 1, maxRecords: 0 }])('refuses malformed capability responses %j', async body => {
     const a = desktop(A, B), b = desktop(B, A), ab = options(a, b), synced = vi.fn();
     ab.value.transport.post = async () => ({ status: 200, body }); ab.value.onSynced = synced;
+    const fallback = vi.fn(async () => {});
+    ab.value.onLegacyPeer = fallback;
     stops.push(startFederationControllerNetwork(ab.value));
     await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(B, false));
     expect(a.saves).toBe(0);
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it.each(['version', 'extra', 'oversized', 'source', 'epoch'] as const)('refuses a malformed %s in a pull response', async change => {

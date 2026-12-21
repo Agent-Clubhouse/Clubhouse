@@ -67,7 +67,8 @@ import {
 } from '../services/connection-grants';
 import { listConnectionDirectionsForInspection, reenableRemoteConnection } from '../services/connection-grants-store';
 import { humanRoleWindow } from '../services/human-role-window';
-import { isNetworkComputer, syncDirectionsWith, startAgentCalls } from '../services/annex-agent-calls';
+import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } from '../services/annex-agent-calls';
+import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
 import type { AddCardConnection } from '../../shared/connection-picker';
@@ -564,9 +565,6 @@ export function restorePersistedBindings(): Promise<void> {
     registerPersistedBindingSource(federationBindingSource);
     stopWatchingFederation = watchFederation(() => {
       void restorePersistedBindings();
-      for (const peer of annexPeers.listPeers()) {
-        if (peer.role === 'member' && peer.kind !== 'phone') void syncDirectionsWith(peer.fingerprint.toLowerCase());
-      }
     }, (machine) => annexClient.canReachMachine(machine));
     startHandoffs();
     // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
@@ -632,7 +630,14 @@ export function restorePersistedBindings(): Promise<void> {
     stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
     // Pin and Mark inactive of linked copies, on the same members and transport.
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
-    stopFederationControllerNetwork = startFederationControllerNetwork(replicaOptions);
+    stopFederationControllerNetwork = startFederationControllerNetwork({
+      ...replicaOptions,
+      pairing: (machine) => {
+        const peer = annexPeers.getPeer(machine);
+        return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId, savedPairingIncarnation(peer)]);
+      },
+      onLegacyPeer: syncLegacyFederationController,
+    });
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
     startGroupProjectNetwork({
       transport: {

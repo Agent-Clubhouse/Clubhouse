@@ -2975,7 +2975,13 @@ async function shareFor(machine: string, self: string): Promise<WireDirection[]>
   return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
 }
 
-async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
+/** A peer without the controller replica still learns presence in the legacy exchange. */
+export async function syncLegacyFederationController(machine: string, current: () => boolean): Promise<void> {
+  const outcome = await exchangeShare(machine, current);
+  if (outcome === 'failed' && current()) throw new Error('Legacy federation controller exchange failed.');
+}
+
+async function exchangeShare(machine: string, legacyCurrent?: () => boolean): Promise<DirectionSyncOutcome> {
   const self = selfFingerprint();
   if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return 'failed';
   const owner = federation;
@@ -2983,11 +2989,11 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
   const connectionGeneration = connection.connectionGeneration?.(machine);
   const original = captureConnectionDirectionsPublication(machine);
   const current = () => original.current() && transport === connection && connection.connected(machine)
-    && connection.connectionGeneration?.(machine) === connectionGeneration;
+    && connection.connectionGeneration?.(machine) === connectionGeneration && (legacyCurrent?.() ?? true);
   const publication = { ...original, current };
   try {
     let replicaPaused = false;
-    if (connection.postDirectionReplica && !directionSyncPaused()) {
+    if (!legacyCurrent && connection.postDirectionReplica && !directionSyncPaused()) {
       const peer = captureDirectionReplicaPeer(machine);
       const outcome = await exchangeConnectionDirections(peer, connection.postDirectionReplica, current);
       if (outcome === 'synced') return outcome;

@@ -103,11 +103,15 @@ export async function receiveFederationController(source: string, raw: unknown, 
   return { ...result, epoch: publication.epoch };
 }
 
-export function startFederationControllerNetwork(options: ReplicaNetworkOptions & { host?: FederationControllerReplicaHost }): () => void {
+export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOptions, 'onUnsupported'> & {
+  host?: FederationControllerReplicaHost;
+  onLegacyPeer?(machine: string, current: () => boolean): Promise<void>;
+}): () => void {
   const owner = options.host ?? host;
   const publications = new Map<string, FederationPublicationGuard>();
   const stop = startReplicaNetwork(FEDERATION_CONTROLLER_REPLICA, controllerStore(owner, publications), {
     ...options,
+    onUnsupported: options.onLegacyPeer,
     // The generic transport fence must also invalidate pulls when OUR pairing changes.
     pairing: machine => JSON.stringify([options.pairing(machine), owner.publication(machine).epoch]),
     transport: {
