@@ -22,6 +22,7 @@
  *
  * Cost when telemetry is off: one function call and a branch per event.
  */
+import { every } from '../services/timing';
 import { TurnModel } from './turn-model';
 import type { ChatDriverId, ChatEvent, ChatEventDataMap, TokenUsage } from '../../shared/chat';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
@@ -75,7 +76,7 @@ const turns = new Map<string, Turn>();
 const tools = new Map<string, Tool>();
 /** Pending permissions by `${sessionId}:${requestId}`. */
 const permissions = new Map<string, { startMs: number; toolName: string | undefined }>();
-let stallTimer: ReturnType<typeof setInterval> | null = null;
+let stallTimer: ReturnType<typeof every> | null = null;
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorType>([
   'max_tokens', 'refusal', 'rpc_timeout', 'process_exited', 'spawn_failed', 'unhandled_server_request',
@@ -114,15 +115,15 @@ function scanStalls(now = Date.now()): void {
 
 function ensureStallTimer(): void {
   if (stallTimer || turns.size === 0) return;
-  stallTimer = setInterval(() => {
+  stallTimer = every(() => {
     if (turns.size === 0) { stopStallTimer(); return; }
     scanStalls();
   }, STALL_SCAN_MS);
-  stallTimer.unref?.();
+  stallTimer.start();
 }
 
 function stopStallTimer(): void {
-  if (stallTimer) clearInterval(stallTimer);
+  if (stallTimer) stallTimer.stop();
   stallTimer = null;
 }
 

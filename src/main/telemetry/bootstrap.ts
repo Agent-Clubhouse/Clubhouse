@@ -8,6 +8,7 @@
  * chunk is never imported. When on, it starts buffering facade calls and
  * loads the SDK asynchronously so it never blocks `ready`.
  */
+import { every } from '../services/timing';
 import type { ReplayReport, ReplayRunOptions, TelemetryRuntime } from './types';
 import { adoptIdentity, deleteLocalSalt } from './local-salt';
 import * as os from 'os';
@@ -66,7 +67,7 @@ const LOG_NS = 'core:telemetry';
 
 let starting: Promise<boolean> | null = null;
 let scheduledStart: Promise<boolean> | null = null;
-let pruneTimer: NodeJS.Timeout | null = null;
+let pruneTimer: ReturnType<typeof every> | null = null;
 /** Destinations exporting in the current runtime. */
 let activeDestinations: Array<{ id: string; kind: TelemetryDestinationKind }> = [];
 let activeTargets = new Map<string, string>();
@@ -203,12 +204,12 @@ function startOfflinePrune(): void {
     pruneOfflineDir(getOfflineDir()).catch(() => {});
   };
   prune();
-  pruneTimer = setInterval(prune, OFFLINE_PRUNE_INTERVAL_MS);
-  pruneTimer.unref?.();
+  pruneTimer = every(prune, OFFLINE_PRUNE_INTERVAL_MS);
+  pruneTimer.start();
 }
 
 function stopOfflinePrune(): void {
-  if (pruneTimer) clearInterval(pruneTimer);
+  if (pruneTimer) pruneTimer.stop();
   pruneTimer = null;
 }
 

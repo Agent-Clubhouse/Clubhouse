@@ -5,6 +5,7 @@
  * telemetry signals, and is installed in the facade, only while
  * `telemetryRecording` is on too. No OpenTelemetry imports.
  */
+import { every } from '../services/timing';
 import { randomBytes } from 'crypto';
 import { localSalt } from './local-salt';
 import * as os from 'os';
@@ -70,7 +71,7 @@ export function migrateLocalLevel(settings: LoggingSettings): LoggingSettings {
 
 let recorder: LocalRecorder | null = null;
 let stopping: Promise<void> | null = null;
-let retentionTimer: ReturnType<typeof setInterval> | null = null;
+let retentionTimer: ReturnType<typeof every> | null = null;
 let pruning: Promise<unknown> | null = null;
 /** Set once retention has run this run, at a recorder start or by runStartupRetention. */
 let startupPruned = false;
@@ -160,8 +161,8 @@ function start(level: LocalTelemetryLevel, signals: boolean): void {
   if (signals) setLocalSink(recorder);
   setDiagSink(recorder);
   // Once when recording starts, then hourly while recording, so a run that lasts days is pruned as it goes.
-  retentionTimer = setInterval(() => void runRetention(), RETENTION_INTERVAL_MS);
-  retentionTimer.unref?.();
+  retentionTimer = every(() => void runRetention(), RETENTION_INTERVAL_MS);
+  retentionTimer.start();
   startupPruned = true;
   void runRetention();
 }
@@ -170,7 +171,7 @@ function start(level: LocalTelemetryLevel, signals: boolean): void {
 function detach(): LocalRecorder | null {
   const r = recorder;
   recorder = null;
-  if (retentionTimer) clearInterval(retentionTimer);
+  if (retentionTimer) retentionTimer.stop();
   retentionTimer = null;
   return r;
 }
