@@ -1,9 +1,8 @@
 import { AUTO_LEVELS, BUILTIN_PRESETS, isPresetModel, isPresetProvider } from '../../shared/helper-routing';
 import type { HelperCalibrationIdentityReason } from '../../shared/telemetry/helper-usage-contract';
-import { IPC } from '../../shared/ipc-channels';
 import type { ModelInfo, ModelList, OrchestratorProvider } from '../orchestrators/types';
 import { isClaudeModelAlias } from '../orchestrators/claude-model-aliases';
-import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { postNotice } from './one-time-notices';
 import { appLog } from './log-service';
 import { getPresets } from './orchestration-settings';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
@@ -194,7 +193,7 @@ export async function observeHelperModelCatalog(provider: OrchestratorProvider, 
     });
     // Save seen state before delivery, so dismissal and restart cannot rediscover the same model.
     if (message && getOrchestratorSettings().enabled.includes(provider.id)) {
-      broadcastToAllWindows(IPC.APP.MODEL_CATALOG_NOTICE, message);
+      postNotice({ id: `model-catalog:${provider.id}:${list.fetchedAt}`, text: message, kind: 'info', once: false, mainOnly: true, action: { type: 'smart-routing' } });
     }
   } catch (err) {
     // telemetry-exempt: a failed notice must not turn a successful provider read into a fallback.

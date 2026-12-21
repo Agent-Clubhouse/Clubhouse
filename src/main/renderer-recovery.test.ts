@@ -18,10 +18,27 @@ vi.mock('./telemetry/renderer-bridge', () => ({
   windowKindFor: (wc: { id: number }) => (wc.id === h.mainId ? 'main' : 'popout'),
 }));
 
+vi.mock('./services/one-time-notices', () => {
+  const pending = new Map<number, import('../shared/one-time-notices').AppNotice>();
+  return {
+    postNotice: vi.fn((notice: import('../shared/one-time-notices').AppNotice, id: number) => { pending.set(id, notice); }),
+    notices: {
+      pauseWindow: vi.fn(),
+      forgetWindow: (id: number) => { pending.delete(id); },
+      takePendingNotices: (id: number) => {
+        const notice = pending.get(id);
+        pending.delete(id);
+        return notice ? [notice] : [];
+      },
+    },
+  };
+});
+import { notices, postNotice } from './services/one-time-notices';
+const takeRecoveryNotice = (id: number) => notices.takePendingNotices(id, true).some(notice => notice.id === 'renderer-recovery');
 import { appLog } from './services/log-service';
 import { _resetBreadcrumbsForTests, recentBreadcrumbs } from './services/breadcrumbs';
 import {
-  MAX_RELOADS, RELOAD_WINDOW_MS, _resetRendererRecoveryForTests, installRendererRecovery, takeRendererRecoveryNotice,
+  MAX_RELOADS, RELOAD_WINDOW_MS, _resetRendererRecoveryForTests, installRendererRecovery,
 } from './renderer-recovery';
 
 const { EventEmitter } = require('node:events') as typeof import('node:events');
@@ -53,6 +70,9 @@ const gone = (wc: unknown, reason: string, exitCode = 1) => h.appEvents.emit('re
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
 beforeEach(() => {
+  vi.mocked(postNotice).mockClear();
+  notices.forgetWindow(1);
+  notices.forgetWindow(2);
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-09T00:00:00Z'));
   vi.mocked(appLog).mockClear();
@@ -94,15 +114,16 @@ describe('renderer recovery (#4507)', () => {
     const wc = fakeWc(1);
     gone(wc, reason);
     expect(wc.reload).toHaveBeenCalledTimes(1);
-    expect(takeRendererRecoveryNotice(1)).toBe(true);
-    expect(takeRendererRecoveryNotice(1)).toBe(false);
+    expect(postNotice).toHaveBeenCalledWith(expect.objectContaining({ text: 'The window was reloaded after a crash. Your agents kept running.', kind: 'info', once: false, mainOnly: true }), 1);
+    expect(takeRecoveryNotice(1)).toBe(true);
+    expect(takeRecoveryNotice(1)).toBe(false);
   });
 
   it('reloads a pop-out window without queueing a notice', () => {
     const wc = fakeWc(2);
     gone(wc, 'crashed');
     expect(wc.reload).toHaveBeenCalledTimes(1);
-    expect(takeRendererRecoveryNotice(2)).toBe(false);
+    expect(takeRecoveryNotice(2)).toBe(false);
   });
 
   it('does nothing beyond the log line on clean-exit', () => {
@@ -110,7 +131,7 @@ describe('renderer recovery (#4507)', () => {
     gone(wc, 'clean-exit', 0);
     expect(wc.reload).not.toHaveBeenCalled();
     expect(h.showMessageBox).not.toHaveBeenCalled();
-    expect(takeRendererRecoveryNotice(1)).toBe(false);
+    expect(takeRecoveryNotice(1)).toBe(false);
     expect(recentBreadcrumbs().filter((b) => b.code.startsWith('renderer.gone'))).toEqual([]);
   });
 
@@ -175,7 +196,7 @@ describe('renderer recovery (#4507)', () => {
     const wc = fakeWc(1);
     wc.reload.mockImplementation(() => { throw new Error('gone'); });
     expect(() => gone(wc, 'crashed')).not.toThrow();
-    expect(takeRendererRecoveryNotice(1)).toBe(false);
+    expect(takeRecoveryNotice(1)).toBe(false);
   });
 
   describe('shutdown, closing and destroyed windows', () => {
@@ -185,7 +206,7 @@ describe('renderer recovery (#4507)', () => {
       gone(wc, 'crashed');
       expect(wc.reload).not.toHaveBeenCalled();
       expect(h.showMessageBox).not.toHaveBeenCalled();
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
       expect(vi.mocked(appLog).mock.calls.some((c) => c[2] === 'Renderer process gone')).toBe(true);
     });
 
@@ -204,12 +225,12 @@ describe('renderer recovery (#4507)', () => {
       const wc = fakeWc(1);
       for (let i = 0; i <= MAX_RELOADS; i++) gone(wc, 'crashed');
       expect(h.showMessageBox).toHaveBeenCalledTimes(1);
-      expect(takeRendererRecoveryNotice(1)).toBe(true); // from the three earlier reloads
+      expect(takeRecoveryNotice(1)).toBe(true); // from the three earlier reloads
       h.appEvents.emit('before-quit', { preventDefault: vi.fn() });
       resolve({ response: 0 });
       await flush();
       expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
     });
 
     it('ignores a Quit answer that arrives after the window was destroyed', async () => {
@@ -232,7 +253,7 @@ describe('renderer recovery (#4507)', () => {
       resolve({ response: 0 });
       await flush();
       expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
       expect(h.quit).not.toHaveBeenCalled();
       // The count was not reset by the stale answer: a window reusing the id starts clean either way.
       const next = fakeWc(1);
@@ -251,7 +272,7 @@ describe('renderer recovery (#4507)', () => {
       expect(win.isDestroyed()).toBe(false);
       gone(wc, 'crashed');
       expect(wc.reload).toHaveBeenCalledTimes(1);
-      expect(takeRendererRecoveryNotice(1)).toBe(true);
+      expect(takeRecoveryNotice(1)).toBe(true);
     });
 
     it('stops recovering once a later close attempt goes through', () => {
@@ -277,7 +298,7 @@ describe('renderer recovery (#4507)', () => {
       gone(wc, 'crashed');
       expect(wc.reload).toHaveBeenCalledTimes(1);
       destroy(wc);
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
     });
 
     it('does not reload a window that is closing', () => {
@@ -285,7 +306,7 @@ describe('renderer recovery (#4507)', () => {
       wins.get(1)!.emit('close', { defaultPrevented: false });
       gone(wc, 'killed');
       expect(wc.reload).not.toHaveBeenCalled();
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
     });
 
     it('does not reload or show a dialog for destroyed contents', () => {
@@ -311,7 +332,7 @@ describe('renderer recovery (#4507)', () => {
       const wc = fakeWc(1);
       for (let i = 0; i < MAX_RELOADS; i++) gone(wc, 'crashed');
       destroy(wc);
-      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(takeRecoveryNotice(1)).toBe(false);
       // A new window reusing the id starts with a clean count.
       const next = fakeWc(1);
       gone(next, 'crashed');

@@ -439,7 +439,10 @@ app.on('ready', async () => {
     appLog('core:app-events', 'warn', 'The git watcher did not start', { meta: { code: codeOf(err) } });
   });
   // Provider profiles were removed (#2749): one log line, once, for anyone who had saved some.
-  void import('./services/provider-profiles-removed').then(({ noteRemovedProviderProfiles }) => noteRemovedProviderProfiles()).catch((err) => {
+  void import('./services/provider-profiles-removed').then(async ({ noteRemovedProviderProfiles, postRemovedProfilesNotice }) => {
+    await noteRemovedProviderProfiles();
+    await postRemovedProfilesNotice();
+  }).catch((err) => {
     appLog('core:agent', 'warn', 'Could not check for removed provider profiles', { meta: { code: codeOf(err) } });
   });
   buildMenu();

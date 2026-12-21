@@ -17,8 +17,10 @@ vi.mock('./project-store', () => ({ peekProjects: async () => W.projects }));
 vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async (p: string) => W.defaults.get(p) ?? {} }));
 vi.mock('../util/shell', () => ({ getShellEnvironment: () => W.shellEnv }));
 
+vi.mock('./one-time-notices', () => ({ postNotice: vi.fn() }));
+import { postNotice } from './one-time-notices';
 import { appLog } from './log-service';
-import { noteRemovedProviderProfiles, removedProfileStateDirs, takeRemovedProfilesNotice } from './provider-profiles-removed';
+import { noteRemovedProviderProfiles, removedProfileStateDirs, postRemovedProfilesNotice } from './provider-profiles-removed';
 
 const SECRET = 'sk-never-logged-7f3a';
 const profilesFile = () => path.join(W.userData, 'profiles.json');
@@ -111,42 +113,25 @@ describe('noteRemovedProviderProfiles (#2749)', () => {
   });
 });
 
-describe('takeRemovedProfilesNotice (#2749)', () => {
-  it('returns each removed profile\'s name and variable names once, never values, and keeps the file', async () => {
-    const original = saveProfiles([
-      { id: 'work', name: 'Work', orchestrators: { 'claude-code': { env: { CLAUDE_CONFIG_DIR: '~/.claude-work', ANTHROPIC_API_KEY: SECRET } } } },
-      { id: 'p2', orchestrators: { 'codex-cli': { env: { CODEX_HOME: '/x' } } } },
-    ]);
-    const notice = await takeRemovedProfilesNotice();
-    expect(notice).toEqual({ profiles: [
-      { name: 'Work', variables: { 'claude-code': ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'] } },
-      { name: 'p2', variables: { 'codex-cli': ['CODEX_HOME'] } },
-    ] });
-    expect(JSON.stringify(notice)).not.toContain(SECRET);
-    expect(await takeRemovedProfilesNotice()).toBeNull();
-    expect(fs.readFileSync(profilesFile(), 'utf-8')).toBe(original);
+describe('postRemovedProfilesNotice (#2749)', () => {
+  it('stages exact text and persistent once semantics without copying profile values', async () => {
+    saveProfiles([{ id: 'work', name: 'Work', orchestrators: { 'codex-cli': { env: { CODEX_HOME: SECRET } } } }]);
+    await postRemovedProfilesNotice();
+    expect(postNotice).toHaveBeenCalledWith({
+      id: 'removed-provider-profiles', text: "Provider profiles were removed, so agents now use each CLI's normal signed-in environment. The removed profile was Work (CODEX_HOME).",
+      kind: 'info', once: true, mainOnly: true,
+    });
+    expect(JSON.stringify(vi.mocked(postNotice).mock.calls)).not.toContain(SECRET);
   });
-
-  it('is null without saved profiles', async () => {
-    expect(await takeRemovedProfilesNotice()).toBeNull();
-    saveProfiles([]);
-    expect(await takeRemovedProfilesNotice()).toBeNull();
-  });
-
-  it('and the log line each happen once, in either order, even started together', async () => {
-    saveProfiles([{ id: 'work', name: 'Work', orchestrators: { 'claude-code': { env: { CLAUDE_CONFIG_DIR: '/w' } } } }]);
-    const [logged, notice] = await Promise.all([noteRemovedProviderProfiles(), takeRemovedProfilesNotice()]);
-    expect(logged).toBe('noted');
-    expect(notice?.profiles).toHaveLength(1);
-    expect(await noteRemovedProviderProfiles()).toBe('already_noted');
-    expect(await takeRemovedProfilesNotice()).toBeNull();
-  });
-
-  it('still shows once after an older build logged the line', async () => {
+  it('honors an earlier migration receipt', async () => {
     saveProfiles([{ id: 'work', name: 'Work', orchestrators: {} }]);
-    fs.writeFileSync(notedFile(), JSON.stringify({ notedAt: '2026-11-07T00:00:00.000Z' }));
-    expect(await takeRemovedProfilesNotice()).toEqual({ profiles: [{ name: 'Work', variables: {} }] });
-    expect(await noteRemovedProviderProfiles()).toBe('already_noted');
+    fs.writeFileSync(notedFile(), JSON.stringify({ noticeShownAt: 'earlier' }));
+    await postRemovedProfilesNotice();
+    expect(postNotice).not.toHaveBeenCalled();
+  });
+  it('has nothing to stage without saved profiles', async () => {
+    await postRemovedProfilesNotice();
+    expect(postNotice).not.toHaveBeenCalled();
   });
 });
 

@@ -1,9 +1,10 @@
 import { onLocalQueueTransition } from '../message-queue-events';
+import { postNotice } from '../one-time-notices';
 import { withoutGroupWriteScope } from '../group-project-write-authority';
 import { readSelectedActionRelationshipPage, unavailableActionRelationshipPage, type SelectedActionPageOptions } from './selected-details-page';
 import { projectActionDetails } from './details-read';
 import { LogRedactor } from '../../../shared/log-redaction';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { HumanActionChange, RemoteActionView, RemoteActionsCatalog } from '../../../shared/remote-actions';
 import { AnnexActionsError } from '../annex-actions';
 import { getAllProviders } from '../../orchestrators/registry';
@@ -537,14 +538,18 @@ function createEngine(): ActionsEngine {
         const logRedactor = new LogRedactor();
         logRedactor.remember(action);
         appLog('core:actions', 'warn', 'An action couldn’t run', { meta: { actionId: action.id, reason: logRedactor.text(reason) } });
-        broadcastToAllWindows(IPC.ACTIONS.NOTICE, { actionId: action.id, name: action.name, message: `“${action.name}” couldn’t run. ${reason}`, exists: !!engine?.get(action.id) } satisfies ActionNotice);
+        postActionNotice({ actionId: action.id, name: action.name, message: `“${action.name}” couldn’t run. ${reason}`, exists: !!engine?.get(action.id) });
       },
       turnedOff: (action, reason) => {
-        broadcastToAllWindows(IPC.ACTIONS.NOTICE, { actionId: action.id, name: action.name, message: `“${action.name}”: ${reason}`, exists: true } satisfies ActionNotice);
+        postActionNotice({ actionId: action.id, name: action.name, message: `“${action.name}”: ${reason}`, exists: true });
       },
       observe: (o) => { for (const fn of observers) { try { fn(o); } catch { /* telemetry-exempt: an observer can't break a run */ } } },
     },
   });
+}
+
+function postActionNotice(payload: ActionNotice): void {
+  postNotice({ id: randomUUID(), text: payload.message, kind: 'error', once: false, action: { type: 'action', payload } });
 }
 
 let unsubs: Array<() => void> = [];

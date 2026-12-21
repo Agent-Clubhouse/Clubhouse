@@ -1069,7 +1069,7 @@ export function initAnnexClientListener(): () => void {
           message: attention.message,
           ...(typeof attention.title === 'string' && { title: `${attention.title} — ${name}` }),
         });
-      } else if ([IPC.AGENT.AGENT_WAKE_FAILED, IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE, IPC.ACTIONS.NOTICE].some((channel) => channel === p.channel)) {
+      } else if ([IPC.AGENT.AGENT_WAKE_FAILED, IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE, 'actions:notice'].some((channel) => channel === p.channel)) {
         const notice = (rawId ? p.args[1] : p.args[0]) as { message?: string; reason?: string } | string;
         const reason = typeof notice === 'string' ? notice : notice?.message ?? notice?.reason;
         if (typeof reason === 'string') useToastStore.getState().addToast(`${name}: ${reason}. Open the agent or Actions to review.`, p.channel === IPC.AGENT.AGENT_SLEEP_REASON ? 'info' : 'error');

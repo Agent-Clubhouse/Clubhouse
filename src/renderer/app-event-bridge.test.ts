@@ -3,6 +3,7 @@ import { useFilePreviewStore } from './stores/filePreviewStore';
 import { useChromeFlagStore } from './chrome/chromeFlag';
 import { panelScopeKey, useAgentPanelStore } from './chrome/agentPanelStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+vi.mock('./plugins/plugin-loader', () => ({ pluginSystemReady: Promise.resolve() }));
 
 type StoreSubscriber = (...args: unknown[]) => void;
 
@@ -10,7 +11,7 @@ type StoreSubscriber = (...args: unknown[]) => void;
 
 const mockRemovers = {
   onOpenSettings: vi.fn(),
-  onModelCatalogNotice: vi.fn(),
+  onNotice: vi.fn(),
   onOpenAbout: vi.fn(),
   onNotificationClicked: vi.fn(),
   onAgentAttention: vi.fn(),
@@ -53,7 +54,8 @@ vi.stubGlobal('window', {
   clubhouse: {
     app: {
       onOpenSettings: vi.fn(() => mockRemovers.onOpenSettings),
-      onModelCatalogNotice: vi.fn(() => mockRemovers.onModelCatalogNotice),
+      onNotice: vi.fn(() => mockRemovers.onNotice),
+      takePendingNotices: vi.fn(async () => []),
       onOpenAbout: vi.fn(() => mockRemovers.onOpenAbout),
       onNotificationClicked: vi.fn(() => mockRemovers.onNotificationClicked),
       onAgentAttention: vi.fn(() => mockRemovers.onAgentAttention),
@@ -107,7 +109,6 @@ vi.stubGlobal('window', {
       onPermissionSettled: vi.fn(() => mockRemovers.onPermissionSettled),
     },
     actions: {
-      onNotice: vi.fn(() => () => undefined),
       onChanged: vi.fn(() => () => undefined),
     },
     annex: {
@@ -347,12 +348,14 @@ function lastCall<T>(calls: readonly T[]): T {
 describe('initAppEventBridge', () => {
   let cleanup: () => void;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     agentSubscribers.length = 0;
     projectSubscribers.length = 0;
     uiSubscribers.length = 0;
     cleanup = initAppEventBridge();
+    await Promise.resolve();
+    await Promise.resolve();
   });
 
   afterEach(() => {
@@ -464,10 +467,10 @@ describe('initAppEventBridge', () => {
   });
 
   it('shows catalog changes once in the main window with a Smart routing action', () => {
-    const handler = lastCall(vi.mocked(window.clubhouse.app.onModelCatalogNotice).mock.calls)[0];
+    const handler = lastCall(vi.mocked(window.clubhouse.app.onNotice).mock.calls)[0];
     const ui = { explorerTab: 'agents', setSettingsContext: vi.fn(), setSettingsSubPage: vi.fn(), toggleSettings: vi.fn(), setDispatcherOpen: vi.fn() };
     vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
-    handler('New models for Codex: New. Review Smart routing');
+    handler({ id: crypto.randomUUID(), text: 'New models for Codex: New. Review Smart routing', kind: 'info', once: false, mainOnly: true, action: { type: 'smart-routing' } });
     const action = lastCall(vi.mocked(useToastStore.getState().addToast).mock.calls)[2];
     expect(action?.label).toBe('Review Smart routing');
     action?.onClick();
@@ -476,17 +479,17 @@ describe('initAppEventBridge', () => {
     expect(ui.toggleSettings).toHaveBeenCalledOnce();
     vi.mocked(useToastStore.getState().addToast).mockClear();
     vi.mocked(window.clubhouse.window.isPopout).mockReturnValueOnce(true);
-    handler('New models for Codex: New. Review Smart routing');
+    handler({ id: crypto.randomUUID(), text: 'New models for Codex: New. Review Smart routing', kind: 'info', once: false, mainOnly: true, action: { type: 'smart-routing' } });
     expect(useToastStore.getState().addToast).not.toHaveBeenCalled();
   });
 
   it('replaces the catalog notice subscription on re-init and removes it on cleanup', () => {
-    expect(window.clubhouse.app.onModelCatalogNotice).toHaveBeenCalledOnce();
+    expect(window.clubhouse.app.onNotice).toHaveBeenCalledOnce();
     cleanup = initAppEventBridge();
-    expect(mockRemovers.onModelCatalogNotice).toHaveBeenCalledOnce();
-    expect(window.clubhouse.app.onModelCatalogNotice).toHaveBeenCalledTimes(2);
+    expect(mockRemovers.onNotice).toHaveBeenCalledOnce();
+    expect(window.clubhouse.app.onNotice).toHaveBeenCalledTimes(2);
     cleanup();
-    expect(mockRemovers.onModelCatalogNotice).toHaveBeenCalledTimes(2);
+    expect(mockRemovers.onNotice).toHaveBeenCalledTimes(2);
   });
 
   it('reveals Connections when a canvas popout asks the main window to edit them (#3213)', () => {
