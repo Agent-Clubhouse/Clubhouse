@@ -2164,13 +2164,13 @@ describe('Auto (#2671)', () => {
     });
 
     it('picks a non-home pool model by its public catalog label', async () => {
-      W.lists.set('antigravity-cli', live([m('default', [], { resolvedId: 'claude-sonnet-4-6' }), m('future-model', [], { label: 'Gemini Helium (High)' })]));
+      W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'claude-sonnet-4-6' }), m('future-model', [], { label: 'Gemini Helium (High)' })]), fetchedAt: now });
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 100)));
       expect(await decided()).toMatchObject({ provider: 'antigravity-cli', model: 'future-model', routing: { pool: 'Gemini Models' } });
     });
 
     it('resolves the home preset pool by its public catalog label', async () => {
-      W.lists.set('antigravity-cli', live([m('default', [], { resolvedId: 'future-model' }), m('future-model', [], { label: 'Gemini Helium (High)' })]));
+      W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'future-model' }), m('future-model', [], { label: 'Gemini Helium (High)' })]), fetchedAt: now });
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 100)));
       expect(await decided()).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models' } });
     });
