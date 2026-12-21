@@ -283,6 +283,13 @@ describe('marked and guided resumes', () => {
     expect(plan.refusal).toBe('resume_unverified');
   });
 
+  it('reports an unsupported platform ahead of an unverified resume', () => {
+    const plan = resolveLaunchPlan(TRANSITION_RECORD, settings({ resume: true }), {
+      managedAdmission: { admitted: false, refusal: 'managed_platform_unsupported' }, resumeVerified: false,
+    });
+    expect(plan.refusal).toBe('managed_platform_unsupported');
+  });
+
   it('verifies a guided resume of an unmarked agent', () => {
     expect(resolveLaunchPlan({}, settings({ resume: true, strictResume: true })).refusal).toBe('resume_unverified');
     expect(resolveLaunchPlan({}, settings({ resume: true })).refusal).toBeUndefined();
@@ -291,6 +298,7 @@ describe('marked and guided resumes', () => {
   it.each([
     'managed_platform_unsupported', 'managed_parts_missing', 'plugin_projection_blocked',
     'model_not_offered', 'effort_not_offered', 'resume_unverified',
+    'stale_state', 'model_catalog_unavailable', 'model_catalog_fallback', 'model_catalog_stale',
   ] as const)('carries the guard refusal %s', (refusal) => {
     const plan = resolveLaunchPlan(TRANSITION_RECORD, settings(), { managedAdmission: { admitted: false, refusal } });
     expect(plan.refusal).toBe(refusal);

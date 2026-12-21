@@ -103,7 +103,11 @@ export type ManagedAdmissionRefusal =
   | 'plugin_projection_blocked'
   | 'model_not_offered'
   | 'effort_not_offered'
-  | 'resume_unverified';
+  | 'resume_unverified'
+  | 'stale_state'
+  | 'model_catalog_unavailable'
+  | 'model_catalog_fallback'
+  | 'model_catalog_stale';
 
 export type ChatStartFailure =
   | 'paused' | 'handshake_failed' | 'login_required' | 'version_below_min' | 'version_known_bad'
