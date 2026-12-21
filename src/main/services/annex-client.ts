@@ -1,3 +1,4 @@
+import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from './annex-selected-host-request';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
@@ -3010,25 +3011,11 @@ export async function requestFileOperation<K extends RemoteFileRequest['op']>(fi
 }
 
 async function requestHumanActions<T>(fingerprint: string, route: string, intent?: RemoteActionIntent): Promise<T> {
-  const response = await requestSatelliteRaw(fingerprint, { method: intent ? 'POST' : 'GET', path: `/api/v1/actions/${route}`,
-    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024 });
-  if (response.status !== 200) {
-    let code = response.status === 404 ? 'actions_not_supported_or_outcome_unknown' : 'actions_request_refused';
-    try { const raw = JSON.parse(response.body.toString('utf8')); if (typeof raw.error === 'string' && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
-    catch { /* telemetry-exempt: no arbitrary host error body is exposed. */ }
-    throw new Error(code);
-  }
-  return JSON.parse(response.body.toString('utf8')) as T;
+  return selectedHostRequest<T>(requestSatelliteRaw, fingerprint, `/api/v1/actions/${route}`, intent, !!intent, { timeoutMs: 30000, maxResponseBytes: 3 * 1024 * 1024, okStatuses: [200], notFoundCode: 'actions_not_supported_or_outcome_unknown', refusedCode: 'actions_request_refused', errorCode: selectedHostErrorCode(/^[a-z_]{1,100}$/) });
 }
 
 async function marketplaceRequest<T>(fingerprint: string, route: string, body?: RemoteMarketplaceIntent): Promise<T> {
-  const response = await requestSatelliteRaw(fingerprint, { method: body ? 'POST' : 'GET', path: `/api/v1/marketplace/${route}`, ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024 });
-  if (response.status !== 200 && response.status !== 202) {
-    let code = response.status === 404 ? 'marketplace_not_supported_or_outcome_unknown' : 'marketplace_request_refused';
-    try { code = JSON.parse(response.body.toString('utf8')).error ?? code; } catch { /* telemetry-exempt: no remote error body is exposed. */ }
-    throw new Error(code);
-  }
-  return JSON.parse(response.body.toString('utf8')) as T;
+  return selectedHostRequest<T>(requestSatelliteRaw, fingerprint, `/api/v1/marketplace/${route}`, body, !!body, { timeoutMs: 30000, maxResponseBytes: 4 * 1024 * 1024, okStatuses: [200, 202], notFoundCode: 'marketplace_not_supported_or_outcome_unknown', refusedCode: 'marketplace_request_refused', errorCode: marketplaceErrorCode });
 }
 export const requestActionsCatalog = (host: string) => requestHumanActions<RemoteActionsCatalog>(host, 'catalog');
 export const requestActionsAdmission = (host: string) => requestHumanActions<RemoteActionAdmission>(host, 'admission');
@@ -3040,15 +3027,7 @@ export const requestMarketplaceSubmit = (fingerprint: string, intent: RemoteMark
 export const requestMarketplaceStatus = (fingerprint: string, operation: string) => marketplaceRequest<RemoteMarketplaceOperation>(fingerprint, `operations/${encodeURIComponent(operation)}`);
 
 async function requestHelperSettingsRaw<T>(host: string, suffix = '', intent?: HelperSettingsIntent): Promise<T> {
-  const response = await requestSatelliteRaw(host, { method: intent ? 'POST' : 'GET', path: `/api/v1/helper-settings${suffix}`,
-    ...(intent && { body: JSON.stringify(intent), headers: { 'content-type': 'application/json' } }), timeoutMs: 30000, maxResponseBytes: 256 * 1024 });
-  if (response.status !== 200) {
-    let code = response.status === 404 ? 'helper_settings_not_supported_or_outcome_unknown' : 'helper_settings_request_refused';
-    try { const body = JSON.parse(response.body.toString('utf8')); if (typeof body.error === 'string' && /^[a-z_]{1,100}$/.test(body.error)) code = body.error; }
-    catch { /* telemetry-exempt: no arbitrary host error is exposed. */ }
-    throw new Error(code);
-  }
-  return JSON.parse(response.body.toString('utf8')) as T;
+  return selectedHostRequest<T>(requestSatelliteRaw, host, `/api/v1/helper-settings${suffix}`, intent, !!intent, { timeoutMs: 30000, maxResponseBytes: 256 * 1024, okStatuses: [200], notFoundCode: 'helper_settings_not_supported_or_outcome_unknown', refusedCode: 'helper_settings_request_refused', errorCode: selectedHostErrorCode(/^[a-z_]{1,100}$/) });
 }
 export const requestHelperSettings = (host: string) => requestHelperSettingsRaw<RemoteHelperSettings>(host);
 export const requestHelperSettingsAdmission = (host: string) => requestHelperSettingsRaw<HelperSettingsAdmission>(host, '/admission');
@@ -7471,16 +7450,7 @@ export const requestRelationshipSubmit = (host: string, admission: RelationshipA
 export const requestRelationshipStatus = (host: string, admission: RelationshipAdmission) => relationshipClientFor(host).status(admission);
 
 async function agentHelperTemplateRequest(host: string, route: string, body?: unknown): Promise<unknown> {
-  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes });
-  if (response.status !== 200 && response.status !== 202) {
-    let code = response.status === 404 ? 'agent_helper_template_not_supported_or_outcome_unknown' : 'agent_helper_template_request_refused';
-    try { const raw = JSON.parse(response.body.toString('utf8')); if (typeof raw.error === 'string' && /^agent_helper_template_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
-    catch { /* telemetry-exempt: no arbitrary host error/path is exposed. */ }
-    throw new Error(code);
-  }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
-  catch { throw new Error('agent_helper_template_invalid_response'); }
+  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 30_000, maxResponseBytes: AGENT_HELPER_TEMPLATE_LIMITS.responseBytes, okStatuses: [200, 202], notFoundCode: 'agent_helper_template_not_supported_or_outcome_unknown', refusedCode: 'agent_helper_template_request_refused', errorCode: selectedHostErrorCode(/^agent_helper_template_[a-z_]{1,80}$/), fatalUtf8: true, invalidResponseCode: 'agent_helper_template_invalid_response' });
 }
 const helperTemplateRoute = (target: AgentHelperTemplateTarget) => `projects/${encodeURIComponent(target.projectId)}/agents/${encodeURIComponent(target.agentId)}/helper-template`;
 const agentHelperAdmissions = new Map<string, { host: string; target: AgentHelperTemplateTarget; token: string; current: () => boolean; expires: number; used: boolean }>();
@@ -7565,20 +7535,7 @@ export const requestHandoffPolicyOutcome = (host: string, intent: HandoffPolicyI
 // original authenticated transport lease; a submit uses it once; a lost reply is recovered by GET only.
 // ---------------------------------------------------------------------------
 async function hostOperationRequest(host: string, prefix: string, route: string, maxResponseBytes: number, body?: unknown, document?: InstructionDocumentScope): Promise<unknown> {
-  document?.current();
-  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/${route}`,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 60_000, maxResponseBytes,
-    ...(document && { signal: document.signal }) });
-  document?.current();
-  if (response.status !== 200 && response.status !== 202) {
-    let code = response.status === 404 ? `${prefix}_not_supported_or_outcome_unknown` : `${prefix}_request_refused`;
-    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
-      && typeof raw.error === 'string' && raw.error.startsWith(`${prefix}_`) && /^[a-z_]{1,100}$/.test(raw.error)) code = raw.error; }
-    catch { /* telemetry-exempt: arbitrary host errors and paths are never shown. */ }
-    throw new Error(code);
-  }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
-  catch { throw new Error(`${prefix}_invalid_response`); }
+  return selectedHostRequest(requestSatelliteRaw, host, `/api/v1/${route}`, body, body !== undefined, { timeoutMs: 60_000, maxResponseBytes, okStatuses: [200, 202], notFoundCode: `${prefix}_not_supported_or_outcome_unknown`, refusedCode: `${prefix}_request_refused`, errorCode: (value, fallback) => { const code = selectedHostErrorCode(/^[a-z_]{1,100}$/)(value, fallback); return code.startsWith(`${prefix}_`) ? code : fallback; }, fatalUtf8: true, invalidResponseCode: `${prefix}_invalid_response` }, document && { signal: document.signal, beforeRequest: () => document.current(), afterRequest: () => document.current() });
 }
 /** Main-only physical document witness. The nonce is never accepted from a renderer or sent to a host. */
 export interface InstructionDocumentScope { nonce: string; signal: AbortSignal; current(): void }
@@ -8163,18 +8120,12 @@ export function captureAnnexStreamScope(host: string): { token: string; via: 'di
 const terminalDropClient = new TerminalDropClient({
   capture: captureAnnexStreamScope,
   async request(host, method, route, body, signal) {
-    const response = await requestSatelliteRaw(host, { method, path: route, signal, timeoutMs: 30_000, maxResponseBytes: 16 * 1024,
-      ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
-    if (response.status !== 200) {
-      let code = response.status === 404 ? 'terminal_drop_not_supported_or_outcome_unknown' : 'terminal_drop_request_refused';
-      try {
-        const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body));
-        if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string' && /^terminal_drop_[a-z_]{1,80}$/.test(raw.error)) code = raw.error;
-      } catch { /* Arbitrary remote error bodies never cross into the renderer. */ }
-      throw new Error(code);
-    }
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
-    catch { throw new Error('terminal_drop_invalid_response'); }
+    return selectedHostRequest(requestSatelliteRaw, host, route, body, body !== undefined, {
+      timeoutMs: 30_000, maxResponseBytes: 16 * 1024, okStatuses: [200],
+      notFoundCode: 'terminal_drop_not_supported_or_outcome_unknown', refusedCode: 'terminal_drop_request_refused',
+      errorCode: selectedHostErrorCode(/^terminal_drop_[a-z_]{1,80}$/), fatalErrorUtf8: true,
+      fatalUtf8: true, invalidResponseCode: 'terminal_drop_invalid_response',
+    }, { method, signal });
   },
 }, annexControl.SEEN_TTL_MS);
 export function captureTerminalDrop(window: number, host: string, terminal: string) { return terminalDropClient.capture(window, host, terminal); }
