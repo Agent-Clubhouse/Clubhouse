@@ -47,7 +47,6 @@ const ALLOWLIST: Record<string, { calls: number; reason: string }> = {
   'src/main/services/plugin-broker-data.ts': { calls: 1, reason: 'Plugin file-explorer move delegates to file-service.' },
   'src/main/services/plugin-storage.ts': { calls: 1, reason: '#5485: quarantines malformed primary state; ordered primary/.bak double-writes have no simple temp replacement.' },
   'src/main/services/project-import/store.ts': { calls: 1, reason: 'Witnessed import journal transaction preserves exclusive locking and publication disposition.' },
-  'src/main/services/project-store.ts': { calls: 1, reason: 'Preserves unreadable project state in a numbered recovery file.' },
   'src/main/services/provider-move-bootstrap.ts': { calls: 1, reason: 'Private bootstrap publication verifies owner, descriptor, staging inode and parent chain, then syncs that witnessed directory.' },
   'src/main/services/provider-move-handoff.ts': { calls: 1, reason: 'Private handoff publication verifies owner, descriptor, staging inode and parent chain, then syncs that witnessed directory.' },
   'src/main/services/retired-dispatcher-lead.ts': { calls: 1, reason: 'Moves retired dispatcher data into retained migration storage.' },
