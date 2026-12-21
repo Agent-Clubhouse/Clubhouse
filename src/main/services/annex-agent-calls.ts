@@ -1,3 +1,4 @@
+import { DELIVERY_RETRY_BASE_MS as RETRY_MS, DELIVERY_RETRY_MAX_MS as RETRY_MAX_MS, DELIVERY_RETRY_MAX_ATTEMPT } from './backoff-constants';
 import { backoff } from './timing';
 import { activeAgentLinks } from '../../shared/connection-grants';
 import { FederationRefusal } from '../../shared/dispatcher-federation-requests';
@@ -90,10 +91,8 @@ export const RATE_LIMIT = { calls: 30, windowMs: 60_000 };
 /** Messages between one pair of agents, both ways, counted on both machines (D233). */
 export const LOOP_LIMIT = { messages: 40, windowMs: 10 * 60_000 };
 const OUTBOX_MAX_PER_MACHINE = 200;
-const RETRY_MS = 60_000;
 /** The receiver explicitly confirmed that a busy target accepted no input. */
 export const READINESS_RETRY_MS = 15_000;
-const RETRY_MAX_MS = 60 * 60_000;
 const deliveryBackoff = backoff(RETRY_MS, RETRY_MAX_MS);
 const OUTBOX_MAX_TOTAL = 2000;
 /** Directions sent per request, and kept with any one other machine. */
@@ -1849,7 +1848,7 @@ async function flushOutboxPass(machine: string, generation: number): Promise<voi
         targetNotReady = receipt?.state === 'retry_later' && ['target_not_ready', 'sleeping_held'].includes(receipt.reason ?? '');
         heldAdmitted = !!item.body.heldMessage && receipt?.state === 'retry_later' && receipt.reason === 'sleeping_held';
       }
-      const retry = targetNotReady ? readinessBackoff(item.queuedAt) : deliveryBackoff(Math.min(status.attempts, 6));
+      const retry = targetNotReady ? readinessBackoff(item.queuedAt) : deliveryBackoff(Math.min(status.attempts, DELIVERY_RETRY_MAX_ATTEMPT));
       await deliveries.update((file) => {
         const saved = file.deliveries.find((r) => r.callId === item.id)!;
         Object.assign(saved, { state: 'retry_later', reason, readinessRetry: targetNotReady, nextAttemptAt: new Date(Date.now() + retry).toISOString(), updatedAt: new Date().toISOString() });

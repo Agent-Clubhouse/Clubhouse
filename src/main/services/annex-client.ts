@@ -1,3 +1,4 @@
+import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
 import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt, type LocalManagedMcpView, type LocalManagedMcpChange, type ManagedMcpChange } from '../../shared/remote-managed-mcps';
@@ -528,7 +529,7 @@ import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
 
-const reconnectBackoff = backoff(1_000, 30_000, 0.5);
+const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
 
 /**
  * When each machine's connection was last confirmed alive: its open and every

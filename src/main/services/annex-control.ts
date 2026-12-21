@@ -1,3 +1,4 @@
+import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER, UNKNOWN_PEER_PROBE_MS } from './backoff-constants';
 import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
@@ -78,10 +79,9 @@ export const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the connection is dead. */
 export const HEARTBEAT_MS = 30_000;
 /** Reconnect backoff has a hard final cap, including jitter. */
-export const RECONNECT_MAX_MS = 30_000;
-const reconnectBackoff = backoff(1_000, RECONNECT_MAX_MS, 0.5);
+export { RECONNECT_MAX_MS } from './backoff-constants';
+const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
 /** An old server may reset an unknown upgrade path without an HTTP refusal. */
-const UNKNOWN_PEER_PROBE_MS = 10 * 60_000;
 const UNKNOWN_PEER_RESET_LIMIT = 6;
 /** Request timeout, refreshed by progress on its bulk body as with a direct REST call. */
 export const REQUEST_TIMEOUT_MS = 30_000;

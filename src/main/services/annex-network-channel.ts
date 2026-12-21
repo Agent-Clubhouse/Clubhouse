@@ -1,3 +1,4 @@
+import { NETWORK_REDIAL_BASE_MS, NETWORK_REDIAL_MAX_MS, NETWORK_REDIAL_JITTER } from './backoff-constants';
 /**
  * The Annex Network channel (#3060): a WebSocket between two paired desktops
  * that carries network membership and nothing else.
@@ -79,8 +80,8 @@ const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the channel is dead (sleep, a network change). */
 export const HEARTBEAT_MS = 30_000;
 /** The longest wait before dialing a kept channel again, jitter included. */
-export const NETWORK_REDIAL_MAX_MS = 30_000;
-const redialBackoff = backoff(1_000, NETWORK_REDIAL_MAX_MS, 0.5);
+export { NETWORK_REDIAL_MAX_MS } from './backoff-constants';
+const redialBackoff = backoff(NETWORK_REDIAL_BASE_MS, NETWORK_REDIAL_MAX_MS, NETWORK_REDIAL_JITTER);
 
 /**
  * An outgoing channel kept open while this machine's `/ws` to the peer is (#4477).
