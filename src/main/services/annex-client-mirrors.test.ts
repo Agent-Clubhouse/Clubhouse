@@ -9,88 +9,17 @@ import { EventEmitter } from 'events';
 // Mock heavy dependencies before importing annex-client
 // ---------------------------------------------------------------------------
 
-vi.mock('electron', () => ({
-  app: {
-    getPath: vi.fn().mockReturnValue('/tmp/test-annex'),
-    getName: vi.fn().mockReturnValue('Clubhouse'),
-    getVersion: vi.fn().mockReturnValue('0.0.0-test'),
-    on: vi.fn(),
-    isPackaged: false,
-  },
-  ipcMain: { handle: vi.fn(), on: vi.fn() },
-  BrowserWindow: { getAllWindows: vi.fn().mockReturnValue([]) },
-}));
-
-vi.mock('bonjour-service', () => ({
-  default: class {
-    find = vi.fn().mockReturnValue({ stop: vi.fn() });
-    destroy = vi.fn();
-  },
-}));
-
-// The membership channel has its own tests (annex-network-channel.test.ts).
-vi.mock('./annex-network-channel', () => ({ connectTo: vi.fn(), closeFor: vi.fn(), closeAll: vi.fn() }));
-vi.mock('./annex-network-membership', () => ({ noteLocalJoin: vi.fn(), noteLocalRemoval: vi.fn() }));
-
-vi.mock('ws', () => ({
-  WebSocket: class {
-    static OPEN = 1;
-    on = vi.fn();
-    send = vi.fn();
-    close = vi.fn();
-    ping = vi.fn();
-    terminate = vi.fn();
-    readyState = 1;
-  },
-}));
-
-vi.mock('./annex-identity', () => ({
-  getOrCreateIdentity: vi.fn().mockReturnValue({
-    fingerprint: 'test-fp',
-    publicKey: 'test-pk',
-  }),
-  getIdentity: vi.fn().mockReturnValue(null),
-}));
-
-vi.mock('./annex-tls', () => ({
-  createTlsClientOptions: vi.fn().mockReturnValue({
-    cert: 'test-cert',
-    key: 'test-key',
-    rejectUnauthorized: false,
-  }),
-  getOrCreateCert: vi.fn().mockReturnValue({
-    certPem: 'test-cert',
-    keyPem: 'test-key',
-  }),
-}));
-
-vi.mock('./annex-peers', () => ({
-  controlsThisMachine: (p?: { role?: string } | null) => p?.role === 'controller' || p?.role === 'member',
-  controlledFromHere: (p?: { role?: string; kind?: string } | null) => p?.role === 'satellite' || (p?.role === 'member' && p.kind !== 'phone'),
-  noteReached: vi.fn(),
-  setTypedHost: vi.fn(() => true),
-  getPeer: vi.fn().mockReturnValue(null),
-  peekPeerAlias: vi.fn().mockReturnValue(undefined),
-  addPeer: vi.fn(),
-  removePeer: vi.fn(),
-  removeAllPeers: vi.fn(),
-  listPeers: vi.fn(() => []),
-  updateLastSeen: vi.fn(),
-  recordLastSeen: vi.fn(),
-}));
-
-vi.mock('./annex-settings', () => ({
-  networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
-  getSettings: vi.fn().mockReturnValue({ autoReconnect: false }),
-}));
-
-vi.mock('./log-service', () => ({
-  appLog: vi.fn(),
-}));
-
-vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
-  broadcastToAllWindows: vi.fn(),
-}));
+vi.mock('electron', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).electron());
+vi.mock('bonjour-service', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).bonjour());
+vi.mock('./annex-network-channel', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).networkChannel());
+vi.mock('./annex-network-membership', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).networkMembership());
+vi.mock('ws', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).websocket());
+vi.mock('./annex-identity', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).identity());
+vi.mock('./annex-tls', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).tls());
+vi.mock('./annex-peers', async () => ({ ...(await import('./annex-client-buffer-mirror.fixture.qa')).peers(), listPeers: vi.fn(() => []) }));
+vi.mock('./annex-settings', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).settings());
+vi.mock('./log-service', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).log());
+vi.mock('../util/ipc-broadcast', async () => (await import('./annex-client-buffer-mirror.fixture.qa')).broadcast());
 
 vi.mock('https', async (importOriginal) => {
   const actual = await importOriginal<typeof import('https')>();
@@ -147,7 +76,7 @@ function forwardedSeq(): number {
   const events = vi.mocked(broadcastToAllWindows).mock.calls
     .map((call) => call[1] as { type?: string; payload?: { seq?: number } })
     .filter((evt) => evt?.type === 'pty:data');
-  return events.at(-1)!.payload!.seq!;
+  return events[events.length - 1]!.payload!.seq!;
 }
 
 /** Hold the next /buffer fetch until `respond` is called. */
