@@ -1,18 +1,25 @@
-vi.mock('../services/project-links-network', () => ({ startProjectLinksNetwork: vi.fn(() => vi.fn()) }));
-vi.mock('../services/linked-project-state-network', () => ({ startLinkedProjectStateNetwork: vi.fn(() => vi.fn()) }));
+vi.mock('../services/project-links-network', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/project-links-network')>(),
+  startProjectLinksNetwork: vi.fn(() => vi.fn()),
+}));
+vi.mock('../services/linked-project-state-network', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/linked-project-state-network')>(),
+  startLinkedProjectStateNetwork: vi.fn(() => vi.fn()),
+}));
 vi.mock('../services/dispatcher-federation-network', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/dispatcher-federation-network')>(),
   startFederationControllerNetwork: vi.fn(() => () => {}),
 }));
-import { federationBindingSource } from '../services/dispatcher-federation';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const { sendGrantEvent, dispatcherIdentity } = vi.hoisted(() => ({ sendGrantEvent: vi.fn(), dispatcherIdentity: { name: 'Dispatcher' } }));
-vi.mock('./window-handlers', () => ({
+vi.mock('./window-handlers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./window-handlers')>(),
   findMainWindow: () => ({ webContents: { send: sendGrantEvent } }),
 }));
 
-vi.mock('electron', () => ({
+vi.mock('electron', async (importOriginal) => ({
+  ...await importOriginal<typeof import('electron')>(),
   ipcMain: { handle: vi.fn(), on: vi.fn() },
   app: { getPath: () => '/tmp/clubhouse-test' },
   BrowserWindow: {
@@ -21,11 +28,13 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('../services/orchestration-policy', () => ({
+vi.mock('../services/orchestration-policy', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/orchestration-policy')>(),
   watchMcpCallers: vi.fn(() => () => undefined),
 }));
 
-vi.mock('../services/clubhouse-mcp', () => ({
+vi.mock('../services/clubhouse-mcp', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp')>(),
   bindingManager: {
     bind: vi.fn(),
     unbind: vi.fn(),
@@ -39,7 +48,8 @@ vi.mock('../services/clubhouse-mcp', () => ({
   bridgeServer: { start: vi.fn(async () => 0), stop: vi.fn(), getAgentConnection: vi.fn(() => null) },
 }));
 
-vi.mock('../services/connection-guidance', () => ({
+vi.mock('../services/connection-guidance', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/connection-guidance')>(),
   startConnectionGuidance: vi.fn(),
   getConnectionGuidance: vi.fn(async () => ({ instructions: {} })),
   saveConnectionGuidance: vi.fn(async () => ({ instructions: {} })),
@@ -47,39 +57,59 @@ vi.mock('../services/connection-guidance', () => ({
   getConnectionGuidanceCatalog: vi.fn(() => ({ state: 'available', tools: [] })),
 }));
 
-vi.mock('../services/dispatcher-federation-runtime', () => ({ startFederatedRequests: vi.fn(() => () => {}), receiveFederatedRequest: vi.fn(), countFederatedDuplicate: vi.fn() }));
-vi.mock('../services/clubhouse-mcp/tools/federated-request-tools', () => ({ registerFederatedRequestTools: vi.fn() }));
+vi.mock('../services/dispatcher-federation-runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/dispatcher-federation-runtime')>(),
+  startFederatedRequests: vi.fn(() => () => {}), receiveFederatedRequest: vi.fn(), countFederatedDuplicate: vi.fn(),
+}));
+vi.mock('../services/clubhouse-mcp/tools/federated-request-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/federated-request-tools')>(),
+  registerFederatedRequestTools: vi.fn(),
+}));
 
-vi.mock('../services/clubhouse-mcp/tools/agent-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/agent-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/agent-tools')>(),
   registerAgentTools: vi.fn(),
 }));
 
-vi.mock('../services/clubhouse-mcp/tools/browser-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/browser-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/browser-tools')>(),
   registerBrowserTools: vi.fn(),
   registerWebview: vi.fn(),
   unregisterWebview: vi.fn(),
 }));
 
-vi.mock('../services/clubhouse-mcp/tools/group-project-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/group-project-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/group-project-tools')>(),
   registerGroupProjectTools: vi.fn(),
 }));
 
-vi.mock('../services/clubhouse-mcp/tools/connection-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/connection-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/connection-tools')>(),
   registerConnectionTools: vi.fn(),
 }));
 
-vi.mock('../services/connection-grants', async () => {
+vi.mock('../services/connection-grants', async (importOriginal) => {
   const { bindingManager } = await import('../services/clubhouse-mcp');
   return {
+    ...await importOriginal<typeof import('../services/connection-grants')>(),
     applyConnectionTools: vi.fn(async (agentId: string, targetId: string, tools: string[]) => { bindingManager.setDisabledTools(agentId, targetId, tools); }),
     startConnectionGrants: vi.fn(),
     makeTwoWay: vi.fn(async () => {}),
     migrateAutomaticConnectionTools: vi.fn(async () => 'done'),
   };
 });
-vi.mock('../services/connection-grants-store', () => ({ listConnectionDirections: vi.fn(() => []) }));
-vi.mock('../services/handoff-host', () => ({ startHandoffs: vi.fn() }));
-vi.mock('../services/annex-actions-read', () => ({ readActionsForRemoteCaller: vi.fn() }));
+vi.mock('../services/connection-grants-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/connection-grants-store')>(),
+  listConnectionDirections: vi.fn(() => []),
+}));
+vi.mock('../services/handoff-host', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/handoff-host')>(),
+  startHandoffs: vi.fn(),
+}));
+vi.mock('../services/annex-actions-read', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/annex-actions-read')>(),
+  readActionsForRemoteCaller: vi.fn(),
+}));
 vi.mock('../services/annex-agent-calls', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/annex-agent-calls')>()),
   startAgentCalls: vi.fn(() => () => {}),
@@ -90,36 +120,46 @@ vi.mock('../services/dispatcher/dispatcher-service', async (importOriginal) => (
   isDispatcherAgentId: (id: string) => id === 'dispatcher-work',
   isDispatcherChatAgentId: (id: string) => id === 'dispatcher-chat',
 }));
-vi.mock('../services/log-service', () => ({
+vi.mock('../services/log-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/log-service')>(),
   appLog: vi.fn(),
 }));
 
-vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
+vi.mock('../util/ipc-broadcast', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../util/ipc-broadcast')>(), onWindowBroadcast: () => () => {},
   broadcastToAllWindows: vi.fn(),
 }));
 
-vi.mock('../services/agent-registry', () => ({
+vi.mock('../services/agent-registry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/agent-registry')>(),
   agentRegistry: { get: vi.fn() },
 }));
 
-vi.mock('../services/dispatcher-connections', () => ({
+vi.mock('../services/dispatcher-connections', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/dispatcher-connections')>(),
   dispatcherConnectionSource: { id: 'dispatcher-connections', collect: vi.fn(async () => []) },
   isRemovalUnsaved: vi.fn(async () => false),
   listDispatcherLinksForUser: vi.fn(async () => [{ agentId: 'a', targetId: 'b', agentName: 'a', targetName: 'b', status: 'suspended', reason: 'dispatcher_off' }]),
   watchDispatcherConnections: vi.fn(() => () => {}),
 }));
 
-vi.mock('../services/clubhouse-mcp/tools/dispatcher-control-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/dispatcher-control-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/dispatcher-control-tools')>(),
   registerDispatcherControlTools: vi.fn(),
 }));
 
-vi.mock('../services/clubhouse-mcp/tools/managed-tools', () => ({
+vi.mock('../services/clubhouse-mcp/tools/managed-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/clubhouse-mcp/tools/managed-tools')>(),
   registerManagedTools: vi.fn(),
 }));
 
-vi.mock('../services/connection-card', () => ({ CARD_CONNECTION_SOURCE_ID: 'connections-card', startCardConnections: vi.fn(() => () => {}), listConnectionPickerTargets: vi.fn(), addCardConnection: vi.fn(), removeCardConnection: vi.fn() }));
+vi.mock('../services/connection-card', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/connection-card')>(),
+  CARD_CONNECTION_SOURCE_ID: 'connections-card', startCardConnections: vi.fn(() => () => {}), listConnectionPickerTargets: vi.fn(), addCardConnection: vi.fn(), removeCardConnection: vi.fn(),
+}));
 
-vi.mock('../services/persisted-bindings', () => ({
+vi.mock('../services/persisted-bindings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/persisted-bindings')>(),
   registerPersistedBindingSource: vi.fn(),
   rebuildPersistedBindings: vi.fn(async () => ({ sources: [] })),
   markBindingRemovedByUser: vi.fn(),
@@ -128,30 +168,38 @@ vi.mock('../services/persisted-bindings', () => ({
   listSoleOwnedPairs: vi.fn(() => [{ agentId: 'h1', targetId: 'h2' }]),
 }));
 
-vi.mock('../services/canvas-wire-source', () => ({
+vi.mock('../services/canvas-wire-source', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/canvas-wire-source')>(),
   canvasWireBindingSource: { id: 'canvas-wires', collect: vi.fn(async () => []) },
 }));
 
-vi.mock('../services/helper-wire-source', () => ({
+vi.mock('../services/helper-wire-source', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/helper-wire-source')>(),
   helperWireBindingSource: { id: 'helper-wires', prune: true, collect: vi.fn(async () => []) },
   watchHelperWires: vi.fn(() => () => undefined),
 }));
 
-vi.mock('../services/orchestrator-connections', () => ({
+vi.mock('../services/orchestrator-connections', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/orchestrator-connections')>(),
   ORCHESTRATOR_CONNECTION_SOURCE_ID: 'orchestrator-connections',
   orchestratorConnectionSource: { id: 'orchestrator-connections', prune: true, collect: vi.fn(async () => []) },
   watchOrchestratorConnections: vi.fn(() => () => undefined),
 }));
 
-vi.mock('../services/dispatcher-wire-source', () => ({
+vi.mock('../services/dispatcher-wire-source', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/dispatcher-wire-source')>(),
   dispatcherWireBindingSource: { id: 'dispatcher-wires', prune: true, collect: vi.fn(async () => []) },
   watchDispatcherWires: vi.fn(() => () => undefined),
 }));
 
-vi.mock('../services/group-project-network', () => ({ startGroupProjectNetwork: vi.fn(() => () => undefined) }));
+vi.mock('../services/group-project-network', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/group-project-network')>(),
+  startGroupProjectNetwork: vi.fn(() => () => undefined),
+}));
 
 const scopeGate = vi.hoisted(() => ({ admit: true, calls: [] as Array<[string, string, { restore?: boolean } | undefined]> }));
-vi.mock('../services/group-project-host', () => ({
+vi.mock('../services/group-project-host', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/group-project-host')>(),
   groupProjectHost: {
     admits: vi.fn(async (gpId: string, agentId: string, options?: { restore?: boolean }) => {
       scopeGate.calls.push([gpId, agentId, options]);
@@ -169,9 +217,16 @@ const membership = vi.hoisted(() => ({
   managed: new Set<string>(),
   members: new Set<string>(),
 }));
-vi.mock('../services/group-project-delivery', () => ({ watchGroupProjectDelivery: vi.fn(() => () => undefined) }));
-vi.mock('../services/group-project-roles', () => ({ watchGroupProjectRoles: vi.fn(() => () => undefined) }));
-vi.mock('../services/group-project-membership', () => ({
+vi.mock('../services/group-project-delivery', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/group-project-delivery')>(),
+  watchGroupProjectDelivery: vi.fn(() => () => undefined),
+}));
+vi.mock('../services/group-project-roles', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/group-project-roles')>(),
+  watchGroupProjectRoles: vi.fn(() => () => undefined),
+}));
+vi.mock('../services/group-project-membership', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/group-project-membership')>(),
   membershipBindingSource: { id: 'group-project-membership', prune: true, collect: vi.fn(async () => []) },
   watchGroupProjectMembership: vi.fn(() => () => undefined),
   isMembershipManaged: vi.fn(async (id: string) => membership.managed.has(id)),
@@ -180,10 +235,31 @@ vi.mock('../services/group-project-membership', () => ({
   excludeMember: vi.fn(async () => undefined),
 }));
 
-import { ipcMain, BrowserWindow } from 'electron';
+import { app, ipcMain, BrowserWindow } from 'electron';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { removeTestTempDir } from '../../../test/temp-dir';
 import { IPC } from '../../shared/ipc-channels';
 import { dispatcherRoleDisplayName } from '../../shared/dispatcher-name';
-import { startAgentCalls } from '../services/annex-agent-calls';
+import { captureControllerPublication, receiveDirections, startAgentCalls, syncDirectionsWith } from '../services/annex-agent-calls';
+import * as annexIdentity from '../services/annex-identity';
+import * as annexPeers from '../services/annex-peers';
+import { encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from '../services/annex-pairing-incarnation';
+import { capturePairing } from '../services/pairing-bindings';
+import * as annexMembership from '../services/annex-network-membership';
+import * as annexSettings from '../services/annex-settings';
+import { createAnnexDeliveryStore } from '../services/annex-delivery-store';
+import { federationBindingSource, learnFederationController, remoteFederationController, type FederationController } from '../services/dispatcher-federation';
+import {
+  FEDERATION_CONTROLLER_REPLICA as controllerReplica, federationControllerCapabilities,
+  receiveFederationController, startFederationControllerNetwork,
+} from '../services/dispatcher-federation-network';
+import {
+  CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA as directionReplica, connectionDirectionsCapabilities,
+} from '../services/connection-directions-network';
+import { resetAllSettingsStoresForTests } from '../services/settings-store';
+import type { AnnexPeer } from '../../shared/types';
 import { readActionsForRemoteCaller } from '../services/annex-actions-read';
 import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
@@ -194,6 +270,7 @@ import * as agentConfig from '../services/agent-config';
 import * as dispatcherService from '../services/dispatcher/dispatcher-service';
 import * as callerGate from '../services/clubhouse-mcp/mcp-call-gate';
 import { MCP_UNBIND_CANVAS_CLEANUP } from '../../shared/mcp-unbind';
+import type { McpBinding } from '../services/clubhouse-mcp/types';
 import { bindingManager, bridgeServer } from '../services/clubhouse-mcp';
 import { agentRegistry } from '../services/agent-registry';
 import { registerWebview, unregisterWebview } from '../services/clubhouse-mcp/tools/browser-tools';
@@ -232,16 +309,15 @@ const handlers = new Map<string, HandlerFn>();
 const mockGet = vi.mocked(agentRegistry.get);
 const mockFromWebContents = vi.mocked(BrowserWindow.fromWebContents);
 
-const fakeEvent = createMockHostEvent() as any;
+const fakeEvent = createMockHostEvent();
 
 beforeEach(() => {
   vi.clearAllMocks();
   installTestHostEntryUrl();
   dispatcherIdentity.name = 'Dispatcher';
   handlers.clear();
-  vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: HandlerFn) => {
-    handlers.set(channel, wrapTestHostHandler(handler));
-    return undefined as any;
+  vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
+    handlers.set(channel, wrapTestHostHandler(handler) as HandlerFn);
   });
   _resetHandlersForTesting();
   _resetGrantRequestsForTesting();
@@ -249,7 +325,7 @@ beforeEach(() => {
   mockGet.mockReset();
   mockFromWebContents.mockReset();
   // Default: sender is a valid app window
-  mockFromWebContents.mockReturnValue({ isDestroyed: () => false } as any);
+  mockFromWebContents.mockReturnValue({ isDestroyed: () => false } as BrowserWindow);
   vi.mocked(bindingManager.bind).mockClear();
   vi.mocked(bindingManager.unbind).mockClear();
   vi.mocked(bindingManager.setInstructions).mockClear();
@@ -408,9 +484,9 @@ describe('mcp-binding-handlers registration', () => {
 
   it('broadcasts bindings when onChange fires', () => {
     const bindings = [{ agentId: 'a1', targets: [] }];
-    vi.mocked(bindingManager.getAllBindings).mockReturnValue(bindings as any);
-    const onChangeCallback = vi.mocked(bindingManager.onChange).mock.calls[0][0] as () => void;
-    onChangeCallback();
+    vi.mocked(bindingManager.getAllBindings).mockReturnValue(bindings as unknown as McpBinding[]);
+    const onChangeCallback = vi.mocked(bindingManager.onChange).mock.calls[0][0];
+    onChangeCallback('a1');
     expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.MCP_BINDING.BINDINGS_CHANGED, bindings);
   });
 });
@@ -420,7 +496,7 @@ describe('mcp-binding-handlers registration', () => {
 describe('GET_BINDINGS', () => {
   it('returns all bindings', () => {
     const bindings = [{ agentId: 'a1', targets: [{ targetId: 't1' }] }];
-    vi.mocked(bindingManager.getAllBindings).mockReturnValue(bindings as any);
+    vi.mocked(bindingManager.getAllBindings).mockReturnValue(bindings as unknown as McpBinding[]);
     const handler = getHandler(IPC.MCP_BINDING.GET_BINDINGS);
     expect(handler(fakeEvent)).toEqual(bindings);
   });
@@ -439,7 +515,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
     });
 
     it('allows bind for registered agent', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler(IPC.MCP_BINDING.BIND);
       const target = { targetId: 'w1', targetKind: 'browser', label: 'Widget' };
       expect(() => handler(fakeEvent, 'agent-1', target)).not.toThrow();
@@ -452,7 +528,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
     });
 
     it('rejects missing target object', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp' } as NonNullable<ReturnType<typeof agentRegistry.get>>);
       const handler = getHandler(IPC.MCP_BINDING.BIND);
       expect(() => handler(fakeEvent, 'agent-1')).toThrow();
     });
@@ -493,7 +569,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
 
     it('rejects bind from non-app-window sender (webview)', () => {
       mockFromWebContents.mockReturnValue(null);
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler(IPC.MCP_BINDING.BIND);
       const target = { targetId: 'w1', targetKind: 'browser', label: 'Widget' };
       expect(() => handler(fakeEvent, 'agent-1', target)).toThrow(HOST_SENDER_REFUSED_ERROR);
@@ -535,21 +611,21 @@ describe('SEC-06: MCP binding IPC authorization', () => {
     });
 
     it('allows unbind for registered agent', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler(IPC.MCP_BINDING.UNBIND);
       expect(() => handler(fakeEvent, 'agent-2', 'target-1')).not.toThrow();
       expect(bindingManager.unbind).toHaveBeenCalledWith('agent-2', 'target-1');
     });
 
     it('rejects missing targetId', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp' } as NonNullable<ReturnType<typeof agentRegistry.get>>);
       const handler = getHandler(IPC.MCP_BINDING.UNBIND);
       expect(() => handler(fakeEvent, 'agent-1')).toThrow();
     });
 
     it('rejects unbind from non-app-window sender', () => {
       mockFromWebContents.mockReturnValue(null);
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler(IPC.MCP_BINDING.UNBIND);
       expect(() => handler(fakeEvent, 'agent-2', 'target-1')).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.unbind).not.toHaveBeenCalled();
@@ -591,7 +667,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
     });
 
     it('allows setInstructions for registered agent', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler(IPC.MCP_BINDING.SET_INSTRUCTIONS);
       expect(() => handler(fakeEvent, 'agent-3', 'target-1', { key: 'val' })).not.toThrow();
       expect(bindingManager.setInstructions).toHaveBeenCalledWith('agent-3', 'target-1', { key: 'val' });
@@ -599,7 +675,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
 
     it('rejects setInstructions from non-app-window sender', () => {
       mockFromWebContents.mockReturnValue(null);
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler('mcp-binding:set-instructions');
       expect(() => handler(fakeEvent, 'agent-3', 'target-1', { key: 'val' })).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.setInstructions).not.toHaveBeenCalled();
@@ -615,7 +691,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
     });
 
     it('allows setDisabledTools for registered agent', () => {
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler('mcp-binding:set-disabled-tools');
       expect(() => handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'])).not.toThrow();
       expect(bindingManager.setDisabledTools).toHaveBeenCalledWith('agent-4', 'target-1', ['tool-a']);
@@ -633,7 +709,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
 
     it('rejects setDisabledTools from non-app-window sender', () => {
       mockFromWebContents.mockReturnValue(null);
-      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+      mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
       const handler = getHandler('mcp-binding:set-disabled-tools');
       expect(() => handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'])).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.setDisabledTools).not.toHaveBeenCalled();
@@ -644,7 +720,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
 // ── #2082: plugin bindings ──────────────────────────────────────────────
 
 describe('plugin bindings are not renderer-controlled (#2082)', () => {
-  const pluginBinding = { agentId: 'agent-1', targetId: 'some-plugin', targetKind: 'plugin', label: 'Plugin' };
+  const pluginBinding: McpBinding = { agentId: 'agent-1', targetId: 'some-plugin', targetKind: 'plugin', label: 'Plugin' };
 
   it('rejects bind with the plugin targetKind', () => {
     mockGet.mockReturnValue(undefined);
@@ -666,7 +742,7 @@ describe('plugin bindings are not renderer-controlled (#2082)', () => {
   });
 
   it('rejects unbind of an existing plugin binding', () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding]);
     const handler = getHandler(IPC.MCP_BINDING.UNBIND);
     expect(() => handler(fakeEvent, 'agent-1', 'some-plugin')).toThrow(/plugin bindings/);
     expect(() => handler(fakeEvent, 'agent-1', 'some-plugin', MCP_UNBIND_CANVAS_CLEANUP)).toThrow(/plugin bindings/);
@@ -675,22 +751,22 @@ describe('plugin bindings are not renderer-controlled (#2082)', () => {
   });
 
   it('rejects setInstructions on an existing plugin binding', () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding]);
     const handler = getHandler(IPC.MCP_BINDING.SET_INSTRUCTIONS);
     expect(() => handler(fakeEvent, 'agent-1', 'some-plugin', { '*': 'do this' })).toThrow(/plugin bindings/);
     expect(bindingManager.setInstructions).not.toHaveBeenCalled();
   });
 
   it('rejects setDisabledTools on an existing plugin binding', () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding]);
     const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
     expect(() => handler(fakeEvent, 'agent-1', 'some-plugin', ['tool-a'])).toThrow(/plugin bindings/);
     expect(bindingManager.setDisabledTools).not.toHaveBeenCalled();
   });
 
   it('still changes the agent\'s other bindings', () => {
-    const browserBinding = { agentId: 'agent-1', targetId: 'w1', targetKind: 'browser', label: 'Widget' };
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding, browserBinding] as any);
+    const browserBinding: McpBinding = { agentId: 'agent-1', targetId: 'w1', targetKind: 'browser', label: 'Widget' };
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([pluginBinding, browserBinding]);
     getHandler(IPC.MCP_BINDING.SET_INSTRUCTIONS)(fakeEvent, 'agent-1', 'w1', { '*': 'x' });
     getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS)(fakeEvent, 'agent-1', 'w1', ['tool-a']);
     getHandler(IPC.MCP_BINDING.UNBIND)(fakeEvent, 'agent-1', 'w1');
@@ -704,7 +780,7 @@ describe('plugin bindings are not renderer-controlled (#2082)', () => {
 
 describe('SET_DISABLED_TOOLS', () => {
   it('sets disabled tools on binding', () => {
-    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
     const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
     handler(fakeEvent, 'agent-1', 'target-1', ['tool-a', 'tool-b']);
     expect(bindingManager.setDisabledTools).toHaveBeenCalledWith('agent-1', 'target-1', ['tool-a', 'tool-b']);
@@ -719,13 +795,13 @@ describe('SET_DISABLED_TOOLS', () => {
   });
 
   it('rejects non-array disabledTools', () => {
-    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
     const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
     expect(() => handler(fakeEvent, 'agent-1', 'target-1', 'not-an-array')).toThrow();
   });
 
   it('rejects non-string items in array', () => {
-    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
+    mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' });
     const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
     expect(() => handler(fakeEvent, 'agent-1', 'target-1', [123])).toThrow();
   });
@@ -829,7 +905,7 @@ describe('startMcpBridge', () => {
     // The dead server is closed and its subscriptions dropped before the retry.
     await vi.waitFor(() => expect(bridgeServer.stop).toHaveBeenCalledTimes(1));
     // Now a retry should work because bridgeStarted was reset
-    vi.mocked(bridgeServer.start).mockResolvedValueOnce(0 as any);
+    vi.mocked(bridgeServer.start).mockResolvedValueOnce(0);
     startMcpBridge();
     expect(bridgeServer.start).toHaveBeenCalledTimes(2);
   });
@@ -886,7 +962,7 @@ describe('restorePersistedBindings (#1544)', () => {
   it('rebuilds again when orchestrator connections drop a disposed helper (#2230)', () => {
     restorePersistedBindings();
     expect(watchOrchestratorConnections).toHaveBeenCalledTimes(1);
-    const onChanged = vi.mocked(watchOrchestratorConnections).mock.calls.at(-1)![0];
+    const onChanged = vi.mocked(watchOrchestratorConnections).mock.lastCall![0];
     onChanged();
     expect(rebuildPersistedBindings).toHaveBeenCalledTimes(2);
   });
@@ -894,7 +970,7 @@ describe('restorePersistedBindings (#1544)', () => {
   it('rebuilds again when a project\'s helper wires change (#2225)', () => {
     restorePersistedBindings();
     expect(watchHelperWires).toHaveBeenCalledTimes(1);
-    const onWiresChanged = vi.mocked(watchHelperWires).mock.calls.at(-1)![0];
+    const onWiresChanged = vi.mocked(watchHelperWires).mock.lastCall![0];
     onWiresChanged();
     expect(rebuildPersistedBindings).toHaveBeenCalledTimes(2);
   });
@@ -902,7 +978,7 @@ describe('restorePersistedBindings (#1544)', () => {
   it('rebuilds again when the Dispatcher wires change (#2537)', () => {
     restorePersistedBindings();
     expect(watchDispatcherWires).toHaveBeenCalledTimes(1);
-    const onWiresChanged = vi.mocked(watchDispatcherWires).mock.calls.at(-1)![0];
+    const onWiresChanged = vi.mocked(watchDispatcherWires).mock.lastCall![0];
     onWiresChanged();
     expect(rebuildPersistedBindings).toHaveBeenCalledTimes(2);
   });
@@ -913,6 +989,178 @@ describe('restorePersistedBindings (#1544)', () => {
     restorePersistedBindings();
     _resetHandlersForTesting();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Dispatcher presence transport', () => {
+  it.each([
+    { desktop: 'modern', modern: true, directions: true, pausedHere: false, peerPause: undefined },
+    { desktop: 'modern with directions paused here', modern: true, directions: true, pausedHere: true, peerPause: undefined },
+    { desktop: 'legacy', modern: false, directions: false, pausedHere: false, peerPause: undefined },
+    { desktop: 'legacy with directions paused here', modern: false, directions: false, pausedHere: true, peerPause: undefined },
+    { desktop: 'directions-only', modern: false, directions: true, pausedHere: false, peerPause: undefined },
+    { desktop: 'older controller replica paused at startup', modern: true, directions: true, pausedHere: false, peerPause: 'startup' },
+    { desktop: 'older controller replica paused after negotiation', modern: true, directions: true, pausedHere: false, peerPause: 'later' },
+  ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions, pausedHere, peerPause }) => {
+    const actualCalls = await vi.importActual<typeof import('../services/annex-agent-calls')>('../services/annex-agent-calls');
+    const actualReplica = await vi.importActual<typeof import('../services/dispatcher-federation-network')>('../services/dispatcher-federation-network');
+    const root = mkdtempSync(join(tmpdir(), 'mcp-federation-'));
+    const self = Array(16).fill('aa').join(':'), peer = Array(16).fill('bb').join(':');
+    const member: AnnexPeer = {
+      fingerprint: peer, alias: 'Studio', publicKey: 'peer', role: 'member', kind: 'desktop',
+      icon: '', color: '', lastSeen: '', pairedAt: '2026-01-01T00:00:00.000Z', pairingId: 'peer-pairing',
+      tlsCertificateFingerprint: '11:22:33', tlsCertificatePem: 'fixture certificate',
+    };
+    const epoch = { sender: 'peer-pairing', receiver: 'legacy' };
+    const legacyPath = '/api/v1/network/connections';
+    let local: FederationController = { agentId: 'local', name: 'Dispatcher controller', enabled: true, state: 'online' };
+    const remote: FederationController = { agentId: 'remote', name: 'Dispatcher controller', enabled: true, state: 'working' };
+    const changes = new Set<() => void>();
+    const reconnect = new Set<(machine: string) => void>();
+    let reachable = true;
+    let supportsControllerReplica = modern;
+    let pausedPeer = peerPause === 'startup';
+    let legacyReply: FederationController = { ...remote, state: 'online' };
+    const synced = vi.fn(), legacySynced = vi.fn();
+    const spies = [
+      vi.spyOn(app, 'getPath').mockReturnValue(root),
+      vi.spyOn(annexIdentity, 'getIdentity').mockReturnValue({ fingerprint: self, publicKey: '', privateKey: '', createdAt: '' }),
+      vi.spyOn(annexMembership, 'ownPairing').mockReturnValue(undefined),
+      vi.spyOn(annexSettings, 'networkEnabled').mockReturnValue(!pausedHere),
+      vi.spyOn(annexClient, 'canReachMachine').mockImplementation(() => reachable),
+      vi.spyOn(annexClient, 'onMachineReachable').mockImplementation(listener => {
+        reconnect.add(listener);
+        return () => { reconnect.delete(listener); };
+      }),
+      vi.spyOn(dispatcherService, 'onDispatcherChanged').mockImplementation(listener => {
+        const notify = () => listener(dispatcherService.getDispatcherState());
+        changes.add(notify);
+        return () => { changes.delete(notify); };
+      }),
+    ];
+    const post = vi.spyOn(annexClient, 'postToMachine').mockImplementation(async (_machine, path, body) => {
+      if (pausedPeer) {
+        if (path === controllerReplica.capabilitiesPath || path === controllerReplica.syncPath) {
+          return { status: 403, body: { error: 'not_a_computer' } };
+        }
+        if (path === directionReplica.capabilitiesPath) return { status: 403, body: { error: CONNECTION_DIRECTIONS_PAUSED } };
+      }
+      if (path === controllerReplica.capabilitiesPath) return { status: supportsControllerReplica ? 200 : 404, body: federationControllerCapabilities() };
+      if (path === directionReplica.capabilitiesPath) return { status: directions ? 200 : 404, body: connectionDirectionsCapabilities() };
+      if (path === controllerReplica.syncPath && body.read !== false) {
+        return { status: 200, body: { version: 1, epoch, records: [{ machine: peer, controller: legacyReply }] } };
+      }
+      if (path === directionReplica.syncPath || path === controllerReplica.syncPath) {
+        return { status: 200, body: { version: 1, epoch, ...(body.read !== false && { records: [] }) } };
+      }
+      if (path === legacyPath) return { status: 200, body: { directions: [], epoch, controller: legacyReply, ...(pausedPeer && { directionsPaused: true }) } };
+      throw new Error(`Unexpected transport path ${path}`);
+    });
+    let stopCalls = () => {};
+    try {
+      resetAllSettingsStoresForTests();
+      annexPeers.resetForTests();
+      writeFileSync(join(root, 'annex-peers.json'), encodeSavedPairings([freshSavedPairing(member)]), { mode: 0o600 });
+      expect(savedPairingIncarnation(annexPeers.getPeer(peer)!)).toBeDefined();
+      expect(capturePairing(peer)()).toBe(true);
+      vi.mocked(startAgentCalls).mockImplementationOnce(({ transport, runTool, describeLocalAgent, federation }) => {
+        stopCalls = actualCalls.startAgentCalls({
+          transport, runTool, describeLocalAgent, deliveryStore: createAnnexDeliveryStore(), listDirections: () => [],
+          federation: { local: () => local, learn: federation!.learn },
+        });
+        return stopCalls;
+      });
+      const host = {
+        self: () => self, local: () => local, publication: captureControllerPublication, learn: learnFederationController,
+        onLocalChanged: (listener: () => void) => { changes.add(listener); return () => { changes.delete(listener); }; },
+      };
+      vi.mocked(startFederationControllerNetwork).mockImplementationOnce(options => actualReplica.startFederationControllerNetwork({
+        ...options, host, onSynced: synced,
+        onLegacyPeer: async (machine, current) => { await options.onLegacyPeer!(machine, current); legacySynced(machine); },
+      }));
+      await restorePersistedBindings();
+      await vi.waitFor(() => {
+        expect(post.mock.calls.map(([, path]) => path)).toContain(pausedHere ? legacyPath : directionReplica.capabilitiesPath);
+        if (modern && !pausedPeer) expect(synced).toHaveBeenCalledWith(peer, true);
+        else expect(legacySynced).toHaveBeenCalledWith(peer);
+      }, { timeout: 10_000 });
+      expect(await syncDirectionsWith(peer)).toBe(!pausedHere && !pausedPeer);
+      post.mockClear();
+      synced.mockClear();
+      legacySynced.mockClear();
+
+      pausedPeer = peerPause !== undefined;
+      const useReplica = modern && !pausedPeer;
+      local = { ...local, state: 'working' };
+      if (!useReplica) legacyReply = { ...remote, state: 'online', displayName: 'Learned from the legacy response' };
+      for (const change of changes) change();
+      await vi.waitFor(() => {
+        if (useReplica) expect(synced).toHaveBeenCalledWith(peer, true);
+        else expect(legacySynced).toHaveBeenCalledWith(peer);
+      }, { timeout: 10_000 });
+      const controllerPath = peerPause === 'startup' ? controllerReplica.capabilitiesPath : controllerReplica.syncPath;
+      const expectedPaths = pausedPeer
+        ? [controllerPath, directionReplica.capabilitiesPath, legacyPath]
+        : useReplica ? [controllerReplica.syncPath, controllerReplica.syncPath] : [legacyPath];
+      expect(post.mock.calls.map(([, path]) => path)).toEqual(expectedPaths);
+      expect(post.mock.calls[0][0]).toBe(peer);
+      const publication = post.mock.calls.find(([, path]) => path === (useReplica ? controllerReplica.syncPath : legacyPath));
+      expect(publication?.[2]).toMatchObject(useReplica
+        ? { records: [{ machine: self, controller: local }] }
+        : { directions: [], controller: local, epoch: { sender: epoch.receiver, receiver: epoch.sender } });
+      if (!useReplica) expect(remoteFederationController(peer)).toMatchObject(legacyReply);
+
+      post.mockClear();
+      vi.mocked(rebuildPersistedBindings).mockClear();
+      if (useReplica) {
+        await receiveFederationController(peer, { version: 1, read: false, epoch, records: [{ machine: peer, controller: remote }] }, () => true, host);
+      } else {
+        await expect(receiveDirections(peer, { v: 1, directions: [], epoch, controller: remote })).resolves.toMatchObject({ applied: 0 });
+      }
+      expect(remoteFederationController(peer)).toMatchObject(remote);
+      expect(rebuildPersistedBindings).toHaveBeenCalledTimes(1);
+      await new Promise<void>(resolve => { setImmediate(resolve); });
+      expect(post).not.toHaveBeenCalled();
+
+      if (pausedPeer) {
+        pausedPeer = false;
+        local = { ...local, state: 'online' };
+        for (const change of changes) change();
+        await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(peer, true), { timeout: 10_000 });
+        expect(post.mock.calls.map(([, path]) => path)).toEqual(peerPause === 'startup'
+          ? [controllerReplica.capabilitiesPath, controllerReplica.syncPath, controllerReplica.syncPath]
+          : [controllerReplica.syncPath, controllerReplica.syncPath]);
+        post.mockClear();
+      }
+      reachable = false;
+      local = { ...local, state: 'asleep' };
+      for (const change of changes) change();
+      expect(post).not.toHaveBeenCalled();
+      supportsControllerReplica = true;
+      legacyReply = { ...remote, state: 'online', displayName: 'Learned after reconnect' };
+      synced.mockClear();
+      reachable = true;
+      for (const listener of reconnect) listener(peer);
+      await vi.waitFor(() => {
+        expect(synced).toHaveBeenCalledWith(peer, true);
+        expect(remoteFederationController(peer)).toMatchObject(legacyReply);
+        expect(post.mock.calls.map(([, path]) => path)).toContain(controllerReplica.capabilitiesPath);
+        expect(post.mock.calls).toContainEqual([
+          peer, controllerReplica.syncPath,
+          expect.objectContaining({ read: false, records: [{ machine: self, controller: local }] }),
+          expect.anything(),
+        ]);
+      }, { timeout: 10_000 });
+      await syncDirectionsWith(peer);
+    } finally {
+      _resetHandlersForTesting();
+      stopCalls();
+      post.mockRestore();
+      for (const spy of spies) spy.mockRestore();
+      annexPeers.resetForTests();
+      resetAllSettingsStoresForTests();
+      await removeTestTempDir(root);
+    }
   });
 });
 
@@ -966,7 +1214,7 @@ describe('group project membership gestures (#3357)', () => {
   });
 
   it('keeps the member binding when a group project card is removed', async () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }]);
     vi.mocked(keepHeldBinding).mockReturnValueOnce(true);
     const result = await getHandler(IPC.MCP_BINDING.UNBIND)(fakeEvent, 'agent-1', 'gp_managed', MCP_UNBIND_CANVAS_CLEANUP);
     expect(result).toEqual({ kept: true });
@@ -987,13 +1235,13 @@ describe('group project membership gestures (#3357)', () => {
   });
 
   it('a stored wire for a member the record already bound is fine', async () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }]);
     expect(await getHandler(IPC.MCP_BINDING.BIND)(fakeEvent, 'agent-1', target, MCP_BIND_RESTORE)).toBeUndefined();
     expect(bindingManager.bind).not.toHaveBeenCalled();
   });
 
   it('deleting the wire excludes the agent; canvas cleanup does not', async () => {
-    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }] as any);
+    vi.mocked(bindingManager.getBindingsForAgent).mockReturnValue([{ agentId: 'agent-1', targetId: 'gp_managed', targetKind: 'group-project', label: 'GP' }]);
     await getHandler(IPC.MCP_BINDING.UNBIND)(fakeEvent, 'agent-1', 'gp_managed', MCP_UNBIND_CANVAS_CLEANUP);
     expect(excludeMember).not.toHaveBeenCalled();
     await getHandler(IPC.MCP_BINDING.UNBIND)(fakeEvent, 'agent-1', 'gp_managed');

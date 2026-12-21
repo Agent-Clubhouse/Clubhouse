@@ -2,7 +2,8 @@
  * Replicated record sets shared by Annex Network computers, such as project
  * links and linked project state. The pinned-member REST replication precedent
  * from group-project-network, with agent-delivery-capabilities-style probing.
- * /network remains strictly membership-only. Old peers are simply skipped.
+ * /network remains strictly membership-only. Unsupported peers can use an
+ * optional compatibility exchange.
  *
  * Each set is a durable replica whose merge is idempotent and commutative, so
  * a computer pushes its full set in bounded pages, then pulls the other's by
@@ -35,10 +36,16 @@ export interface ReplicaSpec<R> {
   /** The record's sort key; page cursors are keys. */
   keyOf(record: R): string;
 }
+interface ReplicaTransportResponse {
+  status: number;
+  body: unknown;
+  /** A protocol-specific recovery can complete this pass without changing cached capability. */
+  handleRefusal?(current: () => boolean): Promise<boolean>;
+}
 export interface ReplicaNetworkOptions {
   transport: {
     connected(machine: string): boolean;
-    post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+    post(machine: string, path: string, body: Record<string, unknown>): Promise<ReplicaTransportResponse>;
     onConnected(listener: (machine: string) => void): () => void;
   };
   members(): string[];
@@ -52,6 +59,8 @@ export interface ReplicaNetworkOptions {
    * without this sync. Readers who would conclude "absent" from the records need it.
    */
   onSynced?(machine: string, synced: boolean): void;
+  /** Optional exchange for an online peer whose capability probe reported no support. */
+  onUnsupported?(machine: string, current: () => boolean): Promise<void>;
 }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -126,10 +135,11 @@ export async function exchangeReplica<R>(
 export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore<R>, options: ReplicaNetworkOptions): () => void {
   const Noun = capital(spec.noun);
   let stopped = false;
-  const supported = new Map<string, boolean>();
+  const capabilities = new Map<string, { pairing: string | undefined; supported: boolean }>();
   const generations = new Map<string, number>();
   const running = new Set<string>(), dirty = new Set<string>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const handledRefusal = Symbol();
   const setSynced = (machine: string, synced: boolean) => options.onSynced?.(machine.toLowerCase(), synced);
   const online = (machine: string) => !stopped && options.isMember(machine) && options.transport.connected(machine);
   const queue = (machine: string) => {
@@ -146,24 +156,34 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
       if (!current()) throw new Error(`${Noun} pairing changed.`);
       const response = await options.transport.post(machine, path, body);
       if (!current()) throw new Error(`${Noun} pairing changed.`);
+      if (response.handleRefusal && await response.handleRefusal(current)) throw handledRefusal;
       return response;
     };
     try {
       await store.migrate();
       while (current() && dirty.delete(machine)) {
-        if (!supported.has(machine)) {
+        let capability = capabilities.get(machine);
+        if (!capability || capability.pairing !== pairing) {
           const probe = await post(spec.capabilitiesPath, {});
-          if (probe.status === 404) supported.set(machine, false);
-          else if (probe.status !== 200) throw new Error(`${Noun} capability probe answered ${probe.status}.`);
-          else supported.set(machine, object(probe.body) && probe.body.version === 1
-            && typeof probe.body.maxRecords === 'number' && probe.body.maxRecords >= spec.pageSize);
+          if (probe.status !== 404 && probe.status !== 200) throw new Error(`${Noun} capability probe answered ${probe.status}.`);
+          capability = {
+            pairing,
+            supported: probe.status === 200 && object(probe.body) && probe.body.version === 1
+              && typeof probe.body.maxRecords === 'number' && probe.body.maxRecords >= spec.pageSize,
+          };
+          capabilities.set(machine, capability);
         }
-        if (!supported.get(machine)) { setSynced(machine, false); break; }
+        if (!capability.supported) {
+          setSynced(machine, false);
+          if (current()) await options.onUnsupported?.(machine, current);
+          continue;
+        }
         await exchangeReplica(spec, store, machine, publishedPages(spec, store), post, current);
         if (current()) setSynced(machine, true);
       }
     } catch (error) { // telemetry-exempt: a failed sync is retried; no project paths or records are logged
       setSynced(machine, false);
+      if (error === handledRefusal) return;
       appLog('core:annex', 'warn', `${capital(spec.plural)} could not synchronize`, { meta: { machine, error: error instanceof Error ? error.message : String(error) } });
       if (current() && !retries.has(machine)) {
         const timer = setTimeout(() => { retries.delete(machine); queue(machine); }, 30_000);
@@ -177,7 +197,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
   const offConnected = options.transport.onConnected((machine) => {
     machine = machine.toLowerCase();
     generations.set(machine, (generations.get(machine) ?? 0) + 1);
-    supported.delete(machine);
+    capabilities.delete(machine);
     setSynced(machine, false);
     const timer = retries.get(machine);
     if (timer) { clearTimeout(timer); retries.delete(machine); }
@@ -188,9 +208,9 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
     for (const machine of options.members()) if (machine.toLowerCase() !== change.source) queue(machine);
   });
   const offMembers = options.onMembershipChanged(() => {
-    supported.clear();
+    capabilities.clear();
     for (const machine of options.members()) { generations.set(machine, (generations.get(machine) ?? 0) + 1); setSynced(machine, false); }
-    for (const [machine, timer] of retries) if (!options.isMember(machine)) { clearTimeout(timer); retries.delete(machine); supported.delete(machine); dirty.delete(machine); }
+    for (const [machine, timer] of retries) if (!options.isMember(machine)) { clearTimeout(timer); retries.delete(machine); dirty.delete(machine); }
     for (const machine of options.members()) queue(machine);
   });
   for (const machine of options.members()) queue(machine);
@@ -200,6 +220,6 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
     stopped = true; offConnected(); offChanged(); offMembers();
     for (const machine of options.members()) setSynced(machine, false);
     for (const timer of retries.values()) clearTimeout(timer);
-    retries.clear(); dirty.clear(); supported.clear();
+    retries.clear(); dirty.clear(); capabilities.clear();
   };
 }

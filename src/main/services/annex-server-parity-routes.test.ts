@@ -15,6 +15,12 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
 import * as annexPeers from './annex-peers';
+import * as annexIdentity from './annex-identity';
+import { seedPairedPeers } from '../../../test/paired-peers-fixture';
+import { captureControllerPublication } from './annex-agent-calls';
+import { remoteFederationController } from './dispatcher-federation';
+import { FEDERATION_CONTROLLER_REPLICA } from './dispatcher-federation-network';
+import { CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA } from './connection-directions-network';
 import * as permissionQueue from './annex-permission-queue';
 import * as agentConfigModule from './agent-config';
 import * as agentSystem from './agent-system';
@@ -50,6 +56,55 @@ describe('annex-server', () => {
     annexServer.stop();
     permissionQueue.reset(); // Test isolation; transport shutdown deliberately preserves live requests.
     annexServer._testing.setPinReusable(false);
+  });
+
+  it('exchanges Dispatcher presence with a paired desktop while this server has directions paused', async () => {
+    const actualPeers = await vi.importActual<typeof import('./annex-peers')>('./annex-peers');
+    const machine = Array(16).fill('ab').join(':');
+    const self = Array(16).fill('ac').join(':');
+    const peer = { ...TEST_CONTROLLER, fingerprint: machine, role: 'member' as const, kind: 'desktop' as const, pairingId: 'presence-peer' };
+    const getPeer = vi.mocked(annexPeers.getPeer);
+    const getPeerBefore = getPeer.getMockImplementation()!;
+    getPeer.mockImplementation(fp => fp === machine ? peer : getPeerBefore(fp));
+    const listPeers = vi.mocked(annexPeers.listPeers);
+    const listPeersBefore = listPeers.getMockImplementation()!;
+    listPeers.mockReturnValue([peer]);
+    const presented = vi.mocked(annexTls.extractPeerFingerprint);
+    const presentedBefore = presented.getMockImplementation()!;
+    presented.mockReturnValue(machine);
+    const identity = vi.mocked(annexIdentity.getIdentity);
+    const identityBefore = identity.getMockImplementation()!;
+    identity.mockReturnValue({ fingerprint: self, publicKey: '', privateKey: '', createdAt: '' });
+    const network = vi.spyOn(annexSettings, 'networkEnabled').mockReturnValue(false);
+    try {
+      await seedPairedPeers(() => self);
+      const { port } = await startAndPair();
+      const controller = FEDERATION_CONTROLLER_REPLICA;
+      const caps = await request(port, 'POST', controller.capabilitiesPath, {});
+      expect(caps.status).toBe(200);
+      expect(JSON.parse(caps.body)).toEqual({ version: 1, maxRecords: 1 });
+      const reciprocal = captureControllerPublication(machine).epoch;
+      const epoch = { sender: reciprocal.receiver, receiver: reciprocal.sender };
+      for (const state of ['online', 'working'] as const) {
+        const record = { agentId: 'paused-peer-controller', name: 'Dispatcher controller', enabled: true, state };
+        const response = await request(port, 'POST', controller.syncPath, { version: 1, epoch, records: [{ machine, controller: record }] });
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.body)).toMatchObject({ version: 1, epoch: reciprocal, records: [{ machine: self }] });
+        expect(remoteFederationController(machine)).toMatchObject(record);
+      }
+      const directions = await request(port, 'POST', CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath, {});
+      expect(directions.status).toBe(403);
+      expect(JSON.parse(directions.body)).toEqual({ error: CONNECTION_DIRECTIONS_PAUSED });
+      asUnpaired();
+      expect((await request(port, 'POST', controller.capabilitiesPath, {})).status).toBe(401);
+    } finally {
+      network.mockRestore();
+      getPeer.mockImplementation(getPeerBefore);
+      listPeers.mockImplementation(listPeersBefore);
+      presented.mockImplementation(presentedBefore);
+      identity.mockImplementation(identityBefore);
+      actualPeers.resetForTests();
+    }
   });
 
   describe('remote group-project read parity routes (#4677)', () => {

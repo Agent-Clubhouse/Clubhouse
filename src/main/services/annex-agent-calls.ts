@@ -2935,6 +2935,18 @@ export type DirectionSyncOutcome = 'synced' | 'paused' | 'failed';
 /** One sync at a time per machine; a change during one sends again after it, and callers wait for the last pass. */
 const syncing = new Map<string, Promise<DirectionSyncOutcome>>();
 const syncAgain = new Set<string>();
+const connectionExchanges = new Map<string, Promise<DirectionSyncOutcome>>();
+
+/** Direction passes and presence-only legacy passes share one transport queue per peer. */
+function queueConnectionExchange(machine: string, share: () => Promise<DirectionSyncOutcome>): Promise<DirectionSyncOutcome> {
+  const previous = connectionExchanges.get(machine) ?? Promise.resolve();
+  const exchange = () => trackOperation('Annex connection exchange', share);
+  const queued = previous.then(exchange, exchange).finally(() => {
+    if (connectionExchanges.get(machine) === queued) connectionExchanges.delete(machine);
+  });
+  connectionExchanges.set(machine, queued);
+  return queued;
+}
 
 /**
  * Sends `machine` every direction this one has with it, and takes the newer of
@@ -2948,18 +2960,40 @@ export async function syncDirectionsWith(machine: string): Promise<boolean> {
 
 /** `syncDirectionsWith`, telling a pass with directions paused from one that didn't get through. */
 export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOutcome> {
+  machine = machine.toLowerCase();
   const running = syncing.get(machine);
   if (running) { syncAgain.add(machine); return running; }
+  const generation = lifecycle;
   const run = (async () => {
     let outcome: DirectionSyncOutcome = 'failed';
+    // Bounded, so a route that keeps changing ends 'failed' and the caller's timed retry takes over.
+    const MAX_GENERATION_RETRIES = 2;
+    let generationRetries = 0;
+    let retryGeneration = false;
     try {
       do {
+        retryGeneration = false;
         syncAgain.delete(machine);
-        outcome = await trackOperation('Annex connection exchange', () => exchangeShare(machine));
-      } while (syncAgain.has(machine));
+        outcome = await queueConnectionExchange(machine, async () => {
+          if (generation !== lifecycle) return 'failed';
+          // Sampled here, not before queueing: a change while waiting in the queue doesn't retire this pass.
+          const activeTransport = transport;
+          const beforeGeneration = activeTransport?.connectionGeneration?.(machine);
+          const result = await exchangeShare(machine);
+          // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
+          // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
+          if (result === 'failed' && generation === lifecycle && generationRetries < MAX_GENERATION_RETRIES
+            && activeTransport && transport === activeTransport && activeTransport.connected(machine)
+            && activeTransport.connectionGeneration?.(machine) !== beforeGeneration) {
+            generationRetries++;
+            retryGeneration = true;
+          }
+          return result;
+        });
+      } while (generation === lifecycle && (retryGeneration || syncAgain.has(machine)));
       return outcome;
     } finally {
-      syncing.delete(machine);
+      if (generation === lifecycle) syncing.delete(machine);
     }
   })();
   syncing.set(machine, run);
@@ -2975,7 +3009,16 @@ async function shareFor(machine: string, self: string): Promise<WireDirection[]>
   return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
 }
 
-async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
+/** A peer without the controller replica still learns presence in the legacy exchange. */
+export async function syncLegacyFederationController(machine: string, current: () => boolean): Promise<void> {
+  machine = machine.toLowerCase();
+  const pairing = captureConnectionDirectionsPublication(machine);
+  const active = () => current() && pairing.current();
+  const outcome = await queueConnectionExchange(machine, async () => active() ? exchangeShare(machine, active) : 'failed');
+  if (outcome === 'failed' && active()) throw new Error('Legacy federation controller exchange failed.');
+}
+
+async function exchangeShare(machine: string, controllerOnlyCurrent?: () => boolean): Promise<DirectionSyncOutcome> {
   const self = selfFingerprint();
   if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return 'failed';
   const owner = federation;
@@ -2983,11 +3026,11 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
   const connectionGeneration = connection.connectionGeneration?.(machine);
   const original = captureConnectionDirectionsPublication(machine);
   const current = () => original.current() && transport === connection && connection.connected(machine)
-    && connection.connectionGeneration?.(machine) === connectionGeneration;
+    && connection.connectionGeneration?.(machine) === connectionGeneration && (controllerOnlyCurrent?.() ?? true);
   const publication = { ...original, current };
   try {
     let replicaPaused = false;
-    if (connection.postDirectionReplica && !directionSyncPaused()) {
+    if (!controllerOnlyCurrent && connection.postDirectionReplica && !directionSyncPaused()) {
       const peer = captureDirectionReplicaPeer(machine);
       const outcome = await exchangeConnectionDirections(peer, connection.postDirectionReplica, current);
       if (outcome === 'synced') return outcome;
@@ -2997,10 +3040,10 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
 
     // Older peers still exchange directions and controller metadata together.
     // Both paused cases keep the legacy controller exchange without sending directions.
-    const shared = replicaPaused ? [] : await shareFor(machine, self);
+    const shared = controllerOnlyCurrent || replicaPaused ? [] : await shareFor(machine, self);
     if (!publication.current()) return 'failed';
     const pausedHere = directionSyncPaused();
-    if (!pausedHere && !publication.membershipCurrent()) return 'failed';
+    if (!controllerOnlyCurrent && !pausedHere && !publication.membershipCurrent()) return 'failed';
     const directions = replicaPaused || pausedHere ? [] : shared;
     const response = await connection.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }) });
     if (response.status !== 200 || !publication.current()) return 'failed';
@@ -3010,7 +3053,7 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
       await owner.learn(machine, answer.controller, publication);
     }
     if (!publication.current()) return 'failed';
-    if (answer?.directionsPaused === true) return 'paused';
+    if (controllerOnlyCurrent || answer?.directionsPaused === true) return 'paused';
     // An earlier replica refusal is no proof the peer is still paused. It received
     // an empty share, so an unmarked reply must leave the outbox waiting for a new pass.
     if (replicaPaused) return 'failed';

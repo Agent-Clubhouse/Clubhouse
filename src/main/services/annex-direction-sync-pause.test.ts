@@ -7,17 +7,31 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 
 const state = vi.hoisted(() => ({ base: '', membership: true, onRead: () => {} }));
 const SELF = Array(16).fill('aa').join(':');
 const OTHER = Array(16).fill('bb').join(':');
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
-vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF.toUpperCase() }) }));
-vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'self-epoch' }) }));
-vi.mock('./annex-settings', async (original) => ({ ...await original<typeof import('./annex-settings')>(), networkEnabled: () => { state.onRead(); return state.membership; } }));
-vi.mock('./annex-peers', () => ({
+vi.mock('electron', async (importOriginal) => ({
+  ...await importOriginal<typeof import('electron')>(),
+  app: { isPackaged: false, getPath: () => state.base },
+}));
+vi.mock('./log-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./log-service')>(),
+  appLog: vi.fn(),
+}));
+vi.mock('./annex-identity', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./annex-identity')>(),
+  getIdentity: () => ({ fingerprint: SELF.toUpperCase() }),
+}));
+vi.mock('./annex-network-membership', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./annex-network-membership')>(),
+  ownPairing: () => ({ id: 'self-epoch' }),
+}));
+vi.mock('./annex-settings', async (importOriginal) => ({ ...await importOriginal<typeof import('./annex-settings')>(), networkEnabled: () => { state.onRead(); return state.membership; } }));
+vi.mock('./annex-peers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./annex-peers')>(),
   trustOf: (peer: Record<string, unknown>) => ({ fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending }),
   listPeers: () => [{ fingerprint: OTHER.toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: 'peer-epoch', tlsCertificateFingerprint: 'peer-pin', publicKey: 'peer-key' }],
 }));
@@ -25,7 +39,7 @@ state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-direction-pause-'));
 
 import {
   AGENT_CALL_VERSION, captureControllerPublication, currentRemoteCaller, directionSyncPaused, flushOutbox, forwardAgentCall, receiveAgentCall, receiveDirections, shareForAnswer,
-  startAgentCalls, syncDirectionsOutcome, syncDirectionsWith, waitingFor, _clearOutboxForTesting, type AgentCallTransport,
+  startAgentCalls, syncDirectionsOutcome, syncDirectionsWith, syncLegacyFederationController, waitingFor, _clearOutboxForTesting, type AgentCallTransport,
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore } from './annex-delivery-store';
 import { getConnectionDirection, removeConnectionDirections, setConnectionLink, setConnectionTools } from './connection-grants-store';
@@ -43,13 +57,15 @@ const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }]
 let posts: Array<{ machine: string; path: string; body: Record<string, unknown> }> = [];
 let connected = true;
 let connectedListener: ((machine: string) => void) | null = null;
-let respond: (urlPath: string, body: Record<string, unknown>) => { status: number; body: unknown };
+type Response = { status: number; body: unknown };
+let respond: (urlPath: string, body: Record<string, unknown>) => Response | Promise<Response>;
 let describeHook: (id: string) => void = () => {};
 const ran: Array<{ tool: string; targetId: string }> = [];
 /** What federation learned from the other computer: its controller. An older build's `extra` (its lead) is never learned (#5646). */
 const learned: Array<{ kind: 'controller'; machine: string; raw: unknown }> = [];
+let controllerName = 'self-controller';
 const federation = {
-  local: () => ({ controller: 'self-controller' }),
+  local: () => ({ controller: controllerName }),
   learn: async (machine: string, raw: unknown) => { learned.push({ kind: 'controller', machine, raw }); },
 };
 const THEIR_CONTROLLER = { controller: 'their-controller' };
@@ -83,6 +99,8 @@ const there = { agentId: 'there', machineId: OTHER };
 const sentDirections = () => posts.filter((p) => p.path === CONNECTIONS).map((p) => p.body.directions);
 
 let stop: () => void = () => {};
+beforeAll(async () => { await seedPairedPeers(() => SELF); });
+afterAll(async () => { await clearPairedPeers(); });
 beforeEach(async () => {
   for (const id of ['here', 'there', 'there-2', 'receiver', 'sender']) await removeConnectionDirections(id);
   await _clearOutboxForTesting();
@@ -90,6 +108,7 @@ beforeEach(async () => {
   state.onRead = () => {};
   connected = true;
   posts = [];
+  controllerName = 'self-controller';
   ran.length = 0;
   describeHook = () => {};
   respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([]) : delivered(body));
@@ -136,6 +155,91 @@ describe('membership on: the exchange is as before', () => {
     // Its own share now holds both: the one made here and the one it took.
     expect(await shareForAnswer(OTHER)).toHaveLength(2);
     expect(directionSyncPaused()).toBe(false);
+  });
+});
+
+it('serializes a legacy presence update behind an in-flight direction exchange and sends the latest controller', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const legacyOnlyDirection = 'legacy-response-only';
+  respond = async (urlPath, body) => {
+    if (urlPath !== CONNECTIONS) return delivered(body);
+    if (posts.length === 1) await gate;
+    return answer(Array.isArray(body.directions) && body.directions.length === 0
+      ? [theirDirection(legacyOnlyDirection)]
+      : [], { federated: true });
+  };
+  const directions = syncDirectionsOutcome(OTHER);
+  let presence: Promise<void> | undefined;
+  let changedDirections: Promise<unknown> | undefined;
+  try {
+    await eventually(() => expect(posts).toHaveLength(1));
+    controllerName = 'working';
+    presence = syncLegacyFederationController(OTHER, () => true);
+    controllerName = 'latest-controller';
+    changedDirections = syncDirectionsOutcome(OTHER);
+    await new Promise<void>(resolve => { setImmediate(resolve); });
+    expect(posts).toHaveLength(1);
+    release();
+    await expect(directions).resolves.toBe('synced');
+    await presence;
+    expect(posts.map(p => p.body.controller)).toEqual([
+      { controller: 'self-controller' }, { controller: 'latest-controller' }, { controller: 'latest-controller' },
+    ]);
+    expect(sentDirections().map(rows => Array.isArray(rows) ? rows.length : undefined)).toEqual([1, 0, 1]);
+    expect(learned).toHaveLength(3);
+    expect(getConnectionDirection({ agentId: legacyOnlyDirection, machineId: OTHER }, { agentId: 'receiver' })).toBeUndefined();
+  } finally {
+    release();
+    await Promise.allSettled([directions, presence, changedDirections]);
+  }
+});
+
+describe('reconnecting with messages waiting', () => {
+  let generation = 1;
+  beforeEach(async () => {
+    generation = 1;
+    transport.connectionGeneration = () => generation;
+    // The client is off here: the message is stored, not sent.
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    expect(waitingFor(OTHER)).toHaveLength(1);
+    posts = [];
+    connected = true;
+  });
+  afterEach(() => { delete transport.connectionGeneration; });
+
+  it('sends the pass again when the connection changes under it, then what waited', async () => {
+    respond = (urlPath, body) => {
+      if (urlPath !== CONNECTIONS) return delivered(body);
+      // The direct connection replaces the reverse link's stream during the first pass.
+      if (sentDirections().length === 1) generation++;
+      return answer([]);
+    };
+    // Told once for the reachable period: the direct connection opening later tells no one.
+    connectedListener!(OTHER);
+    await eventually(() => expect(waitingFor(OTHER)).toHaveLength(0));
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS, CONNECTIONS, AGENT_CALL]);
+  });
+
+  it('stops sending again when the connection changes under every pass', async () => {
+    respond = (urlPath, body) => {
+      if (urlPath !== CONNECTIONS) return delivered(body);
+      // Churn stops after ten passes, so an unbounded retry fails the assertion instead of hanging.
+      if (sentDirections().length <= 10) generation++;
+      return answer([]);
+    };
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    // The first pass and two automatic retries.
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS, CONNECTIONS, CONNECTIONS]);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+  });
+
+  it('does not send the pass again when it fails on an unchanged connection', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? { status: 500, body: {} } : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS]);
+    expect(waitingFor(OTHER)).toHaveLength(1);
   });
 });
 
@@ -313,7 +417,8 @@ describe('membership turned off while an exchange is under way', () => {
     state.membership = true;
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
     expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
-    expect(sentDirections().at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ from: { agentId: 'here', machine: SELF, name: 'Helper' } })]));
+    const sent = sentDirections();
+    expect(sent[sent.length - 1]).toEqual(expect.arrayContaining([expect.objectContaining({ from: { agentId: 'here', machine: SELF, name: 'Helper' } })]));
     expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
   });
 });
@@ -340,7 +445,7 @@ describe('membership turned off while a received direction waits for the store',
       await eventually(() => expect(queued).toBe(true));
       state.onRead = () => {};
       flip();
-    } catch (error) {
+    } catch (error: unknown) {
       state.onRead = () => {};
       throw error;
     } finally {

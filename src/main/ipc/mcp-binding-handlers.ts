@@ -67,7 +67,8 @@ import {
 } from '../services/connection-grants';
 import { listConnectionDirectionsForInspection, reenableRemoteConnection } from '../services/connection-grants-store';
 import { humanRoleWindow } from '../services/human-role-window';
-import { isNetworkComputer, syncDirectionsWith, startAgentCalls } from '../services/annex-agent-calls';
+import { isNetworkComputer, startAgentCalls, syncLegacyFederationController } from '../services/annex-agent-calls';
+import { savedPairingIncarnation } from '../services/annex-pairing-incarnation';
 import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
 import type { AddCardConnection } from '../../shared/connection-picker';
@@ -564,9 +565,6 @@ export function restorePersistedBindings(): Promise<void> {
     registerPersistedBindingSource(federationBindingSource);
     stopWatchingFederation = watchFederation(() => {
       void restorePersistedBindings();
-      for (const peer of annexPeers.listPeers()) {
-        if (peer.role === 'member' && peer.kind !== 'phone') void syncDirectionsWith(peer.fingerprint.toLowerCase());
-      }
     }, (machine) => annexClient.canReachMachine(machine));
     startHandoffs();
     // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
@@ -618,6 +616,7 @@ export function restorePersistedBindings(): Promise<void> {
       onDeliveryFailure: reportAnnexDeliveryFailure,
     });
     stopFederatedRequests = startFederatedRequests();
+    const computerMembers = () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter(isNetworkComputer);
     const replicaOptions: ReplicaNetworkOptions = {
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
@@ -625,14 +624,24 @@ export function restorePersistedBindings(): Promise<void> {
         onConnected: (listener) => annexClient.onMachineReachable(listener),
       },
       isMember: (machine) => networkEnabled() && isNetworkComputer(machine),
-      members: () => networkEnabled() ? annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter((machine) => isNetworkComputer(machine)) : [],
+      members: () => networkEnabled() ? computerMembers() : [],
       pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
     };
     stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
     // Pin and Mark inactive of linked copies, on the same members and transport.
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
-    stopFederationControllerNetwork = startFederationControllerNetwork(replicaOptions);
+    stopFederationControllerNetwork = startFederationControllerNetwork({
+      ...replicaOptions,
+      // Pausing direction sync still allows a paired desktop to exchange Dispatcher presence.
+      isMember: isNetworkComputer,
+      members: computerMembers,
+      pairing: (machine) => {
+        const peer = annexPeers.getPeer(machine);
+        return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId, savedPairingIncarnation(peer)]);
+      },
+      onLegacyPeer: syncLegacyFederationController,
+    });
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
     startGroupProjectNetwork({
       transport: {
