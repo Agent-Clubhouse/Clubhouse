@@ -1373,7 +1373,8 @@ describe('atomic image and emoji selection', () => {
     mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', emoji: '🛰️' }] });
     const filename = kind === 'file' ? await setIcon('proj_pair', '/tmp/image.png')
       : await saveCroppedIcon('proj_pair', 'data:image/png;base64,aW1hZ2U=');
-    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => typeof call[1] === 'string' && call[1].includes('"version"'));
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => path.basename(String(call[0])).startsWith('.projects.json.tmp-')
+      && typeof call[1] === 'string' && call[1].includes('"version"'));
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) {
       const [saved] = JSON.parse(String(write[1])).projects;
@@ -1383,7 +1384,8 @@ describe('atomic image and emoji selection', () => {
   it('atomically replaces a project image with an emoji', async () => {
     mockStoreFile({ version: 1, projects: [{ id: 'proj_pair', name: 'Pair', path: '/pair', icon: 'proj_pair.old.png' }] });
     await update('proj_pair', { emoji: '🛰️' });
-    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => typeof call[1] === 'string' && call[1].includes('"version"'));
+    const writes = vi.mocked(fsp.writeFile).mock.calls.filter(call => path.basename(String(call[0])).startsWith('.projects.json.tmp-')
+      && typeof call[1] === 'string' && call[1].includes('"version"'));
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) {
       const [saved] = JSON.parse(String(write[1])).projects;
@@ -2745,7 +2747,7 @@ describe('shared project state backup acceptance (#5485)', () => {
         writeFile: (body: string, encoding: 'utf-8') => fsp.writeFile(name, body, encoding),
         sync: vi.fn(async () => {}),
         close: vi.fn(async () => {}),
-      } as Awaited<ReturnType<typeof fsp.open>>;
+      } as unknown as Awaited<ReturnType<typeof fsp.open>>;
     });
     vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
       const body = files.get(String(from));
