@@ -29,14 +29,15 @@ describe('atomic write migrations (#4401 Part 3)', () => {
       fixture.root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'atomic-migrations-'));
       const actualFs = await vi.importActual<typeof import('fs')>('fs');
       vi.mocked(fs.existsSync).mockImplementation(file => String(file).endsWith('clubhouse-mcp-bridge.js') || actualFs.existsSync(file));
+      let indexSeq = 0;
       const write = async (): Promise<void> => {
         if (site === 'state') {
           await createManagedStateStore(path.join(fixture.root, 'state')).update(state => { state.helperTemplateChoice = true; });
         } else if (site === 'pending') {
           await writePendingSwitch('agent', { startedAt: 'now', parts: [] });
         } else if (site === 'index') {
-          await appendChatEvent({ v: CHAT_CONTRACT_VERSION, agentId: 'agent', sessionId: 'session', seq: 1,
-            ts: 1, type: 'session_state', data: { state: 'idle' } });
+          await appendChatEvent({ v: CHAT_CONTRACT_VERSION, agentId: 'agent', sessionId: 'session', seq: ++indexSeq,
+            ts: indexSeq, type: 'session_state', data: { state: 'idle' } });
           await flushTranscript('agent');
         } else if (site === 'template') {
           await injectTemplateMcpServers(fixture.root, { personal: { command: 'node', args: ['personal.js'] } });
@@ -69,7 +70,25 @@ describe('atomic write migrations (#4401 Part 3)', () => {
       expect(order).toContain('rename');
       const failure = new Error('rename refused');
       vi.mocked(fs.promises.rename).mockRejectedValue(failure);
-      await expect(write()).rejects.toThrow('rename refused');
+      if (site === 'index') {
+        const indexFile = path.join(fixture.root, 'agent-logs', 'chat', 'agent', 'index.json');
+        const before = await fs.promises.readFile(indexFile, 'utf-8');
+        vi.mocked(fs.promises.rename).mockClear();
+        await expect(write()).resolves.toBeUndefined();
+        expect(fs.promises.rename).toHaveBeenCalledWith(
+          expect.stringContaining('.index.json.tmp-'), indexFile,
+        );
+        expect(await fs.promises.readFile(indexFile, 'utf-8')).toBe(before);
+        expect((await fs.promises.readdir(path.dirname(indexFile))).filter(name => name.includes('.tmp-'))).toEqual([]);
+        vi.mocked(fs.promises.rename).mockImplementation(rename);
+        await flushTranscript('agent');
+        const updated = await fs.promises.readFile(indexFile, 'utf-8');
+        expect(updated).not.toBe(before);
+        expect(JSON.parse(updated)).toMatchObject({ sessions: [expect.objectContaining({ lastSeq: 2 })] });
+        expect((await fs.promises.readdir(path.dirname(indexFile))).filter(name => name.includes('.tmp-'))).toEqual([]);
+      } else {
+        await expect(write()).rejects.toThrow('rename refused');
+      }
       for (const temp of temps) {
         await expect(fs.promises.stat(temp)).rejects.toMatchObject({ code: 'ENOENT' });
       }
