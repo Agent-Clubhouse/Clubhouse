@@ -34,6 +34,7 @@ export const E2E_SHARDS = {
     'terminal.spec.ts',
   ],
   2: [
+    'agent-artifact-sandbox-proof.spec.ts',
     'canvas-card-wheel.spec.ts',
     'group-project-membership.spec.ts',
     'group-project-actions.spec.ts',

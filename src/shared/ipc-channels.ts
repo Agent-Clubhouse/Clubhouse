@@ -1,4 +1,10 @@
+/** #5998 proof-only local sandbox foundation; no product/startup/remote registration. */
+export const AGENT_ARTIFACT_IPC = {
+  DOCUMENT: 'agent-artifact:document', DATA: 'agent-artifact:data', DELTA: 'agent-artifact:delta',
+} as const;
+
 export const IPC = {
+  AGENT_ARTIFACT: AGENT_ARTIFACT_IPC,
   PANEL_BROWSER: {
     REGISTER_TAB: 'panel-browser:register-tab', UNREGISTER_TAB: 'panel-browser:unregister-tab',
     UNREGISTER_AGENT: 'panel-browser:unregister-agent', SET_TAKE_OVER: 'panel-browser:set-take-over',
