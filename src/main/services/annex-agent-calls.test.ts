@@ -3731,6 +3731,47 @@ describe('held messages: pinned receiver queue and source recovery', () => {
         expect(waitingFor(OTHER)).toHaveLength(1); expect(item.heldApprovalReceipt).toBeDefined();
       });
 
+      it('pins prepared held admission, private approval consumption and terminal settlement (#5467 Part 2)', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime('2026-12-21T12:00:00.000Z');
+        try {
+          const keyedArgs = { ...args, idempotency_key: 'prepared-held' };
+          const make = vi.fn(await heldMessageApprovalFactory({ approval: { requestId: 'existing-human-answer', scope: { context: 'original-context', asks: [{ action: 'agent.message', where: 'connected' }] } },
+            context: 'original-context', callerId: 'here', projectPath: root, targetId: `there@${OTHER}`, args: keyedArgs, current: () => true,
+            policy: async () => ({ grants: await effectiveAgentGrants(root, 'here'), revision: getAgentGrantRevision('here'), connection: getConnectionDirection({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }) }) }));
+          const prepared = vi.fn((id: string) => {
+            const item = store.get().outbox.find(value => value.id === id);
+            expect(item?.heldApprovalReceipt).toBeDefined();
+            expect(store.get().deliveries.find(value => value.callId === id)).toMatchObject({ state: 'queued', attempts: 0 });
+            expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(0);
+          });
+          await forwardPreparedAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', keyedArgs, Date.now(), undefined, prepared,
+            undefined, undefined, () => true, undefined, make);
+          const item = waitingFor(OTHER)[0];
+          expect(prepared.mock.calls).toEqual([[item.id]]);
+          expect(make).toHaveBeenCalledOnce();
+          expect(JSON.stringify(posts.filter(post => post.path.endsWith('/agent-call'))[0].body)).toBe(
+            `{"v":1,"callId":"${item.id}","from":{"agentId":"here","name":"Helper","projectName":"Atlas"},"to":"there","tool":"send_message","args":{"message":"Exact approved task","hold_if_sleeping":true,"idempotency_key":"prepared-held"},"epoch":{"sender":"self-epoch","receiver":"peer-epoch"},"context":{"rootId":"${item.id}","depth":0},"heldMessage":{"version":1,"issuedAt":"2026-12-21T12:00:00.000Z"}}`);
+          const replay = () => forwardPreparedAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', keyedArgs, Date.now(), undefined,
+            undefined, undefined, undefined, () => true, undefined, make);
+          await replay();
+          expect(make).toHaveBeenCalledOnce();
+          const query = { callId: item.id, callerId: 'here', targetId: 'there', epoch: item.body.epoch!, payloadHash: agentCallPayloadHash(item.body) };
+          expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(true);
+          expect(await checkHeldMessageForPeer(OTHER, query, () => {})).toBe(false);
+          expect(waitingFor(OTHER)[0]).toMatchObject({ heldApprovalSpent: true });
+          expect(waitingFor(OTHER)[0].heldApprovalReceipt).toBeUndefined();
+          transport.readDeliveryReceipt = vi.fn(async () => ({ callId: item.id, state: 'delivered', receiptAt: new Date().toISOString() }));
+          await flushOutbox(OTHER);
+          expect(transport.readDeliveryReceipt).toHaveBeenCalledOnce();
+          expect(store.get().outbox).toEqual([]);
+          expect(store.get().deliveries.find(value => value.callId === item.id)).toMatchObject({ state: 'delivered', attempts: 1, result: ok('The receiving runtime accepted the held message.') });
+          await replay(); await flushOutbox(OTHER);
+          expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(1);
+          expect(make).toHaveBeenCalledOnce();
+        } finally { stop(); vi.useRealTimers(); }
+      });
+
       it('holds without input, consumes exactly once concurrently, then polls state across restart without reposting', async () => {
         const { item, query } = await approvedSend();
         expect(item.heldApprovalReceipt).toBeDefined(); expect(seen).toEqual([]);
@@ -3919,6 +3960,213 @@ describe('a connection made under a pairing that has since ended', () => {
   });
 });
 
+
+describe('prepared-forward characterization (#5467 Part 2)', () => {
+  const at = Date.parse('2026-12-21T12:00:00.000Z');
+  const epoch = { sender: 'self-epoch', receiver: 'peer-epoch' };
+  const wireId = 'fc8e388cfc08a867c6646e3e931e15961f835f615086fe3790e278e88e23baa9';
+  const args = { message: 'café "quoted"\nline', idempotency_key: 'prepared-wire', caused_by: 'local-only' };
+  const context = { rootId: 'prepared-root', depth: 3, parentId: 'prepared-parent' };
+  let store: AnnexDeliveryStore;
+  const agentPosts = () => posts.filter(post => post.path === '/api/v1/network/agent-call');
+  const invoke = (prepared?: (id: string) => void) => forwardPreparedAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message', args, at, context, prepared);
+
+  beforeEach(() => {
+    store = useMemoryDeliveryStore();
+    vi.useFakeTimers(); vi.setSystemTime(at);
+  });
+  afterEach(() => { stop(); vi.useRealTimers(); });
+
+  it('pins exact UTF-8 wire bytes, durable key identity, prepared timing and reply bytes', async () => {
+    const order: string[] = [];
+    const update = store.update;
+    vi.spyOn(store, 'update').mockImplementation(async (change, time, precondition) => {
+      order.push('persist'); await update(change, time, precondition); order.push('persisted');
+    });
+    const prepared = vi.fn((id: string) => {
+      order.push('prepared');
+      expect(order).toEqual(['persist', 'persisted', 'prepared']);
+      expect(id).toBe(wireId);
+      expect(store.get().outbox[0].id).toBe(id);
+      expect(store.get().deliveries[0]).toMatchObject({ callId: id, idempotencyKeyHash: id, state: 'queued', attempts: 0, context });
+      expect(agentPosts()).toEqual([]);
+    });
+    respond = (_path, body) => { order.push('post'); return delivered(body, 'accepted café'); };
+    const result = await invoke(prepared);
+    const expected = `{"v":1,"callId":"${wireId}","from":{"agentId":"here","name":"Helper","projectName":"Atlas"},"to":"there","tool":"send_message","args":{"message":"café \\"quoted\\"\\nline","idempotency_key":"prepared-wire"},"epoch":{"sender":"self-epoch","receiver":"peer-epoch"},"context":{"rootId":"prepared-root","depth":3,"parentId":"prepared-parent"}}`;
+    expect(agentPosts()).toHaveLength(1);
+    expect(agentPosts()[0].machine).toBe(OTHER);
+    expect(Buffer.from(JSON.stringify(agentPosts()[0].body))).toEqual(Buffer.from(expected));
+    expect(JSON.stringify(result)).toBe('{"content":[{"type":"text","text":"accepted café"}]}');
+    expect(prepared.mock.calls).toEqual([[wireId]]);
+    expect(order.indexOf('prepared')).toBeLessThan(order.indexOf('post'));
+    expect(store.get().outbox).toEqual([]);
+    expect(store.get().deliveries).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'delivered', attempts: 1, result });
+    expect(args.caused_by).toBe('local-only');
+    const replayed = vi.fn((id: string) => expect(id).toBe(wireId));
+    expect(await invoke(replayed)).toEqual(result);
+    expect(replayed).toHaveBeenCalledOnce();
+    expect(agentPosts()).toHaveLength(1);
+  });
+
+  it('keeps failed durable admission from publishing a prepared id or sending bytes', async () => {
+    const prepared = vi.fn((_id: string) => {});
+    vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('store unavailable'));
+    await expect(invoke(prepared)).rejects.toThrow('store unavailable');
+    expect(prepared).not.toHaveBeenCalled();
+    expect(store.get().outbox).toEqual([]); expect(store.get().deliveries).toEqual([]);
+    expect(agentPosts()).toEqual([]);
+  });
+
+  it('accepts exactly 512 KiB and refuses the next UTF-8 byte before prepared notification', async () => {
+    const body = { v: 1, callId: wireId, from: { agentId: 'here', name: 'Helper', projectName: 'Atlas' }, to: 'there', tool: 'send_message',
+      args: { message: '', idempotency_key: 'prepared-wire' }, epoch, context };
+    const message = 'x'.repeat(512 * 1024 - Buffer.byteLength(JSON.stringify(body)));
+    const prepared = vi.fn((_id: string) => {});
+    const send = (value: string) => forwardPreparedAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message',
+      { message: value, idempotency_key: 'prepared-wire' }, at, context, prepared);
+    expect(await send(message)).toEqual(ok('done there'));
+    expect(Buffer.byteLength(JSON.stringify(agentPosts()[0].body))).toBe(512 * 1024);
+    expect(textOf(await send(message + 'x'))).toBe('That is too large to send to another computer. Send a shorter message, or a file it can read there.');
+    expect(prepared).toHaveBeenCalledOnce(); expect(agentPosts()).toHaveLength(1);
+  });
+
+  it('persists a terminal refusal and rejects changed content without another attempt', async () => {
+    const refusal = { ...ok('The receiver refused before input.'), isError: true };
+    respond = (_path, body) => ({ status: 200, body: { result: refusal,
+      delivery: { callId: body.callId, state: 'refused', reason: 'tool_denied', receiptAt: new Date().toISOString() } } });
+    expect(await invoke()).toEqual(refusal);
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'refused', reason: 'tool_denied', attempts: 1, result: refusal });
+    expect(store.get().outbox).toEqual([]);
+    expect(await invoke()).toEqual(refusal);
+    const prepared = vi.fn((_id: string) => {});
+    expect(textOf(await forwardPreparedAgentCall('here', `there@${OTHER}`, 'Builder', 'send_message',
+      { ...args, message: 'different input' }, at, context, prepared))).toBe('idempotency_conflict: this delivery key already names different content. Use a new key for a new message.');
+    expect(prepared).not.toHaveBeenCalled(); expect(agentPosts()).toHaveLength(1);
+  });
+
+  it('rechecks direct authority after description and rolls back before persistence', async () => {
+    let current = true;
+    stop(); stop = startFixture(store, { describeLocalAgent: async () => { current = false; return { name: 'Helper' }; } });
+    const restore = setFederationMessageLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '', link: { createdAt: '' } }));
+    const prepared = vi.fn((_id: string) => {});
+    try {
+      await expect(forwardPreparedAgentCall('here', `there@${OTHER}`, 'Dispatcher', 'send_message', args, at, context, prepared,
+        { authorization: { policyHash: 'original' }, current: () => current })).rejects.toThrow('The original sender authority changed before admission.');
+      expect(store.get().deliveries).toEqual([]); expect(store.get().outbox).toEqual([]);
+      expect(prepared).not.toHaveBeenCalled(); expect(agentPosts()).toEqual([]);
+    } finally { restore(); }
+  });
+
+  it.each(['authorization', 'sender epoch', 'receiver epoch'] as const)('fences %s retirement after persistence and before transport', async change => {
+    let allowed = true;
+    stop(); stop = startFixture(store, { authorizeQueuedCall: async () => allowed ? { allowed: true } : { allowed: false, reason: 'Original sender retired.' } });
+    const prepared = vi.fn((_id: string) => {
+      expect(store.get().deliveries[0].state).toBe('queued');
+      if (change === 'authorization') allowed = false;
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
+    });
+    await invoke(prepared);
+    expect(prepared).toHaveBeenCalledOnce(); expect(agentPosts()).toEqual([]);
+    expect(store.get().outbox).toEqual([]);
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'refused', attempts: 0,
+      reason: change === 'authorization' ? 'authorization_revoked' : 'pairing_changed' });
+  });
+
+  it('rechecks authorization after negotiation, immediately before transport', async () => {
+    let checks = 0;
+    stop(); stop = startFixture(store, { authorizeQueuedCall: async () => ++checks === 1 ? { allowed: true } : { allowed: false, reason: 'Revoked during negotiation.' } });
+    await invoke();
+    expect(checks).toBe(2); expect(agentPosts()).toEqual([]);
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'refused', reason: 'authorization_revoked', attempts: 1 });
+  });
+
+  it.each(['sender epoch', 'receiver epoch'] as const)('fences %s changes during capability I/O', async change => {
+    vi.spyOn(transport, 'supportsDurableDelivery').mockImplementationOnce(async () => {
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      else state.peerPairing = 'replacement-peer';
+      return true;
+    });
+    await invoke();
+    expect(agentPosts()).toEqual([]);
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'refused', reason: 'pairing_changed', attempts: 1 });
+  });
+
+  it('discards an old transport response after service retirement without settling into its replacement', async () => {
+    let replacement: AnnexDeliveryStore | undefined;
+    respond = (_path, body) => {
+      expect(store.get().deliveries[0]).toMatchObject({ state: 'sending', attempts: 1 });
+      replacement = useMemoryDeliveryStore();
+      return delivered(body, 'late old result');
+    };
+    const result = await invoke();
+    expect(textOf(result)).not.toContain('late old result');
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'sending', attempts: 1 });
+    expect(replacement?.get().deliveries).toEqual([]);
+    expect(agentPosts()).toHaveLength(1);
+  });
+
+  it.each(['indeterminate receipt', 'missing receipt', 'invalid receipt'] as const)('persists %s as terminal uncertainty and never resubmits the same key', async shape => {
+    respond = (_path, body) => ({ status: 200, body: { result: ok('input may have been accepted'),
+      ...(shape !== 'missing receipt' && { delivery: { callId: body.callId, state: shape === 'indeterminate receipt' ? 'indeterminate' : 'delivered', receiptAt: new Date().toISOString(), reason: 'receiver_interrupted' } }),
+      ...(shape === 'invalid receipt' && { result: { ...ok('contradictory error'), isError: true } }),
+    } });
+    const first = await invoke();
+    expect(first.isError).toBe(true); expect(store.get().outbox).toEqual([]);
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'indeterminate', attempts: 1, result: first });
+    expect(await invoke()).toEqual(first);
+    vi.setSystemTime(at + 3_600_000); await flushOutbox(OTHER);
+    expect(await invoke()).toEqual(first);
+    expect(agentPosts()).toHaveLength(1);
+    expect(store.get().deliveries[0].state).toBe('indeterminate');
+  });
+
+  it.each(['authorization', 'sender epoch', 'receiver epoch'] as const)('preserves unknown after post-transport %s revocation', async change => {
+    let allowed = true;
+    stop(); stop = startFixture(store, { authorizeQueuedCall: async () => allowed ? { allowed: true } : { allowed: false, reason: 'Revoked after dispatch.' } });
+    respond = (urlPath, body) => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      if (change === 'authorization') allowed = false;
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
+      return { status: 200, body: { result: ok('unconfirmed'), delivery: { callId: body.callId, state: 'indeterminate', reason: 'receiver_interrupted', receiptAt: new Date().toISOString() } } };
+    };
+    const result = await invoke();
+    expect(result.isError).toBe(true);
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'indeterminate', reason: 'receiver_interrupted', result });
+    expect(store.get().outbox).toEqual([]);
+    await flushOutbox(OTHER);
+    expect(store.get().deliveries[0].state).toBe('indeterminate'); expect(agentPosts()).toHaveLength(1);
+  });
+
+  it.each(['network loss', 'timeout'] as const)('retries %s only with the durable id and executes the real receiver once', async failure => {
+    await setConnectionLink({ agentId: 'here', machineId: OTHER }, { agentId: 'there' }, true);
+    await syncDirectionsWith(OTHER); posts.length = 0;
+    let first = true;
+    vi.spyOn(transport, 'post').mockImplementation(async (machine, urlPath, body) => {
+      posts.push({ machine, path: urlPath, body });
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
+      // This fake pinned hop reverses the two machines' local epoch perspective.
+      const outcome = await receiveAgentCall(OTHER, { ...body, epoch: { sender: epoch.receiver, receiver: epoch.sender } }, at);
+      if (first) { first = false; throw new Error(failure); }
+      return 'result' in outcome ? { status: 200, body: outcome } : { status: outcome.status, body: outcome };
+    });
+    await invoke();
+    expect(seen).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ callId: wireId, state: 'retry_later', reason: 'transport_unavailable', attempts: 1 });
+    await invoke(); await flushOutbox(OTHER);
+    expect(agentPosts()).toHaveLength(1);
+    vi.setSystemTime(at + 3_600_000); await flushOutbox(OTHER);
+    expect(agentPosts()).toHaveLength(2);
+    expect(JSON.stringify(agentPosts()[1].body)).toBe(JSON.stringify(agentPosts()[0].body));
+    expect(seen).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'delivered', attempts: 2, result: ok('ran here') });
+    await invoke(); await flushOutbox(OTHER);
+    expect(agentPosts()).toHaveLength(2); expect(seen).toHaveLength(1);
+  });
+});
 
 describe('read-forward byte contracts (#5467 Part 1)', () => {
   const kinds = ['project', 'actions', 'dispatcher'] as const;

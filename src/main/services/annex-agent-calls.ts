@@ -1081,6 +1081,34 @@ export async function forwardAgentCall(callerId: string, targetId: string, targe
   return forwardPreparedAgentCall(callerId, targetId, targetName, tool, args, now, context, undefined, undefined, (currentArgs = args) => router?.cause(callerId, currentArgs), authorize, undefined, heldApproval);
 }
 
+interface IdempotentForwardTemplate<Admission, Outcome> {
+  replay(): McpToolResult | undefined;
+  admit(): Promise<{ admission: Admission } | { result: McpToolResult }>;
+  dispatch(admission: Admission): Promise<Outcome>;
+  settle(outcome: Outcome, admission: Admission): McpToolResult | Promise<McpToolResult>;
+  release?(): void;
+}
+
+/**
+ * One forward attempt, after kind-specific target/envelope preparation. A replay
+ * exits before admission or dispatch; an admission refusal exits before dispatch.
+ * The adapter owns its persistence and authority fences at each I/O boundary,
+ * including inside an outbox drain. Settlement receives the original admission
+ * and outcome without reinterpretation: uncertainty never starts another attempt.
+ * Wake/group adapters can retain their one-shot approval leases through release;
+ * queued calls keep scheduling and durable-receipt handling in the outbox owner.
+ */
+async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForwardTemplate<Admission, Outcome>): Promise<McpToolResult> {
+  try {
+    const replay = plan.replay();
+    if (replay) return replay;
+    const admitted = await plan.admit();
+    if ('result' in admitted) return admitted.result;
+    const outcome = await plan.dispatch(admitted.admission);
+    return await plan.settle(outcome, admitted.admission);
+  } finally { plan.release?.(); }
+}
+
 /** Main-only transport entry. A model never supplies the causal context or prepared envelope. */
 export async function forwardPreparedAgentCall(callerId: string, targetId: string, targetName: string, tool: string, args: Record<string, unknown>, now = Date.now(), context?: AnnexCallContext, prepared?: (id: string) => void,
   direct?: { authorization: { policyHash: string }; current(): boolean }, resolveCause?: (currentArgs?: Record<string, unknown>) => AnnexCallContext | undefined, authorize?: () => boolean, wake?: SourceWakeCall, heldApproval?: HeldMessageApprovalFactory): Promise<McpToolResult> {
@@ -1172,52 +1200,61 @@ export async function forwardPreparedAgentCall(callerId: string, targetId: strin
   }
   if (Buffer.byteLength(JSON.stringify(body)) > AGENT_CALL_MAX_BYTES) return text('That is too large to send to another computer. Send a shorter message, or a file it can read there.', true);
 
-  if (QUEUED_TOOLS.has(tool)) {
-    if (previous) {
+  return executeIdempotentForward<{ online: boolean; behind: boolean } | undefined, McpToolResult | undefined>({
+    replay: () => {
+      if (!QUEUED_TOOLS.has(tool) || !previous) return undefined;
       if (previous.payloadHash !== payloadHash(body)) return text('idempotency_conflict: this delivery key already names different content. Use a new key for a new message.', true);
       prepared?.(previous.callId);
       return previous.result ?? queuedResult(body.callId, `Delivery is ${previous.state}${previous.state !== 'delivered' && previous.reason ? `: ${previous.reason}` : ''}.`);
-    }
-  }
-  if (controllerLink && LOOP_TOOLS.has(tool)) {
-    try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
-    catch (err) { return text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true); }
-  }
-  // Counted here too, so the limit holds for messages both ways (D233).
-  if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return text(LOOP_MESSAGE, true);
-  if (QUEUED_TOOLS.has(tool)) {
-    // Keep FIFO within this sender-to-receiver lane; unrelated targets can proceed.
-    const online = transport.connected(machine);
-    const behind = waitingFor(machine).some((item) => deliveryLane(item.body) === deliveryLane(body));
-    const heldCurrent = body.heldMessage ? () => heldOwner === transport && heldStore === deliveries && heldLifecycle === lifecycle
-      && directMember(machine) && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) && !!authorize?.()
-      && !!heldSender && deliveryHash(readHeldAgentIdentity(heldSender.projectPath, callerId)) === deliveryHash(heldSender) : undefined;
-    const admitted = await queue(machine, body, targetId, direct, heldCurrent, heldSender, heldApproval);
-    if (admitted !== body.callId) {
-      const joined = deliveries.get().deliveries.find(record => record.callId === admitted)!;
-      prepared?.(admitted);
-      return joined.result ?? queuedResult(admitted, `Delivery is ${joined.state}.`);
-    }
-    // A prepared id is useful only after durable admission actually exists.
-    prepared?.(body.callId);
-    if (online && (!behind || body.heldMessage)) {
-      await flushOutbox(machine);
-      const finished = deliveries.get().deliveries.find((r) => r.callId === body.callId);
-      if (finished?.result) return finished.result;
-      if (finished?.reason === 'sleeping_held') return queuedResult(body.callId, `Held on ${machineName} until ${targetName} next wakes normally. It will not wake the agent and expires after 24 hours.`);
-
-    } else if (online) void flushOutbox(machine).catch(logFlushError);
-    const taskId = typeof args.task_id === 'string' ? ` task_id=${args.task_id}.` : '';
-    return online
-      ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, waiting for delivery.${taskId}`)
-      : queuedResult(body.callId, `${targetName} is on ${machineName}, which is offline. The message waits here until ${machineName} is back.${taskId}`);
-  } else if (!transport.connected(machine)) {
-    if (READ_TOOLS.has(tool)) return text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2));
-    if (FEDERATION_MANAGEMENT_TOOLS.has(tool)) return offlineAnswer(transport, machine);
-    return text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true);
-  }
-  if (wake) return dispatchWakeCall(wake, body);
-  return send(machine, body, machineName, authorize);
+    },
+    admit: async () => {
+      if (controllerLink && LOOP_TOOLS.has(tool)) {
+        try { await federationRequestRouter()?.before(callerId, machine, to, context, args, tool); }
+        catch (err) { return { result: text(err instanceof FederationRefusal ? JSON.stringify({ error: err.details() }) : err instanceof Error ? err.message : String(err), true) }; }
+      }
+      // Counted here too, so the limit holds for messages both ways (D233).
+      if (LOOP_TOOLS.has(tool) && !hit(pairKey({ machine: self, agentId: callerId }, { machine, agentId: to }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) return { result: text(LOOP_MESSAGE, true) };
+      if (QUEUED_TOOLS.has(tool)) {
+        // Keep FIFO within this sender-to-receiver lane; unrelated targets can proceed.
+        const online = transport!.connected(machine);
+        const behind = waitingFor(machine).some((item) => deliveryLane(item.body) === deliveryLane(body));
+        const heldCurrent = body.heldMessage ? () => heldOwner === transport && heldStore === deliveries && heldLifecycle === lifecycle
+          && directMember(machine) && deliveryHash(epoch) === deliveryHash(outgoingEpoch(machine)) && !!authorize?.()
+          && !!heldSender && deliveryHash(readHeldAgentIdentity(heldSender.projectPath, callerId)) === deliveryHash(heldSender) : undefined;
+        const admitted = await queue(machine, body, targetId, direct, heldCurrent, heldSender, heldApproval);
+        if (admitted !== body.callId) {
+          const joined = deliveries.get().deliveries.find(record => record.callId === admitted)!;
+          prepared?.(admitted);
+          return { result: joined.result ?? queuedResult(admitted, `Delivery is ${joined.state}.`) };
+        }
+        // A prepared id is useful only after durable admission actually exists.
+        prepared?.(body.callId);
+        return { admission: { online, behind } };
+      } else if (!transport!.connected(machine)) {
+        if (READ_TOOLS.has(tool)) return { result: text(JSON.stringify({ status: 'offline', running: false, message: `${targetName} is on ${machineName}, which is offline.` }, null, 2)) };
+        if (FEDERATION_MANAGEMENT_TOOLS.has(tool)) return { result: offlineAnswer(transport!, machine) };
+        return { result: text(`${targetName} is on ${machineName}, which is offline, so this can't be done now.`, true) };
+      }
+      return { admission: undefined };
+    },
+    dispatch: async admission => {
+      if (!admission) return wake ? dispatchWakeCall(wake, body) : send(machine, body, machineName, authorize);
+      if (admission.online && (!admission.behind || body.heldMessage)) {
+        await flushOutbox(machine);
+        const finished = deliveries.get().deliveries.find((r) => r.callId === body.callId);
+        if (finished?.result) return finished.result;
+        if (finished?.reason === 'sleeping_held') return queuedResult(body.callId, `Held on ${machineName} until ${targetName} next wakes normally. It will not wake the agent and expires after 24 hours.`);
+      } else if (admission.online) void flushOutbox(machine).catch(logFlushError);
+      return undefined;
+    },
+    settle: (result, admission) => {
+      if (result) return result;
+      const taskId = typeof args.task_id === 'string' ? ` task_id=${args.task_id}.` : '';
+      return admission!.online
+        ? queuedResult(body.callId, `Queued for ${targetName} on ${machineName}, waiting for delivery.${taskId}`)
+        : queuedResult(body.callId, `${targetName} is on ${machineName}, which is offline. The message waits here until ${machineName} is back.${taskId}`);
+    },
+  });
 }
 
 /** Preflight only: never consumes an approval or starts a new operation. */
