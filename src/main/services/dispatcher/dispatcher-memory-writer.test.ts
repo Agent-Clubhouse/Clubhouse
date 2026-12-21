@@ -75,12 +75,13 @@ describe('write_memory and shared memory writes', () => {
     const file = path.join(root, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, topic('Original facts'));
+    const target = fs.realpathSync(file);
     const old = new Date('2026-10-01T12:00:00Z');
     const newer = new Date('2026-11-11T12:00:00Z');
     fs.utimesSync(file, old, old);
     const events: string[] = [];
     const stamp = vi.fn((staged: fs.PathLike) => {
-      expect(String(staged)).not.toBe(file);
+      expect(String(staged)).not.toBe(target);
       expect(path.basename(String(staged))).toMatch(/^\.freshness\.md\.tmp-/);
       events.push('stamp');
     });
@@ -88,7 +89,7 @@ describe('write_memory and shared memory writes', () => {
     hooks.onUtimesSync = stamp;
     hooks.onAsyncUtimes = asyncStamp;
     hooks.afterRename = (_from, to) => {
-      if (String(to) === file) {
+      if (fs.realpathSync(to) === target) {
         events.push('rename');
         expect(fs.statSync(file).mtimeMs).toBe(old.getTime());
         if (externalEdit) {
