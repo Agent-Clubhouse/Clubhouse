@@ -929,6 +929,16 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
       return previous;
     },
   });
+  let backupMode: number | undefined;
+  if (prior.state === 'good') {
+    backupMode = 0o600;
+    try {
+      const stats = await fsp.stat(file);
+      if (typeof stats?.mode === 'number') backupMode = stats.mode & 0o777;
+    } catch {
+      /* telemetry-exempt: keep the backup private when source permissions are unavailable. */
+    }
+  }
   precondition?.();
   // The backup and recovery copies below must not be committable by `git add -A` (#3623).
   if (prior.state !== 'missing') await ensureLocalExcludesOnce(projectPath);
@@ -937,6 +947,7 @@ async function writeSettings(projectPath: string, settings: ProjectSettings, pre
   await writeStateFileWithBackup(file, JSON.stringify(settings, null, 2), {
     backupPath: `${file}.bak`,
     backup: prior.state === 'good' ? { kind: 'body', body: prior.raw } : { kind: 'preserve' },
+    backupMode,
     precondition: precondition ? {
       prepare: async () => {},
       check: precondition,

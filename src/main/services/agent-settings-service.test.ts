@@ -1239,6 +1239,7 @@ describe('project settings last-good backups (#5485)', () => {
   const lastGood = '{ "agentDefaults": { "instructions": "last good" } }\n';
   const defaultReplaceFile = vi.mocked(replaceFile).getMockImplementation()!;
   let files: Map<string, string>;
+  let modes: Map<string, number>;
   let events: string[];
   let primaryReadError: NodeJS.ErrnoException | undefined;
   let failedDestination: string | undefined;
@@ -1247,6 +1248,7 @@ describe('project settings last-good backups (#5485)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     files = new Map();
+    modes = new Map();
     events = [];
     primaryReadError = undefined;
     failedDestination = undefined;
@@ -1261,7 +1263,7 @@ describe('project settings last-good backups (#5485)', () => {
     });
     vi.mocked(fsp.stat).mockImplementation(async (file) => {
       if (!files.has(String(file))) throw makeEnoent(String(file));
-      return {} as never;
+      return { mode: modes.get(String(file)) ?? 0o644 } as never;
     });
     vi.mocked(ensureLocalExcludesOnce).mockImplementation(async () => { events.push('exclude'); });
     vi.mocked(backupUnreadableFile).mockImplementation((file) => {
@@ -1273,11 +1275,12 @@ describe('project settings last-good backups (#5485)', () => {
       files.set(recovery, raw);
     });
     // Exercise the real state-file helper with a deterministic atomic publication boundary.
-    vi.mocked(replaceFile).mockImplementation(async (file, body, _mode, precondition) => {
+    vi.mocked(replaceFile).mockImplementation(async (file, body, mode, precondition) => {
       if (precondition) { await precondition.prepare(); precondition.check(); }
       events.push(file);
       if (file === failedDestination) throw new Error('synthetic publication failure');
       files.set(file, body);
+      if (mode !== undefined) modes.set(file, mode);
       if (file === backup) afterBackup?.();
     });
   });
@@ -1372,6 +1375,31 @@ describe('project settings last-good backups (#5485)', () => {
     expect(events).toEqual([primary]);
     expect(ensureLocalExcludesOnce).not.toHaveBeenCalled();
     expect(backupUnreadableFile).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps a private primary backup private when a broader backup already exists: %s', async (existingBackup) => {
+    files.set(primary, lastGood);
+    modes.set(primary, 0o600);
+    if (existingBackup) {
+      files.set(backup, 'older backup');
+      modes.set(backup, 0o644);
+    }
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'new' });
+    expect(files.get(backup)).toBe(lastGood);
+    expect(modes.get(backup)).toBe(0o600);
+    expect(vi.mocked(replaceFile).mock.calls.find(([file]) => file === backup)?.[2]).toBe(0o600);
+    expect(fsp.stat).toHaveBeenCalledExactlyOnceWith(primary);
+    expect(events).toEqual(['exclude', backup, primary]);
+  });
+
+  it.each(['empty', 'undefined', 'failed'] as const)('defaults to a private backup when the source stat is %s', async (result) => {
+    files.set(primary, lastGood);
+    if (result === 'failed') vi.mocked(fsp.stat).mockRejectedValue(new Error('stat failed'));
+    else vi.mocked(fsp.stat).mockResolvedValue((result === 'empty' ? {} : undefined) as never);
+    await writeProjectAgentDefaults(PROJECT, { instructions: 'new' });
+    expect(files.get(backup)).toBe(lastGood);
+    expect(modes.get(backup)).toBe(0o600);
+    expect(vi.mocked(replaceFile).mock.calls.find(([file]) => file === backup)?.[2]).toBe(0o600);
   });
 
   it('aborts publication when preserving unreadable primary bytes fails', async () => {
