@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true }>(),
   dispatcherName: 'Rosie',
   allowDispatcherSelf: false,
+  hasQueuedMessage: undefined as ((messageId: string) => boolean) | undefined,
   queuedMessages: [] as Array<{ messageId: string; queuedAt: number }>,
   chatState: undefined as string | undefined,
   transcript: undefined as ChatEvent[] | undefined,
@@ -63,6 +64,7 @@ vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () 
 vi.mock('../agent-runtime', () => {
   const runtime = {
     kind: 'chat', getState: () => h.chatState,
+    get hasQueuedMessage() { return h.hasQueuedMessage; },
     getPendingSnapshot: () => {
       const questions = new Set<string>();
       const permissions = new Set<string>();
@@ -229,6 +231,7 @@ beforeEach(async () => {
   h.sleepSeconds = 0;
   h.chatState = undefined;
   h.queuedMessages = [];
+  h.hasQueuedMessage = undefined;
   h.transcript = undefined;
   h.transcriptFailed = false;
   h.transcriptReads = 0;
@@ -987,6 +990,38 @@ describe('live queued message wiring (#5500)', () => {
     await flush();
     expect(h.deliver).toHaveBeenCalledTimes(runtimePresent ? 1 : 0);
     if (!runtimePresent) expect(actionHistory(action.id)).toEqual([]);
+  });
+
+  it.each([true, false])('prefers complete queue membership over the pruned snapshot (%s)', async (stillQueued) => {
+    h.chatState = 'running';
+    h.running.add('disp');
+    // Opposing snapshot data proves the membership method is authoritative in both directions.
+    h.queuedMessages = stillQueued ? [] : [{ messageId: 'oldest', queuedAt: Date.now() }];
+    const membership = vi.fn((messageId: string) => messageId === 'oldest' && stillQueued);
+    h.hasQueuedMessage = membership;
+    const action = createAction({ trigger, steps: [{ kind: 'message', agentId: 'disp', text: 'Queue needs attention' }] }, { kind: 'user' });
+    queueEvent('oldest');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(membership).toHaveBeenCalledWith('oldest');
+    expect(h.deliver).toHaveBeenCalledTimes(stillQueued ? 1 : 0);
+    if (stillQueued) expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('returns false without a runtime even when a complete membership fact would be true', async () => {
+    h.chatState = 'running';
+    const membership = vi.fn(() => true);
+    h.hasQueuedMessage = membership;
+    const action = createAction({ trigger, steps: [{ kind: 'message', agentId: 'disp', text: 'Queue needs attention' }] }, { kind: 'user' });
+    queueEvent('oldest');
+    stopActions();
+    h.chatState = undefined;
+    await startActions();
+    expect(h.saved.state).toMatchObject({ waits: [] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(membership).not.toHaveBeenCalled();
+    expect(actionHistory(action.id)).toEqual([]);
+    expect(h.deliver).not.toHaveBeenCalled();
   });
 
   it('unsubscribes on stop so stopped engines do not arm waits', () => {

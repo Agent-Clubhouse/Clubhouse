@@ -146,7 +146,12 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   isRunning: (id) => isAgentRunning(id),
   // Local queues and restart custody are in-memory. An absent runtime after app
   // relaunch is conclusive absence, so persisted waits must fail closed.
-  isMessageStillQueued: (id, messageId) => getAgentRuntime(id)?.getPendingSnapshot?.()?.queuedMessages?.some((message) => message.messageId === messageId) ?? false,
+  isMessageStillQueued: (id, messageId) => {
+    const runtime = getAgentRuntime(id);
+    if (!runtime) return false;
+    return runtime.hasQueuedMessage?.(messageId)
+      ?? runtime.getPendingSnapshot?.()?.queuedMessages?.some((message) => message.messageId === messageId) ?? false;
+  },
   sleepReason: (id) => isAgentRunning(id) ? undefined : lastSleepReason(id),
   isWaiting: (id) => {
     const runtime = getAgentRuntime(id);
