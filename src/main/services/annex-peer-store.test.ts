@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { syncBuiltinESMExports } from 'module';
 import { app } from 'electron';
 import type { AnnexPeer } from '../../shared/types';
 import * as peers from './annex-peers';
@@ -16,6 +15,22 @@ vi.mock('electron', async () => {
   return { app: Object.assign(new EventEmitter(), { getPath: vi.fn(() => '') }) };
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const mocked = { ...actual,
+    readFileSync: vi.fn(actual.readFileSync), writeFileSync: vi.fn(actual.writeFileSync),
+    fsyncSync: vi.fn(actual.fsyncSync), openSync: vi.fn(actual.openSync),
+    chmodSync: vi.fn(actual.chmodSync), renameSync: vi.fn(actual.renameSync),
+  };
+  return { ...mocked, default: mocked };
+});
+function restoreFileMocks(): void {
+  vi.restoreAllMocks();
+  vi.mocked(fs.readFileSync).mockReset(); vi.mocked(fs.writeFileSync).mockReset();
+  vi.mocked(fs.fsyncSync).mockReset(); vi.mocked(fs.openSync).mockReset();
+  vi.mocked(fs.chmodSync).mockReset(); vi.mocked(fs.renameSync).mockReset();
+}
+
 let directory: string;
 let file: string;
 const peer = (fingerprint = 'fixture-peer'): AnnexPeer => ({ fingerprint, publicKey: `public-${fingerprint}`,
@@ -24,7 +39,7 @@ const peer = (fingerprint = 'fixture-peer'): AnnexPeer => ({ fingerprint, public
   pairedAt: '2026-11-30T00:00:00.000Z', lastSeen: '2026-11-30T00:00:00.000Z' });
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
-  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-trust-store-'));
+  directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'annex-trust-store-')));
   file = path.join(directory, 'annex-peers.json');
   vi.mocked(app.getPath).mockReturnValue(directory);
   peers.resetForTests();
@@ -32,7 +47,7 @@ beforeEach(() => {
   resetKnownCertificatesForTests(memoryKnownCertificatesForTests());
 });
 afterEach(() => {
-  peers.resetForTests(); vi.restoreAllMocks(); syncBuiltinESMExports(); vi.useRealTimers();
+  peers.resetForTests(); restoreFileMocks(); vi.useRealTimers();
   fs.rmSync(directory, { recursive: true, force: true });
 });
 const writesTo = (spy: { mock: { calls: readonly (readonly unknown[])[] } }, target: string) => spy.mock.calls.filter((call) => call[1] === target).length;
@@ -118,13 +133,13 @@ describe('atomic Annex pairing trust', () => {
     expect(peers.listPeers()).toEqual(retained);
     expect(peers.getPeer('offline-machine')?.pairingId).toBe('test-pair');
     expect(peekPeerStoreProblem()).toBeUndefined();
-    const reads = vi.spyOn(fs, 'readFileSync'); const writes = vi.spyOn(fs, 'writeFileSync'); syncBuiltinESMExports();
+    const reads = vi.mocked(fs.readFileSync).mockClear(); const writes = vi.mocked(fs.writeFileSync).mockClear();
     const receipts: Array<{ current(): boolean }> = [];
     expect(peers.capturePeerPairingForDisplay('offline-machine', { receipts }).state).toBe('unavailable');
     expect(peers.readPeerMetadataForDisplay('offline-machine').state).toBe('ok');
     expect(receipts[0].current()).toBe(true);
     expect(reads).not.toHaveBeenCalled(); expect(writes).not.toHaveBeenCalled();
-    reads.mockRestore(); writes.mockRestore(); syncBuiltinESMExports();
+    reads.mockRestore(); writes.mockRestore();
     expect(fs.readFileSync(file)).toEqual(before);
   });
 
@@ -132,8 +147,8 @@ describe('atomic Annex pairing trust', () => {
     peers.addPeer(peer());
     const before = fs.readFileSync(file); const backup = fs.readFileSync(`${file}.bak`);
     if (failure === 'ENOSPC') {
-      const write = fs.writeFileSync;
-      vi.spyOn(fs, 'writeFileSync').mockImplementation((target, ...args) => {
+      const write = vi.mocked(fs.writeFileSync).getMockImplementation()!;
+      vi.mocked(fs.writeFileSync).mockClear().mockImplementation((target, ...args) => {
         if (typeof target === 'number') {
           fs.writeSync(target, '[truncated');
           throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
@@ -141,15 +156,37 @@ describe('atomic Annex pairing trust', () => {
         return write(target, ...args);
       });
     } else {
-      vi.spyOn(fs, 'fsyncSync').mockImplementation(() => { throw Object.assign(new Error('interrupted'), { code: 'EIO' }); });
+      vi.mocked(fs.fsyncSync).mockClear().mockImplementation(() => { throw Object.assign(new Error('interrupted'), { code: 'EIO' }); });
     }
-    syncBuiltinESMExports();
     expect(() => peers.addPeer(peer('new-peer'))).toThrow();
     expect(fs.readFileSync(file)).toEqual(before);
     expect(fs.readFileSync(`${file}.bak`)).toEqual(backup);
     expect(peers.getPeer('new-peer')).toBeUndefined();
     expect(peekPeerStoreProblem()?.code).toBe('write-failed');
     expect(fs.readdirSync(directory).sort()).toEqual(['annex-peers.json', 'annex-peers.json.bak']);
+  });
+
+  it('keeps the last-good backup when an observation primary publication fails', () => {
+    peers.addPeer(freshSavedPairing(peer()));
+    const before = fs.readFileSync(file); const backup = fs.readFileSync(`${file}.bak`);
+    const rename = vi.mocked(fs.renameSync).getMockImplementation()!;
+    vi.mocked(fs.renameSync).mockClear().mockImplementation((from, to) => {
+      if (to === file) throw Object.assign(new Error('primary publication failed'), { code: 'EIO' });
+      rename(from, to);
+    });
+    peers.updateLastSeen(peer().fingerprint);
+    expect(annexPeerStore().flush()).toBe(false);
+    expect(peekPeerStoreProblem()?.code).toBe('write-failed');
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readFileSync(`${file}.bak`)).toEqual(backup);
+    expect(fs.readdirSync(directory).sort()).toEqual(['annex-peers.json', 'annex-peers.json.bak']);
+  });
+
+  it('starts empty only when primary and backup are both missing', () => {
+    expect(peers.listPeers()).toEqual([]);
+    expect(peekPeerStoreProblem()).toBeUndefined();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.existsSync(`${file}.bak`)).toBe(false);
   });
 
   it('recovers a truncated main from its good backup and ignores an orphaned crash temp', () => {
@@ -166,12 +203,12 @@ describe('atomic Annex pairing trust', () => {
 
   it('neither follows nor removes an existing temp name on collision', () => {
     peers.addPeer(peer());
-    const bytes = fs.readFileSync(file); const open = fs.openSync;
+    const bytes = fs.readFileSync(file); const open = vi.mocked(fs.openSync).getMockImplementation()!;
     let collision: fs.PathLike | undefined;
-    vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+    vi.mocked(fs.openSync).mockClear().mockImplementation((target, flags, mode) => {
       if (flags === 'wx' && !collision) { collision = target; fs.writeFileSync(target, 'retained collision', { mode: 0o600 }); }
       return open(target, flags, mode);
-    }); syncBuiltinESMExports();
+    });
     expect(() => peers.addPeer(peer('new-peer'))).toThrow();
     expect(fs.readFileSync(file)).toEqual(bytes);
     expect(collision).toBeDefined();
@@ -181,7 +218,7 @@ describe('atomic Annex pairing trust', () => {
   it.each([false, true])('blocks all writes after unreadable main and backup (backup present: %s), until explicit reset', (hasBackup) => {
     fs.writeFileSync(file, '[truncated', { mode: 0o600 });
     if (hasBackup) fs.writeFileSync(`${file}.bak`, '{partial', { mode: 0o600 });
-    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
     expect(peers.listPeers()).toEqual([]);
     expect(peekPeerStoreProblem()?.code).toBe('unreadable');
     expect(peers.peekStatusPeers()).toBeNull();
@@ -210,15 +247,15 @@ describe('atomic Annex pairing trust', () => {
 
   it('creates main and backup temps private from the start, and flushes each file before rename and its directory after', () => {
     const sequence: string[] = []; const modes: number[] = [];
-    const open = fs.openSync; const sync = fs.fsyncSync; const rename = fs.renameSync;
-    vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+    const open = vi.mocked(fs.openSync).getMockImplementation()!; const sync = vi.mocked(fs.fsyncSync).getMockImplementation()!; const rename = vi.mocked(fs.renameSync).getMockImplementation()!;
+    vi.mocked(fs.openSync).mockClear().mockImplementation((target, flags, mode) => {
       const fd = open(target, flags, mode);
       if (flags === 'wx') modes.push(fs.fstatSync(fd).mode & 0o777);
       return fd;
     });
-    vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => { sequence.push(fs.fstatSync(fd).isDirectory() ? 'directory' : 'file'); sync(fd); });
-    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { sequence.push(to === file ? 'main-rename' : 'backup-rename'); rename(from, to); });
-    const chmod = vi.spyOn(fs, 'chmodSync'); syncBuiltinESMExports();
+    vi.mocked(fs.fsyncSync).mockClear().mockImplementation((fd) => { sequence.push(fs.fstatSync(fd).isDirectory() ? 'directory' : 'file'); sync(fd); });
+    vi.mocked(fs.renameSync).mockClear().mockImplementation((from, to) => { sequence.push(to === file ? 'main-rename' : 'backup-rename'); rename(from, to); });
+    const chmod = vi.mocked(fs.chmodSync).mockClear();
     peers.addPeer(peer());
     expect(sequence).toEqual(process.platform === 'win32' ? ['file', 'main-rename', 'file', 'backup-rename'] : ['file', 'main-rename', 'directory', 'file', 'backup-rename', 'directory']);
     expect(chmod).not.toHaveBeenCalled();
@@ -231,9 +268,9 @@ describe('atomic Annex pairing trust', () => {
 
   it.each(['refresh-failed', 'interrupted-before-refresh'])('never recovers revoked trust after %s and a subsequently corrupt main', (failure) => {
     peers.addPeer(peer('keep')); peers.addPeer(peer('revoked'));
-    const rename = fs.renameSync; const open = fs.openSync;
+    const rename = vi.mocked(fs.renameSync).getMockImplementation()!; const open = vi.mocked(fs.openSync).getMockImplementation()!;
     let mainCommitted = false;
-    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    vi.mocked(fs.renameSync).mockClear().mockImplementation((from, to) => {
       if (to === file) {
         expect(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')).invalid).toBe(true);
         rename(from, to); mainCommitted = true; return;
@@ -241,14 +278,14 @@ describe('atomic Annex pairing trust', () => {
       if (to === `${file}.bak` && mainCommitted && failure === 'refresh-failed') throw Object.assign(new Error('backup full'), { code: 'ENOSPC' });
       rename(from, to);
     });
-    vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+    vi.mocked(fs.openSync).mockClear().mockImplementation((target, flags, mode) => {
       if (mainCommitted && flags === 'wx' && failure === 'interrupted-before-refresh') throw Object.assign(new Error('interrupted'), { code: 'EIO' });
       return open(target, flags, mode);
-    }); syncBuiltinESMExports();
+    });
     expect(peers.removePeer('revoked')).toBe(true);
     expect(peekPeerStoreProblem()?.code).toBe('backup-failed');
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).map((row: AnnexPeer) => row.fingerprint)).toEqual(['keep']);
-    vi.restoreAllMocks(); syncBuiltinESMExports();
+    restoreFileMocks();
     fs.writeFileSync(file, '[{"fingerprint":');
     peers.resetForTests();
     expect(peers.listPeers()).toEqual([]);
@@ -260,34 +297,34 @@ describe('atomic Annex pairing trust', () => {
   it.each(['EMFILE', 'EACCES', 'EBUSY', 'EIO', 'EPERM'])('never overwrites a good main from an older backup after %s', (code) => {
     peers.addPeer(peer('a')); peers.addPeer(peer('b'));
     fs.writeFileSync(`${file}.bak`, JSON.stringify([peer('a')]), { mode: 0o600 });
-    const original = fs.readFileSync; const before = original(file);
-    const rename = vi.spyOn(fs, 'renameSync');
-    const reads = vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined);
+    const rename = vi.mocked(fs.renameSync).mockClear();
+    const reads = vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
       if (target === file) throw Object.assign(new Error('temporarily unavailable'), { code });
       return original(target, ...args);
     });
-    vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out'); syncBuiltinESMExports();
+    vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
     peers.resetForTests();
     expect(peers.listPeers()).toEqual([]);
     expect(peekPeerStoreProblem()?.code).toBe('read-failed');
     expect(reads.mock.calls.filter(([target]) => target === file)).toHaveLength(3);
     expect(reads.mock.calls.filter(([target]) => target === `${file}.bak`)).toHaveLength(0);
     expect(rename).not.toHaveBeenCalled();
-    expect(original(file)).toEqual(before);
+    expect(original(file, undefined)).toEqual(before);
   });
 
   it('retries a one-off EMFILE and retains the newer main unchanged', () => {
     peers.addPeer(freshSavedPairing(peer('a'))); peers.addPeer(freshSavedPairing(peer('b')));
     fs.writeFileSync(`${file}.bak`, JSON.stringify([peer('a')]));
-    const original = fs.readFileSync; const before = original(file); let failed = false;
-    vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined); let failed = false;
+    vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
       if (target === file && !failed) { failed = true; throw Object.assign(new Error('temporary'), { code: 'EMFILE' }); }
       return original(target, ...args);
     });
-    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
     peers.resetForTests();
     expect(peers.listPeers().map((row) => row.fingerprint)).toEqual(['a', 'b']);
-    expect(rename).not.toHaveBeenCalled(); expect(original(file)).toEqual(before);
+    expect(rename).not.toHaveBeenCalled(); expect(original(file, undefined)).toEqual(before);
   });
 
   const invalidSnapshots = [
@@ -299,7 +336,7 @@ describe('atomic Annex pairing trust', () => {
   it.each(invalidSnapshots.map((rows, index) => ({ rows, index })))('rejects schema-invalid recovery and proposed snapshot $index', ({ rows }) => {
     fs.writeFileSync(file, 'corrupt main', { mode: 0o600 });
     fs.writeFileSync(`${file}.bak`, JSON.stringify(rows), { mode: 0o600 });
-    const backup = fs.readFileSync(`${file}.bak`); const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const backup = fs.readFileSync(`${file}.bak`); const rename = vi.mocked(fs.renameSync).mockClear();
     expect(peers.listPeers()).toEqual([]); expect(peekPeerStoreProblem()?.code).toBe('unreadable');
     expect(rename).not.toHaveBeenCalled(); expect(fs.readFileSync(file, 'utf8')).toBe('corrupt main');
     expect(fs.readFileSync(`${file}.bak`)).toEqual(backup);
@@ -311,12 +348,12 @@ describe('atomic Annex pairing trust', () => {
   });
 
   it.runIf(process.platform === 'win32')('retries two Windows sharing violations before committing', () => {
-    const rename = fs.renameSync; let attempts = 0;
-    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    const rename = vi.mocked(fs.renameSync).getMockImplementation()!; let attempts = 0;
+    vi.mocked(fs.renameSync).mockClear().mockImplementation((from, to) => {
       if (to === file && ++attempts <= 2) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
       rename(from, to);
     });
-    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out'); syncBuiltinESMExports();
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
     peers.addPeer(peer());
     expect(attempts).toBe(3); expect(wait.mock.calls.map((args) => args[3])).toEqual([50, 100]);
     expect(peers.listPeers()).toEqual([peer()]);
@@ -330,13 +367,13 @@ describe('coalesced observations keep reconnects off synchronous disk writes', (
     // Illustration of the old one-write-per-observation design. This is not
     // an execution of the previous savePeers implementation.
     const legacyFile = path.join(directory, 'baseline-peers.json');
-    const legacyWrites = vi.spyOn(fs, 'writeFileSync');
+    const legacyWrites = vi.mocked(fs.writeFileSync).mockClear();
     for (let index = 0; index < 100; ++index) fs.writeFileSync(legacyFile,
       JSON.stringify([{ ...peer(), lastSeen: new Date(Date.parse('2026-12-01T00:00:00Z') + index * 100).toISOString() }], null, 2),
       { encoding: 'utf8', mode: 0o600 });
     const beforeMainWrites = legacyWrites.mock.calls.filter(([target]) => target === legacyFile).length;
     expect(beforeMainWrites).toBe(100);
-    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
     for (let index = 0; index < 100; ++index) {
       vi.setSystemTime(new Date(Date.parse('2026-12-01T00:00:00Z') + index * 100));
       peers.noteReached(peer().fingerprint, '192.168.1.28', 7432);
@@ -359,7 +396,7 @@ describe('coalesced observations keep reconnects off synchronous disk writes', (
   it('commits a trust change immediately with pending observations, clearing the scheduled flush', () => {
     peers.addPeer(peer());
     peers.updateLastSeen(peer().fingerprint);
-    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
     peers.addPeer({ ...peers.getPeer(peer().fingerprint)!, tlsCertificateFingerprint: 'pin-2', pairingId: 'pairing-2' });
     expect(writesTo(rename, file)).toBe(1);
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0]).toMatchObject({ tlsCertificateFingerprint: 'pin-2', pairingId: 'pairing-2', lastSeen: '2026-12-01T00:00:00.000Z' });
@@ -425,12 +462,12 @@ describe('Reset keeps a recovery copy of unreadable pairing files', () => {
   ])('refuses and leaves the originals when $name cannot be written', ({ failing, main, backup }) => {
     seed(main, backup);
     expect(peers.listPeers()).toEqual([]);
-    const open = fs.openSync;
-    const failure = vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+    const open = vi.mocked(fs.openSync).getMockImplementation()!;
+    const failure = vi.mocked(fs.openSync).mockClear().mockImplementation((target, flags, mode) => {
       if (flags === 'wx' && target === path.join(directory, failing)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
       return open(target, flags, mode);
     });
-    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
     expect(() => peers.resetPeerStore()).toThrow(/recovery copy/);
     expect(rename).not.toHaveBeenCalled();
     expect(bytesAt(file)).toEqual(main);
@@ -438,26 +475,26 @@ describe('Reset keeps a recovery copy of unreadable pairing files', () => {
     expect(() => peers.addPeer(peer())).toThrow(/unreadable/);
     expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', expect.any(String), { meta: { code: 'peer_store_recovery_copy_failed' } });
     // Once the copy can be written, the same Reset goes through.
-    failure.mockRestore(); syncBuiltinESMExports();
+    failure.mockRestore();
     peers.resetPeerStore();
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
   });
 
   it('refuses when a saved file cannot be read at all', () => {
     peers.addPeer(peer());
-    const original = fs.readFileSync; const before = original(file); const backup = original(`${file}.bak`);
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined); const backup = original(`${file}.bak`, undefined);
     peers.resetForTests();
     resetKnownCertificatesForTests(memoryKnownCertificatesForTests());
-    vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {
+    vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
       if (target === file) throw Object.assign(new Error('not permitted'), { code: 'EACCES' });
       return original(target, ...args);
     });
-    const rename = vi.spyOn(fs, 'renameSync');
-    vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out'); syncBuiltinESMExports();
+    const rename = vi.mocked(fs.renameSync).mockClear();
+    vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
     expect(() => peers.resetPeerStore()).toThrow(/recovery copy/);
     expect(rename).not.toHaveBeenCalled();
-    expect(original(file)).toEqual(before);
-    expect(original(`${file}.bak`)).toEqual(backup);
+    expect(original(file, undefined)).toEqual(before);
+    expect(original(`${file}.bak`, undefined)).toEqual(backup);
   });
 
   it('never overwrites an earlier recovery copy', () => {
