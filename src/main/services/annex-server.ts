@@ -4181,11 +4181,19 @@ async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatch
   const agentId = decodeURIComponent(match[1]);
   if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
   if (refuseIfTerminalReadRevoked(ctx)) return;
+  const isControllerShell = shellOwners.has(agentId) || detachedShells.has(agentId);
+  const startIncarnation = ctx.principal ? pairingIncarnationNow(ctx.principal.fingerprint) : '';
+  const readable = terminalReadableBy(agentId, ctx.principal);
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
-  const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
+  let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = readable
     ? await readBoundedPtyBuffer(agentId, 'pty:buffer')
     : await Promise.resolve(ptyManager.unknownBufferSnapshot());
   if (refuseIfTerminalReadRevoked(ctx)) return;
+  // A retired pairing's screen stays private even if its shell claim ended during the read.
+  if (readable && (isControllerShell || shellOwners.has(agentId) || detachedShells.has(agentId))
+    && (!ctx.principal || pairingIncarnationNow(ctx.principal.fingerprint) !== startIncarnation || !terminalReadableBy(agentId, ctx.principal))) {
+    snapshot = ptyManager.unknownBufferSnapshot();
+  }
   if (!snapshot) {
     sendJson(ctx.res, 503, { error: TERMINAL_UNAVAILABLE });
     return;

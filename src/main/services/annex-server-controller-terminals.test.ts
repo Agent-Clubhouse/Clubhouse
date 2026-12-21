@@ -1683,6 +1683,76 @@ describe('annex-server', () => {
             vi.mocked(ptyManagerModule.isShellBusy).mockReset();
           }
         });
+
+        it.each(['same pairing', 'new pairing', 'new pairing after claim removal', 'different owner', 'revoked'] as const)('rechecks a held /buffer read for %s', async (change) => {
+          let release: (() => void) | undefined;
+          let pending: ReturnType<typeof request> | undefined;
+          let restoreClaim: (() => void) | undefined;
+          try {
+            peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+            peers.set(OTHER_PHONE.fingerprint, freshSavedPairing({ ...OTHER_PHONE }));
+            const shells = fakeShells();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockReturnValue({ data: '', seq: 777 });
+            const { port, token } = await startAndPair();
+            const owner = await connectAs(PHONE);
+            const nextOwner = change === 'different owner' ? await connectAs(OTHER_PHONE) : undefined;
+            const id = 'held-pairing-shell';
+            expect(await spawn(owner, { sessionId: id, projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+            if (state === 'detached') {
+              drop(owner);
+              expect(annexServer._testing.detachedShells.has(id)).toBe(true);
+            } else {
+              expect(annexServer._testing.shellOwners.get(id)).toBe(owner);
+            }
+            vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockClear();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockClear();
+            release = shells.hold();
+            pending = request(port, 'GET', `/api/v1/agents/${id}/buffer`, undefined, authHeaders(token));
+            await vi.waitFor(() => expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledWith(id, expect.objectContaining({ maxEncodedBytes: expect.any(Number) })));
+
+            if (change === 'new pairing' || change === 'new pairing after claim removal') {
+              // A new incarnation with exactly the same fingerprint AND certificate pin.
+              peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+            }
+            if (change === 'new pairing after claim removal' || nextOwner) {
+              // Keep the queued screen available even after its old ownership claim is gone.
+              const detached = annexServer._testing.detachedShells.get(id);
+              if (detached) clearTimeout(detached.timer);
+              annexServer._testing.detachedShells.delete(id);
+              annexServer._testing.shellOwners.delete(id);
+              if (nextOwner) annexServer._testing.shellOwners.set(id, nextOwner as never);
+              else restoreClaim = () => { annexServer._testing.shellOwners.set(id, owner as never); };
+            }
+            if (change === 'revoked') peers.delete(PHONE.fingerprint);
+            expect(shells.procs.get(id)?.screen).toBe(AUTH_PROMPT);
+            release();
+            const buffer = await pending;
+            if (change === 'revoked') {
+              // Explicit revocation still precedes the opaque unknown-terminal response.
+              expect([401, 403]).toContain(buffer.status);
+              expect(buffer.body).not.toContain(AUTH_PROMPT);
+              expect(ptyManagerModule.unknownBufferSnapshot).not.toHaveBeenCalled();
+            } else {
+              const allowed = change === 'same pairing';
+              expect(buffer).toEqual({ status: 200, body: allowed ? AUTH_PROMPT : '' });
+              if (allowed) expect(ptyManagerModule.unknownBufferSnapshot).not.toHaveBeenCalled();
+              else expect(ptyManagerModule.unknownBufferSnapshot).toHaveBeenCalledOnce();
+            }
+          } finally {
+            release?.();
+            if (pending) await pending.catch(() => undefined);
+            // Let stop remove the reservation too, even when the test retired its public claim.
+            restoreClaim?.();
+            annexServer.stop();
+            vi.mocked(ptyManagerModule.spawnShell).mockReset();
+            vi.mocked(ptyManagerModule.isRunning).mockReset();
+            vi.mocked(ptyManagerModule.killShell).mockReset();
+            vi.mocked(ptyManagerModule.getShellCwd).mockReset();
+            vi.mocked(ptyManagerModule.write).mockReset();
+            vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockReset();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockReset();
+          }
+        });
       });
 
       it('SECURITY: the buffer route serves no other device\'s shell, answering as for an unknown id (R1)', async () => {
