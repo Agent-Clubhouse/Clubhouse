@@ -1,3 +1,4 @@
+import { deriveOperationPreload, type HostAvailabilityPreload } from '../shared/annex-operation-binding';
 import type { HumanGroupRolesView } from '../shared/human-group-roles';
 import type {
   GroupProjectCreateHost,
@@ -31,7 +32,6 @@ import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, Rem
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 import type { PairingRecoveryRequest, PairingRecoveryResult } from '../shared/annex-pairing-recovery';
 
-import type { HostAvailability, HostAvailabilityChange, HostAvailabilityResult, HostAvailabilityTarget } from '../shared/host-availability';
 import type { RemoteFileRequest, RemoteFileResults } from '../shared/annex-files';
 import type { RelationshipAction, RelationshipAdmission, RelationshipOutcome, RelationshipSelection, RelationshipView } from '../shared/remote-relationships';
 import type { AgentHelperTemplateTarget, AgentHelperTemplateView, AgentHelperTemplateChange, AgentHelperTemplateAdmission, AgentHelperTemplateReceipt } from '../shared/remote-agent-helper-template';
@@ -401,8 +401,8 @@ export const annexClient = {
     ipcRenderer.on(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener);
     return () => { ipcRenderer.removeListener(IPC.ANNEX_CLIENT.SATELLITE_EVENT, listener); };
   },
-  hostAvailability: (target: HostAvailabilityTarget): Promise<HostAvailability> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target),
-  changeHostAvailability: (target: HostAvailabilityTarget, change: HostAvailabilityChange): Promise<HostAvailabilityResult> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, target, change),
+  ...deriveOperationPreload<HostAvailabilityPreload>('host-availability',
+    (channel, ...args) => ipcRenderer.invoke(channel, ...args), IPC.ANNEX_CLIENT.HOST_AVAILABILITY),
 
   startupStatus: (fingerprint: string): Promise<import('../shared/startup-status').StartupStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.STARTUP_STATUS, fingerprint),

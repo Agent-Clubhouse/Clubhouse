@@ -1,3 +1,4 @@
+import { deriveOperationRequest, operationClientRefusal, operationDefinition } from '../../shared/annex-operation-binding';
 import { selectedHostRequest, selectedHostErrorCode, marketplaceErrorCode } from './annex-selected-host-request';
 import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER } from './backoff-constants';
 import { isRemoteHookRequest, isRemoteHookReply, HOOK_REMOTE_LIMITS, type RemoteHookRequest, type RemoteHookReply } from '../../shared/remote-managed-hooks';
@@ -7421,11 +7422,12 @@ export async function patchHostAvailability(fingerprint: string, change: HostAva
   return requestAvailability(fingerprint, change, signal) as Promise<HostAvailabilityResult>;
 }
 async function requestAvailability(fingerprint: string, change?: HostAvailabilityChange, signal?: AbortSignal): Promise<HostAvailability | HostAvailabilityResult> {
-  const response = await requestSatelliteRaw(fingerprint, { method: change ? 'PATCH' : 'GET', path: '/api/v1/app/availability',
+  const operation = operationDefinition(change ? 'host-availability.change' : 'host-availability.read');
+  const response = await requestSatelliteRaw(fingerprint, { ...deriveOperationRequest(operation, change),
     timeoutMs: 15_000, maxResponseBytes: 16 * 1024, signal,
-    ...(change && { body: JSON.stringify(change), headers: { 'content-type': 'application/json' } }),
   });
-  if (response.status !== 200) throw new Error(response.status === 404 ? 'availability_not_supported' : response.status === 409 ? 'availability_changed' : 'availability_unconfirmed');
+  const refusal = operationClientRefusal(operation, response.status);
+  if (refusal) throw refusal;
   const value = JSON.parse(response.body.toString('utf8'));
   if (change ? !value || !['applied', 'unchanged', 'unconfirmed'].includes(value.outcome) || !isHostAvailability(value.availability)
     || value.reason !== undefined && !['os-approval-required', 'os-state-unconfirmed', 'os-change-unconfirmed'].includes(value.reason) : !isHostAvailability(value)) {

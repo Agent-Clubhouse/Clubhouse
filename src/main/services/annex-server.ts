@@ -1,3 +1,5 @@
+import { deriveOperationRouteRows, deriveOperationCurrent, operationControllerRefused, operationRequestMaxBytes, operationRefusalStatus } from '../../shared/annex-operation-binding';
+import type { AnnexOperationDefinition } from '../../shared/annex-operations-contract';
 import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
 import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
@@ -1444,14 +1446,14 @@ function isBodyTooLarge(err: unknown): boolean {
 }
 
 /** A body over the 1 MB cap: drained, then answered with a 413 the client can read. Never its content. */
-function refuseOversizedBody(req: http.IncomingMessage, res: http.ServerResponse): void {
-  appLog('core:annex', 'warn', 'Annex request body too large', { meta: { method: req.method, path: req.url?.split('?')[0], maxBytes: MAX_BODY_SIZE } });
-  sendJsonAndDrain(req, res, 413, { error: 'too_large', maxBytes: MAX_BODY_SIZE });
+function refuseOversizedBody(req: http.IncomingMessage, res: http.ServerResponse, maxBytes = MAX_BODY_SIZE): void {
+  appLog('core:annex', 'warn', 'Annex request body too large', { meta: { method: req.method, path: req.url?.split('?')[0], maxBytes } });
+  sendJsonAndDrain(req, res, 413, { error: 'too_large', maxBytes });
 }
 
 /** The request body as text, at most MAX_BODY_SIZE bytes; over that it rejects with a `too_large` MobileUploadError. */
-function readBody(req: http.IncomingMessage): Promise<string> {
-  return readCappedBody(req, MAX_BODY_SIZE).then((body) => body.toString());
+function readBody(req: http.IncomingMessage, maxBytes = MAX_BODY_SIZE): Promise<string> {
+  return readCappedBody(req, maxBytes).then((body) => body.toString());
 }
 
 function parseJsonBody(raw: string): Record<string, unknown> | null {
@@ -1465,14 +1467,15 @@ function parseJsonBody(raw: string): Record<string, unknown> | null {
 function readJsonBody(
   ctx: AnnexRouteContext,
   handler: (body: Record<string, unknown>) => void | Promise<void>,
+  maxBytes = MAX_BODY_SIZE,
 ): void {
   const { req, res } = ctx;
   const operation = (async () => {
     let raw: string;
     try {
-      raw = await readBody(req);
+      raw = await readBody(req, maxBytes);
     } catch (err) {
-      if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res); return; }
+      if (isBodyTooLarge(err) && !res.headersSent && !res.destroyed && !res.writableEnded) { refuseOversizedBody(req, res, maxBytes); return; }
       appLog('core:annex', 'error', 'readBody failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
       if (res.writableEnded || res.destroyed) return;
       if (res.headersSent) { res.destroy(); return; }
@@ -4818,38 +4821,35 @@ async function handleHumanHelperSettingsRoute(ctx: AnnexRouteContext, match: Reg
   }
 }
 
-async function handleHostAvailabilityRoute(ctx: AnnexRouteContext): Promise<void> {
+async function handleHostAvailabilityRoute(ctx: AnnexRouteContext, operation: AnnexOperationDefinition): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
-  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  if (operationControllerRefused(operation, ctx.requireMtls, () => ctx.req.resume())) return;
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
   const pairing = humanPairings.capture(principal.fingerprint);
-  const current = () => {
-    if (!server || tlsServer !== server || serverGeneration !== generation || !pairing.current()
-      || ctx.res.destroyed || ctx.req.socket?.destroyed || !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) {
-      throw new HostAvailabilityError('availability_authorization_changed');
-    }
-  };
+  const current = deriveOperationCurrent(operation,
+    () => !!server && tlsServer === server && serverGeneration === generation && pairing.current()
+      && !ctx.res.destroyed && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req),
+    () => ctx.reauthorize().ok,
+    () => new HostAvailabilityError('availability_authorization_changed'));
   const refuse = (error: unknown) => {
     if (ctx.res.destroyed || ctx.res.writableEnded) return;
     const code = error instanceof HostAvailabilityError ? error.code : 'availability_unconfirmed';
-    sendJson(ctx.res, code === 'availability_authorization_changed' ? 403
-      : code === 'availability_changed' || code === 'availability_unreadable' || code === 'availability_outcome_unknown' ? 409
-        : code === 'availability_unsupported' ? 422 : code === 'invalid_availability_change' ? 400 : 500, { error: code });
+    sendJson(ctx.res, operationRefusalStatus(operation, code), { error: code });
   };
   try {
     current();
     const host = await import('./host-availability-host');
     current();
-    if (ctx.method === 'GET') { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, 200, view); return; }
+    if (!operation.request) { const view = host.hostAvailability.read(); current(); sendJson(ctx.res, operation.response.status, view); return; }
     readJsonBody(ctx, async body => {
       try {
         current();
         const peer = findPairedPeer(principal.fingerprint)!;
         const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () => host.changeHostAvailability(body, current));
         current();
-        sendJson(ctx.res, 200, result);
+        sendJson(ctx.res, operation.response.status, result);
       } catch (error) { refuse(error); }
-    });
+    }, operationRequestMaxBytes(operation));
   } catch (error) { refuse(error); }
 }
 
@@ -11495,8 +11495,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/projects\/([^/]+)\/(settings)$/, handler: handleProjectManagementRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/settings$/, handler: handleAppSettingsRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
-  { method: 'PATCH', pattern: /^\/api\/v1\/app\/availability$/, handler: handleHostAvailabilityRoute },
+  ...deriveOperationRouteRows('host-availability', handleHostAvailabilityRoute),
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/capabilities$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'capabilities', match) },
   { method: 'GET', pattern: /^\/api\/v1\/relationships\/view(\?.*)?$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'view', match) },
   { method: 'POST', pattern: /^\/api\/v1\/relationships\/admission$/, handler: (ctx, match) => handleRelationshipsRoute(ctx, 'admit', match) },

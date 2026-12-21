@@ -1,3 +1,4 @@
+import { deriveOperationRouteRows } from './annex-operation-binding';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
@@ -41,6 +42,7 @@ describe('paired-computer operation catalog (#5475)', () => {
       { refusals: [{ status: 399, code: 'invalid' }] },
       { refusals: [{ status: 600, code: 'invalid' }] },
       { refusals: [{ status: 400.5, code: 'invalid' }] },
+      { binding: { ipcChannel: '', preloadMethod: 'method', clientFallbackError: 'unconfirmed', clientRefusals: {} } },
       { request: { $ref: '#/$defs/missing' } }, { request: { $ref: '' } },
       { response: { status: 200, body: { $ref: 'https://elsewhere/schema' } } },
     ];
@@ -61,6 +63,11 @@ describe('paired-computer operation catalog (#5475)', () => {
     const source = readFileSync('src/main/services/annex-server.ts', 'utf8');
     const routes = [...source.matchAll(/\{ method: '(GET|POST|PATCH|DELETE)', pattern: \/(.+)\/, handler:/g)]
       .map(match => ({ method: match[1], pattern: new RegExp(match[2]) }));
+    // Resolve only explicit family spreads from the real table, using the same derivation as production.
+    for (const match of source.matchAll(/\.\.\.deriveOperationRouteRows\('([^']+)', ([A-Za-z]\w*)\)/g)) {
+      expect(source).toContain(`async function ${match[2]}(`);
+      routes.push(...deriveOperationRouteRows(match[1], async () => {}));
+    }
     // RegExp.source may escape slashes that the equivalent literal leaves inside a character class.
     const normalize = (pattern: RegExp) => pattern.source.replace(/\\\//g, '/');
     for (const def of ANNEX_OPERATION_DEFINITIONS) {
