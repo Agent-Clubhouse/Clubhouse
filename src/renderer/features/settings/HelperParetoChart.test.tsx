@@ -206,7 +206,7 @@ describe('HelperParetoChart (#6101)', () => {
     if (kind === 'downward') expect(Number(segment.getAttribute('y2'))).toBeGreaterThan(Number(segment.getAttribute('y1')));
     showData();
     expect(row(claude, 'medium')).toHaveTextContent('Higher cost; no measured rubric score gain (Easy → Medium)');
-    expect(row(claude, 'medium')).toHaveTextContent('Strictly dominated by Claude Code Easy (same provider)');
+    expect(row(claude, 'medium')).toHaveTextContent('Strictly dominated on rubric score and cost by Claude Code Easy (same provider)');
   });
 
   it('identifies cross-provider domination while keeping undominated tradeoffs clear', () => {
@@ -218,9 +218,9 @@ describe('HelperParetoChart (#6101)', () => {
     expect(screen.getByText(/Dotted rings mark strictly dominated tiers/)).toBeVisible();
     expect(screen.queryByText(/Dashed segments/)).toBeNull();
     fireEvent.click(plottedPoint(/^Codex Medium/));
-    expect(inspection()).toHaveTextContent('Strictly dominated by Claude Code Medium (cross-provider)');
+    expect(inspection()).toHaveTextContent('Strictly dominated on rubric score and cost by Claude Code Medium (cross-provider)');
     showData();
-    expect(row(codex, 'medium')).toHaveTextContent('Strictly dominated by Claude Code Medium (cross-provider)');
+    expect(row(codex, 'medium')).toHaveTextContent('Strictly dominated on rubric score and cost by Claude Code Medium (cross-provider)');
     expect(row(claude, 'medium')).not.toHaveTextContent(/dominated|Higher cost/);
     expect(row(claude, 'easy')).not.toHaveTextContent(/dominated|Higher cost/);
   });

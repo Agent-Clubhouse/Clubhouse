@@ -149,7 +149,7 @@ function pointWarnings(point: ParetoPoint, view: ParetoView, metricLabel: string
     .map(({ from, to }) => `${regressionWarning(metricLabel)} (${TIERS[from.tier]} → ${TIERS[to.tier]}).`);
   const dominations = view.dominations.filter(({ dominated }) => pointKey(dominated) === pointKey(point))
     .map(({ dominating, sameProvider }) =>
-      `Strictly dominated by ${pointName(dominating)} (${sameProvider ? 'same provider' : 'cross-provider'}).`);
+      `Strictly dominated on ${metricLabel.toLowerCase()} and cost by ${pointName(dominating)} (${sameProvider ? 'same provider' : 'cross-provider'}).`);
   return [...regressions, ...dominations];
 }
 
