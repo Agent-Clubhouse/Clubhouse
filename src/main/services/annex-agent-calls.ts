@@ -2966,17 +2966,31 @@ export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOut
   const generation = lifecycle;
   const run = (async () => {
     let outcome: DirectionSyncOutcome = 'failed';
+    // Bounded, so a route that keeps changing ends 'failed' and the caller's timed retry takes over.
+    const MAX_GENERATION_RETRIES = 2;
+    let generationRetries = 0;
+    let retryGeneration = false;
     try {
       do {
+        retryGeneration = false;
         syncAgain.delete(machine);
-        const connection = transport;
-        const connectionGeneration = connection?.connectionGeneration?.(machine);
-        outcome = await queueConnectionExchange(machine, async () => generation === lifecycle ? exchangeShare(machine) : 'failed');
-        // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
-        // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
-        if (outcome === 'failed' && connection && transport === connection && connection.connected(machine)
-          && connection.connectionGeneration?.(machine) !== connectionGeneration) syncAgain.add(machine);
-      } while (generation === lifecycle && syncAgain.has(machine));
+        outcome = await queueConnectionExchange(machine, async () => {
+          if (generation !== lifecycle) return 'failed';
+          // Sampled here, not before queueing: a change while waiting in the queue doesn't retire this pass.
+          const activeTransport = transport;
+          const beforeGeneration = activeTransport?.connectionGeneration?.(machine);
+          const result = await exchangeShare(machine);
+          // A reconnect can answer over the reverse link first, then move to the direct connection mid-pass.
+          // That retires the pass, and nothing else reconnects: send it again so waiting messages can go.
+          if (result === 'failed' && generation === lifecycle && generationRetries < MAX_GENERATION_RETRIES
+            && activeTransport && transport === activeTransport && activeTransport.connected(machine)
+            && activeTransport.connectionGeneration?.(machine) !== beforeGeneration) {
+            generationRetries++;
+            retryGeneration = true;
+          }
+          return result;
+        });
+      } while (generation === lifecycle && (retryGeneration || syncAgain.has(machine)));
       return outcome;
     } finally {
       if (generation === lifecycle) syncing.delete(machine);

@@ -222,6 +222,19 @@ describe('reconnecting with messages waiting', () => {
     expect(posts.map((p) => p.path)).toEqual([CONNECTIONS, CONNECTIONS, AGENT_CALL]);
   });
 
+  it('stops sending again when the connection changes under every pass', async () => {
+    respond = (urlPath, body) => {
+      if (urlPath !== CONNECTIONS) return delivered(body);
+      // Churn stops after ten passes, so an unbounded retry fails the assertion instead of hanging.
+      if (sentDirections().length <= 10) generation++;
+      return answer([]);
+    };
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    // The first pass and two automatic retries.
+    expect(posts.map((p) => p.path)).toEqual([CONNECTIONS, CONNECTIONS, CONNECTIONS]);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+  });
+
   it('does not send the pass again when it fails on an unchanged connection', async () => {
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? { status: 500, body: {} } : delivered(body));
     expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
