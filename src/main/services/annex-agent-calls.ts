@@ -41,6 +41,7 @@ import { HumanPairingLifetimes } from './annex-human-pairing';
 import { onDevicePresenceChanged } from './annex-device-signal';
 import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
+import { createPeerReconnectScheduler, type PeerReconnectScheduler, type PeerReconnectSubscription } from './peer-reconnect-scheduler';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { networkEnabled } from './annex-settings';
@@ -1507,21 +1508,14 @@ function transient(status: number, body: unknown, queuedAt: string): boolean {
 }
 
 const flushing = new Map<string, { generation: number; promise: Promise<void> }>();
-const retryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; at: number }>();
+let reconnectSubscription: PeerReconnectSubscription | undefined;
+let stopReconnect: (() => void) | undefined;
 
 function retryLater(machine: string, delay = RETRY_MS): void {
   for (const item of waitingFor(machine)) {
     if (item.body.heldMessage) delay = Math.min(delay, Math.max(1, Date.parse(item.body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS - Date.now()));
   }
-  const at = Date.now() + delay;
-  const pending = retryTimers.get(machine);
-  if (pending && pending.at <= at) return;
-  if (pending) clearTimeout(pending.timer);
-  const timer = setTimeout(() => {
-    retryTimers.delete(machine);
-    void syncThenFlush(machine);
-  }, delay);
-  retryTimers.set(machine, { timer, at });
+  reconnectSubscription?.scheduleRetry(machine, delay, { keepEarlier: true });
 }
 
 function logFlushError(err: unknown): void {
@@ -1642,15 +1636,19 @@ async function expireHeldSourceMessages(machine: string): Promise<void> {
 
 /** Connections first, so the other machine has the links its messages need; then what waited. */
 async function syncThenFlush(machine: string): Promise<void> {
+  const generation = lifecycle;
   try {
     await expireHeldSourceMessages(machine);
+    if (generation !== lifecycle) return;
     // Paused directions (Annex Network membership off at either end) don't hold back what waited.
-    if (await syncDirectionsOutcome(machine) !== 'failed') await flushOutbox(machine);
+    const outcome = await syncDirectionsOutcome(machine);
+    if (generation !== lifecycle) return;
+    if (outcome !== 'failed') await flushOutbox(machine);
     else if (waitingFor(machine).length > 0) retryLater(machine);
   } catch (err) {
     // telemetry-exempt: logged; the next connect or retry tries again.
     appLog('core:annex', 'warn', 'Could not catch up with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    if (waitingFor(machine).length > 0) retryLater(machine);
+    if (generation === lifecycle && waitingFor(machine).length > 0) retryLater(machine);
   }
 }
 
@@ -1683,14 +1681,12 @@ export async function flushOutbox(machine: string): Promise<void> {
     // even if an unrelated lane already has a much later timer.
     if (generation === lifecycle) {
       if (waitingFor(machine).length > 0) {
-        if (failed || !retryTimers.has(machine)) retryLater(machine);
+        if (failed || !reconnectSubscription?.hasRetry(machine)) retryLater(machine);
       } else {
         // Nothing is left, even if a later notice step failed: a fallback set
         // by an earlier interrupted pass must not run a spurious sync and empty
         // flush. Failure notices keep their own retry timer.
-        const pending = retryTimers.get(machine);
-        if (pending) clearTimeout(pending.timer);
-        retryTimers.delete(machine);
+        reconnectSubscription?.cancelRetry(machine);
       }
     }
   }
@@ -3227,6 +3223,7 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
 // ── Startup ────────────────────────────────────────────────────────────────
 
 export interface StartAgentCallsOptions {
+  reconnect?: PeerReconnectScheduler;
   groupReceiver?: GroupCallReceiver;
   wakeReceiver?: WakeGrantReceiver;
   /** Separate read callback; receives only the authenticated RemoteCaller context. */
@@ -3297,7 +3294,18 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   const offDispatcherReadPairings = onDevicePresenceChanged(() => dispatcherReadPairings.observe());
   const offPairingRenewed = onPairingRenewed(renewAgentReadPairings);
   const offDirectionPause = watchDirectionPause();
-  const offConnected = options.transport.onConnected((machine) => { void syncThenFlush(machine); });
+  stopReconnect?.();
+  const reconnectScheduler = options.reconnect ?? createPeerReconnectScheduler((listener) => options.transport.onConnected(listener));
+  const subscription = reconnectScheduler.subscribe({
+    onReachable: (machine) => { void syncThenFlush(machine); },
+  });
+  reconnectSubscription = subscription;
+  stopReconnect = () => {
+    subscription.unsubscribe();
+    if (!options.reconnect) reconnectScheduler.stop();
+    reconnectSubscription = undefined;
+    stopReconnect = undefined;
+  };
   // A change here to a direction with another machine is sent to it at once, when connected.
   const offChanged = onConnectionGrantsChanged((from, to) => {
     sweepWakeCalls();
@@ -3307,11 +3315,18 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     if (self && direction) for (const machine of peersFor(direction, self)) void syncDirectionsWith(machine);
   });
   void (async () => {
-    for (const machine of new Set(deliveries.get().outbox.map(item => item.machine))) await expireHeldSourceMessages(machine);
+    for (const machine of new Set(deliveries.get().outbox.map(item => item.machine))) {
+      if (generation !== lifecycle) return;
+      await expireHeldSourceMessages(machine);
+    }
+    if (generation !== lifecycle) return;
     kickHeldMessages();
     await notifyFailures();
     const members = federation ? annexPeers.listPeers().filter((p) => p.role === 'member' && p.kind !== 'phone').map((p) => p.fingerprint.toLowerCase()) : [];
-    for (const machine of new Set([...members, ...deliveries.get().outbox.map((i) => i.machine)])) await syncThenFlush(machine);
+    for (const machine of new Set([...members, ...deliveries.get().outbox.map((i) => i.machine)])) {
+      if (generation !== lifecycle) return;
+      await syncThenFlush(machine);
+    }
   })().catch(logFlushError);
   return () => {
     offGroupPairings();
@@ -3324,7 +3339,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     lifecycle++;
     projectReadHandles.clear(); sweepProjectReadHandles();
     actionsReadHandles.clear(); sweepActionsReadHandles();
-    offConnected();
+    stopReconnect?.();
     offProjectReadPairings();
     offActionsPairings();
     offDispatcherReadPairings();
@@ -3368,8 +3383,7 @@ export function _resetAgentCallsForTesting(): void {
   flushing.clear();
   syncing.clear();
   syncAgain.clear();
-  for (const pending of retryTimers.values()) clearTimeout(pending.timer);
-  retryTimers.clear();
+  reconnectSubscription?.cancelAllRetries();
   if (noticeRetryTimer) clearTimeout(noticeRetryTimer);
   noticeRetryTimer = undefined;
   notifyingFailures = undefined;

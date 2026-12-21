@@ -73,6 +73,7 @@ import { startHandoffs } from '../services/handoff-host';
 import { addCardConnection, listConnectionPickerTargets, startCardConnections } from '../services/connection-card';
 import type { AddCardConnection } from '../../shared/connection-picker';
 import { startGroupProjectNetwork } from '../services/group-project-network';
+import { createPeerReconnectScheduler, type PeerReconnectScheduler } from '../services/peer-reconnect-scheduler';
 import { groupProjectRemoteCreate } from '../services/group-project-remote-create';
 import * as annexEventBus from '../services/annex-event-bus';
 import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
@@ -510,6 +511,9 @@ let stopWatchingOrchestratorConnections: (() => void) | null = null;
 let stopWatchingDispatcherWires: (() => void) | null = null;
 let stopWatchingAgentCards: (() => void) | null = null;
 let stopWatchingDispatcherConnections: (() => void) | null = null;
+let peerReconnectScheduler: PeerReconnectScheduler | undefined;
+let stopAgentCalls: (() => void) | undefined;
+let stopGroupProjectNetwork: (() => void) | undefined;
 let stopProjectLinksNetwork: (() => void) | undefined;
 let stopLinkedProjectStateNetwork: (() => void) | undefined;
 let stopFederationControllerNetwork: (() => void) | undefined;
@@ -571,7 +575,11 @@ export function restorePersistedBindings(): Promise<void> {
     stopWatchingDispatcherPresence = watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine));
     // And its memory pages for them, keyed by machine-qualified address.
     stopWatchingPeerPages = watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged });
-    startAgentCalls({
+    const onConnected = (listener: (machine: string) => void) => annexClient.onMachineReachable(listener);
+    const reconnect = createPeerReconnectScheduler(onConnected);
+    peerReconnectScheduler = reconnect;
+    stopAgentCalls = startAgentCalls({
+      reconnect,
       ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
       wakeReceiver: nativeWakeGrantReceiver,
       remoteDispatcher: federationReceiver,
@@ -601,7 +609,7 @@ export function restorePersistedBindings(): Promise<void> {
         connectionGeneration: (machine) => annexClient.getSatellite(machine)?.connectionGeneration,
         lastHeardAt: (machine) => annexClient.getSatellite(machine)?.snapshotAt,
         machineName: (machine) => annexClient.machineAlias(machine),
-        onConnected: (listener) => annexClient.onMachineReachable(listener),
+        onConnected,
       },
       runTool: runAgentToolForRemoteCaller,
       configReader: { isDispatcher: isConfigDispatcher, read: readConfigForRemoteCaller },
@@ -618,10 +626,11 @@ export function restorePersistedBindings(): Promise<void> {
     stopFederatedRequests = startFederatedRequests();
     const computerMembers = () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter(isNetworkComputer);
     const replicaOptions: ReplicaNetworkOptions = {
+      reconnect,
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body, { maxResponseBytes: 1024 * 1024 }),
-        onConnected: (listener) => annexClient.onMachineReachable(listener),
+        onConnected,
       },
       isMember: (machine) => networkEnabled() && isNetworkComputer(machine),
       members: () => networkEnabled() ? computerMembers() : [],
@@ -643,11 +652,12 @@ export function restorePersistedBindings(): Promise<void> {
       onLegacyPeer: syncLegacyFederationController,
     });
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
-    startGroupProjectNetwork({
+    stopGroupProjectNetwork = startGroupProjectNetwork({
+      reconnect,
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body, options) => annexClient.postToMachine(machine, urlPath, body, options),
-        onConnected: (listener) => annexClient.onMachineReachable(listener),
+        onConnected,
         machineName: (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine.toLowerCase())?.alias,
       },
       isMember: (machine) => isNetworkComputer(machine),
@@ -703,19 +713,29 @@ export function restorePersistedBindings(): Promise<void> {
   });
 }
 
-/** For testing only: reset the registration guard so handlers can be re-registered. */
 let stopWatchingCardConnections: (() => void) | null = null;
 
-export function _resetHandlersForTesting(): void {
-  handlersRegistered = false;
-  persistedSourcesRegistered = false;
-  stopWatchingFederation?.();
+export function stopPeerNetworks(): void {
+  peerReconnectScheduler?.stop();
+  peerReconnectScheduler = undefined;
+  stopAgentCalls?.();
+  stopAgentCalls = undefined;
+  stopGroupProjectNetwork?.();
+  stopGroupProjectNetwork = undefined;
   stopProjectLinksNetwork?.();
   stopProjectLinksNetwork = undefined;
   stopLinkedProjectStateNetwork?.();
   stopLinkedProjectStateNetwork = undefined;
   stopFederationControllerNetwork?.();
   stopFederationControllerNetwork = undefined;
+}
+
+/** For testing only: reset the registration guard so handlers can be re-registered. */
+export function _resetHandlersForTesting(): void {
+  handlersRegistered = false;
+  persistedSourcesRegistered = false;
+  stopWatchingFederation?.();
+  stopPeerNetworks();
   stopFederatedRequests?.();
   stopFederatedRequests = undefined;
   stopWatchingFederation = null;

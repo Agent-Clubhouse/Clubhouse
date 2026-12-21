@@ -25,6 +25,7 @@ type Answer = { status: number; body: unknown };
 /** B's network service, its requests answered by A. `link.connected` starts false, so startup does nothing. */
 async function startOnB(members: string[] = [A.fp]) {
   const link = { connected: false };
+  let onReachable: ((machine: string) => void) | undefined;
   const post = vi.fn(async (_machine: string, path: string, body: Record<string, unknown>): Promise<Answer> => {
     if (path === GROUP_PROJECT_SYNC_PATH) {
       return { status: 200, body: wire(await as(A, (h) => h.groupProjectHost.networkSnapshot(readSyncRequest(wire(body))))) };
@@ -38,7 +39,13 @@ async function startOnB(members: string[] = [A.fp]) {
   const { startGroupProjectNetwork } = await import('./group-project-network');
   await as(B, async () => {
     stop = startGroupProjectNetwork({
-      transport: { connected: () => link.connected, machineName: () => 'Desk', onConnected: () => () => {}, post },
+      transport: {
+        connected: () => link.connected, machineName: () => 'Desk', post,
+        onConnected: (listener) => {
+          onReachable = listener;
+          return () => { onReachable = undefined; };
+        },
+      },
       isMember: () => true,
       members: () => members,
       onMembershipChanged: () => () => {},
@@ -54,7 +61,7 @@ async function startOnB(members: string[] = [A.fp]) {
   };
   /** A pass skips a computer still being caught up, so the next one must not be run before this one has finished. */
   const finishedPass = async () => { await pass(); await settled(); };
-  return { link, post, answer, sent, settled, finishedPass };
+  return { link, post, answer, sent, settled, finishedPass, reconnect: () => onReachable?.(A.fp) };
 }
 
 /** One periodic pass, run as B. */
@@ -64,6 +71,26 @@ const copy = async (id: string) => (await as(B, (h) => h.groupProjectHost.get(id
 const post = (id: string, body: string) => as(B, (h) => h.groupProjectHost.post(id, 'user', 'work', body));
 
 describe('network group projects: the periodic pass (#4435)', () => {
+  it('delivers a queued write on reconnect before the periodic pass runs', async () => {
+    const id = await sharedProject();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const b = await startOnB();
+    expect((await post(id, 'queued offline')).pending).toBeDefined();
+    expect(b.post).not.toHaveBeenCalled();
+
+    b.link.connected = true;
+    await as(B, async () => {
+      b.reconnect();
+      // Start the chained catch-up before collecting its outbox promise.
+      await Promise.resolve();
+      await b.settled();
+    });
+
+    expect(b.sent(GROUP_PROJECT_WRITE_PATH)).toHaveLength(1);
+    expect(await hostBodies(id)).toEqual(['queued offline']);
+    expect((await copy(id)).network).toMatchObject({ waitingWrites: 0 });
+  });
+
   it('delivers a write that was never dispatched, with the link still up and no notice', async () => {
     const id = await sharedProject();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

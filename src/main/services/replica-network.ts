@@ -10,6 +10,7 @@
  * cursor, on connect, reconnect, membership change and local change.
  */
 import { appLog } from './log-service';
+import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
 
 export interface ReplicaChange { source?: string; recordsChanged: boolean }
 type ReplicaPage<R> = { records: R[]; next?: string };
@@ -43,6 +44,7 @@ interface ReplicaTransportResponse {
   handleRefusal?(current: () => boolean): Promise<boolean>;
 }
 export interface ReplicaNetworkOptions {
+  reconnect?: PeerReconnectScheduler;
   transport: {
     connected(machine: string): boolean;
     post(machine: string, path: string, body: Record<string, unknown>): Promise<ReplicaTransportResponse>;
@@ -138,13 +140,14 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
   const capabilities = new Map<string, { pairing: string | undefined; supported: boolean }>();
   const generations = new Map<string, number>();
   const running = new Set<string>(), dirty = new Set<string>();
-  const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const reconnectScheduler = options.reconnect ?? createPeerReconnectScheduler((listener) => options.transport.onConnected(listener));
   const handledRefusal = Symbol();
   const setSynced = (machine: string, synced: boolean) => options.onSynced?.(machine.toLowerCase(), synced);
   const online = (machine: string) => !stopped && options.isMember(machine) && options.transport.connected(machine);
   const queue = (machine: string) => {
     machine = machine.toLowerCase();
     if (!online(machine)) return;
+    if (!generations.has(machine)) generations.set(machine, 0);
     dirty.add(machine);
     if (!running.has(machine)) void sync(machine);
   };
@@ -185,23 +188,20 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
       setSynced(machine, false);
       if (error === handledRefusal) return;
       appLog('core:annex', 'warn', `${capital(spec.plural)} could not synchronize`, { meta: { machine, error: error instanceof Error ? error.message : String(error) } });
-      if (current() && !retries.has(machine)) {
-        const timer = setTimeout(() => { retries.delete(machine); queue(machine); }, 30_000);
-        timer.unref?.(); retries.set(machine, timer);
-      }
+      if (current() && !reconnect.hasRetry(machine)) reconnect.scheduleRetry(machine, 30_000);
     } finally {
       running.delete(machine);
-      if (dirty.has(machine) && online(machine) && !retries.has(machine)) queue(machine);
+      if (dirty.has(machine) && online(machine) && !reconnect.hasRetry(machine)) queue(machine);
     }
   };
-  const offConnected = options.transport.onConnected((machine) => {
-    machine = machine.toLowerCase();
-    generations.set(machine, (generations.get(machine) ?? 0) + 1);
-    capabilities.delete(machine);
-    setSynced(machine, false);
-    const timer = retries.get(machine);
-    if (timer) { clearTimeout(timer); retries.delete(machine); }
-    queue(machine);
+  const reconnect = reconnectScheduler.subscribe({
+    onReachable(machine) {
+      generations.set(machine, (generations.get(machine) ?? 0) + 1);
+      capabilities.delete(machine);
+      setSynced(machine, false);
+      queue(machine);
+    },
+    onRetry: queue,
   });
   const offChanged = store.onChange((change) => {
     if (!change.recordsChanged) return;
@@ -210,16 +210,23 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
   const offMembers = options.onMembershipChanged(() => {
     capabilities.clear();
     for (const machine of options.members()) { generations.set(machine, (generations.get(machine) ?? 0) + 1); setSynced(machine, false); }
-    for (const [machine, timer] of retries) if (!options.isMember(machine)) { clearTimeout(timer); retries.delete(machine); dirty.delete(machine); }
+    for (const machine of generations.keys()) {
+      if (options.isMember(machine) || !reconnect.hasRetry(machine)) continue;
+      reconnect.cancelRetry(machine);
+      dirty.delete(machine);
+    }
     for (const machine of options.members()) queue(machine);
   });
   for (const machine of options.members()) queue(machine);
   // Import saved state even when no other computer is connected yet.
   void store.migrate().catch((error) => appLog('core:annex', 'warn', `${Noun} migration failed`, { meta: { error: error instanceof Error ? error.message : String(error) } }));
   return () => {
-    stopped = true; offConnected(); offChanged(); offMembers();
+    stopped = true;
+    reconnect.unsubscribe();
+    if (!options.reconnect) reconnectScheduler.stop();
+    offChanged();
+    offMembers();
     for (const machine of options.members()) setSynced(machine, false);
-    for (const timer of retries.values()) clearTimeout(timer);
-    retries.clear(); dirty.clear(); capabilities.clear();
+    dirty.clear(); capabilities.clear();
   };
 }

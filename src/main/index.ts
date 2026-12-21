@@ -11,6 +11,7 @@ import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-rete
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
 import { setHostEntryUrl } from './ipc/host-sender';
+import { stopPeerNetworks } from './ipc/mcp-binding-handlers';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
 import { cleanupWatchesForWindow, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
 import { startStaleSweep as startHeadlessStaleSweep, stopStaleSweep as stopHeadlessStaleSweep } from './services/headless-manager';
@@ -700,6 +701,7 @@ setShutdownBegin(() => {
   stopHeadlessStaleSweep();
   shutdownPluginIsolatedRuntime('shutdown');
   pluginBroker.revokeAll('shutdown');
+  stopPeerNetworks();
   annexServer.stop();
   mcpBridgeServer.stop();
   unpublishCliEndpoint();
