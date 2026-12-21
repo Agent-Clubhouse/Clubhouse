@@ -9,6 +9,10 @@ import { MINIMAL_CHAT_CAPABILITIES, CHAT_CONTRACT_VERSION, isChatEvent } from '.
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-transcript-'));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => tmpRoot } }));
+vi.mock('fs', async original => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, promises: await import('fs/promises') };
+});
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
   return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
@@ -317,7 +321,7 @@ describe('migration and append failure recovery', () => {
     fs.writeFileSync(legacy, JSON.stringify(ev(1)) + '\n');
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
     const rename = vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
-      if (String(from).includes('.migrating-') && !String(from).endsWith('index.json.tmp')) {
+      if (path.basename(String(from)).includes('.migrating-')) {
         throw Object.assign(new Error('folder locked'), { code: 'EPERM' });
       }
       return actual.rename(from, to);
@@ -418,7 +422,7 @@ describe('transcript hardening (#2198)', () => {
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
     let attempts = 0;
     vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
-      if (String(from).includes('.migrating-') && !String(from).endsWith('index.json.tmp')) {
+      if (path.basename(String(from)).includes('.migrating-')) {
         attempts++;
         throw Object.assign(new Error('folder locked'), { code: 'EPERM' });
       }

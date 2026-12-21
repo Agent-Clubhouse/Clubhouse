@@ -8,6 +8,10 @@ import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 const m = vi.hoisted(() => ({ root: '', rmFails: '' }));
 vi.mock('electron', () => ({ app: { getPath: (name: string) => (name === 'home' ? `${m.root}/home` : `${m.root}/userData`), isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('fs', async original => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, promises: await import('fs/promises') };
+});
 vi.mock('fs/promises', async (importActual) => {
   const actual = await importActual<typeof import('fs/promises')>();
   return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => {

@@ -21,6 +21,7 @@ vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return {
     ...actual,
+    promises: await import('fs/promises'),
     existsSync: vi.fn(() => true),
   };
 });
@@ -55,9 +56,16 @@ describe('MCP Injection', () => {
     await fsp.mkdir(path.dirname(file), { recursive: true }); await fsp.writeFile(file, original);
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
     let live = true, staged = false;
-    const write = vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
-      await actual.writeFile(...args);
-      if (String(args[0]).startsWith(file + '.tmp.')) { staged = true; live = false; }
+    const write = vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const handle = await actual.open(...args);
+      if (String(args[0]).includes('.tmp-')) {
+        const writeFile = handle.writeFile.bind(handle);
+        vi.spyOn(handle, 'writeFile').mockImplementation(async (...writeArgs) => {
+          await writeFile(...writeArgs);
+          staged = true; live = false;
+        });
+      }
+      return handle;
     });
     const rename = vi.spyOn(fsp, 'rename');
     try {

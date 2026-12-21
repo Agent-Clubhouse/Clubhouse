@@ -8,6 +8,7 @@
  */
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { replaceFile } from '../../util/atomic-file';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { OrchestratorProvider } from '../../orchestrators/types';
 import { managedStateDir } from './state-store';
@@ -132,9 +133,7 @@ export async function writePendingSwitch(agentId: string, pending: PendingSwitch
   const dir = beforeManagedDir(agentId);
   await fsp.mkdir(dir, { recursive: true });
   const file = path.join(dir, PENDING);
-  const tmp = `${file}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(pending), 'utf-8');
-  await fsp.rename(tmp, file);
+  await replaceFile(file, JSON.stringify(pending), undefined);
 }
 
 export async function clearPendingSwitch(agentId: string): Promise<void> {
