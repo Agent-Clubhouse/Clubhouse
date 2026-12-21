@@ -1445,7 +1445,7 @@ export function registerAnnexClientHandlers(): void {
       return res.outcome;
     }, IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST,
   ));
-  bindOperationIpc('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
+  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
     const frame = event.senderFrame;
     const controller = new AbortController();
     const retired = () => controller.abort();

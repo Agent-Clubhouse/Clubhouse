@@ -356,7 +356,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/orchestrators/copilot-cli-provider.ts","sha256":"0885107ba3d604f75df28c184ffb4bba44da55a4606b7e3a11764137776b8bb4"},
     {"file":"src/main/orchestrators/codex-cli-provider.ts","sha256":"ba662c504dec474142a8e1b97618d6145f92c1cab532c5aa457c3630246212f0"},
     {"file":"src/main/orchestrators/claude-code-provider.ts","sha256":"ad57965fc20fbe71804aac0309cc6919a202b3239c16a7e39e0990e6fbf52c7a"},
-    {"file":"src/main/ipc/annex-client-handlers.ts","sha256":"baa0e8138739291a317b86d9875d2e13db294473c92a801ecc69ef7098ada0e9"},
+    {"file":"src/main/ipc/annex-client-handlers.ts","sha256":"1ba45e1b89953ec5097f61668a4241b8c93e0d1556eac245d6c26cbd8bf3580e"},
     {"file":"src/shared/remote-managed-hooks.ts","sha256":"96a086c6a8e3ddd439378690500a1768c43074e0d0878e51e6e4f9f0ef8f1de2"},
     {"file":"src/shared/remote-managed-hooks.test.ts","sha256":"633a02162e9dfd97a2cc5bcca21c580ac17c7bc7dd249a09e104f65ec200fcfd"},
     {"file":"src/shared/managed-hook-types.ts","sha256":"0fe309d36eb7108c9485ba48a1247c0a9cd84b2ced0981e6873ec07e7d078c4f"},
