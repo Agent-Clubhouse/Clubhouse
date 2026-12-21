@@ -153,6 +153,7 @@ export function validateTrigger(raw: unknown): Result<ActionTrigger> {
       }
       if (raw.delaySeconds) delaySeconds = raw.delaySeconds;
     }
+    if (event === 'agent.message_queued' && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how long a message must remain queued.' };
     if (event === 'agent.no_progress' && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how much time without progress to wait for.' };
     if ((event === 'agent.idle' || event === 'group_project.board_idle') && !delayMinutes && !delaySeconds) return { ok: false, error: 'Say how much idle time to wait for.' };
     if (source.value.kind === 'any' && (raw.delayMinutes !== undefined || raw.delaySeconds !== undefined)) {

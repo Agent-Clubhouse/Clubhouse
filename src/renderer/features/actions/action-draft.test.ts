@@ -4,6 +4,20 @@ import { draftFrom, draftToInput, newDraft, toLocalInput } from './action-draft'
 const NOW = new Date(2026, 10, 9, 8, 0).getTime();
 
 describe('action draft', () => {
+  it.each(['agent:lead', 'project:p1'])('requires a queued-message delay and preserves its source %s', (source) => {
+    const draft = { ...newDraft(NOW), when: 'event' as const, event: 'agent.message_queued' as const, source, timing: 'none' as const, delay: '5', steps: [{ ...newDraft(NOW).steps[0], kind: 'notify' as const, text: 'Check progress' }] };
+    const result = draftToInput(draft, NOW);
+    expect(result).toMatchObject({ ok: true, input: { trigger: { event: 'agent.message_queued', delayMinutes: 5 } } });
+    if (!result.ok) throw new Error(result.error);
+    const restored = draftFrom(result.input, NOW);
+    expect(restored.source).toBe(source);
+    expect(restored.timing).toBe('delay');
+    expect(draftToInput({ ...restored, delay: '' }, NOW).ok).toBe(false);
+    expect(draftToInput({ ...restored, delay: '0' }, NOW).ok).toBe(false);
+    expect(draftToInput({ ...restored, delay: '30', delayUnit: 'seconds', timing: 'coalesce' }, NOW))
+      .toMatchObject({ ok: true, input: { trigger: { delaySeconds: 30 } } });
+  });
+
   it.each(['agent:lead', 'project:p1'])('requires a no-progress delay and preserves its source %s', (source) => {
     const draft = { ...newDraft(NOW), when: 'event' as const, event: 'agent.no_progress' as const, source, timing: 'none' as const, delay: '5', steps: [{ ...newDraft(NOW).steps[0], kind: 'notify' as const, text: 'Check progress' }] };
     const result = draftToInput(draft, NOW);

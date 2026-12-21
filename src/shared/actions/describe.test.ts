@@ -90,3 +90,12 @@ describe('describeAction and suggestActionName', () => {
     expect(suggestActionName({ trigger: { kind: 'once', at: 1 }, steps }, names)).toBe('Once, wake pm with a prompt');
   });
 });
+
+it('describes a per-message queue threshold in minutes and seconds', () => {
+  const trigger = { kind: 'event', event: 'agent.message_queued', source: { kind: 'agent', agentId: 'a1' }, delayMinutes: 5 } as const;
+  expect(eventPhrase(trigger.event)).toBe('has a message still queued');
+  expect(EVENT_LABELS[trigger.event]).toBe('A queued message is not picked up');
+  expect(describeTrigger(trigger, names)).toBe('release-lead has a message queued for 5 minutes');
+  expect(describeTrigger({ ...trigger, delayMinutes: undefined, delaySeconds: 30, source: { kind: 'project', projectId: 'p1' } }, names))
+    .toBe('any agent in web has a message queued for 30 seconds');
+});

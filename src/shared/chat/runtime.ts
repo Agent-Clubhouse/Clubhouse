@@ -352,6 +352,8 @@ export interface AgentRuntime {
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
   /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
   getPendingSnapshot?(): RuntimePendingSnapshot;
+  /** Complete identifier-only membership, independent of the bounded display snapshot. */
+  hasQueuedMessage?(messageId: string): boolean;
   getPendingAsks?(): ChatPendingAsksSnapshot | undefined;
   getRequestRunId?(): string;
   /**
