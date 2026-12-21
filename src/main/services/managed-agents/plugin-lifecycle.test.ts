@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from 'electron';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedPluginPayload } from '../../../shared/asset-catalog-types';
@@ -19,6 +20,10 @@ import { compatibilityReceipt, pluginCarryOverDiff } from './compatibility';
 import { managedActivationFor } from './activation';
 import { resolveManagedSetup, setupFingerprint } from './delivery';
 import { readPluginCandidate } from './plugin-import';
+import { pluginConsumerFence } from './plugin-consumer-fence';
+import { PluginMcpGovernance } from './plugin-mcp-governance';
+import { resolveRuntimeMode } from '../chat-runtime-settings';
+import { resetAllSettingsStoresForTests } from '../settings-store';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -31,6 +36,7 @@ let agents: DurableAgentConfig[];
 let running: Set<string>;
 let readable: boolean;
 let generation: number;
+let nativeGovernanceFence: boolean;
 let assignmentsFail: boolean;
 let changed: () => void;
 let pluginId: string;
@@ -43,7 +49,7 @@ beforeEach(async () => {
   const core = builtinParts().find(part => part.id === CLUBHOUSE_MCP_PART_ID)!;
   await withSettingsSurface('system', undefined, () => installBuiltinAsset(catalog, { assetId: core.id, kind: core.kind, name: core.name, builtinId: core.id, expectedRevision: 0, payload: core.payload }));
   state = createManagedStateStore(path.join(root, 'managed'));
-  agents = []; running = new Set(); readable = true; generation = 0; assignmentsFail = false; changed = vi.fn<() => void>();
+  agents = []; running = new Set(); readable = true; generation = 0; nativeGovernanceFence = false; assignmentsFail = false; changed = vi.fn<() => void>();
   service = createManagedAgentsService({ catalog, state,
     listProjects: async () => [{ id: 'project', path: root, name: 'Project' }],
     listProjectsChecked: async () => ({ readable, projects: [{ id: 'project', path: root, name: 'Project' }] }),
@@ -55,7 +61,10 @@ beforeEach(async () => {
       if (assignmentsFail) throw new Error('assignment unavailable');
       if (setup) agent.managed = setup;
     },
-    pluginConsumerFence: () => { const captured = generation; return () => { if (captured !== generation) throw new ManagedError('stale'); }; },
+    pluginConsumerFence: () => {
+      if (nativeGovernanceFence) return pluginConsumerFence(async () => ({ readable, projects: [{ path: root }] }));
+      const captured = generation; return () => { if (captured !== generation) throw new ManagedError('stale'); };
+    },
     isRunning: id => running.has(id), resolveProvider: async (_project, provider) => provider,
     onChanged: changed,
   });
@@ -514,5 +523,88 @@ describe('bundled MCP governance across managed lifecycle boundaries', () => {
     await expect(user(() => service.reviewPluginMcp(root, agent.id, pluginId, 'mcp:search', proposal.recordId!, proposal.digest, 'renderer:1'))).rejects.toThrow('Propose again');
     readable = false;
     await expect(listGovernance(agent.id)).rejects.toThrow('Bundled MCP governance evidence is unavailable.');
+  });
+});
+
+
+describe('bundled MCP effective runtime and native flag evidence', () => {
+  beforeEach(() => {
+    vi.spyOn(app, 'getPath').mockReturnValue(root);
+    resetAllSettingsStoresForTests();
+    nativeGovernanceFence = true;
+    fs.writeFileSync(path.join(root, 'experimental-settings.json'), JSON.stringify({ chat: true }));
+    fs.writeFileSync(path.join(root, 'experimental-settings.json.bak'), JSON.stringify({ chat: true }));
+    fs.writeFileSync(path.join(root, 'chat-runtime-settings.json'), '{}');
+  });
+  afterEach(() => { vi.restoreAllMocks(); resetAllSettingsStoresForTests(); });
+
+  it('pins the inherited production chat default, its driver and resolved authorization evidence', async () => {
+    await bundledPlugin();
+    const agent = addAgent('default-runtime', 'claude-code'); agent.managed!.plugins![0].excludedConstituents = ['mcp:search'];
+    expect(agent.runtimeMode).toBeUndefined();
+    expect(resolveRuntimeMode(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'chat' });
+    const statusRead = vi.spyOn(PluginMcpGovernance.prototype, 'status');
+    const proposal = await proposeGovernance(agent.id);
+    expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
+      runtime: 'chat', driver: null, authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat' } }),
+    }));
+    expect(proposal).toMatchObject({ route: 'installation_route_disabled', admission: 'blocked', verification: 'unavailable' });
+  });
+
+  it('invalidates the native witness and changes the pinned digest when the global chat flag is toggled', async () => {
+    await bundledPlugin();
+    const agent = addAgent('flag-runtime', 'claude-code'); agent.managed!.plugins![0].excludedConstituents = ['mcp:search'];
+    const proposal = await proposeGovernance(agent.id);
+    const current = await pluginConsumerFence(async () => ({ readable: true, projects: [{ path: root }] }));
+    fs.writeFileSync(path.join(root, 'experimental-settings.json'), JSON.stringify({ chat: false }));
+    expect(current).toThrow('Shared plugin evidence changed.');
+    resetAllSettingsStoresForTests();
+    expect(resolveRuntimeMode(agent.orchestrator!, agent.runtimeMode)).toEqual({ mode: 'terminal' });
+    const statusRead = vi.spyOn(PluginMcpGovernance.prototype, 'status');
+    const status = (await listGovernance(agent.id))[0];
+    expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
+      runtime: 'terminal', driver: null, authorizationDigest: canonicalHash({ agent, runtime: { mode: 'terminal' } }),
+    }));
+    expect(status.digest).not.toBe(proposal.digest);
+    expect(status).toMatchObject({ state: 'retired', route: 'installation_route_disabled', admission: 'blocked' });
+    await expect(user(() => service.reviewPluginMcp(root, agent.id, pluginId, 'mcp:search', proposal.recordId!, proposal.digest, 'renderer:1'))).rejects.toThrow('Propose again');
+  });
+
+  it('invalidates a pending review when the experimental backup changes even with unchanged effective mode', async () => {
+    await bundledPlugin();
+    const agent = addAgent('backup-runtime', 'claude-code'); agent.managed!.plugins![0].excludedConstituents = ['mcp:search'];
+    const proposal = await proposeGovernance(agent.id);
+    const current = await pluginConsumerFence(async () => ({ readable: true, projects: [{ path: root }] }));
+    fs.writeFileSync(path.join(root, 'experimental-settings.json.bak'), JSON.stringify({ chat: false }));
+    expect(current).toThrow('Shared plugin evidence changed.');
+    const status = (await listGovernance(agent.id))[0];
+    expect(status.digest).toBe(proposal.digest);
+    expect(status).toMatchObject({ state: 'review_required', review: 'stale', admission: 'blocked' });
+    await expect(user(() => service.reviewPluginMcp(root, agent.id, pluginId, 'mcp:search', proposal.recordId!, proposal.digest, 'renderer:1'))).rejects.toThrow('Propose again');
+  });
+
+  it('retires the prior digest when the inherited chat driver changes without any agent mutation', async () => {
+    await bundledPlugin();
+    const agent = addAgent('driver-runtime', 'claude-code'); agent.managed!.plugins![0].excludedConstituents = ['mcp:search'];
+    const runtimeFile = path.join(root, 'chat-runtime-settings.json');
+    fs.writeFileSync(runtimeFile, JSON.stringify({ [agent.orchestrator!]: { mode: 'chat', driver: 'claude_agent_sdk' } }));
+    resetAllSettingsStoresForTests();
+    const statusRead = vi.spyOn(PluginMcpGovernance.prototype, 'status');
+    const before = structuredClone(agent), proposal = await proposeGovernance(agent.id);
+    expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
+      runtime: 'chat', driver: 'claude_agent_sdk', authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat', driver: 'claude_agent_sdk' } }),
+    }));
+    const current = await pluginConsumerFence(async () => ({ readable: true, projects: [{ path: root }] }));
+    fs.writeFileSync(runtimeFile, JSON.stringify({ [agent.orchestrator!]: { mode: 'chat', driver: 'claude_stream_json' } }));
+    expect(current).toThrow('Shared plugin evidence changed.');
+    resetAllSettingsStoresForTests();
+    const status = (await listGovernance(agent.id))[0];
+    expect(agent).toEqual(before);
+    expect(statusRead).toHaveBeenLastCalledWith(expect.objectContaining({
+      runtime: 'chat', driver: 'claude_stream_json', authorizationDigest: canonicalHash({ agent, runtime: { mode: 'chat', driver: 'claude_stream_json' } }),
+    }));
+    expect(status.digest).not.toBe(proposal.digest);
+    expect(status).toMatchObject({ state: 'retired', admission: 'blocked', verification: 'unavailable' });
+    await expect(user(() => service.reviewPluginMcp(root, agent.id, pluginId, 'mcp:search', proposal.recordId!, proposal.digest, 'renderer:1'))).rejects.toThrow('Propose again');
   });
 });

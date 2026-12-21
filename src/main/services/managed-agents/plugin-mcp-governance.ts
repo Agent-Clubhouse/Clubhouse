@@ -15,6 +15,7 @@ export interface PluginMcpGovernanceInput {
   session: string;
   provider: string;
   runtime: string;
+  driver: string | null;
   authorizationDigest: string;
   pluginId: string;
   pluginRevision: number;
@@ -36,7 +37,7 @@ export function pluginMcpExecutionDigest(input: PluginMcpGovernanceInput): strin
   return canonicalHash({
     domain: 'clubhouse.bundled-mcp-governance', version: 1,
     owner: input.owner, agentId: input.agentId, session: input.session,
-    provider: input.provider, runtime: input.runtime, authorizationDigest: input.authorizationDigest,
+    provider: input.provider, runtime: input.runtime, driver: input.driver, authorizationDigest: input.authorizationDigest,
     plugin: { id: input.pluginId, revision: input.pluginRevision, sha256: input.pluginSha256 },
     child: { key: input.constituentKey, id: input.childId, revision: input.childRevision, sha256: input.childSha256 },
     execution: {

@@ -6,7 +6,7 @@ import { INSTALLATION_ROUTES } from '../mcp-installations/policy';
 function input(): PluginMcpGovernanceInput {
   return {
     owner: { hostInstance: 'host', projectRegistration: 'project', agentIncarnation: 'incarnation' },
-    agentId: 'agent', session: 'session', provider: 'provider', runtime: 'chat', authorizationDigest: canonicalHash('grants'),
+    agentId: 'agent', session: 'session', provider: 'provider', runtime: 'chat', driver: 'claude_agent_sdk', authorizationDigest: canonicalHash('grants'),
     pluginId: 'plugin', pluginRevision: 1, pluginSha256: canonicalHash('plugin'), constituentKey: 'child',
     childId: 'mcp', childRevision: 1, childSha256: canonicalHash('mcp'),
     definition: { serverKey: 'search', transport: 'stdio', command: 'node', args: ['server.js'], env: { NON_SECRET: 'literal' }, envVars: ['TOKEN'] },
@@ -53,6 +53,7 @@ describe('host-issued bundled MCP governance', () => {
     ['child content', host => ({ ...host, childSha256: canonicalHash('changed') })],
     ['provider', host => ({ ...host, provider: 'destination' })],
     ['runtime', host => ({ ...host, runtime: 'terminal' })],
+    ['driver', host => ({ ...host, driver: 'claude_stream_json' })],
     ['authorization', host => ({ ...host, authorizationDigest: canonicalHash('revoked') })],
     ['agent identity', host => ({ ...host, agentId: 'other-agent' })],
   ];
@@ -61,6 +62,8 @@ describe('host-issued bundled MCP governance', () => {
     expect(pluginMcpExecutionDigest(changed)).not.toBe(proposal.digest);
     expect(ledger.status(changed)).toMatchObject({ state: 'review_required', review: 'stale', admission: 'blocked' });
     expect(() => ledger.review(changed, proposal.recordId!, proposal.digest)).toThrow('Propose again');
+    expect(() => ledger.verify(changed)).toThrow('installation_route_disabled');
+    expect(() => ledger.admit(changed)).toThrow('installation_route_disabled');
   });
 
   it('normalizes object order and forwarded key sets without changing command or argument semantics', () => {

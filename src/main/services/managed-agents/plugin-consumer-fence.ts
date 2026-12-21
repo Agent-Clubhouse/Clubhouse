@@ -19,7 +19,7 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
     || !catalog.assets || typeof catalog.assets !== 'object' || Array.isArray(catalog.assets)
     || !Object.entries(catalog.assets).every(([id, entry]) => isCatalogEntry(id, entry)))) throw new ManagedError('failed', 'Plugin catalog evidence is invalid.');
   const { app } = await import('electron');
-  for (const filename of ['free-agent-settings.json', 'chat-runtime-settings.json', 'orchestrator-settings.json', 'agent-grants.json']) {
+  for (const filename of ['free-agent-settings.json', 'chat-runtime-settings.json', 'experimental-settings.json', 'orchestrator-settings.json', 'agent-grants.json']) {
     records.push(readTemplatePrimary(path.join(app.getPath('userData'), filename), true));
     records.push(readTemplatePrimary(path.join(app.getPath('userData'), `${filename}.bak`), true));
   }

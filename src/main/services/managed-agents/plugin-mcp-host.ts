@@ -5,6 +5,7 @@ import type { ManagedPluginMcpGovernanceStatus } from '../../../shared/managed-a
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { currentSettingsOrigin } from '../settings-audit';
+import { resolveRuntimeMode } from '../chat-runtime-settings';
 import type { LoadedPluginEntry } from './projection';
 import type { ManagedAgentsDeps } from './service';
 import { PluginMcpGovernance, type PluginMcpGovernanceInput } from './plugin-mcp-governance';
@@ -46,7 +47,8 @@ export function createPluginMcpHost(deps: ManagedAgentsDeps, readBundle: (id: st
       owners.set(key, owner);
       const provider = await deps.resolveProvider?.(projectPath, agent.orchestrator) ?? agent.orchestrator;
       if (!provider) throw unavailable();
-      const context = canonicalHash([provider, agent.runtimeMode ?? 'terminal', agent.lastSessionId ?? null, agent.managed!.plugins ?? []]);
+      const runtime = resolveRuntimeMode(provider, agent.runtimeMode);
+      const context = canonicalHash([provider, runtime.mode, runtime.driver ?? null, agent.lastSessionId ?? null, agent.managed!.plugins ?? []]);
       if (contexts.has(key) && contexts.get(key) !== context) ledger.retire(owner);
       contexts.set(key, context);
       const result: PluginMcpGovernanceInput[] = [];
@@ -57,9 +59,9 @@ export function createPluginMcpHost(deps: ManagedAgentsDeps, readBundle: (id: st
         for (const child of bundle.children) {
           if ('corrupt' in child) throw unavailable();
           if (child.kind !== 'mcp') continue;
-          result.push({ owner, agentId, session: `${boot}:${caller}`, provider, runtime: agent.runtimeMode ?? 'terminal',
+          result.push({ owner, agentId, session: `${boot}:${caller}`, provider, runtime: runtime.mode, driver: runtime.driver ?? null,
             // Includes execution policy and current owner settings; native current() also fences grants/defaults.
-            authorizationDigest: canonicalHash(agent), pluginId: bundle.id, pluginRevision: bundle.revision,
+            authorizationDigest: canonicalHash({ agent, runtime }), pluginId: bundle.id, pluginRevision: bundle.revision,
             pluginSha256: canonicalHash(bundle.payload), constituentKey: child.constituent.key,
             childId: child.constituent.assetId, childRevision: child.constituent.revision, childSha256: child.constituent.sha256,
             definition: child.payload,
