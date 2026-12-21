@@ -110,7 +110,13 @@ export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): 
         projectPath, options.name, options.color, model, options.useWorktree ?? false, options.orchestrator,
         access, options.mcpIds,
       );
-      return useAgentStore.getState().spawnDurableAgent(projectId, projectPath, config, false);
+      const agentId = await useAgentStore.getState().spawnDurableAgent(projectId, projectPath, config, false);
+      // The pop-out owns a follower store. Refresh the leader after local creation
+      // so its next canvas broadcast includes the newly created durable agent.
+      if (window.clubhouse.window.isPopout?.()) {
+        window.clubhouse.window.requestDurableReload(projectId);
+      }
+      return agentId;
     },
 
     async runQuick(mission: string, options?: { model?: string; systemPrompt?: string; projectId?: string; orchestrator?: string; freeAgentMode?: boolean; metadata?: Record<string, string> }): Promise<string> {
