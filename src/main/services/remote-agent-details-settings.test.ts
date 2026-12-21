@@ -19,7 +19,7 @@ vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }
 vi.mock('../orchestrators', () => ({ getProvider: (id: string) => id === m.provider.id ? m.provider : undefined }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: async () => [] }));
-vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({}), getDispatcherAgentId: () => null, getDispatcherChatAgentId: () => null, isDispatcherIdentityAgentId: () => false }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherState: () => ({}), getDispatcherAgentId: () => null, getDispatcherChatAgentId: () => null, isDispatcherIdentityAgentId: () => false, onDispatcherChanged: vi.fn(() => () => {}) }));
 vi.mock('./dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => false }));
 vi.mock('./dispatcher/dispatcher-agent-card-source', () => ({ readAgentCardView: async () => null }));
 vi.mock('./agent-grants-service', () => ({ viewOf: () => ({ rows: [] }) }));

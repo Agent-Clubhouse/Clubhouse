@@ -6,6 +6,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tel } from '../telemetry/facade';
 import { setFederationLookup, setFederationMessageLookup, setFederationRequestRouter } from './dispatcher-federation-policy';
+import { startFederationControllerNetwork, FEDERATION_CONTROLLER_REPLICA } from './dispatcher-federation-network';
 
 const state = vi.hoisted(() => ({ base: '', pairing: 'self-epoch', peerPairing: 'peer-epoch', peerPin: 'peer-pin', peerKey: 'peer-key', thirdRole: 'satellite' as 'member' | 'satellite', thirdKind: 'desktop' as 'desktop' | 'phone', thirdPending: false, localMachine: Array(16).fill('aa').join(':') }));
 const SELF = Array(16).fill('aa').join(':');
@@ -5047,5 +5048,47 @@ describe('durable receive characterization (#5467 Part 5)', () => {
     expect(f.store.get().inbox).toEqual([]);
     expect(await f.invoke()).toMatchObject({ delivery: { state: 'retry_later', reason: 'sleeping_held' } });
     expect(f.inspect).toHaveBeenCalledTimes(2); expect(f.effectMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('mixed-version controller exchange with the replica probe (#5469)', () => {
+  it.each([SELF, OTHER])('converges with an older desktop in both exchange directions when this desktop is %s', async machine => {
+    stop();
+    const previousMachine = state.localMachine;
+    state.localMachine = machine;
+    const other = machine === SELF ? OTHER : SELF;
+    const local = { agentId: 'new-controller', name: 'Dispatcher controller', enabled: true };
+    let remote = { agentId: 'old-controller', name: 'Dispatcher controller', enabled: false };
+    let learned: unknown, published: unknown;
+    const learn = async (_machine: string, raw: unknown, guard: import('./dispatcher-federation-policy').FederationPublicationGuard) => {
+      if (!guard.current()) throw new Error('pairing changed');
+      learned = raw;
+    };
+    respond = (urlPath, body) => {
+      if (urlPath === FEDERATION_CONTROLLER_REPLICA.capabilitiesPath) return { status: 404, body: {} };
+      if (urlPath !== '/api/v1/network/connections') return { status: 503, body: {} };
+      expect(body.epoch).toEqual({ sender: state.pairing, receiver: state.peerPairing });
+      published = body.controller;
+      return { status: 200, body: { directions: [], controller: remote, epoch: { sender: state.peerPairing, receiver: state.pairing } } };
+    };
+    const store = useMemoryDeliveryStore(); stop();
+    stop = startFixture(store, { federation: { local: () => local, learn }, listDirections: () => [] });
+    const stopReplica = startFederationControllerNetwork({
+      host: { self: () => machine, local: () => local, learn, publication: captureControllerPublication, onLocalChanged: () => () => {} },
+      transport: { connected: () => true, post: transport.post, onConnected: () => () => {} },
+      members: () => [other], isMember: isNetworkComputer, pairing: () => state.peerPairing, onMembershipChanged: () => () => {},
+    });
+    try {
+      await vi.waitFor(() => expect(posts.some(post => post.path === FEDERATION_CONTROLLER_REPLICA.capabilitiesPath)).toBe(true));
+      expect(await syncDirectionsWith(other)).toBe(true);
+      expect(published).toEqual(local); expect(learned).toEqual(remote);
+      remote = { ...remote, agentId: 'old-controller-renamed' };
+      expect(await receiveDirections(other, { v: 1, directions: [], controller: remote, epoch: { sender: state.peerPairing, receiver: state.pairing } })).toMatchObject({ applied: 0 });
+      expect(learned).toEqual(remote);
+      expect(await shareForAnswer(other)).toEqual([]);
+      expect(await syncDirectionsWith(other)).toBe(true);
+      expect(published).toEqual(local); expect(learned).toEqual(remote);
+      expect(posts.filter(post => post.path === FEDERATION_CONTROLLER_REPLICA.syncPath)).toEqual([]);
+    } finally { stopReplica(); stop(); state.localMachine = previousMachine; }
   });
 });

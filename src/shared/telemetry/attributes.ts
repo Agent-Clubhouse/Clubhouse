@@ -1103,6 +1103,8 @@ export const ATTR = {
     'POST /api/v1/network/project-links',
     'POST /api/v1/network/linked-project-state-capabilities',
     'POST /api/v1/network/linked-project-state',
+    'POST /api/v1/network/federation-controller-capabilities',
+    'POST /api/v1/network/federation-controller',
     'POST /api/v1/network/handoff-capacity',
     'POST /api/v1/network/quota-forecast',
     'POST /api/v1/network/handoffs',
