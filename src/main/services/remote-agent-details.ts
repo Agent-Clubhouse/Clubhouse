@@ -24,6 +24,7 @@ import { resolveReadOnlyQuickTarget } from './read-only-quick-target';
 import { readRemoteQuickDetails } from './remote-quick-details';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard, type RemoteDetailsCardId } from '../../shared/remote-agent-details';
 import { GRANT_GATED_SKILL_IDS } from '../../shared/managed-agents-types';
+import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { AgentConfigTarget } from './agent-config-reader';
 import { resolveRemoteAgentLookupContext, isSelectedRemoteAgentTarget } from './remote-agent-lookup';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';

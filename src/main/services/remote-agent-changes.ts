@@ -26,7 +26,7 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
   try {
     const quick = await checked(resolveReadOnlyQuickTarget(agentId, authorized));
     const target = quick ? null : await checked(resolveRemoteAgentLookupContext(agentId));
-    if (target && (!isSelectedRemoteAgentTarget(target, agentId))) return { status: 404, body: { error: 'agent_not_found' } };
+    if (target && !isSelectedRemoteAgentTarget(target, agentId)) return { status: 404, body: { error: 'agent_not_found' } };
     const targetWitness = quick ? quick : isDispatcherIdentityAgentId(agentId) ? null : captureReadOnlyAgentTargetWitness(target!);
     const registration = agentRegistry.get(agentId);
     const nonce = registration?.nonce;
