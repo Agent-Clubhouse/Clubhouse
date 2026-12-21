@@ -1,3 +1,4 @@
+import { appLog } from '../log-service';
 import { terminalPromptState } from '../terminal-prompt-state';
 import { withLocalCausalInput, activateLocalCausalInput } from '../dispatcher-federation-local-work';
 import { captureFederationInputs, prepareFederationInputs } from '../dispatcher-federation-context';
@@ -14,7 +15,7 @@ import type { PasteSubmitTiming } from '../../orchestrators';
 import { agentRegistry } from '../agent-registry';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAgentExit } from '../agent-exit-broadcast';
-import { hookTurnActivity, hookTurnState } from '../app-event-bus';
+import { hookTurnActivity, hookTurnState, onHookTurnChange, HOOK_TURN_STALE_MS } from '../app-event-bus';
 import type {
   AgentRuntime,
   ContentBlock,
@@ -209,9 +210,30 @@ export class PtyAgentRuntime implements AgentRuntime {
     return provider.extractSessionId(ptyManager.getBuffer(this.agentId) ?? '') ?? undefined;
   }
 
-  /** Terminals only report liveness here; status detail comes from hooks. */
+  /** Observe every source used by getTurnState; no periodic terminal/status reads. */
   onStateChange(listener: (state: ChatSessionState) => void): () => void {
-    return onAgentExit((agentId) => { if (agentId === this.agentId) listener('sleeping'); });
+    let previous = this.getTurnState();
+    let active = true;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const changed = (agentId: string): void => {
+      if (!active || agentId !== this.agentId) return;
+      clearTimeout(expiry);
+      const next = this.getTurnState();
+      if (next !== previous) {
+        previous = next;
+        try { listener(next === 'unknown' ? 'idle' : next); }
+        catch { appLog('core:annex', 'warn', 'Terminal state subscriber failed'); }
+      }
+      const activity = hookTurnActivity(this.agentId);
+      if (active && activity !== undefined && hookTurnState(this.agentId) === 'working') {
+        expiry = setTimeout(() => changed(this.agentId), Math.max(1, activity + HOOK_TURN_STALE_MS - Date.now()));
+        expiry.unref?.();
+      }
+    };
+    const off = [onAgentExit(changed), onHookTurnChange(changed),
+      terminalPromptState.onChange(changed), permissionQueue.onChange(() => changed(this.agentId))];
+    changed(this.agentId);
+    return () => { active = false; clearTimeout(expiry); off.forEach(stop => stop()); };
   }
 
   onExit(listener: (info: RuntimeExitInfo) => void): () => void {

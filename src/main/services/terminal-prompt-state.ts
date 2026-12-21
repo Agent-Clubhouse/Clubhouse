@@ -1,3 +1,4 @@
+import { appLog } from './log-service';
 import { createHash } from 'crypto';
 import { ANTIGRAVITY_PROVIDER_ID, antigravityHooksSupported } from '../../shared/providers/antigravity';
 import type { AgentDetailedStatus, TerminalPrompt, TerminalPromptKind } from '../../shared/types';
@@ -88,6 +89,17 @@ const readsScreen = (provider: string) => provider !== ANTIGRAVITY_PROVIDER_ID |
 
 /** No input delivery or approval resolution: this module only tracks visibility. */
 export class TerminalPromptState {
+  private readonly listeners = new Set<(agentId: string) => void>();
+  onChange(listener: (agentId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+  private changed(agentId: string): void {
+    for (const listener of this.listeners) {
+      try { listener(agentId); }
+      catch { appLog('core:annex', 'warn', 'Terminal prompt subscriber failed'); }
+    }
+  }
   private readonly prompts = new Map<string, AgentDetailedStatus>();
   /** When Working was last reported from a screen. */
   private readonly working = new Map<string, number>();
@@ -140,6 +152,7 @@ export class TerminalPromptState {
   // The prompt box is back, so a prompt that was waiting is over.
   private fromScreen(agentId: string, state: TerminalActivity, timestamp: number): AgentDetailedStatus {
     this.prompts.delete(agentId);
+    this.changed(agentId);
     return { state, message: state === 'working' ? 'Working' : 'Idle', timestamp };
   }
 
@@ -152,6 +165,7 @@ export class TerminalPromptState {
       state: 'waiting_input', message: prompt.label, terminalPrompt: prompt, timestamp: Date.now(),
     };
     this.prompts.set(agentId, status);
+    this.changed(agentId);
     this.working.delete(agentId);
     return status;
   }
@@ -165,6 +179,7 @@ export class TerminalPromptState {
     this.prompts.delete(agentId);
     this.working.delete(agentId);
     this.unsettle(agentId);
+    this.changed(agentId);
   }
 }
 

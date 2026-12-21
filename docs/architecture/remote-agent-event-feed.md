@@ -1,55 +1,138 @@
-# Remote agent observation: poll versus Annex pushes
+# Remote agent observation over Annex
 
-Baseline: 51477a12401a6533a495db8826a00751cc6d2f6b. This comparison precedes implementation.
+Part 1 (#6046) added sanitized identity invalidations and a 250 ms coalesced
+read refresh. Part 2 (#5486) adds a complete push contract alongside that path.
+Snapshot protocol version 2 and the existing legacy frames remain supported.
 
-| Observer input | Existing current-peer push | Older-peer behavior / fallback |
-| --- | --- | --- |
-| running | snapshot durable `status`; agent:status `status`; agent:woken only agentId/source; agent:completed is quick-agent completion | Missing status requires read fallback; wake alone is not complete state |
-| runtime (chat/pty/headless) | Absent from these five event schemas; get_status reads registry runtime | Poll required; execution mode cannot be inferred from a hook or detailed status |
-| turnState (idle/running/starting/waiting_permission/waiting_input/error/unknown) | hook:event carries event and derived detailedStatus; agent:status carries detailedStatus on chat transitions, but detailed states are not runtime turn states | Poll required for exact runtime state; older status messages can contain only agentId/status |
-| pendingQuestions (first bounded summary, prompts/options/routing/truncation) | Absent; permission:request is not a question summary | Poll required; never synthesize empty pending state from absence |
-| pendingPermissions (first bounded summary, title/toolName/description/reason/detail/truncation) | permission:request carries requestId, optional chatRequestId, agentId, toolName, raw toolInput, message, timeout/deadline/remainingMs; snapshot carries pending approval queue, not the read-tool summary | Poll required; raw approval input must not enter the main-process observation feed |
-| agentId, parentAgentId, projectId, name | snapshot durable rows; agent:completed quick payload also includes projectId/parentAgentId; hooks/status/wake/permission generally only identify agent | Retain snapshot catalog; never add quick agents to Scribe durable observation |
-| status, lastSleep.reason/exitCode | snapshot rows; durable sleeping agent:status lacks lastSleep; agent:completed exitCode describes quick agents | Snapshot remains lifecycle authority and retains exact sleep metadata |
-| detailedStatus.state/message | snapshot rows; hook:event includes derived detailedStatus; current chat agent:status includes it | Optional on older frames; snapshot/poll behavior retained |
-| orchestrator, model, effort, contextWindow, routing.mode/reason | snapshot durable rows; absent from these events | Snapshot remains metadata authority; canonicalModelId and token counts remain null as before |
-| existence/disposal | snapshot catalog, filtering disposedAt; none of the five events is a complete catalog | Snapshot diff remains creation/deletion authority |
-| connection / offline / reconnect | main-process connection lifecycle, accepted snapshots; cached snapshot survives disconnect | Do not treat cached data as a new live observation; reset observed push completeness on connection changes and require a new accepted observation |
+## Capability boundary
 
-Neither peer version nor receipt of an arbitrary hook establishes complete pushed
-observation support. Poll suppression requires an explicit complete schema with
-all five parsed status fields and a producer covering their subsequent changes.
-A single complete sample alone does not prove that later pending-summary changes
-are published. Any missing field must restore polling. Existing snapshot admission,
-stream identity, session and installation read-authority fences remain mandatory.
+An accepted snapshot for an authorized paired desktop controller/member may contain:
 
-Additive producer enrichment is authorized by the orchestrator, but acceptance
-requires preserving installation-scoped audiences when reading pending chat
-transcripts, ordering asynchronous summaries against later state changes, and
-covering question/permission changes even if the detailed-status dedup key stays
-unchanged. Hosted CI and independent exact-head review remain required.
+```ts
+agentObservation: {
+  version: 1,
+  lastSeq: number, // observation baseline, including the initial snapshot
+  states: Record<durableAgentId, {
+    running: boolean;
+    runtime: 'chat' | 'pty' | 'headless' | null;
+    turnState: 'idle' | 'running' | 'starting' | 'waiting_permission'
+      | 'waiting_input' | 'error' | 'unknown';
+    pendingQuestions: PendingQuestionSummary[];
+    pendingPermissions: PendingPermissionSummary[];
+    sleepReason?: 'idle' | 'user' | 'agent' | 'crashed' | 'exited' | null;
+    exitCode?: number | null;
+  }>;
+}
+```
 
-## Part 1 delivery and deferred Part 2
+Presence of **version 1 plus complete state for every cataloged durable agent**
+is the additive producer promise. The signal is independent of application
+version, snapshot-version ranges, control hello features and the older
+`agentRunStateVersion`. Missing fields are unknown, never implicit empty queues.
+A registered runtime without its nonce/read witness cannot advertise this contract.
+The field is also omitted if including it would exceed the snapshot frame budget;
+legacy catalog delivery remains available and the receiver retains polling.
 
-Part 1 intentionally publishes sanitized identity-only invalidations, not raw
-approval input, hook content, or credentials. Scribe coalesces eligible running
-durable-agent invalidations for 250 ms and uses its existing bounded read cycle
-to deliver exact turn/waiting summaries sooner. Snapshots remain authoritative
-for awake/asleep/create/delete and metadata. Existing periodic polling remains
-active for every peer. Quick-agent frames cannot add durable observation targets.
-Unsubscribing cancels a pending coalesced refresh as well as the subscription.
-Offline peers are excluded by the existing connected-peer filter.
+Following that snapshot, `agent:observation` frames carry `{ agentId, state }`
+using the same state schema. Only non-negative safe-integer frame sequences
+strictly newer than a valid observation baseline are accepted. Missing or invalid
+sequences cannot erase the cursor or enter the observation feed. A separate
+additive frame keeps enriched summaries
+under their own captured audience; it does not widen the audiences of existing
+hook, approval, quick-agent or status frames. Older clients ignore the new field
+and frame and keep their existing status/read behavior. Older servers omit the
+field and continue to work with current clients. Phones, mobile session peers,
+bearer sockets and unknown device kinds never receive the observation field or
+companion frames. Their snapshots and replay cursors retain the mobile contract;
+with no eligible desktop audience, observation-only store reads and replay-gap
+allocation are skipped. Device kind comes from trusted pairing metadata, never
+query parameters or telemetry hints.
 
-In particular, `PtyRuntime.getTurnState()` reads terminalPromptState,
-permissionQueue and hookTurnState, whereas `PtyRuntime.onStateChange()` emits
-only process exit. Enrichment must cover changes in all those sources before
-advertising complete observation. `pushChatStatus` deduplicates by detailed
-state/message/toolName, so changes to pending summaries alone need their own
-publication. `captureInstallationChat` captures a LiveAudience bound to pairing,
-control authority, socket connection, runtime, nonce, project registry generation,
-agent identity, session/native/display ids and installation freshness; async
-transcript reads must preserve and recheck those fences before publication.
+Scribe requires a fresh main-process snapshot receipt for the current owned,
+pinned stream, the complete schema and a connected, unpaused peer. It applies
+these states directly, with no periodic 30-second status timer or status reads
+for that peer. Its existing turn/waiting normalizer is shared with the poll path. Annex-client
+retains each accepted observation for already-cataloged identities, so a later
+observer and a restored fallback see the latest accepted lifecycle state.
+Observation revisions after live snapshot assembly count as snapshot races even
+though replay carries only a gap; accepted observation sequence numbers prevent an older snapshot from
+overwriting that newer state. The observation baseline cursor also prevents
+held/redundant older observations from replaying over the initial sampled state.
+When another peer needs fallback, the shared poll timer skips complete peers.
+Adding registrations while active seeds only newly covered catalog identities
+from the accepted safe cache, without a new snapshot, lifecycle bursts or reads.
 
-Part 2: producer enrichment and complete-change coverage, deterministic zero-poll
-cutover proof, hosted CI and independent exact-head review. Part 1 makes no
-zero-poll or complete-push-capability claim.
+A missing/invalid snapshot contract or malformed advertised state restores the
+full bounded, fair 30-second read cycle and the Part 1 invalidation refresh.
+Every actual stream retirement, including reverse end and authorization loss,
+publishes a connection invalidation. Connection/admission changes invalidate
+push completeness; cached snapshots do
+not re-admit a current peer. Reconnect requires a newly accepted snapshot and
+baselines without synthetic lifecycle bursts. Catalog removal prevents later
+frames from recreating an observation target. Legacy peer connection behavior
+and polling remain unchanged.
+
+## Producer coverage
+
+| State | Producer and observation behavior |
+| --- | --- |
+| running / awake / asleep | Registry, display lifecycle, durable spawn/exit, and initial/refreshed snapshots. Running follows the registry used by `get_status`; sleeping summaries include bounded sleep reason/exit code. |
+| runtime | Registry runtime, never inferred from hook content or detailed status. |
+| chat turnState | Session and turn transitions trigger observations independently of legacy detailed-status dedup. |
+| pending questions / permissions | Question/request/resolution events trigger observations even when state and detailed status stay identical. Waiting chat summaries use the same pending-interaction folding and bounded secret scrubbers as read tools. |
+| PTY turnState | `PtyAgentRuntime.onStateChange` observes every source read by `getTurnState`: hook changes, terminal prompts, permission queue and exit. A one-shot hook-expiry deadline covers the lazy working-to-unknown transition. No status polling is introduced. Unknown stays unknown in observation state; the coarse runtime callback still maps it to idle. |
+| PTY/headless pending summaries | Empty arrays match the read tools, which read pending transcripts only for chat runtimes. No question or approval text is inferred from raw hooks or terminal bytes. |
+| identity / metadata / existence | Snapshot catalog remains authoritative for project/parent/name/model/provider/effort/context/routing, creation, deletion and disposal. Quick agents cannot become durable observation targets. |
+
+Async summary reads are single-flight per runtime, bounded to five seconds, and
+ordered by observation revision. Every later capture obtains a fresh
+read after an earlier read completes; audiences and pending-card revisions cannot
+reuse an earlier summary.
+Later state changes retire older reads before publication. Failed completeness
+requests a new snapshot, which withholds the capability if summaries remain
+unavailable, restoring the receiver's fallback. A timed-out disk read remains
+single-flight until it completes, preventing accumulating disk operations.
+
+## Authority and sanitization
+
+Each enriched publication captures a `LiveAudience` before any transcript await.
+It rechecks pairing incarnation, control authority, exact socket/connection,
+server generation and command epoch, project registry generation, durable
+identity/disposal, registration and nonce, runtime/session/native/display ids,
+and PTY process identity. Installation publications retain and intersect the
+original `captureInstallationChat` audience and its installation freshness check.
+Chat summaries obtain a trusted `captureObservationWitness()` directly from the
+runtime, binding the private live driver session, generation and installation
+ownership callback. This works when Annex starts after the runtime. Missing or
+stale witnesses withhold completeness; they never imply ordinary/fresh ownership.
+Revoked, replaced, retired and newly connected viewers cannot inherit an older
+read. Every eligible desktop socket's snapshot is encoded against its own captured lease,
+including reverse virtual sockets; no enriched state is shared between viewers.
+
+Enriched frames use only a replay gap in the shared buffer. The observation
+feed copies an allowlisted, bounded summary schema and deeply freezes it. It
+never forwards raw hooks, toolInput, request/option ids, answer controls, token
+payloads, arbitrary transport fields or unsanitized text. Snapshot receipt and
+stream ownership checks remain in annex-client before feed publication.
+
+## Acceptance evidence and deferred gates
+
+Deterministic test definitions cover current versus legacy event parity for
+chat/PTY awake/asleep/turn/waiting transitions, zero periodic current-peer status
+requests across time advances, the older-peer 30-second poll, changed pending
+cards, disconnect/reconnect, lost admission and audience/catalog removal, frozen
+sanitization, PTY subscriptions and expiry, per-socket snapshots, and asynchronous
+revocation/identity/installation fences. The two-desktop mixed-version harness
+also checks a nonce-less older-shaped producer cannot claim complete coverage
+while the existing v2 status read remains usable. Stacked review regressions cover
+Annex starting after a pending installation question, ownership lost mid-read,
+new target registration without a snapshot, invalid sequence/cursor rejection,
+reverse end/auth-loss followed by a fresh lifecycle baseline, and desktop-only
+observation isolation from phone/bearer snapshots and replay cursors. Pause
+withdraws the stream admission flag as well as its receipt; resume alone cannot
+restore observation without a fresh snapshot.
+
+Test execution, compiler/typecheck, lint, build/Electron/Playwright, hosted CI,
+independent review of the stacked fixes and live paired-platform acceptance are
+deferred by the Part 2 assignment. Test definitions and static source checks do not establish
+those gates as passed.

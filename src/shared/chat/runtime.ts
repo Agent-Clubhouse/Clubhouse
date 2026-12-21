@@ -331,6 +331,8 @@ export interface AgentRuntime {
 
   /** True while a live process backs this runtime. */
   isRunning(): boolean;
+  /** Main-only read witness for this exact session and installation ownership. Absence denies observation. */
+  captureObservationWitness?(): (() => boolean) | undefined;
   /**
    * True while the runtime is replacing its session (chat clearContext): no
    * process backs it for a moment, but it still runs the agent. Chat only.

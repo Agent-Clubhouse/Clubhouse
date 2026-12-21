@@ -53,8 +53,8 @@ function gate() {
   return { wait, release };
 }
 
-function viewer(fingerprint: string, role: AnnexPeer['role'] = 'controller') {
-  const peer = freshSavedPairing({ ...TEST_CONTROLLER, fingerprint, role, kind: 'phone' as const });
+function viewer(fingerprint: string, role: AnnexPeer['role'] = 'controller', kind: 'desktop' | 'phone' = 'phone') {
+  const peer = freshSavedPairing({ ...TEST_CONTROLLER, fingerprint, role, kind });
   paired.set(fingerprint, peer);
   const frames: string[] = [];
   const send = vi.fn((frame: string) => { frames.push(frame); });
@@ -107,6 +107,7 @@ function status(): ChatEvent {
 
 beforeEach(async () => {
   paired.clear();
+  vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
   history.length = bus.length = 0;
   owned = true;
   vi.mocked(tls.createTlsServerOptions).mockReturnValue({});
@@ -151,7 +152,7 @@ describe('runtime-generated installation events', () => {
     await vi.waitFor(() => expect(allowed.count('agent:status')).toBe(1));
     await runtime.sendMessage(text, { source: 'mcp', delivery: 'queued', clientQueue: true });
     await runtime.removeQueued();
-    const frames = allowed.frames.map(frame => JSON.parse(frame));
+    const frames = allowed.frames.map(frame => JSON.parse(frame)).filter(frame => frame.type !== 'agent:observation');
     expect(frames.map(frame => frame.payload.event?.type ?? frame.type)).toEqual([
       'session_state', 'agent:status', 'user_message', 'queue_state', 'queue_removed', 'queue_state',
     ]);
@@ -578,5 +579,212 @@ describe('installation chat output at the Annex boundary', () => {
     }
     expect(client.count('chat:event')).toBe(33);
     expect(client.count('agent:status')).toBe(3);
+  });
+});
+
+
+const desktopViewer = (fingerprint: string, role: AnnexPeer['role'] = 'controller'): ReturnType<typeof viewer> => viewer(fingerprint, role, 'desktop');
+
+describe('complete remote observation contract', () => {
+  const emitter = () => runtime as unknown as { emit(draft: ChatEventDraft): Promise<void> };
+  const observations = (frames: string[]) => frames.map(frame => JSON.parse(frame) as { type: string; payload: { state?: { turnState: string; pendingQuestions: unknown[]; pendingPermissions: unknown[] } } })
+    .filter(frame => frame.type === 'agent:observation').map(frame => frame.payload.state!);
+
+  it('leaves phone snapshots and replay cursors unchanged without touching observation-only stores', async () => {
+    const phone = viewer('phone-reader');
+    const read = vi.spyOn(runtime, 'readTranscript');
+    const witness = vi.spyOn(runtime, 'captureObservationWitness');
+    const before = replay.getLastSeq();
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    try {
+      await _testing.prepareSnapshotObservations(built);
+      _testing.pushAgentObservation(agentId);
+      await Promise.resolve();
+      const frame = _testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], phone.ws);
+      expect(JSON.parse(frame).payload).not.toHaveProperty('agentObservation');
+      expect(phone.count('agent:observation')).toBe(0);
+      expect(replay.getLastSeq()).toBe(before);
+      expect(read).not.toHaveBeenCalled();
+      expect(witness).not.toHaveBeenCalled();
+    } finally { witness.mockRestore(); read.mockRestore(); }
+  });
+
+  it('sends observation state only to authorized desktops in a mixed desktop/phone audience', async () => {
+    const desktop = desktopViewer('desktop-reader'), phone = viewer('phone-reader');
+    const before = replay.getLastSeq();
+    _testing.pushAgentObservation(agentId);
+    await vi.waitFor(() => expect(desktop.count('agent:observation')).toBe(1));
+    expect(phone.count('agent:observation')).toBe(0);
+    expect(replay.getLastSeq()).toBe(before + 1);
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    await _testing.prepareSnapshotObservations(built);
+    const encode = (ws: WebSocket): Record<string, unknown> => JSON.parse(_testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], ws)).payload;
+    expect(encode(desktop.ws)).toHaveProperty('agentObservation');
+    expect(encode(phone.ws)).not.toHaveProperty('agentObservation');
+    paired.get('desktop-reader')!.kind = 'phone';
+    const retired = replay.getLastSeq();
+    _testing.pushAgentObservation(agentId);
+    await Promise.resolve();
+    expect(replay.getLastSeq()).toBe(retired);
+    expect(encode(desktop.ws)).not.toHaveProperty('agentObservation');
+  });
+
+  it.each([false, true])('uses a direct runtime witness when Annex starts after the pending installation question (revoke=%s)', async revoke => {
+    stop(); // No Annex capture listener exists while this runtime produces its pending question.
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
+    await emitter().emit({ type: 'question', data: { requestId: 'before-annex', questions: [{
+      id: 'one', prompt: 'Private question predating Annex', allowFreeText: true,
+    }] } });
+    const transcript = await runtime.readTranscript();
+    start();
+    const client = desktopViewer('reader');
+    const registration = agentRegistry.get(agentId), session = runtime.getSessionId();
+    const held = gate(), entered = gate();
+    const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
+      entered.release(); await held.wait; return transcript;
+    });
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    const pending = _testing.prepareSnapshotObservations(built);
+    try {
+      await entered.wait;
+      if (revoke) owned = false;
+      held.release(); await pending;
+      expect(agentRegistry.get(agentId)).toBe(registration);
+      expect(runtime.getSessionId()).toBe(session);
+      expect(runtime.getState()).toBe('waiting_input');
+      const frame = _testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], client.ws);
+      if (revoke) {
+        expect(JSON.parse(frame).payload).not.toHaveProperty('agentObservation');
+        expect(frame).not.toContain('Private question predating Annex');
+        expect(await _testing.captureAgentObservation(agentId)).toBeNull();
+        expect(read).toHaveBeenCalledTimes(1); // Lost ownership cannot start another transcript read.
+      } else {
+        expect(JSON.parse(frame).payload.agentObservation.states[agentId].pendingQuestions).toHaveLength(1);
+        expect(frame).toContain('Private question predating Annex');
+      }
+    } finally { held.release(); await pending; read.mockRestore(); }
+  });
+
+  it('withholds completeness when the runtime cannot supply an observation witness', async () => {
+    desktopViewer('reader');
+    const witness = vi.spyOn(runtime, 'captureObservationWitness').mockReturnValue(undefined);
+    const read = vi.spyOn(runtime, 'readTranscript');
+    try {
+      expect(await _testing.captureAgentObservation(agentId)).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); witness.mockRestore(); }
+  });
+
+  it('publishes pending-question changes despite identical chat detailed status, only to the captured live audience', async () => {
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
+    await runtime.readTranscript();
+    await emitter().emit({ type: 'question', data: { requestId: 'first', questions: [{ id: 'one', prompt: 'First question password=syntheticQuestionSecret', allowFreeText: true }] } });
+    await vi.waitFor(() => expect(observations(allowed.frames).some(state => state.pendingQuestions.length === 1)).toBe(true));
+    const statusCount = allowed.count('agent:status');
+    await emitter().emit({ type: 'question_resolved', data: { requestId: 'first', answers: {} } });
+    await emitter().emit({ type: 'question', data: { requestId: 'second', questions: [{ id: 'two', prompt: 'Second question', allowFreeText: true }] } });
+    await vi.waitFor(() => expect(JSON.stringify(observations(allowed.frames))).toContain('Second question'));
+    expect(allowed.count('agent:status')).toBe(statusCount);
+    expect(denied.count('agent:observation')).toBe(0);
+    expect(JSON.stringify(observations(allowed.frames))).not.toMatch(/syntheticQuestionSecret|requestId|optionId/);
+    expect(JSON.stringify(replay.getEventsSince(0))).not.toContain('Second question');
+  });
+
+  it('publishes changed permission summaries without raw approval inputs or detailed-status changes', async () => {
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_permission' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_permission'));
+    await runtime.readTranscript();
+    await emitter().emit({ type: 'permission_request', data: { requestId: 'first', title: 'Read repository',
+      rawInput: { password: 'syntheticPermissionSecret' }, options: [{ optionId: 'private-approval-id', kind: 'allow_once', label: 'Allow' }] } });
+    await vi.waitFor(() => expect(JSON.stringify(observations(allowed.frames))).toContain('Read repository'));
+    const statusCount = allowed.count('agent:status');
+    await emitter().emit({ type: 'permission_resolved', data: { requestId: 'first', decision: 'deny', by: 'user' } });
+    await emitter().emit({ type: 'permission_request', data: { requestId: 'second', title: 'Write repository',
+      options: [{ optionId: 'private-approval-id', kind: 'allow_once', label: 'Allow' }] } });
+    await vi.waitFor(() => expect(JSON.stringify(observations(allowed.frames))).toContain('Write repository'));
+    expect(allowed.count('agent:status')).toBe(statusCount);
+    expect(denied.count('agent:observation')).toBe(0);
+    expect(JSON.stringify(observations(allowed.frames))).not.toMatch(/syntheticPermissionSecret|private-approval-id|rawInput|requestId/);
+  });
+
+  it.each(['pairing', 'runtime', 'nonce', 'session', 'installation', 'socket', 'project'] as const)('rechecks %s after an asynchronous summary read, with no late-audience delivery', async change => {
+    const original = desktopViewer('original');
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
+    await runtime.readTranscript();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const held = gate();
+    const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
+      await held.wait;
+      return { kind: 'chat', events: [{ ...status(), type: 'question', data: { requestId: 'pending', questions: [{ id: 'one', prompt: 'Private held question', allowFreeText: true }] } }] };
+    });
+    const pending = _testing.captureAgentObservation(agentId);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const late = desktopViewer('late');
+    if (change === 'pairing') paired.delete('original');
+    if (change === 'runtime') clearChatRuntimes();
+    if (change === 'nonce') agentRegistry.get(agentId)!.nonce = 'replacement';
+    if (change === 'session') (runtime as unknown as { sessionId: string }).sessionId = 'replacement';
+    if (change === 'installation') owned = false;
+    if (change === 'socket') _testing.wss!.clients.delete(original.ws);
+    if (change === 'project') vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 1, pending: false });
+    held.release();
+    const captured = await pending;
+    expect(captured === null || !captured.current() || !captured.audience.get(original.ws)?.()).toBe(true);
+    expect(captured?.audience.has(late.ws) ?? false).toBe(false);
+    expect([...original.frames, ...late.frames].join('')).not.toContain('Private held question');
+    read.mockRestore();
+  });
+
+  it('orders newer pending summaries after earlier reads and discards the superseded result', async () => {
+    const allowed = desktopViewer('reader');
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
+    await runtime.readTranscript();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const question = (prompt: string): ChatEvent => ({ ...status(), type: 'question', data: {
+      requestId: prompt, questions: [{ id: 'one', prompt, allowFreeText: true }],
+    } });
+    const held = gate();
+    const read = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', events: [question('New pending summary')] })
+      .mockImplementationOnce(async () => { await held.wait; return { kind: 'chat', events: [question('Superseded pending summary')] }; });
+    _testing.pushAgentObservation(agentId);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(read).toHaveBeenCalledTimes(1);
+    _testing.pushAgentObservation(agentId);
+    expect(read).toHaveBeenCalledTimes(1);
+    held.release();
+    await vi.waitFor(() => expect(JSON.stringify(observations(allowed.frames))).toContain('New pending summary'));
+    expect(JSON.stringify(observations(allowed.frames))).not.toContain('Superseded pending summary');
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+    read.mockRestore();
+  });
+
+  it('includes complete state only in the authorized socket snapshot; old snapshot encoding remains valid', async () => {
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    await _testing.prepareSnapshotObservations(built);
+    const encode = (ws?: WebSocket) => JSON.parse(_testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], ws)).payload;
+    expect(encode(allowed.ws)).toMatchObject({ protocolVersion: 2, agentObservation: { version: 1, states: { [agentId]: { running: true, runtime: 'chat', pendingQuestions: [], pendingPermissions: [] } } } });
+    expect(encode(denied.ws)).not.toHaveProperty('agentObservation');
+    expect(encode()).not.toHaveProperty('agentObservation');
+    paired.delete('reader');
+    expect(encode(allowed.ws)).not.toHaveProperty('agentObservation');
   });
 });

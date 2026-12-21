@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SatelliteConnection, SatelliteSnapshot } from '../annex-client';
-import type { RemoteAgentFeedEvent } from '../remote-agent-event-feed';
+import { parseRemoteAgentState, type RemoteAgentFeedEvent, type RemoteAgentState } from '../remote-agent-event-feed';
 import type { AppEvent } from '../app-event-bus';
 import {
   DEFAULT_REMOTE_POLL_INTERVAL_MS,
@@ -48,6 +48,174 @@ describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  function pushHarness(current: boolean) {
+    const snapshots = new Set<(machine: string) => void>(), feed = new Set<(event: RemoteAgentFeedEvent) => void>();
+    const state = (runtime: RemoteAgentState['runtime'], running: boolean, turnState: RemoteAgentState['turnState']): RemoteAgentState => ({
+      runtime, running, turnState, pendingQuestions: [], pendingPermissions: [],
+    });
+    const states: Record<string, RemoteAgentState> = { chat: state(null, false, 'idle'), pty: state(null, false, 'idle') };
+    const rows = ['chat', 'pty'].map(id => ({ id, kind: 'durable', status: 'sleeping' }));
+    const sat = makeSatellite('peer', makeSnapshot({ 'rproj-1': rows }, current ? { agentObservation: { version: 1, lastSeq: 0, states } } : {}));
+    sat.snapshotReceipt = 'receipt-1';
+    const read = vi.fn(async (_machine: string, id: string): Promise<RemoteObserveReadResult> => ({ ok: true, status: states[id] }));
+    const events: import('./remote-observer').RemoteObservedEvent[] = [];
+    const observer = new ScribeRemoteObserver({ now: () => 123, localMachineId: () => 'local',
+      onSatelliteSnapshot: listener => { snapshots.add(listener); return () => { snapshots.delete(listener); }; },
+      onRemoteAgentEvent: listener => { feed.add(listener); return () => { feed.delete(listener); }; },
+      getSatellite: () => sat, getSatellites: () => [sat], readRemoteStatus: read, inspectRemoteHelper: read,
+    }, event => { events.push(event); });
+    const notify = () => { for (const listener of snapshots) listener('peer'); };
+    const publish = (event: RemoteAgentFeedEvent) => { for (const listener of feed) listener(event); };
+    observer.syncTargets([{ id: 's', kind: 'scribe', targets: [{ kind: 'machine', machineId: 'peer' }] }]);
+    const update = async (id: string, next: RemoteAgentState) => {
+      states[id] = next;
+      if (current) publish({ machineId: 'peer', kind: 'agent:observation', agentId: id, state: parseRemoteAgentState(next)! });
+      else {
+        rows.find(row => row.id === id)!.status = next.running ? 'running' : 'sleeping';
+        notify();
+      }
+      await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+    };
+    return { sat, states, rows, read, events, observer, update, notify, publish, state };
+  }
+
+  it('delivers identical chat/PTY awake, asleep, turn and waiting events with zero current-peer status requests', async () => {
+    const run = async (current: boolean) => {
+      const timers = vi.getTimerCount();
+      const h = pushHarness(current);
+      if (current) expect(vi.getTimerCount()).toBe(timers);
+      for (const runtime of ['chat', 'pty'] as const) {
+        await h.update(runtime, h.state(runtime, true, 'running'));
+        await h.update(runtime, h.state(runtime, true, 'idle'));
+        await h.update(runtime, h.state(runtime, true, 'running'));
+        await h.update(runtime, { ...h.state(runtime, true, 'waiting_permission'),
+          pendingPermissions: [{ title: 'Read repository', detail: 'Bearer syntheticSecret123456' }] });
+        // A second card must survive unchanged detailed status / unchanged waiting state.
+        await h.update(runtime, { ...h.state(runtime, true, 'waiting_permission'), pendingPermissions: [{ title: 'Write repository' }] });
+        await h.update(runtime, { ...h.state(runtime, true, 'waiting_input'), pendingQuestions: [{ questions: [{
+          prompt: 'Deploy with token ghp_1234567890abcdefghij1234567890?', multiSelect: false, allowFreeText: true,
+        }] }] });
+        await h.update(runtime, { ...h.state(runtime, true, 'waiting_input'), pendingQuestions: [{ questions: [{
+          prompt: 'Choose a branch', multiSelect: false, allowFreeText: true,
+        }] }] });
+        await h.update(runtime, h.state(runtime, true, 'running'));
+        await h.update(runtime, h.state(runtime, true, 'idle'));
+        await h.update(runtime, h.state(null, false, 'idle'));
+      }
+      await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 3);
+      if (current) expect(h.read).not.toHaveBeenCalled();
+      else expect(h.read.mock.calls.length).toBeGreaterThan(0);
+      h.observer.reset();
+      return h.events;
+    };
+    const pushed = await run(true), polled = await run(false);
+    expect(pushed).toEqual(polled);
+    expect(pushed.map(event => event.type)).toEqual(Array.from({ length: 2 }, () => [
+      'agent.awake', 'turn.started', 'turn.ended', 'turn.started', 'agent.waiting', 'agent.waiting',
+      'agent.waiting', 'agent.waiting', 'turn.started', 'turn.ended', 'agent.asleep',
+    ]).flat());
+    expect(pushed.filter(event => event.reason === 'question').map(event => event.via)).toEqual(['chat', 'chat', 'hook', 'hook']);
+    expect(JSON.stringify(pushed)).not.toContain('syntheticSecret123456');
+    expect(JSON.stringify(pushed)).not.toContain('ghp_1234567890abcdefghij1234567890');
+  });
+
+  it('seeds newly registered targets from the accepted complete cache without another snapshot or polling', async () => {
+    const h = pushHarness(true);
+    try {
+      h.observer.reset();
+      h.states.chat = h.state('chat', true, 'idle'); h.rows[0].status = 'running';
+      h.states.pty = h.state('pty', true, 'idle'); h.rows[1].status = 'running';
+      const targets = (ids: string[]): import('./event-collector').ScribeTargetRegistration[] => [{
+        id: 's', kind: 'scribe', targets: ids.map(agentId => ({ kind: 'agent' as const, machineId: 'peer', agentId })),
+      }];
+      h.observer.syncTargets(targets(['chat']));
+      expect(h.events).toEqual([]);
+      h.observer.syncTargets(targets(['chat', 'pty']));
+      expect(h.events).toEqual([]); // No synthetic create/awake/asleep on a registration change.
+      await h.update('pty', h.state('pty', true, 'running'));
+      await h.update('pty', { ...h.state('pty', true, 'waiting_input'), pendingQuestions: [{ questions: [{
+        prompt: 'Newly covered question', allowFreeText: true, multiSelect: false,
+      }] }] });
+      await h.update('pty', h.state('pty', true, 'running'));
+      await h.update('pty', { ...h.state('pty', true, 'waiting_permission'), pendingPermissions: [{ title: 'Newly covered approval' }] });
+      expect(h.events.map(event => [event.agentId, event.type, event.reason])).toEqual([
+        ['pty', 'turn.started', undefined], ['pty', 'agent.waiting', 'question'],
+        ['pty', 'turn.started', undefined], ['pty', 'agent.waiting', 'permission'],
+      ]);
+      expect(h.read).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { h.observer.reset(); }
+  });
+
+  it('retains the 30-second poll and unchanged events for an older peer without the additive contract', async () => {
+    const h = pushHarness(false);
+    h.rows[0].status = 'running'; h.states.chat = h.state('chat', true, 'running'); h.notify();
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS - 1);
+    expect(h.read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.events.map(event => event.type)).toEqual(['agent.awake', 'turn.started']);
+    h.states.chat = h.state('chat', true, 'idle');
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(h.events.map(event => event.type)).toEqual(['agent.awake', 'turn.started', 'turn.ended']);
+    h.observer.reset();
+  });
+
+  it.each(['disconnect', 'authorization', 'audience'] as const)('requires fresh snapshot admission after %s and ignores cached/unknown pushed state', async reason => {
+    const h = pushHarness(true);
+    await h.update('chat', h.state('chat', true, 'running'));
+    const count = h.events.length;
+    if (reason === 'disconnect') h.sat.state = 'disconnected';
+    h.sat.snapshotReceipt = undefined;
+    h.publish({ machineId: 'peer', kind: 'connection', agentId: null });
+    h.sat.state = 'connected'; // A transport alone cannot re-admit the retained snapshot.
+    h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'chat', state: h.state('chat', true, 'idle') });
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
+    expect(h.events).toHaveLength(count); expect(h.read).not.toHaveBeenCalled();
+    h.sat.snapshotReceipt = 'receipt-2';
+    h.states.chat = h.state('chat', true, 'idle'); h.rows[0].status = 'running';
+    h.notify();
+    await h.update('chat', h.state('chat', true, 'running'));
+    expect(h.events[h.events.length - 1].type).toBe('turn.started');
+    const before = h.events.length;
+    h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'quick-or-denied', state: h.state('chat', true, 'running') });
+    expect(h.events).toHaveLength(before);
+    // A new audience catalog removes the target; later events cannot resurrect it.
+    h.sat.snapshot!.agents = {}; h.sat.snapshot!.agentObservation = { version: 1, lastSeq: 0, states: {} }; h.notify();
+    expect(h.events[h.events.length - 1].type).toBe('agent.deleted');
+    const removed = h.events.length;
+    h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'chat', state: h.state('chat', true, 'running') });
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 3);
+    expect(h.events).toHaveLength(removed); expect(h.read).not.toHaveBeenCalled();
+    h.observer.reset();
+  });
+
+  it.each([undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('retains polling when the observation baseline is invalid (%s)', async lastSeq => {
+    const h = pushHarness(true);
+    try {
+      h.states.chat = h.state('chat', true, 'idle'); h.rows[0].status = 'running';
+      h.sat.snapshot!.agentObservation = { version: 1, lastSeq, states: h.states };
+      h.notify();
+      await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+      expect(h.read).toHaveBeenCalledTimes(1);
+    } finally { h.observer.reset(); }
+  });
+
+  it('restores polling for incomplete snapshots or a malformed advertised state', async () => {
+    const h = pushHarness(true);
+    await h.update('chat', h.state('chat', true, 'running'));
+    h.rows[0].status = 'running';
+    h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'chat' });
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+    expect(h.read).toHaveBeenCalled();
+    h.sat.snapshot!.agentObservation = { version: 1, states: { chat: { running: true } } }; h.notify();
+    const calls = h.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+    expect(h.read.mock.calls.length).toBeGreaterThan(calls);
+    h.observer.reset();
   });
 
   it('coalesces feed invalidations, retains legacy polls, ignores quick agents and cleans up', async () => {

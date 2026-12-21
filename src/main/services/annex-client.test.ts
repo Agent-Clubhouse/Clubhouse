@@ -1,3 +1,5 @@
+import { ScribeRemoteObserver, DEFAULT_REMOTE_POLL_INTERVAL_MS, type RemoteObservedEvent, type RemoteObserveReadResult } from './scribe/remote-observer';
+import { subscribe as subscribeRemoteAgentEvents, type RemoteAgentFeedEvent } from './remote-agent-event-feed';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
@@ -2176,6 +2178,43 @@ describe('annex-client', () => {
       subscriptions[1].handlers.onFrame(snapshot(1));
       subscriptions[0].handlers.onFrame(snapshot(100));
       expect(annexClient.getSatellite(fingerprint)?.snapshot?.lastSeq).toBe(1);
+    });
+
+    it.each(['end', 'authorization'] as const)('re-baselines Scribe after reverse %s retirement and an offline lifecycle change', async reason => {
+      vi.useFakeTimers();
+      const events: RemoteObservedEvent[] = [];
+      const read = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: false, reason: 'unexpected_poll' }));
+      const observer = new ScribeRemoteObserver({ now: () => 1, localMachineId: () => 'local',
+        onRemoteAgentEvent: subscribeRemoteAgentEvents, onSatelliteSnapshot: annexClient.onSatelliteSnapshot,
+        getSatellite: annexClient.getSatellite, getSatellites: annexClient.getSatellites,
+        readRemoteStatus: read, inspectRemoteHelper: read,
+      }, event => { events.push(event); });
+      const snapshot = (lastSeq: number, running: boolean): Record<string, unknown> => ({ type: 'snapshot', payload: {
+        protocolVersion: 2, lastSeq, projects: [], quickAgents: {}, agents: { project: [{ id: 'durable', status: running ? 'running' : 'sleeping' }] },
+        agentObservation: { version: 1, lastSeq, states: { durable: {
+          running, runtime: running ? 'chat' : null, turnState: 'idle', pendingQuestions: [], pendingPermissions: [],
+        } } },
+      } });
+      try {
+        subscriptionCapable = true; devicesChanged();
+        subscriptions[0].handlers.onFrame(snapshot(50, false));
+        observer.syncTargets([{ id: 's', kind: 'scribe', targets: [{ kind: 'machine', machineId: fingerprint }] }]);
+        expect(events).toEqual([]);
+        if (reason === 'end') subscriptions[0].handlers.onEnd('closed');
+        else { accepted = false; devicesChanged(); }
+        expect(annexClient.getSatellite(fingerprint)?.snapshotReceipt).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+        accepted = true; epoch++; devicesChanged();
+        expect(subscriptions).toHaveLength(2);
+        subscriptions[1].handlers.onFrame(snapshot(1, true)); // The agent woke while this stream was offline.
+        await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
+        expect(events).toEqual([]); // Fresh baseline, without a synthetic awake/asleep/create/delete.
+        subscriptions[1].handlers.onFrame({ type: 'agent:observation', seq: 2, payload: { agentId: 'durable', state: {
+          running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [],
+        } } });
+        expect(events.map(event => event.type)).toEqual(['turn.started']);
+        expect(read).not.toHaveBeenCalled();
+      } finally { observer.reset(); vi.useRealTimers(); }
     });
 
     it.each(['stop', 'disconnect', 'forget', 'pin', 'link'] as const)('retires the owned stream before late frames after %s', (reason) => {
@@ -5209,6 +5248,66 @@ describe('annex-client', () => {
         }) as never);
         return () => finish();
       }
+
+      it('keeps the admitted observation cursor through invalid sequence frames and rejects stale state', async () => {
+        const events: RemoteAgentFeedEvent[] = [];
+        const stop = subscribeRemoteAgentEvents(event => { events.push(event); });
+        const state = { running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [] };
+        const observe = (seq: unknown, turnState = 'running') => annexClient._receiveSatelliteMessageForTesting(FP, {
+          type: 'agent:observation', seq, payload: { agentId: 'durable', state: { ...state, turnState }, toolInput: { token: 'PRIVATE' } },
+        });
+        const delivered = () => events.filter(event => event.kind === 'agent:observation');
+        const baseline = (lastSeq: number) => ({ ...payload(lastSeq), agents: { project: [{ id: 'durable', status: 'sleeping' }] },
+          agentObservation: { version: 1, lastSeq, states: { durable: state } } });
+        try {
+          await discover(); sockets[0].handlers.open();
+          observe(3); expect(delivered()).toHaveLength(0);
+          send(0, 'snapshot', payload()); // Synthetic older peer, same snapshot protocol v2.
+          observe(3); expect(delivered()).toHaveLength(0);
+          send(0, 'snapshot', baseline(2));
+          observe(8);
+          expect(delivered()).toEqual([{ machineId: FP, kind: 'agent:observation', agentId: 'durable', state }]);
+          expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
+          for (const seq of [undefined, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '9']) {
+            observe(seq, 'idle');
+            expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
+            expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
+            expect(delivered()).toHaveLength(1);
+          }
+          observe(7, 'idle');
+          expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
+          expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
+          expect(delivered()).toHaveLength(1); // No unsequenced or stale state reaches Scribe.
+          send(0, 'snapshot', { ...payload(3), agents: { project: [{ id: 'durable', status: 'sleeping' }] } });
+          expect(current().snapshot?.lastSeq).toBe(8);
+          expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);
+          send(0, 'session:paused', {}); observe(9);
+          expect(delivered()).toHaveLength(1);
+          expect(current().snapshotReceipt).toBeUndefined();
+          expect(events[events.length - 1].kind).toBe('connection');
+          send(0, 'session:resumed', {}); observe(9);
+          expect(delivered()).toHaveLength(1);
+          expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
+          send(0, 'snapshot', baseline(9)); observe(10);
+          expect(delivered()).toHaveLength(2);
+          annexClient._receiveSatelliteDisconnectForTesting(FP); observe(11);
+          expect(delivered()).toHaveLength(2);
+          expect(JSON.stringify(events)).not.toMatch(/PRIVATE|toolInput/);
+        } finally { stop(); }
+      });
+
+      it.each([undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('requires a valid observation baseline before accepting state (baseline=%s)', async lastSeq => {
+        const events: RemoteAgentFeedEvent[] = [];
+        const stop = subscribeRemoteAgentEvents(event => { events.push(event); });
+        const state = { running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [] };
+        try {
+          await discover(); sockets[0].handlers.open();
+          send(0, 'snapshot', { ...payload(), agents: { project: [{ id: 'durable', status: 'sleeping' }] }, agentObservation: { version: 1, lastSeq, states: { durable: state } } });
+          annexClient._receiveSatelliteMessageForTesting(FP, { type: 'agent:observation', seq: 8, payload: { agentId: 'durable', state } });
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(0);
+          expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'sleeping' }]);
+        } finally { stop(); }
+      });
 
       it.each(['agent', 'role'] as const)('invalidates only positive snapshot admission on %s denial, not retained cache or repeated-denial loops', async (kind) => {
         await discover(); sockets[0].handlers.open(); send(0, 'snapshot', payload());

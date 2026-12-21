@@ -108,6 +108,20 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
     expect((await status('B')).direct).toBe(false);
   });
 
+  it.each(['A', 'B'] as const)('%s: a v2 peer with no complete observation witness retains legacy state/read interoperability', async who => {
+    // Import after the full-server fixture installs its isolated Electron/store mocks.
+    const { parseRemoteAgentState } = await import('../../src/main/services/remote-agent-event-feed');
+    // This two-desktop harness intentionally registers its runtime without a launch nonce.
+    // A current executable must not advertise complete push coverage for that older-shaped producer.
+    const snapshot = (await status(who)).snapshot;
+    expect(snapshot?.protocolVersion).toBe(2);
+    expect(snapshot).not.toHaveProperty('agentObservation');
+    expect(parseRemoteAgentState({ status: 'running' })).toBeNull();
+    const answer = who === 'A' ? await a.agentCall({ tool: 'get_status', args: {} }) : await b.call<Awaited<ReturnType<InventoryPeer['agentCall']>>>('agentCall', { tool: 'get_status', args: {} });
+    expect(answer.isError).not.toBe(true);
+    expect(JSON.parse(answer.content[0].text)).toMatchObject({ running: true, runtime: 'chat' });
+  });
+
   it.each(['A', 'B'] as const)('%s: authenticated REST, mobile command receipts and synthetic permission answers coexist with event delivery', async (who) => {
     const peer = target(who);
     const identity = await wire(who, { method: 'GET', path: '/api/v1/identity' });

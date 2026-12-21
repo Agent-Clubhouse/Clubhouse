@@ -149,6 +149,8 @@ import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../sha
 import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
+import { REMOTE_AGENT_OBSERVATION_VERSION, parseRemoteAgentState, type RemoteAgentState } from './remote-agent-event-feed';
+import { summarizePendingQuestions, summarizePendingPermissions } from './agent-runtime/pending-interaction-summary';
 import { MobileCommandService, MobileControlError, chatControls, chatControlsOf, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
@@ -259,7 +261,7 @@ import type { ChatEventListener, InstallationOutput } from './agent-runtime/chat
 import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState, type AgentRuntime } from '../../shared/chat';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
@@ -476,7 +478,7 @@ let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
 onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
 onAgentDisplayState((agentId, status) => {
-  if (wss) broadcastAndBuffer('agent:status', { agentId, status });
+  if (wss) { broadcastAndBuffer('agent:status', { agentId, status }); pushAgentObservation(agentId); }
 });
 let bonjour: InstanceType<typeof Bonjour> | null = null;
 let bonjourService: Service | null = null;
@@ -803,6 +805,9 @@ function releaseMtlsLockIfLastClient(hasMtlsClient: boolean): boolean {
 let unsubNotices: (() => void) | undefined;
 
 function unsubscribeEventBus(): void {
+  offObservationSources?.(); offObservationSources = undefined;
+  for (const off of ptyObservationListeners.values()) off();
+  ptyObservationListeners.clear(); observationRevisions.clear(); observationProjectPaths.clear();
   unsubNotices?.();
   unsubNotices = undefined;
   unsubAppUpdate?.();
@@ -944,6 +949,10 @@ function pushChatStatus(event: ChatEvent, audience?: LiveAudience): void {
   if (event.type === 'session_ended') {
     lastChatStatusPush.delete(agentId);
     return;
+  }
+  // Pending-card changes must publish even when the detailed status key is identical.
+  if (!trackedQuickAgents.has(agentId) && ['session_state', 'turn_started', 'turn_ended', 'permission_request', 'permission_resolved', 'question', 'question_resolved'].includes(event.type)) {
+    pushAgentObservation(agentId, audience, chatStateTransition(event) ?? undefined);
   }
   const chatState = chatStateTransition(event);
   if (!chatState) return;
@@ -1631,6 +1640,7 @@ function mapDurableAgent(d: DurableConfigs[number], projectId: string, policies?
     access: agentAccess(d, projectPath),
     icon: d.icon || null,
     status,
+    ...(d.lastSleep ? { lastSleep: d.lastSleep } : {}),
     detailedStatus: isRunning ? getDetailedStatus(agentId) : null,
     executionMode: isRunning ? getAgentExecutionMode(agentId) : null,
     ...(getProviderRecovery(agentId) && { providerRecovery: getProviderRecovery(agentId) }),
@@ -1670,6 +1680,7 @@ interface BuiltSnapshot {
   payload: { projects: unknown[]; agents: Record<string, unknown[]>; [field: string]: unknown };
   icons: SnapshotIconStats;
   iconRefs: IconRefs;
+  observations?: Map<WebSocket, { states: Record<string, RemoteAgentState>; current: () => boolean }>;
 }
 
 /**
@@ -1878,6 +1889,7 @@ function assembleSnapshot(sources: SnapshotSources): BuiltSnapshot {
   const agents: Record<string, unknown[]> = {};
   const quickAgents: Record<string, unknown[]> = {};
   for (const proj of projects) {
+    for (const durable of durablesByProject[proj.id]) observationProjectPaths.set(durable.id, proj.path);
     agents[proj.id] = durablesByProject[proj.id].map((d) => mapDurableAgent(d, proj.id, policiesByProject[proj.id], proj.path));
     quickAgents[proj.id] = [];
   }
@@ -2172,7 +2184,7 @@ const SNAPSHOT_REFS_TRUNCATION_STEPS: typeof SNAPSHOT_TRUNCATION_STEPS = [
  * gets it there. `snapshotTruncated` says what was, and that the absence doesn't
  * mean it's gone. The fields left can't be given up, so past that it's reported.
  */
-function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = []): string {
+function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltSnapshot, trigger: SnapshotTrigger, form: SnapshotForm = 'inline', viewer?: string, version = ANNEX_PROTOCOL_VERSION, features: readonly string[] = [], socket?: WebSocket): string {
   // Identity encoder for the only implemented shape. A future bump needs an explicit
   // down-converter before it can advertise a floor of 2; never just relabel it.
   if (version !== 2 || built.protocolVersion !== 2) throw new Error('Unsupported snapshot encoder');
@@ -2187,10 +2199,18 @@ function snapshotFrame({ payload: built, icons, iconRefs }: BuiltSnapshot, trigg
   const formPayload: Record<string, unknown> = form === 'refs' ? { ...payload, projectIcons: {}, agentIcons: {}, ...(iconRefs && { iconRefs }) } : { ...payload };
   // Shape 2 is the only implemented encoder. Widen support only with explicit adapters.
   formPayload.protocolVersion = version;
+  const observation = socket && observations?.get(socket);
+  if (socket && canObserveAgentState(socket) && observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
   const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
   const sentIcons = form === 'refs' ? { iconCount: refCount, iconBytes: 0, iconsLeftOut: 0 } : icons;
   let frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
   let bytes = Buffer.byteLength(frame);
+  // Completeness is optional. It must never make a legacy catalog unsendable.
+  if (bytes > SNAPSHOT_FRAME_MAX_BYTES && formPayload.agentObservation) {
+    delete formPayload.agentObservation;
+    frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
+    bytes = Buffer.byteLength(frame);
+  }
   if (bytes <= SNAPSHOT_FRAME_MAX_BYTES) {
     reportSnapshot(sentIcons.iconsLeftOut > 0 ? 'icons_left_out' : 'ok', trigger, bytes, items, sentIcons);
     return frame;
@@ -2370,7 +2390,7 @@ function firstSnapshotFailed(ws: WebSocket): void {
 
 /** Send a built snapshot as this socket's first, and what was held after it. False if it's too large to send. */
 function deliverFirstSnapshot(ws: WebSocket, held: HeldFrames, built: BuiltSnapshot, trigger: SnapshotTrigger): boolean {
-  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws));
+  const frame = snapshotFrame({ ...built, payload: { ...built.payload, lastSeq: held.cursor } }, trigger, snapshotFormOf(ws), grantViewerOf(built, ws), wsSnapshotVersions.get(ws), wsApprovalFeatures.get(ws), ws);
   if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) return false;
   noteFrameSize(frame, 'snapshot');
   ws.send(frame);
@@ -2425,6 +2445,171 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
   }
   recordBroadcast(type, Buffer.byteLength(data), sendFailures);
   return sendFailures;
+}
+
+
+/** Observation summaries never enter the shared replay or another socket's snapshot. */
+const observationProjectPaths = new Map<string, string>();
+const observationRevisions = new Map<string, number>();
+let observationEpoch = 0;
+const ptyObservationListeners = new Map<string, () => void>();
+let offObservationSources: (() => void) | undefined;
+
+// One outstanding transcript read per runtime, including a timed-out disk read.
+// A stuck summary cannot block snapshots or accumulate additional reads.
+interface ObservationRead { read: Promise<ChatEvent[] | null> }
+const observationReads = new WeakMap<AgentRuntime, ObservationRead>();
+function readObservationTranscript(runtime: AgentRuntime, current: () => boolean): Promise<ChatEvent[] | null> {
+  const previous = observationReads.get(runtime);
+  if (previous) {
+    // Never reuse a read captured for another audience or pending-card revision.
+    // A new capture reads afresh after the earlier disk operation completes.
+    return previous.read.then((): Promise<ChatEvent[] | null> | null => !current() || observationReads.get(runtime) === previous
+      ? null : readObservationTranscript(runtime, current));
+  }
+  const source = runtime.readTranscript().then((slice): ChatEvent[] => slice.events ?? [], (): null => {
+    appLog('core:annex', 'warn', 'Remote observation transcript unavailable');
+    return null;
+  });
+  const read = new Promise<ChatEvent[] | null>(resolve => {
+    const timer = setTimeout(() => { resolve(null); }, 5000);
+    timer.unref?.();
+    void source.then((events): void => { clearTimeout(timer); observationReads.delete(runtime); resolve(events); });
+  });
+  observationReads.set(runtime, { read });
+  return read;
+}
+
+/** Observation is a desktop read surface. Client query/telemetry hints are never authority. */
+function canObserveAgentState(ws: WebSocket): boolean {
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const peer = fingerprint ? findPairedPeer(fingerprint) : undefined;
+  return ws.readyState === WebSocket.OPEN && wsAuthTypes.get(ws) === 'mtls' && !!fingerprint
+    && !!peer && peer.kind === 'desktop' && !peer.networkPending && !mobileSessionPeers.has(fingerprint)
+    && annexPeers.controlsThisMachine(peer) && controlStillAllowed(ws);
+}
+
+function hasObservationAudience(supplied?: LiveAudience): boolean {
+  for (const ws of wss?.clients ?? []) {
+    if (canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true)) return true;
+  }
+  return false;
+}
+
+function observationDurablePath(agentId: string): string | undefined {
+  if (trackedQuickAgents.has(agentId)) return undefined;
+  const path = agentRegistry.get(agentId)?.projectPath ?? observationProjectPaths.get(agentId);
+  const durable = path && agentConfig.peekCachedDurableConfig(path, agentId);
+  return durable && !isDisposedAgent(durable) && !durable.controllerHelper ? path : undefined;
+}
+
+type CapturedObservation = { audience: LiveAudience; state: RemoteAgentState; current: () => boolean };
+async function captureAgentObservation(agentId: string, supplied?: LiveAudience, turn?: ChatSessionState): Promise<CapturedObservation | null> {
+  const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+  if (!server || !tlsServer || !hasObservationAudience(supplied) || trackedQuickAgents.has(agentId)) return null;
+  const registration = agentRegistry.get(agentId), runtime = getAgentRuntime(agentId);
+  const projectPath = registration?.projectPath ?? observationProjectPaths.get(agentId);
+  if (!projectPath) return null;
+  const durable = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+  const projects = projectStore.projectRegistryMutationState();
+  if (projects.pending || !durable || isDisposedAgent(durable) || durable.controllerHelper) return null;
+  const identity = heldAgentIdentityKey(durable), nonce = registration?.nonce, kind = registration?.runtime;
+  const session = runtime?.getSessionId?.(), native = runtime?.getNativeSessionId?.(), display = runtime?.getDisplayRunId?.();
+  const terminalProcess = runtime?.kind === 'pty' ? ptyManager.processIdentity(agentId) : undefined;
+  const running = !!registration;
+  const runtimeCurrent = running && kind === 'chat' ? runtime?.captureObservationWitness?.() : undefined;
+  if (running && kind === 'chat' && !runtimeCurrent?.()) return null;
+  if (running && (!nonce || runtime?.kind === 'chat' && !runtime.isRunning())) return null;
+  const revision = observationRevisions.get(agentId);
+  const current = (): boolean => {
+    const now = projectStore.projectRegistryMutationState();
+    const config = agentConfig.peekCachedDurableConfig(projectPath, agentId);
+    return wss === server && !!tlsServer && serverGeneration === generation && mobileCommands.epoch === epoch
+      && !now.pending && now.generation === projects.generation && !!config && !isDisposedAgent(config)
+      && !config.controllerHelper && heldAgentIdentityKey(config) === identity
+      && agentRegistry.get(agentId) === registration && registration?.nonce === nonce && registration?.runtime === kind
+      && (!registration || registration.projectPath === projectPath)
+      && observationRevisions.get(agentId) === revision && (!running || kind !== 'chat' || runtimeCurrent?.() === true)
+      && (runtime?.kind !== 'pty' || ptyManager.processIdentity(agentId) === terminalProcess)
+      && (runtime?.kind !== 'chat' || getAgentRuntime(agentId) === runtime && runtime.getSessionId?.() === session
+        && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && (!running || runtime.isRunning() && !['sleeping', 'error'].includes(runtime.getState())));
+  };
+  const audience = new Map<WebSocket, () => boolean>();
+  for (const ws of server.clients) {
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
+    if (!fingerprint || !incarnation || !canObserveAgentState(ws) || supplied && !supplied.has(ws)) continue;
+    const pairing = humanPairings.capture(fingerprint);
+    const allowed = (): boolean => current() && server.clients.has(ws) && ws.readyState === WebSocket.OPEN
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && statusConnections.get(ws) === connection && pairing.current() && canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true);
+    if (allowed()) audience.set(ws, allowed);
+  }
+  if (!audience.size) return null;
+  const state = turn ?? runtime?.getTurnState?.() ?? runtime?.getState() ?? 'unknown';
+  let pendingQuestions: RemoteAgentState['pendingQuestions'] = [], pendingPermissions: RemoteAgentState['pendingPermissions'] = [];
+  if (running && runtime?.kind === 'chat' && (state === 'waiting_input' || state === 'waiting_permission')) {
+    try {
+      const events = await readObservationTranscript(runtime, current);
+      if (!events) return null;
+      if (!current() || ![...audience.values()].some(allowed => allowed())) return null;
+      const pending = pendingInteractions(events.filter(event => event.agentId === agentId && event.sessionId === session));
+      pendingQuestions = summarizePendingQuestions(pending.pendingQuestions);
+      pendingPermissions = summarizePendingPermissions(pending.pendingPermissions);
+    } catch {
+      // telemetry-exempt: no transcript/error content is exported; missing completeness retains polling.
+      appLog('core:annex', 'warn', 'Remote observation summary unavailable');
+      return null;
+    }
+  }
+  const summary = parseRemoteAgentState({ running, runtime: registration?.runtime ?? null,
+    turnState: !running ? 'idle' : state === 'sleeping' ? 'unknown' : state, pendingQuestions, pendingPermissions,
+    ...(!running ? { sleepReason: durable.lastSleep?.reason ?? null, exitCode: durable.lastSleep?.exitCode ?? null } : {}) });
+  return summary && current() ? { audience, state: summary, current } : null;
+}
+
+function pushAgentObservation(agentId: string, audience?: LiveAudience, turn?: ChatSessionState): void {
+  if (!hasObservationAudience(audience) || !observationDurablePath(agentId)) return;
+  observationEpoch++;
+  observationRevisions.set(agentId, (observationRevisions.get(agentId) ?? 0) + 1);
+  void captureAgentObservation(agentId, audience, turn).then((captured): void => {
+    if (captured?.current() && hasObservationAudience(captured.audience)) broadcastAndBuffer('agent:observation', { agentId, state: captured.state }, undefined, captured.audience);
+    else if (hasObservationAudience()) broadcastSnapshotRefresh(); // Failed completeness must restore the receiver's poll fallback.
+  }).catch((): void => { appLog('core:annex', 'warn', 'Remote observation publication failed'); if (hasObservationAudience()) broadcastSnapshotRefresh(); });
+}
+
+async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> {
+  if (!hasObservationAudience()) return; // Phones/bearer sockets do not read observation-only runtime stores.
+  const captures = await Promise.all(Object.values(built.payload.agents).flat().map(async (value): Promise<readonly [string, CapturedObservation | null] | null> => {
+    const agentId = (value as { id?: string }).id;
+    if (agentId) observePtyAgent(agentId);
+    return agentId ? [agentId, await captureAgentObservation(agentId)] as const : null;
+  }));
+  built.observations = new Map();
+  for (const ws of wss?.clients ?? []) {
+    const states: Record<string, RemoteAgentState> = {}, checks: Array<() => boolean> = [];
+    const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
+    const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
+    if (!fingerprint || !incarnation || !canObserveAgentState(ws)) continue;
+    const pairing = humanPairings.capture(fingerprint);
+    checks.push(() => wss === server && serverGeneration === generation && mobileCommands.epoch === epoch
+      && !!tlsServer && !!server?.clients.has(ws) && ws.readyState === WebSocket.OPEN && pairing.current()
+      && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
+      && statusConnections.get(ws) === connection && canObserveAgentState(ws));
+    let complete = true;
+    for (const entry of captures) {
+      if (!entry || !entry[1]?.audience.has(ws)) { complete = false; break; }
+      states[entry[0]] = entry[1].state;
+      checks.push(entry[1].audience.get(ws)!);
+    }
+    if (complete) built.observations.set(ws, { states, current: () => checks.every(check => check()) });
+  }
+}
+
+function observePtyAgent(agentId: string): void {
+  if (!hasObservationAudience() || ptyObservationListeners.has(agentId) || !observationDurablePath(agentId)) return;
+  const runtime = getAgentRuntime(agentId);
+  if (runtime?.kind !== 'pty') return;
+  ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
 }
 
 // Chat read authority = current pairing + controller auth + exact agent/session.
@@ -2490,6 +2675,7 @@ function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
 
 /** Broadcast a message and push it to the replay buffer. */
 function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
+  if (type === 'agent:observation' && (!audience || !hasObservationAudience(audience))) return;
   if (audience && ![...audience.values()].some(current => current())) {
     if (wss) eventReplay.pushEvent('chat:event', null);
     return;
@@ -13144,6 +13330,18 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubChatEvent = onChatEvent(publishAnnexChat, captureInstallationChat);
+  const offObservationEvents = onAppEvent(event => {
+    if ('agentId' in event && typeof event.agentId === 'string') {
+      observePtyAgent(event.agentId);
+      // Chat output must retain its captured installation audience above.
+      if (getAgentRuntime(event.agentId)?.kind !== 'chat') pushAgentObservation(event.agentId);
+    }
+  });
+  const offObservationAuth = agentRegistry.onAuthChange(agentId => {
+    if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
+  });
+  offObservationSources = () => { offObservationEvents(); offObservationAuth(); };
+
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);
@@ -13151,6 +13349,7 @@ function startServer(strict = false): Promise<void> {
     detailedStatusCache.set(agentId, detailedStatus);
     noteAgentActivity(agentId);
     broadcastAndBuffer('hook:event', { agentId, event, detailedStatus });
+    observePtyAgent(agentId);
     // A screen reading has no other event to move a controller's agent row.
     if (detailedStatus.terminalPrompt || event.terminalState) {
       broadcastAndBuffer('agent:status', { agentId, id: agentId, status: 'running', detailedStatus });
@@ -13186,6 +13385,9 @@ function startServer(strict = false): Promise<void> {
       // A durable agent asleep: stopped, idle-slept or exited, terminal or chat. The iOS app takes pty:* frames
       // only into its terminal, and the chat events that said so were just dropped from replay, so without this
       // a phone kept showing it awake until the next catalog read.
+      ptyObservationListeners.get(agentId)?.();
+      ptyObservationListeners.delete(agentId);
+      pushAgentObservation(agentId);
       lastChatStatusPush.delete(agentId);
       broadcastAndBuffer('agent:status', {
         id: agentId,
@@ -13201,6 +13403,7 @@ function startServer(strict = false): Promise<void> {
   unsubAgentSpawned = annexEventBus.onAgentSpawned((agentId, kind, projectId, meta) => {
     noteAgentActivity(agentId);
     broadcastAndBuffer('agent:spawned', { id: agentId, kind, projectId, ...meta });
+    if (kind === 'durable') { observePtyAgent(agentId); pushAgentObservation(agentId); }
   });
 
   const offInstallationPermission = permissionQueue.onInstallationPermission(captureInstallationPermission);
@@ -13829,28 +14032,25 @@ function startSnapshotBuild(): void {
   const updateStateBefore = appUpdateStateKey(getAppUpdateStatus());
   const generation = refreshGeneration;
   let raced = false;
-  readSnapshotSources().then((sources) => {
+  readSnapshotSources().then(async (sources) => {
     if (generation !== refreshGeneration) return;
     const built = assembleSnapshot(sources);
-    raced = snapshotStateChangedSince(cursor, updateStateBefore);
+    const observationBefore = observationEpoch; // Live state above already includes changes during disk reads.
+    if (hasObservationAudience()) await prepareSnapshotObservations(built);
+    if (generation !== refreshGeneration) return;
+    raced = observationEpoch !== observationBefore || snapshotStateChangedSince(cursor, updateStateBefore);
     if (raced) built.payload.lastSeq = cursor;
     // Built once and encoded per form, so a phone that fetches images never gets one here.
     let oversize = false;
     if (broadcast) {
-      // One copy per form, and per device a Manage devices call names (#3205).
-      const copies = new Map<string, { form: SnapshotForm; viewer?: string; version: number; features: readonly string[] }>();
+      // Observation leases belong to one exact socket, including reverse virtual sockets.
       for (const client of wss?.clients ?? []) {
-        const form = snapshotFormOf(client);
-        const viewer = grantViewerOf(built, client);
+        const form = snapshotFormOf(client), viewer = grantViewerOf(built, client);
         const version = wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION;
         const features = wsApprovalFeatures.get(client) ?? [];
-        copies.set(`${form}\0${viewer ?? ''}\0${version}\0${features.join(',')}`, { form, viewer, version, features });
-      }
-      for (const { form, viewer, version, features } of copies.values()) {
-        const frame = snapshotFrame(built, 'refresh', form, viewer, version, features);
-        // Never send a phone a frame it would close on. It keeps what it has, and the next change tries again.
+        const frame = snapshotFrame(built, 'refresh', form, viewer, version, features, client);
         if (Buffer.byteLength(frame) > MOBILE_WS_FRAME_MAX_BYTES) oversize = true;
-        else if (broadcastFrame('snapshot', frame, form, (client) => grantViewerOf(built, client) === viewer && (wsSnapshotVersions.get(client) ?? ANNEX_PROTOCOL_VERSION) === version && (wsApprovalFeatures.get(client) ?? []).join(',') === features.join(',')) > 0) recordSnapshotFailure('send_failed');
+        else if (broadcastFrame('snapshot', frame, form, socket => socket === client) > 0) recordSnapshotFailure('send_failed');
       }
     }
     for (const ws of [...firstSnapshotWaiters]) {
@@ -14446,6 +14646,9 @@ export const _testing = {
   detailedStatusCache,
   getDetailedStatus,
   pushChatStatus,
+  captureAgentObservation,
+  pushAgentObservation,
+  prepareSnapshotObservations,
   lastChatStatusPush,
   buildSnapshot: async () => assembleSnapshot(await readSnapshotSources()).payload,
   findAgentAcrossProjects,
