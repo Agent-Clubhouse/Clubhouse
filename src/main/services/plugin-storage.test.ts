@@ -3,6 +3,7 @@ import * as path from 'path';
 import { app } from 'electron';
 
 vi.mock('fs/promises', () => ({
+  open: vi.fn(async () => ({ close: vi.fn(async () => undefined) })),
   readFile: vi.fn(),
   writeFile: vi.fn(),
   mkdir: vi.fn(),
@@ -13,12 +14,18 @@ vi.mock('fs/promises', () => ({
   rename: vi.fn(),
   realpath: vi.fn(),
 }));
+// Exercise the real reservation and retry helpers against the same filesystem fake.
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
+  promises: await import('fs/promises'),
+}));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: async (_store: string, work: () => Promise<void>) => work() } }));
 
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
+import { _setRenameSleepForTesting, RENAME_RETRY_DELAYS_MS } from '../util/atomic-file';
 import {
   readKey,
   writeKey,
@@ -51,6 +58,19 @@ describe('plugin-storage', () => {
   // ── Key-Value Storage ───────────────────────────────────────────────
 
   describe('readKey', () => {
+    it('reserves a collision-safe quarantine path before moving corrupt bytes', async () => {
+      vi.mocked(fsp.readFile).mockResolvedValueOnce('{broken').mockRejectedValueOnce(enoent());
+      vi.mocked(fsp.open).mockRejectedValueOnce(fsError('EEXIST'));
+      await expect(readKey({ pluginId: 'p', scope: 'global', key: 'collision' })).resolves.toBeUndefined();
+      const reservations = vi.mocked(fsp.open).mock.calls;
+      expect(reservations).toHaveLength(2);
+      const base = String(reservations[0][0]);
+      expect(reservations[0]).toEqual([base, 'wx', 0o600]);
+      expect(reservations[1]).toEqual([`${base}-1`, 'wx', 0o600]);
+      expect(fsp.rename).toHaveBeenCalledWith(
+        path.join(GLOBAL_BASE, 'p', 'kv', 'collision.json'), `${base}-1`);
+    });
+
     it('reads and parses JSON from kv directory', async () => {
       vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({ hello: 'world' }));
       const result = await readKey({ pluginId: 'my-plugin', scope: 'global', key: 'config' });
@@ -192,12 +212,22 @@ describe('plugin-storage', () => {
       });
 
       it('warns once and reports no recovery when the rename fails otherwise; the read is still absent', async () => {
-        corruptPrimaryOnly();
-        vi.mocked(fsp.rename).mockRejectedValue(fsError('EACCES'));
-        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
-        expect(fsp.rename).toHaveBeenCalledTimes(1);
-        expect(persist.recovery).not.toHaveBeenCalled();
-        expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('EACCES')]);
+        const restoreSleep = _setRenameSleepForTesting(() => Promise.resolve());
+        try {
+          corruptPrimaryOnly();
+          vi.mocked(fsp.rename).mockRejectedValue(fsError('EACCES'));
+          await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
+          expect(fsp.rename).toHaveBeenCalledTimes(process.platform === 'win32' ? RENAME_RETRY_DELAYS_MS.length + 1 : 1);
+          expect(fsp.open).toHaveBeenCalledTimes(1);
+          const reserved = String(vi.mocked(fsp.open).mock.calls[0][0]);
+          expect(reserved).toMatch(/\.corrupt-/);
+          expect(fsp.unlink).toHaveBeenCalledTimes(1);
+          expect(fsp.unlink).toHaveBeenCalledWith(reserved);
+          expect(persist.recovery).not.toHaveBeenCalled();
+          expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('EACCES')]);
+        } finally {
+          restoreSleep();
+        }
       });
 
       it.each([
