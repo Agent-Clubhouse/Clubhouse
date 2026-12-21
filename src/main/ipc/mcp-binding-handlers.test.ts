@@ -206,6 +206,11 @@ vi.mock('../services/group-project-host', async (importOriginal) => ({
       return scopeGate.admit;
     }),
     recordScopedWireMembers: vi.fn(async () => 0),
+    setNetworkLink: vi.fn(),
+    onChange: vi.fn(() => () => {}),
+    forgetHostSupport: vi.fn(),
+    flushOutbox: vi.fn(async () => {}),
+    pendingViewPurges: vi.fn(async () => []),
     excludeOutOfScope: vi.fn(async () => undefined),
     setRemoteWriteGate: vi.fn(),
     get: vi.fn(async () => null),
@@ -291,6 +296,9 @@ import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/d
 import { addMember, excludeMember, membershipBindingSource } from '../services/group-project-membership';
 import { MCP_BIND_RESTORE } from '../../shared/mcp-unbind';
 import { groupProjectHost } from '../services/group-project-host';
+import { startGroupProjectNetwork } from '../services/group-project-network';
+import { startProjectLinksNetwork } from '../services/project-links-network';
+import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
 import { registerConnectionTools } from '../services/clubhouse-mcp/tools/connection-tools';
 import { applyConnectionTools, migrateAutomaticConnectionTools } from '../services/connection-grants';
 import { getConnectionGuidance, getConnectionGuidanceCatalog, previewConnectionGuidance, saveConnectionGuidance } from '../services/connection-guidance';
@@ -1004,6 +1012,7 @@ describe('Dispatcher presence transport', () => {
   ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions, pausedHere, peerPause }) => {
     const actualCalls = await vi.importActual<typeof import('../services/annex-agent-calls')>('../services/annex-agent-calls');
     const actualReplica = await vi.importActual<typeof import('../services/dispatcher-federation-network')>('../services/dispatcher-federation-network');
+    const actualGroup = await vi.importActual<typeof import('../services/group-project-network')>('../services/group-project-network');
     const root = mkdtempSync(join(tmpdir(), 'mcp-federation-'));
     const self = Array(16).fill('aa').join(':'), peer = Array(16).fill('bb').join(':');
     const member: AnnexPeer = {
@@ -1039,6 +1048,15 @@ describe('Dispatcher presence transport', () => {
       }),
     ];
     const post = vi.spyOn(annexClient, 'postToMachine').mockImplementation(async (_machine, path, body) => {
+      if (path === '/api/v1/network/agent-delivery-capabilities') {
+        return { status: 200, body: { deliveryVersion: 1, receiptBoundary: 'runtime-accepted' } };
+      }
+      if (path === '/api/v1/network/agent-call') {
+        return { status: 200, body: {
+          result: { content: [{ type: 'text', text: 'Delivered' }] },
+          delivery: { callId: body.callId, state: 'delivered', receiptAt: new Date().toISOString() },
+        } };
+      }
       if (pausedPeer) {
         if (path === controllerReplica.capabilitiesPath || path === controllerReplica.syncPath) {
           return { status: 403, body: { error: 'not_a_computer' } };
@@ -1056,20 +1074,19 @@ describe('Dispatcher presence transport', () => {
       if (path === legacyPath) return { status: 200, body: { directions: [], epoch, controller: legacyReply, ...(pausedPeer && { directionsPaused: true }) } };
       throw new Error(`Unexpected transport path ${path}`);
     });
-    let stopCalls = () => {};
     try {
       resetAllSettingsStoresForTests();
       annexPeers.resetForTests();
       writeFileSync(join(root, 'annex-peers.json'), encodeSavedPairings([freshSavedPairing(member)]), { mode: 0o600 });
       expect(savedPairingIncarnation(annexPeers.getPeer(peer)!)).toBeDefined();
       expect(capturePairing(peer)()).toBe(true);
-      vi.mocked(startAgentCalls).mockImplementationOnce(({ transport, runTool, describeLocalAgent, federation }) => {
-        stopCalls = actualCalls.startAgentCalls({
-          transport, runTool, describeLocalAgent, deliveryStore: createAnnexDeliveryStore(), listDirections: () => [],
-          federation: { local: () => local, learn: federation!.learn },
-        });
-        return stopCalls;
-      });
+      const deliveryStore = createAnnexDeliveryStore();
+      vi.mocked(startAgentCalls).mockImplementationOnce(({ reconnect, transport, runTool, federation }) => actualCalls.startAgentCalls({
+        reconnect, transport, runTool, describeLocalAgent: async () => undefined, deliveryStore, listDirections: () => [],
+        authorizeQueuedCall: async () => ({ allowed: true }),
+        federation: { local: () => local, learn: federation!.learn },
+      }));
+      vi.mocked(startGroupProjectNetwork).mockImplementationOnce(actualGroup.startGroupProjectNetwork);
       const host = {
         self: () => self, local: () => local, publication: captureControllerPublication, learn: learnFederationController,
         onLocalChanged: (listener: () => void) => { changes.add(listener); return () => { changes.delete(listener); }; },
@@ -1079,6 +1096,13 @@ describe('Dispatcher presence transport', () => {
         onLegacyPeer: async (machine, current) => { await options.onLegacyPeer!(machine, current); legacySynced(machine); },
       }));
       await restorePersistedBindings();
+      expect(annexClient.onMachineReachable).toHaveBeenCalledTimes(1);
+      expect(reconnect.size).toBe(1);
+      const scheduler = vi.mocked(startAgentCalls).mock.calls[0][0].reconnect;
+      expect(scheduler).toBeDefined();
+      for (const subscriber of [startProjectLinksNetwork, startLinkedProjectStateNetwork, startFederationControllerNetwork, startGroupProjectNetwork]) {
+        expect(subscriber).toHaveBeenCalledWith(expect.objectContaining({ reconnect: scheduler }));
+      }
       await vi.waitFor(() => {
         expect(post.mock.calls.map(([, path]) => path)).toContain(pausedHere ? legacyPath : directionReplica.capabilitiesPath);
         if (modern && !pausedPeer) expect(synced).toHaveBeenCalledWith(peer, true);
@@ -1135,13 +1159,22 @@ describe('Dispatcher presence transport', () => {
       reachable = false;
       local = { ...local, state: 'asleep' };
       for (const change of changes) change();
+      await actualCalls.forwardAgentCall('sender', `builder@${peer}`, 'Builder', 'send_message', { message: 'Queued while offline' });
+      const queued = deliveryStore.get().outbox;
+      expect(queued).toHaveLength(1);
       expect(post).not.toHaveBeenCalled();
+      vi.mocked(groupProjectHost.flushOutbox).mockClear();
       supportsControllerReplica = true;
       legacyReply = { ...remote, state: 'online', displayName: 'Learned after reconnect' };
       synced.mockClear();
       reachable = true;
-      for (const listener of reconnect) listener(peer);
+      for (const listener of reconnect) listener(peer.toUpperCase());
       await vi.waitFor(() => {
+        expect(groupProjectHost.forgetHostSupport).toHaveBeenCalledWith(peer);
+        expect(groupProjectHost.flushOutbox).toHaveBeenCalledExactlyOnceWith(peer, { onlyIfChanged: false });
+        expect(deliveryStore.get().outbox).toEqual([]);
+        expect(deliveryStore.get().deliveries).toContainEqual(expect.objectContaining({ callId: queued[0].id, state: 'delivered' }));
+        expect(post.mock.calls.filter(([, route]) => route === '/api/v1/network/agent-call')).toHaveLength(1);
         expect(synced).toHaveBeenCalledWith(peer, true);
         expect(remoteFederationController(peer)).toMatchObject(legacyReply);
         expect(post.mock.calls.map(([, path]) => path)).toContain(controllerReplica.capabilitiesPath);
@@ -1154,13 +1187,13 @@ describe('Dispatcher presence transport', () => {
       await syncDirectionsWith(peer);
     } finally {
       _resetHandlersForTesting();
-      stopCalls();
       post.mockRestore();
       for (const spy of spies) spy.mockRestore();
       annexPeers.resetForTests();
       resetAllSettingsStoresForTests();
       await removeTestTempDir(root);
     }
+    expect(reconnect.size).toBe(0);
   });
 });
 

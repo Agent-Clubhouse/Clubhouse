@@ -20,6 +20,7 @@ import { groupProjectRemoteCreate } from './group-project-remote-create';
 import { groupProjectRoster } from './group-project-roster';
 import type { RosterAnswer } from '../../shared/group-project-roster';
 import { appLog } from './log-service';
+import { createPeerReconnectScheduler, type PeerReconnectScheduler } from './peer-reconnect-scheduler';
 import type { GroupWriteAuthority } from './group-project-write-authority';
 
 export interface GroupProjectNetworkTransport {
@@ -30,6 +31,7 @@ export interface GroupProjectNetworkTransport {
 }
 
 export interface StartGroupProjectNetworkOptions {
+  reconnect?: PeerReconnectScheduler;
   transport: GroupProjectNetworkTransport;
   /** A computer in this machine's Annex Network. */
   isMember(machine: string): boolean;
@@ -91,9 +93,10 @@ const VIEW_PURGE_RETRY_MS = [1_000, 10_000, 60_000];
 export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions): () => void {
   const generation = ++lifecycle;
   options = start;
+  const cancelPurgeWaits = new Set<() => void>();
   const purgeViews = async (id: string): Promise<void> => {
     if (!start.purgeViews) return;
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; generation === lifecycle; attempt++) {
       try {
         await start.purgeViews(id);
         await groupProjectHost.markViewsPurged(id);
@@ -101,7 +104,16 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       } catch (err) {
         logFailure('removing a copy\'s canvas cards', id, err);
         if (attempt >= VIEW_PURGE_RETRY_MS.length || generation !== lifecycle) return;
-        await new Promise((resolve) => { const t = setTimeout(resolve, VIEW_PURGE_RETRY_MS[attempt]); t.unref?.(); });
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            cancelPurgeWaits.delete(done);
+            resolve();
+          };
+          const timer = setTimeout(done, VIEW_PURGE_RETRY_MS[attempt]);
+          timer.unref?.();
+          cancelPurgeWaits.add(done);
+        });
       }
     }
   };
@@ -151,11 +163,14 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
   });
 
   // On connect: send what waited, then catch up.
-  const offConnected = start.transport.onConnected((machine) => {
-    if (!start.isMember(machine)) return;
-    // It may have been updated, or rolled back, while away.
-    groupProjectHost.forgetHostSupport(machine);
-    void pullFrom(machine.toLowerCase());
+  const reconnectScheduler = start.reconnect ?? createPeerReconnectScheduler((listener) => start.transport.onConnected(listener));
+  const reconnect = reconnectScheduler.subscribe({
+    onReachable(machine) {
+      if (!start.isMember(machine)) return;
+      // It may have been updated, or rolled back, while away.
+      groupProjectHost.forgetHostSupport(machine);
+      void pullFrom(machine);
+    },
   });
 
   // As host: tell connected computers when a network group project here changes, once per burst.
@@ -246,12 +261,14 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
   return () => {
     if (generation !== lifecycle) return;
     lifecycle++;
-    offConnected();
+    reconnect.unsubscribe();
+    if (!start.reconnect) reconnectScheduler.stop();
     offChanged();
     offApprovals();
     offMembers();
     if (timer) clearTimeout(timer);
     clearInterval(periodic);
+    for (const cancel of cancelPurgeWaits) cancel();
     for (const retry of retries) clearTimeout(retry);
     retries.clear();
     failing.clear();
