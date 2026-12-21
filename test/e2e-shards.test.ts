@@ -1,37 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import * as path from 'path';
+import { E2E_DIR, e2eFiles, loadConfig, shardWrapperCases } from './e2e-shard-test-helpers';
 import { chatShardProblems } from '../e2e/chat-shards.mjs';
 import { ANNEX_SHARD_ENV, ANNEX_SHARDS, E2E_SHARD_ENV, E2E_SHARDS, listShardTestMatch } from '../e2e/e2e-shards.mjs';
 
-const E2E_DIR = path.resolve(__dirname, '..', 'e2e');
 // Windows checkouts have CRLF line endings.
 const WORKFLOW = readFileSync(path.resolve(E2E_DIR, '..', '.github', 'workflows', 'validate.yml'), 'utf8').replace(/\r\n/g, '\n');
-
-/** Every spec under e2e/, as a path relative to it with forward slashes. */
-function specsOnDisk(dir = E2E_DIR): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === 'fixtures' ? [] : specsOnDisk(full);
-    return entry.name.endsWith('.spec.ts') ? [path.relative(E2E_DIR, full).split(path.sep).join('/')] : [];
-  });
-}
 
 /** The config's testIgnore globs are `**\/name` or `**\/dir/**`. */
 function ignoredBy(spec: string, glob: string): boolean {
   const rest = glob.replace(/^\*\*\//, '');
   if (rest.endsWith('/**')) return `/${spec}`.includes(`/${rest.slice(0, -3)}/`);
   return spec === rest || spec.endsWith(`/${rest}`);
-}
-
-async function loadConfig(env: Record<string, string | undefined>) {
-  vi.resetModules();
-  for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v as string);
-  try {
-    return (await import('../playwright.config')).default as { testIgnore?: string[]; testMatch?: string[] };
-  } finally {
-    vi.unstubAllEnvs();
-  }
 }
 
 /** The job's block in validate.yml, up to the next job's header. */
@@ -49,13 +30,13 @@ describe('E2E and Annex E2E shard lists (#2843)', () => {
   it('put every spec the sharded E2E job runs in exactly one shard', async () => {
     const config = await loadConfig({ ...E2E_JOB_ENV, [E2E_SHARD_ENV]: undefined, [ANNEX_SHARD_ENV]: undefined });
     const ignore = config.testIgnore ?? [];
-    const runs = specsOnDisk().filter((spec) => !ignore.some((glob) => ignoredBy(spec, glob)));
+    const runs = e2eFiles('.spec.ts').filter((spec) => !ignore.some((glob) => ignoredBy(spec, glob)));
     expect(runs.length).toBeGreaterThan(10);
     expect(chatShardProblems(runs, E2E_SHARDS)).toEqual([]);
   });
 
   it('put every Annex spec in exactly one shard', () => {
-    const annex = specsOnDisk().filter((spec) => spec.startsWith('annex-v2/'));
+    const annex = e2eFiles('.spec.ts').filter((spec) => spec.startsWith('annex-v2/'));
     expect(annex.length).toBeGreaterThan(0);
     expect(chatShardProblems(annex, ANNEX_SHARDS)).toEqual([]);
     expect(Object.values(ANNEX_SHARDS).flat().filter((spec) => spec === 'annex-v2/large-save.spec.ts')).toHaveLength(1);
@@ -91,9 +72,7 @@ describe('E2E and Annex E2E shard lists (#2843)', () => {
   });
 
   it('turn a shard into globs, and refuse one that does not exist or is empty', () => {
-    expect(listShardTestMatch('X', '1', { 1: ['a.spec.ts'] })).toEqual(['**/a.spec.ts']);
-    expect(() => listShardTestMatch('X', '3', { 1: ['a.spec.ts'] })).toThrow(/X is 3, and e2e\/e2e-shards.mjs has shards 1/);
-    expect(() => listShardTestMatch('X', '2', { 1: ['a.spec.ts'], 2: [] })).toThrow(/has no specs/);
+    shardWrapperCases((shard, lists) => listShardTestMatch('X', shard, lists), '3', '2', /X is 3, and e2e\/e2e-shards.mjs has shards 1/, /has no specs/);
   });
 
   it('read the testIgnore globs the way the config writes them', () => {

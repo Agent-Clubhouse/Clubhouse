@@ -1,23 +1,14 @@
-import { describe, it, expect, vi } from 'vitest';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { describe, it, expect } from 'vitest';
+import { readFileSync, existsSync } from 'node:fs';
 import * as path from 'path';
+import { E2E_DIR, e2eFiles, loadConfig, shardWrapperCases } from './e2e-shard-test-helpers';
 import { classicRunSeedOver } from '../e2e/layout';
 import { CLASSIC_ONLY_SPECS, CLASSIC_SHARDS, CLASSIC_RUN_SPECS, LAYOUT_SWITCH_SPECS, classicTestMatch } from '../e2e/classic-specs.mjs';
 
-const E2E_DIR = path.resolve(__dirname, '..', 'e2e');
 const PIN = /newChrome:\s*false/;
 
-/** Every .ts file under e2e/, as a path relative to it with forward slashes. */
-function e2eSources(dir = E2E_DIR): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === 'fixtures' ? [] : e2eSources(full);
-    return entry.name.endsWith('.ts') ? [path.relative(E2E_DIR, full).split(path.sep).join('/')] : [];
-  });
-}
-
 describe('E2E classic layout lists (#2843)', () => {
-  const sources = e2eSources();
+  const sources = e2eFiles('.ts');
 
   it('allow only the classic-only specs and the layout switch spec to pin the classic layout', () => {
     // e2e/layout.ts is what seeds classic for the classic run.
@@ -43,19 +34,10 @@ describe('E2E classic layout lists (#2843)', () => {
   });
 
   it('keep the classic-only specs out of every other run, and run them in the classic one', async () => {
-    const load = async (env: Record<string, string | undefined>) => {
-      vi.resetModules();
-      for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v as string);
-      try {
-        return (await import('../playwright.config')).default as { testIgnore?: string[]; testMatch?: string[] };
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    };
     const globs = CLASSIC_ONLY_SPECS.map((spec) => `**/${spec}`);
-    const normal = await load({ CLUBHOUSE_E2E_LAYOUT: undefined, PLAYWRIGHT_CLASSIC_SHARD: undefined });
+    const normal = await loadConfig({ CLUBHOUSE_E2E_LAYOUT: undefined, PLAYWRIGHT_CLASSIC_SHARD: undefined });
     expect(normal.testIgnore).toEqual(expect.arrayContaining(globs));
-    const classic = await load({ CLUBHOUSE_E2E_LAYOUT: 'classic', PLAYWRIGHT_CLASSIC_SHARD: undefined });
+    const classic = await loadConfig({ CLUBHOUSE_E2E_LAYOUT: 'classic', PLAYWRIGHT_CLASSIC_SHARD: undefined });
     for (const glob of globs) expect(classic.testIgnore ?? []).not.toContain(glob);
     expect(classic.testMatch).toEqual(expect.arrayContaining(globs));
   });
@@ -77,9 +59,7 @@ describe('E2E classic layout lists (#2843)', () => {
   });
 
   it('turn a shard into globs, and refuse one that does not exist or is empty', () => {
-    expect(classicTestMatch('1', { 1: ['a.spec.ts'] })).toEqual(['**/a.spec.ts']);
-    expect(() => classicTestMatch('2', { 1: ['a.spec.ts'] })).toThrow(/has shards 1/);
-    expect(() => classicTestMatch('1', { 1: [] })).toThrow(/no specs/);
+    shardWrapperCases(classicTestMatch, '2', '1', /has shards 1/, /no specs/);
     expect(classicTestMatch(undefined, { 1: ['a.spec.ts'], 2: ['b.spec.ts'] })).toEqual(['**/a.spec.ts', '**/b.spec.ts']);
   });
 
