@@ -35,7 +35,7 @@ import type { McpToolResult } from '../types';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
-import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { deliverToAgent } from '../../deliver-to-agent';
 import { appLog } from '../../log-service';
 import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../../../shared/chat';
 import { McpArgError, optionalString } from './validation';
@@ -98,13 +98,12 @@ async function sendQuestion(record: RoutedQuestionRecord, owner: HelperOwner): P
   const runtime = getAgentRuntime(owner.ownerId);
   if (!isDispatcherAgentId(owner.ownerId) && runtime?.isRunning()) {
     // Updates still in the delivery window go first, so the question arrives after them, at once.
-    await flushHelperUpdates(owner.ownerId);
-    try {
-      await runtime.sendMessage(text, { source: 'mcp', taskId: `helper_question_${record.id}`, routed });
-    } catch (err) {
-      if (isAgentStoppingError(err)) return 'stopping';
-      throw err;
-    }
+    const outcome = await deliverToAgent(runtime, text, {
+      asleep: 'refuse', busy: 'send',
+      beforeSend: () => flushHelperUpdates(owner.ownerId),
+      options: { source: 'mcp', taskId: `helper_question_${record.id}`, routed },
+    });
+    if (outcome.outcome === 'stopping' || outcome.outcome === 'refused') return 'stopping';
     watchParent(owner.ownerId, runtime);
     return 'sent';
   }
