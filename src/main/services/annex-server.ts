@@ -4152,12 +4152,12 @@ async function knownNonHelperTerminal(id: string): Promise<boolean> {
 function terminalReadableBy(id: string, principal: AnnexPrincipal | undefined): boolean {
   if (!shellOwners.has(id) && !detachedShells.has(id)) return true;
   if (!principal) return false;
-  const asker: ShellDevice = { fingerprint: principal.fingerprint, pin: principal.pin };
+  const incarnation = pairingIncarnationNow(principal.fingerprint);
+  const asker: ShellDevice = { fingerprint: principal.fingerprint, pin: principal.pin, ...(incarnation && { incarnation }) };
   const detached = detachedShells.get(id);
   if (detached) return sameDevice(detached.device, asker);
   const owner = shellOwners.get(id);
-  const fingerprint = owner && wsPeerFingerprints.get(owner);
-  return !!owner && !!fingerprint && sameDevice({ fingerprint, pin: wsPeerPins.get(owner) }, asker);
+  return !!owner && sameDevice(deviceOf(owner), asker);
 }
 
 function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {

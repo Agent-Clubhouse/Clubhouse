@@ -1628,6 +1628,63 @@ describe('annex-server', () => {
         release();
       });
 
+      describe.each(['attached', 'detached'] as const)('REST reads of a paired device\'s %s shell (#5474)', (state) => {
+        it.each(['same pairing', 'new pairing', 'different device'] as const)('fences /buffer and /shell-busy for %s', async (reader) => {
+          try {
+            // Saved pairings carry an incarnation even when their certificate is unchanged.
+            peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+            peers.set(OTHER_PHONE.fingerprint, freshSavedPairing({ ...OTHER_PHONE }));
+            const shells = fakeShells();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockReturnValue({ data: '', seq: 777 });
+            vi.mocked(ptyManagerModule.isShellBusy).mockImplementation((id) => shells.procs.has(id));
+            const { port, token } = await startAndPair();
+            // REST presents PHONE; the negative device case owns the shell as OTHER_PHONE.
+            const owner = await connectAs(reader === 'different device' ? OTHER_PHONE : PHONE);
+            const id = 'pairing-fenced-shell';
+            expect(await spawn(owner, { sessionId: id, projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+            if (state === 'detached') {
+              drop(owner);
+              expect(annexServer._testing.detachedShells.get(id)?.device.incarnation).toEqual(expect.any(String));
+            } else {
+              expect(annexServer._testing.shellOwners.get(id)).toBe(owner);
+            }
+            if (reader === 'new pairing') {
+              // Replace only the saved pairing, preserving BOTH fingerprint and certificate pin.
+              peers.set(PHONE.fingerprint, freshSavedPairing({ ...PHONE }));
+            }
+            vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockClear();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockClear();
+            vi.mocked(ptyManagerModule.isShellBusy).mockClear();
+
+            const buffer = await request(port, 'GET', `/api/v1/agents/${id}/buffer`, undefined, authHeaders(token));
+            const busy = await request(port, 'GET', `/api/v1/agents/${id}/shell-busy`, undefined, authHeaders(token));
+            const allowed = reader === 'same pairing';
+            expect(buffer).toEqual({ status: 200, body: allowed ? AUTH_PROMPT : '' });
+            expect({ status: busy.status, body: JSON.parse(busy.body) }).toEqual({ status: 200, body: { busy: allowed } });
+            if (allowed) {
+              expect(ptyManagerModule.getSerializedBufferSnapshot).toHaveBeenCalledWith(id, expect.objectContaining({ maxEncodedBytes: expect.any(Number) }));
+              expect(ptyManagerModule.unknownBufferSnapshot).not.toHaveBeenCalled();
+              expect(ptyManagerModule.isShellBusy).toHaveBeenCalledWith(id);
+            } else {
+              expect(ptyManagerModule.getSerializedBufferSnapshot).not.toHaveBeenCalled();
+              expect(ptyManagerModule.unknownBufferSnapshot).toHaveBeenCalledOnce();
+              expect(ptyManagerModule.isShellBusy).not.toHaveBeenCalled();
+            }
+          } finally {
+            // Stop before resetting the PTY leaf so detached timers and claims are cleaned too.
+            annexServer.stop();
+            vi.mocked(ptyManagerModule.spawnShell).mockReset();
+            vi.mocked(ptyManagerModule.isRunning).mockReset();
+            vi.mocked(ptyManagerModule.killShell).mockReset();
+            vi.mocked(ptyManagerModule.getShellCwd).mockReset();
+            vi.mocked(ptyManagerModule.write).mockReset();
+            vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockReset();
+            vi.mocked(ptyManagerModule.unknownBufferSnapshot).mockReset();
+            vi.mocked(ptyManagerModule.isShellBusy).mockReset();
+          }
+        });
+      });
+
       it('SECURITY: the buffer route serves no other device\'s shell, answering as for an unknown id (R1)', async () => {
         const shells = fakeShells();
         // An unknown id's answer as the real pty-manager gives it: nothing, at the output high water.
