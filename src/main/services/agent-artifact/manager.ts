@@ -1,0 +1,279 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { randomUUID } from 'crypto';
+import { nativeTheme, type WebContents } from 'electron';
+import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
+import { agentRegistry } from '../agent-registry';
+import { getAgentRuntime } from '../agent-runtime';
+import { getBaseDirPath } from '../base-dir';
+import * as projectStore from '../project-store';
+import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-store';
+import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
+import { artifactOperation } from './validation';
+import { AgentArtifactComments, AgentArtifactConfirmations, artifactAnchor, frameArtifactContent, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
+import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
+
+export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
+export function agentArtifactThemeCss(dark: boolean): string {
+  return `:root { --ch-bg: ${dark ? '#16181d' : '#ffffff'}; --ch-surface: ${dark ? '#22252c' : '#f4f5f7'}; --ch-text: ${dark ? '#eef0f4' : '#20242c'}; --ch-muted: ${dark ? '#a6adbb' : '#616b7b'}; --ch-line: ${dark ? '#383e49' : '#d9dde5'}; --ch-accent: ${dark ? '#9b9bff' : '#5754d8'}; --ch-font: system-ui, sans-serif; --ch-font-mono: ui-monospace, monospace; color-scheme: ${dark ? 'dark' : 'light'}; }`;
+}
+interface View {
+  id: string; owner: WebContents; ownerFrame: Electron.WebFrameMain; sandbox: AgentArtifactSandbox;
+  identity: AgentArtifactIdentity; version: number; data: AgentArtifactDataStore;
+  registration: NonNullable<ReturnType<typeof agentRegistry.get>>; nonce: string | undefined; remote: boolean;
+  ready: boolean; observation?: AgentArtifactObservation;
+  stop(): void; css?: string; theme(): void;
+}
+/** Host authority entry point. Neither the guest preload nor Annex exposes human methods. */
+export class AgentArtifactManager {
+  readonly snapshots: AgentArtifactSnapshotStore;
+  readonly confirmations = new AgentArtifactConfirmations();
+  private readonly data = new Map<string, AgentArtifactDataStore>();
+  private readonly comments = new Map<string, AgentArtifactComments>();
+  private readonly views = new Map<string, View>();
+  private readonly clearing = new Set<string>();
+  private readonly host: string;
+  constructor(private readonly baseDir: string, private readonly preload: string) {
+    this.snapshots = new AgentArtifactSnapshotStore(baseDir);
+    const hostFile = path.join(this.snapshots.root, 'host.json');
+    if (!fs.existsSync(hostFile)) fs.writeFileSync(hostFile, JSON.stringify(randomUUID()), { flag: 'wx', mode: 0o600 });
+    const hostStat = fs.lstatSync(hostFile);
+    if (!hostStat.isFile() || hostStat.isSymbolicLink() || hostStat.nlink !== 1 || hostStat.size > 128) throw new Error('agent-artifact:private-storage');
+    this.host = JSON.parse(fs.readFileSync(hostFile, 'utf8')) as string;
+    if (typeof this.host !== 'string' || !/^[a-f0-9-]{36}$/.test(this.host)) throw new Error('agent-artifact:private-storage');
+    agentRegistry.onAuthChange(agentId => {
+      for (const view of [...this.views.values()]) if (view.identity.agentId === agentId) {
+        void this.close(view.owner, view.id).catch(() => {}); // telemetry-exempt: the bridge fence precedes teardown; a failed scrub permanently retires the native slot.
+      }
+    });
+  }
+  private identity(artifactId: string): AgentArtifactIdentity {
+    const versions = this.snapshots.identities().filter(row => row.artifactId === artifactId);
+    if (!versions.length || versions.some(row => artifactIdentityKey(row) !== artifactIdentityKey(versions[0]))) throw new Error('agent-artifact:unavailable');
+    const { hostId, pairingIncarnation, projectId, agentId } = versions[0];
+    if (hostId !== this.host) throw new Error('agent-artifact:unavailable');
+    return { hostId, pairingIncarnation, projectId, agentId, artifactId };
+  }
+  /** Called by authenticated agent tools, never a renderer-supplied worktree or guest identity. */
+  async show(agentId: string, nonce: string, relative: string, title: string, artifactId = randomUUID()): Promise<AgentArtifactMetadata> {
+    const registration = agentRegistry.get(agentId);
+    if (!registration?.cwd || !nonce || registration.nonce !== nonce) throw new Error('agent-artifact:denied');
+    const current = () => { if (agentRegistry.get(agentId) !== registration || registration.nonce !== nonce) throw new Error('agent-artifact:denied'); };
+    const project = (await projectStore.list()).find(row => row.path === registration.projectPath); current();
+    if (!project) throw new Error('agent-artifact:denied');
+    const identity: AgentArtifactIdentity = { hostId: this.host, pairingIncarnation: 'local', projectId: project.id, agentId, artifactId };
+    if (this.snapshots.all().some(row => row.artifactId === artifactId && artifactIdentityKey(row) !== artifactIdentityKey(identity))) throw new Error('agent-artifact:denied');
+    await this.snapshots.snapshot({ identity, worktree: registration.cwd, current }, relative, title);
+    return this.list().find(row => row.artifactId === artifactId)!;
+  }
+  list(): AgentArtifactMetadata[] {
+    const result = new Map<string, AgentArtifactMetadata>();
+    for (const row of this.snapshots.all()) {
+      const key = artifactIdentityKey(row), previous = result.get(key);
+      if (previous) { previous.versions = [...previous.versions, row.version]; previous.latestVersion = Math.max(previous.latestVersion, row.version); previous.title = row.title; }
+      else result.set(key, { hostId: row.hostId, pairingIncarnation: row.pairingIncarnation, projectId: row.projectId, agentId: row.agentId, artifactId: row.artifactId, title: row.title, versions: [row.version], latestVersion: row.version });
+    }
+    for (const identity of this.snapshots.identities()) if (!result.has(artifactIdentityKey(identity))) result.set(artifactIdentityKey(identity), { ...identity, title: 'Unpublished snapshot', versions: [], latestVersion: 0 });
+    return [...result.values()];
+  }
+  store(identity: AgentArtifactIdentity): AgentArtifactDataStore {
+    const key = artifactIdentityKey(identity), cached = this.data.get(key);
+    if (cached) return cached;
+    const file = path.join(this.snapshots.root, `data-${key}.json`);
+    let checkpoint: ArtifactDataCheckpoint | undefined;
+    if (fs.existsSync(file)) {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > CAPS.storeBytes) throw new Error('agent-artifact:private-storage');
+      checkpoint = JSON.parse(fs.readFileSync(file, 'utf8')) as ArtifactDataCheckpoint;
+    }
+    const store = new AgentArtifactDataStore(value => this.persist(file, value), checkpoint);
+    this.data.set(key, store); return store;
+  }
+  private persist(file: string, value: unknown): void {
+    const temporary = file + '.' + randomUUID(), bytes = Buffer.from(JSON.stringify(value));
+    const previous = fs.existsSync(file) ? fs.lstatSync(file).size : 0;
+    if (this.snapshots.diskBytes() - previous + bytes.length > CAPS.retainedBytes) throw new Error('agent-artifact:disk-budget');
+    const handle = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    try {
+      try { fs.writeFileSync(handle, bytes); fs.fsyncSync(handle); } finally { fs.closeSync(handle); }
+      fs.renameSync(temporary, file);
+    } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+  }
+  private commentStore(identity: AgentArtifactIdentity): AgentArtifactComments {
+    const key = artifactIdentityKey(identity), cached = this.comments.get(key);
+    if (cached) return cached;
+    const file = path.join(this.snapshots.root, `comments-${key}.json`);
+    let pins: AgentArtifactPin[] = [];
+    if (fs.existsSync(file)) {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2 * 1024 * 1024) throw new Error('agent-artifact:private-storage');
+      pins = JSON.parse(fs.readFileSync(file, 'utf8')) as AgentArtifactPin[];
+    }
+    const store = new AgentArtifactComments(value => this.persist(file, value), pins); this.comments.set(key, store); return store;
+  }
+  agentData(agentId: string, nonce: string, artifactId: string, raw: unknown): unknown {
+    const identity = this.identity(artifactId), registration = agentRegistry.get(agentId);
+    if (!registration || !nonce || registration.nonce !== nonce || identity.agentId !== agentId) throw new Error('agent-artifact:denied');
+    artifactOperation(raw);
+    if (raw.op === 'subscribe' || raw.op === 'unsubscribe') throw new Error('agent-artifact:envelope');
+    const release = agentArtifactRateBudget.enter(artifactIdentityKey(identity), `agent:${agentId}:${nonce}`);
+    try {
+      const store = this.store(identity), result = store.operate(raw as AgentArtifactDataOperation, false);
+      const versions = this.snapshots.versions(identity), version = versions[versions.length - 1].version;
+      const content = frameArtifactContent({ ...identity, version, ownerWindow: 0, documentGeneration: 'agent-read', clearGeneration: store.clearGeneration, connectionGeneration: 'local', agentGeneration: nonce }, store.dataRevision, result);
+      if (Buffer.byteLength(content) > CAPS.envelopeBytes) throw new Error('agent-artifact:bounds');
+      if (raw.op === 'get') store.get(raw.key, true);
+      return { untrusted: true, content };
+    } finally { release(); }
+  }
+  private view(owner: WebContents, id: string): View {
+    const view = this.views.get(id);
+    if (!view || !view.ready || view.owner !== owner || owner.isDestroyed() || owner.mainFrame !== view.ownerFrame || view.sandbox.guest.isDestroyed() || agentRegistry.get(view.identity.agentId) !== view.registration || view.registration.nonce !== view.nonce) throw new Error('agent-artifact:denied');
+    return view;
+  }
+  private fence(view: View): AgentArtifactFence {
+    this.view(view.owner, view.id);
+    return { ...view.identity, ownerWindow: view.owner.id, version: view.version, documentGeneration: view.sandbox.documentGeneration, clearGeneration: view.data.clearGeneration, connectionGeneration: 'local', agentGeneration: view.registration.nonce ?? '' };
+  }
+  async open(owner: WebContents, artifactId: string, version: number): Promise<{ view: string; documentGeneration: string }> {
+    if (this.clearing.has(artifactId)) throw new Error('agent-artifact:busy');
+    const identity = this.identity(artifactId), registration = agentRegistry.get(identity.agentId);
+    const nonce = registration?.nonce;
+    const manifest = this.snapshots.versions(identity).find(row => row.version === version);
+    if (!manifest || !registration) throw new Error('agent-artifact:unavailable');
+    for (const old of [...this.views.values()]) if (old.owner === owner && old.identity.artifactId === artifactId) await this.close(owner, old.id);
+    const store = this.store(identity), mountedClear = store.clearGeneration, id = randomUUID(), entries: Array<{ name: string; bytes: Uint8Array }> = [];
+    for (const entry of manifest.entries) {
+      const resource = this.snapshots.openResource(identity, version, entry.name);
+      try { entries.push({ name: entry.name, bytes: resource.read(0, CAPS.snapshotBytes) }); }
+      finally { resource.close(); }
+    }
+    const sandbox = await openAgentArtifactSandbox({ owner, binding: { ...identity, immutableVersion: String(version), clearGeneration: store.clearGeneration }, entries, preload: this.preload,
+      operate: async operation => {
+        const live = this.views.get(id);
+        if (!live || live.owner !== owner || owner.isDestroyed() || owner.mainFrame !== live.ownerFrame || agentRegistry.get(identity.agentId) !== registration || registration.nonce !== nonce || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale');
+        const release = agentArtifactRateBudget.enter(artifactIdentityKey(identity), `guest:${sandbox.guest.webContents.id}`);
+        try {
+          if (operation.op === 'subscribe' || operation.op === 'unsubscribe') return null;
+          return store.operate(operation as AgentArtifactDataOperation, false, () => { if (this.views.get(id) !== live || store.clearGeneration !== mountedClear) throw new Error('agent-artifact:stale'); });
+        } finally { release(); }
+      } });
+    const view: View = { id, owner, ownerFrame: owner.mainFrame, sandbox, identity, version, data: store, registration, nonce, remote: false, ready: false,
+      stop: store.subscribe(delta => { if (this.views.get(id) === view) sandbox.notify(delta.dataRevision); }),
+      theme: () => {
+        if (sandbox.guest.isDestroyed()) return;
+        const generation = sandbox.documentGeneration;
+        void sandbox.guest.webContents.insertCSS(agentArtifactThemeCss(nativeTheme.shouldUseDarkColors), { cssOrigin: 'user' }).then(async key => {
+          if (sandbox.guest.isDestroyed() || generation !== sandbox.documentGeneration) return;
+          const old = view.css; view.css = key; if (old) await sandbox.guest.webContents.removeInsertedCSS(old);
+        }).catch(() => {}); // telemetry-exempt: a retired document cannot accept theme bytes; no content is logged.
+      } };
+    this.views.set(id, view);
+    nativeTheme.on('updated', view.theme);
+    sandbox.guest.webContents.on('did-finish-load', view.theme);
+    sandbox.guest.webContents.once('destroyed', () => { view.stop(); nativeTheme.off('updated', view.theme); this.views.delete(id); this.confirmations.invalidate(artifactId); });
+    try {
+      await sandbox.load();
+      if (this.clearing.has(artifactId) || store.clearGeneration !== mountedClear || registration.nonce !== nonce || agentRegistry.get(identity.agentId) !== registration) throw new Error('agent-artifact:stale');
+      await sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: AGENT_ARTIFACT_ANCHOR_SCRIPT }]); view.ready = true;
+    }
+    catch (error) { await this.close(owner, id); throw error; }
+    return { view: id, documentGeneration: sandbox.documentGeneration };
+  }
+  async close(owner: WebContents, id: string): Promise<void> {
+    const view = this.views.get(id);
+    if (!view || view.owner !== owner) throw new Error('agent-artifact:denied');
+    this.views.delete(id); view.stop(); nativeTheme.off('updated', view.theme); this.confirmations.invalidate(view.identity.artifactId);
+    await view.sandbox.close();
+  }
+  async consent(owner: WebContents, id: string, enabled: boolean): Promise<AgentArtifactConsent> {
+    const pending = this.views.get(id);
+    if (!enabled && pending && pending.owner === owner && !pending.ready) {
+      // Revocation during a pending load closes the native guest immediately instead of waiting
+      // for the document to become ready. Reopening always starts with consent off.
+      await this.close(owner, id); return { enabled: false, version: pending.version, disclosure: AGENT_ARTIFACT_REMOTE_DISCLOSURE };
+    }
+    const view = this.view(owner, id);
+    this.confirmations.invalidate(view.identity.artifactId); view.observation = undefined; view.remote = enabled; view.ready = false;
+    await view.sandbox.load(enabled);
+    if (this.views.get(id) !== view || owner.isDestroyed()) throw new Error('agent-artifact:stale');
+    await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: AGENT_ARTIFACT_ANCHOR_SCRIPT }]);
+    view.ready = true;
+    return { enabled, version: view.version, disclosure: AGENT_ARTIFACT_REMOTE_DISCLOSURE };
+  }
+  async observe(owner: WebContents, id: string, x: number, y: number): Promise<AgentArtifactObservation | null> {
+    if (![x, y].every(Number.isFinite) || x < 0 || y < 0 || x > 8192 || y > 8192) throw new Error('agent-artifact:anchor');
+    const view = this.view(owner, id), generation = view.sandbox.documentGeneration;
+    const anchor = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: `globalThis.__chArtifactObserve(${x},${y})` }]) as AgentArtifactAnchor | null;
+    this.view(owner, id); if (view.sandbox.documentGeneration !== generation) throw new Error('agent-artifact:stale');
+    if (anchor === null) return null;
+    const observation = { token: randomUUID(), anchor: artifactAnchor(anchor), documentGeneration: generation };
+    view.observation = observation; return JSON.parse(JSON.stringify(observation)) as AgentArtifactObservation;
+  }
+  preview(owner: WebContents, id: string, comment?: { observationToken: string; comment: string }) {
+    const view = this.view(owner, id), fence = this.fence(view), revision = view.data.dataRevision;
+    if (comment) {
+      if (!view.observation || view.observation.token !== comment.observationToken || view.observation.documentGeneration !== fence.documentGeneration) throw new Error('agent-artifact:stale');
+      if (typeof comment.comment !== 'string' || Buffer.byteLength(comment.comment) > 8192) throw new Error('agent-artifact:comment');
+    } else if (!view.data.dirty) throw new Error('agent-artifact:clean');
+    const content = comment ? { observationToken: comment.observationToken, anchor: view.observation!.anchor, comment: comment.comment } : view.data.diff();
+    const reviewedAnchor = comment ? artifactAnchor(view.observation!.anchor) : undefined;
+    const reviewedComment = comment?.comment;
+    const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
+    return this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
+      const runtime = getAgentRuntime(view.identity.agentId);
+      if (!runtime?.isRunning()) throw new Error('agent-artifact:unavailable');
+      await runtime.sendMessage(payload, { source: 'user', beforeInput: () => {
+        const live = current(); if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
+      } });
+      if (reviewedComment !== undefined && reviewedAnchor) this.commentStore(view.identity).add(view.version, reviewedAnchor, reviewedComment);
+    });
+  }
+  async pins(owner: WebContents, id: string): Promise<AgentArtifactPin[]> {
+    const view = this.view(owner, id), generation = view.sandbox.documentGeneration;
+    const candidates: unknown = await view.sandbox.guest.webContents.executeJavaScriptInIsolatedWorld(AGENT_ARTIFACT_COMMENT_WORLD, [{ code: 'globalThis.__chArtifactAnchors()' }]);
+    this.view(owner, id);
+    if (generation !== view.sandbox.documentGeneration || !Array.isArray(candidates) || candidates.length > 512) throw new Error('agent-artifact:stale');
+    return this.commentStore(view.identity).reanchor(view.version, candidates.map(candidate => artifactAnchor(candidate as AgentArtifactAnchor)));
+  }
+  storage(): AgentArtifactStorageRow[] {
+    return this.list().map(row => ({ ...row, versions: [...row.versions], snapshotBytes: this.snapshots.versions(row).reduce((sum, version) => sum + version.bytes, 0), dataBytes: this.store(row).bytes, commentBytes: this.commentStore(row).bytes, clearGeneration: this.store(row).clearGeneration }));
+  }
+  async clear(artifactId: string): Promise<void> {
+    const identity = this.identity(artifactId);
+    if (this.clearing.has(artifactId)) throw new Error('agent-artifact:busy');
+    this.clearing.add(artifactId);
+    try {
+      this.confirmations.invalidate(artifactId);
+      // Publish Clear before awaited native teardown; every mounted data closure and Annex lease
+      // immediately sees the new generation, including guests whose opening load is in flight.
+      this.store(identity).clear();
+      this.commentStore(identity).clear();
+      for (const view of [...this.views.values()]) if (view.identity.artifactId === artifactId) await this.close(view.owner, view.id);
+    } finally { this.clearing.delete(artifactId); }
+  }
+  async deleteSnapshots(artifactId: string): Promise<void> {
+    const identity = this.identity(artifactId); await this.clear(artifactId); this.snapshots.delete(identity);
+    const key = artifactIdentityKey(identity);
+    for (const prefix of ['data', 'comments']) { const file = path.join(this.snapshots.root, `${prefix}-${key}.json`); if (fs.existsSync(file)) fs.unlinkSync(file); }
+    this.data.delete(key); this.comments.delete(key);
+  }
+  /** Paired desktop route admission derives project/agent from the host's sealed identity. */
+  remoteIdentity(agentId: string, artifactId: string): AgentArtifactIdentity {
+    const identity = this.identity(artifactId);
+    if (identity.agentId !== agentId || !agentRegistry.get(agentId)) throw new Error('agent-artifact:denied');
+    return identity;
+  }
+  remoteAdmission(agentId: string, artifactId: string): { identity: AgentArtifactIdentity; current(): void } {
+    const identity = this.remoteIdentity(agentId, artifactId), registration = agentRegistry.get(agentId)!, nonce = registration.nonce;
+    return { identity, current: () => {
+      if (agentRegistry.get(agentId) !== registration || registration.nonce !== nonce || this.clearing.has(artifactId)) throw new Error('agent-artifact:retired');
+      this.remoteIdentity(agentId, artifactId);
+    } };
+  }
+}
+let manager: AgentArtifactManager | undefined;
+export function agentArtifactManager(): AgentArtifactManager {
+  if (!manager) manager = new AgentArtifactManager(getBaseDirPath(), path.join(__dirname, 'agent-artifact-data.js'));
+  return manager;
+}

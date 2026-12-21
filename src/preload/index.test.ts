@@ -63,6 +63,18 @@ describe('preload IPC bridge', () => {
     invoke.mockResolvedValue('bridge-result');
   });
 
+  it('keeps artifact human authorization separate from the minimal guest data bridge', async () => {
+    await api.agentArtifact.open('artifact', 2);
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:open', 'artifact', 2);
+    await api.agentArtifact.previewComment('view', 'observation', 'reviewed');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:preview-comment', 'view', 'observation', 'reviewed');
+    await api.agentArtifact.confirm('nonce');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:confirm', 'nonce');
+    await api.agentArtifact.clear('artifact');
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:clear', 'artifact');
+    expect('data' in api.agentArtifact).toBe(false);
+  });
+
   it('keeps Annex discovery and E2E network helpers on the composed bridge (#4540)', async () => {
     expect(typeof api.annexClient.getSatellites).toBe('function');
     await api.annexClient.getSatellites();
@@ -177,6 +189,7 @@ describe('preload IPC bridge', () => {
       getPathForFile: api.getPathForFile,
       settings: api.settings,
       htmlPreview: api.htmlPreview,
+      agentArtifact: api.agentArtifact,
       mcpInstall: api.mcpInstall,
       ...Object.assign({}, ...domainSlices),
     };

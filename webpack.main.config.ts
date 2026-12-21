@@ -8,6 +8,7 @@ import { rules } from './webpack.rules';
 import { createTypecheckPlugins } from './webpack.plugins';
 import { resolveBuildSha } from './scripts/build-sha';
 import { createBundleFactsPlugins } from './scripts/main-bundle-facts';
+import { AgentArtifactPreloadPlugin } from './scripts/agent-artifact-preload-plugin';
 
 export const mainConfig: Configuration = {
   optimization: createAsciiOptimization(),
@@ -17,6 +18,7 @@ export const mainConfig: Configuration = {
   },
   plugins: [
     ...createTypecheckPlugins(),
+    new AgentArtifactPreloadPlugin(),
     // The build commit for feedback reports (src/main/build-info.ts, #2098).
     new DefinePlugin({ __CLUBHOUSE_BUILD_SHA__: JSON.stringify(resolveBuildSha()) }),
     new CopyWebpackPlugin({

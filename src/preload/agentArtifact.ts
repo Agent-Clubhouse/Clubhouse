@@ -1,0 +1,18 @@
+import { ipcRenderer } from 'electron';
+import { IPC } from '../shared/ipc-channels';
+import type { AgentArtifactApi } from '../shared/agent-artifact-types';
+/** Trusted app preload only. Never imported by agent-artifact-data.ts. */
+export const agentArtifact: AgentArtifactApi = {
+  list: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.LIST),
+  open: (id, version) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OPEN, id, version),
+  close: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CLOSE, view),
+  consent: (view, enabled) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CONSENT, view, enabled),
+  observe: (view, x, y) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.OBSERVE, view, x, y),
+  previewComment: (view, observationToken, comment) => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_COMMENT, view, observationToken, comment),
+  previewChanges: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PREVIEW_CHANGES, view),
+  pins: view => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.PINS, view),
+  confirm: token => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CONFIRM, token),
+  storage: () => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.STORAGE),
+  clear: id => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.CLEAR, id),
+  deleteSnapshots: id => ipcRenderer.invoke(IPC.AGENT_ARTIFACT.DELETE_SNAPSHOTS, id),
+};

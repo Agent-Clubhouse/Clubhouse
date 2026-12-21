@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { tel } from '../telemetry/facade';
 import type { PopoutEntry } from '../../shared/plugin-types';
 
 export type { PopoutEntry };
@@ -18,6 +19,9 @@ export function usePopouts() {
       setPopoutsLoaded(true);
     } catch {
       // Main process not ready yet — ignore
+      const error = new Error('Popout list lookup failed');
+      error.stack = undefined;
+      tel.exception(error, { origin: 'renderer', handled: true });
     }
   }, []);
 

@@ -11197,7 +11197,52 @@ async function handleTerminalFileDropRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
+let agentArtifactsHost: import('./agent-artifact/annex').AgentArtifactAnnexHost | undefined;
+/** Dedicated desktop-only namespace. The same table dispatches direct and reverse requests. */
+async function handleAgentArtifactsRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const peer = findPairedPeer(principal.fingerprint), pairing = humanPairings.capture(principal.fingerprint);
+  // Capture the original reverse control-link lifetime independently of request completion/deadline.
+  const linkLive = principal.via === 'reverse' ? reverseLinkLiveness.get(ctx.req) : () => true;
+  if (!peer || peer.kind === 'phone' || !annexPeers.controlsThisMachine(peer) || !pairing.key) {
+    ctx.req.resume(); sendJson(ctx.res, 403, { error: 'agent-artifact:desktop-required' }); return;
+  }
+  const leaseCurrent = () => {
+    const livePeer = findPairedPeer(principal.fingerprint);
+    if (!linkLive || !linkLive() || !server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !livePeer || livePeer.kind === 'phone' || !annexPeers.controlsThisMachine(livePeer) || !stillAuthorized(principal, authorizerDeps)) throw new Error('agent-artifact:retired');
+  };
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    leaseCurrent();
+    if (ctx.req.aborted || ctx.res.destroyed || ctx.signal?.aborted || !reverseRequestLive(ctx.req) || !ctx.reauthorize().ok) throw new Error('agent-artifact:retired');
+  });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    current();
+    const bytes = await readCappedBody(ctx.req, 512 * 1024); current();
+    const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const [{ AgentArtifactAnnexHost }, { agentArtifactManager }] = await Promise.all([import('./agent-artifact/annex'), import('./agent-artifact/manager')]); current();
+    if (!agentArtifactsHost) agentArtifactsHost = new AgentArtifactAnnexHost(agentArtifactManager());
+    const result = agentArtifactsHost.dispatch(decodeURIComponent(match[1]), decodeURIComponent(match[2]), match[3], raw, {
+      owner: JSON.stringify([principal.fingerprint, pairing.key]), current, leaseCurrent, linkLive: () => !!linkLive && linkLive(),
+    });
+    current(); sendPrivateJson(ctx.res, 200, result, current);
+  } catch (error) { // telemetry-exempt: artifact bodies, keys, paths and native errors never enter logs or error envelopes.
+    if (isBodyTooLarge(error)) { refuseOversizedBody(ctx.req, ctx.res); return; }
+    const message = error instanceof Error ? error.message : '';
+    const allowed = new Set(['retired', 'denied', 'unavailable', 'rate', 'budget', 'quota', 'envelope', 'transfer', 'chunk-order', 'subscriber', 'peer-update-required']);
+    const code = message.startsWith('agent-artifact:') && allowed.has(message.slice(15)) ? message : 'agent-artifact:invalid';
+    sendJson(ctx.res, code === 'agent-artifact:retired' || code === 'agent-artifact:denied' ? 403 : 400, { error: code });
+  }
+}
+
 const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(capabilities)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(manifest)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(chunk)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(data)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
+  { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/?#]+)\/agent-artifacts\/([^/?#]+)\/(subscribe)$/, handler: Object.assign(handleAgentArtifactsRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/permissions\/([^/?]+)$/, handler: handleFullQueuedPermissionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/annex\/update-recovery$/, handler: handleUpdateRecoveryRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/projects\/(imports)$/, handler: handleProjectManagementRoute },
@@ -11840,6 +11885,7 @@ class ReverseResponse extends EventEmitter {
  * socket for a certificate finds none and refuses.
  */
 const reverseRequestLiveness = new WeakMap<http.IncomingMessage, () => boolean>();
+const reverseLinkLiveness = new WeakMap<http.IncomingMessage, () => boolean>();
 function reverseRequestLive(req: http.IncomingMessage): boolean { return reverseRequestLiveness.get(req)?.() ?? true; }
 
 function reverseIncomingMessage(request: ControlHttpRequest, body: Buffer, ctx: annexControl.DispatchContext): http.IncomingMessage {
@@ -11862,6 +11908,7 @@ function reverseIncomingMessage(request: ControlHttpRequest, body: Buffer, ctx: 
   if (ctx.signal.aborted) onAbort();
   else ctx.signal.addEventListener('abort', onAbort, { once: true });
   reverseRequestLiveness.set(req as unknown as http.IncomingMessage, () => ctx.linkOpen() && !ctx.signal.aborted && !ctx.deadline.aborted);
+  reverseLinkLiveness.set(req as unknown as http.IncomingMessage, ctx.linkOpen);
   return req as unknown as http.IncomingMessage;
 }
 

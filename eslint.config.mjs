@@ -293,6 +293,8 @@ export default tseslint.config(
   },
   {
     files: [
+      'src/renderer/utils/**/*.{ts,tsx}',
+      'src/renderer/hooks/**/*.{ts,tsx}',
       'src/renderer/chrome/**/*.{ts,tsx}',
       'src/renderer/components/**/*.{ts,tsx}',
       'src/renderer/panels/**/*.{ts,tsx}',

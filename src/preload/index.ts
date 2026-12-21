@@ -46,8 +46,10 @@ import { dispatcher } from './dispatcher';
 import { actions } from './actions';
 import { scribe } from './scribe';
 import { htmlPreview } from './html-preview';
+import { agentArtifact } from './agentArtifact';
 
 export const api = {
+  agentArtifact,
   platform: process.platform as 'darwin' | 'win32' | 'linux',
   /** True when main started this window with the new chrome layout (fixed for the session). */
   newChromeLayout: process.argv.includes(NEW_CHROME_ARG),
