@@ -10,7 +10,7 @@
  *   disc, ring motes in front after it; defocused motes stamp the soft sprite; no rim glow.
  */
 import { describe, expect, it } from 'vitest';
-import { createRecorder } from '../__test-utils__/cosmic-indicator-canvas-recorder';
+import { createRecorder } from '../../../../../../test/cosmic-indicator-canvas-recorder';
 import { createClock, stepClock, type IndicatorClock, type IndicatorProps, type IndicatorState } from '../indicator/indicator-state';
 import { CONTRAST_HIGH, CONTRAST_STD } from '../indicator/indicator-palette';
 import { drawFrameV3, sceneForV3, type SceneV3 } from './CosmicIndicatorV3';

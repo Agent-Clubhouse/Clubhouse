@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react';
 import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IndicatorProps, IndicatorState } from '../indicator/indicator-state';
+import type { IndicatorProps, IndicatorState } from '../src/renderer/features/dispatcher/voice/indicator/indicator-state';
 
 // Register in each version's existing suite so file-based CI partitioning is unchanged.
 export const baseProps = {
@@ -9,7 +9,7 @@ export const baseProps = {
   muted: false,
   level: 0,
   reducedMotion: false,
-  picture: null,
+  picture: null as string | null,
   fallbackColor: 'cyan',
 };
 

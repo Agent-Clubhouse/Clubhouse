@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { baseProps, cosmicIndicatorContract } from '../__test-utils__/cosmic-indicator-contract';
+import { baseProps, cosmicIndicatorContract } from '../../../../../../test/cosmic-indicator-contract';
 import { CosmicIndicatorV2, indicatorLabel } from './CosmicIndicatorV2';
 
 describe('CosmicIndicatorV2 component', () => {

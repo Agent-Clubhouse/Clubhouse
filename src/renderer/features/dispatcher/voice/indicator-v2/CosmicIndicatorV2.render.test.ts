@@ -7,7 +7,7 @@
  * - Strict elliptical containment: zero operations light pixels beyond (rx, ry).
  */
 import { describe, expect, it } from 'vitest';
-import { createRecorder } from '../__test-utils__/cosmic-indicator-canvas-recorder';
+import { createRecorder } from '../../../../../../test/cosmic-indicator-canvas-recorder';
 import { createClock, stepClock, type IndicatorClock, type IndicatorProps, type IndicatorState } from '../indicator/indicator-state';
 import { drawFrameV2, sceneForV2, type SceneV2 } from './CosmicIndicatorV2';
 import {
