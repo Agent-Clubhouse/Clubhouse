@@ -1,5 +1,5 @@
 import * as pluginManifestRegistry from './plugin-manifest-registry';
-import { randomUUID } from 'crypto';
+import { askWindow } from './ask-window';
 import type { WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { MarketplaceHostReply, MarketplaceHostTask, MarketplaceRuntime } from '../../shared/annex-marketplace';
@@ -46,16 +46,24 @@ export class MarketplaceRendererBridge {
   request(operation: string, action: MarketplaceHostTask['action'], pluginId?: string, check: () => void = () => {}, version?: string): Promise<MarketplaceRuntime> {
     const sender = [...this.renderers.values()].find(r => !r.isDestroyed());
     if (!sender || this.pending.size >= 32) return Promise.reject(new Error('marketplace_host_renderer_unavailable'));
-    const id = randomUUID();
-    return new Promise((resolve, reject) => {
-      const finish = () => { clearTimeout(timer); this.pending.delete(id); };
-      const timer = setTimeout(() => { finish(); reject(new Error('marketplace_host_renderer_unavailable')); }, 25000); timer.unref?.();
-      this.pending.set(id, { sender, operation, pluginId, action, check,
-        done: value => { finish(); if (action !== 'inspect' && !value.refreshed) reject(new Error('marketplace_host_reload_failed')); else resolve(value.runtime); },
-        fail: () => { finish(); reject(new Error('marketplace_host_renderer_unavailable')); },
-      });
-      try { sender.send(IPC.MARKETPLACE.HOST_TASK, { id, operation, action, pluginId, version } satisfies MarketplaceHostTask); }
-      catch { this.pending.get(id)?.fail(); }
+    let reloadFailed = false;
+    return askWindow<MarketplaceRuntime>(sender, {
+      timeoutMs: 25000,
+      unref: true,
+      unavailable: () => { throw new Error(reloadFailed ? 'marketplace_host_reload_failed' : 'marketplace_host_renderer_unavailable'); },
+      subscribe: (id, resolve, fail) => {
+        this.pending.set(id, { sender, operation, pluginId, action, check,
+          done: value => {
+            if (action !== 'inspect' && !value.refreshed) {
+              // Preserve the distinct reload failure via the existing reply validation path.
+              reloadFailed = true; fail();
+            } else resolve(value.runtime);
+          },
+          fail,
+        });
+        return () => { this.pending.delete(id); };
+      },
+      send: id => sender.send(IPC.MARKETPLACE.HOST_TASK, { id, operation, action, pluginId, version } satisfies MarketplaceHostTask),
     });
   }
 }

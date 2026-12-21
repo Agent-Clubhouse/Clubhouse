@@ -6,7 +6,8 @@ import type { CanvasPopoutReveal } from '../../shared/canvas-index-types';
 (globalThis as any).MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY = '/path/to/preload.js';
 
 // Mock electron modules before importing handler
-vi.mock('electron', () => {
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('events');
   const mockWindows: any[] = [];
   let nextId = 1;
   // onListeners tracks handlers registered via ipcMain.on (LB-IPC-001 uses on, not once)
@@ -24,14 +25,12 @@ vi.mock('electron', () => {
     options: any;
     _readyCallback: (() => void) | null = null;
     private listeners = new Map<string, Set<(...args: any[]) => void>>();
-    webContents = {
+    webContents = Object.assign(new EventEmitter(), {
       send: vi.fn(),
-      on: vi.fn(),
-      removeListener: vi.fn(),
       mainFrame: { url: 'http://localhost:3000' },
       isDestroyed: () => this.destroyed,
       getType: () => 'window',
-    };
+    });
 
     constructor(options: any) {
       this.id = nextId++;
@@ -434,6 +433,38 @@ describe('window-handlers', () => {
     // Call list again — the stale entry should have been cleaned up in the first call
     const list2 = await listHandler({});
     expect(list2.length).toBe(1);
+  });
+
+  it.each(['agent', 'canvas'] as const)('%s relay cleans up on timeout, destruction and send failure', async kind => {
+    vi.useFakeTimers();
+    for (const exit of ['timeout', 'destroyed', 'already-destroyed', 'send-throws']) {
+      _resetForTesting();
+      const mainWin = new BrowserWindow({});
+      if (exit === 'already-destroyed') vi.spyOn(mainWin.webContents, 'isDestroyed').mockReturnValue(true);
+      if (exit === 'send-throws') vi.mocked(mainWin.webContents.send).mockImplementationOnce(() => { throw new Error('closed'); });
+      const channel = kind === 'agent' ? IPC.WINDOW.GET_AGENT_STATE : IPC.WINDOW.GET_CANVAS_STATE;
+      const pending = handlers.get(channel)!({}, 'canvas-fixture', 'app');
+      if (exit === 'destroyed') mainWin.webContents.emit('destroyed');
+      if (exit === 'timeout') await vi.advanceTimersByTimeAsync(1500);
+      await expect(pending).resolves.toEqual(kind === 'agent' ? { agents: {}, agentDetailedStatus: {}, agentIcons: {} } : null);
+      expect(mainWin.webContents.listenerCount('destroyed')).toBe(0);
+      (mainWin as unknown as { destroyed: boolean }).destroyed = true;
+    }
+  });
+
+  it('canvas relay preserves payload and ignores another request before replying', async () => {
+    const mainWin = new (BrowserWindow as typeof BrowserWindow)({});
+    const send = vi.mocked(mainWin.webContents.send);
+    const pending = handlers.get(IPC.WINDOW.GET_CANVAS_STATE)!({}, 'canvas-fixture', 'project', 'project-fixture');
+    const call = send.mock.calls.find(args => args[0] === IPC.WINDOW.REQUEST_CANVAS_STATE)!;
+    expect(call.slice(2)).toEqual(['canvas-fixture', 'project', 'project-fixture']);
+    const response = findOnHandler(IPC.WINDOW.CANVAS_STATE_RESPONSE)!;
+    response({}, 'wrong-id', { canvasId: 'wrong' });
+    const state = { canvasId: 'canvas-fixture' };
+    response({}, call[1], state);
+    await expect(pending).resolves.toEqual(state);
+    expect(ipcMain.removeListener).toHaveBeenCalledWith(`${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${call[1]}`, expect.any(Function));
+    expect(mainWin.webContents.listenerCount('destroyed')).toBe(0);
   });
 
   it('GET_AGENT_STATE calls removeListener exactly once when relay response arrives before timeout', async () => {
