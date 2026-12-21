@@ -20,7 +20,7 @@ const swe = dataset('swe-bench-verified-mini');
 describe('benchmark catalog validation', () => {
   it('validates the complete bundled snapshot', () => {
     expect(validateBenchmarkCatalog(rawCatalog)).toEqual({ ok: true, catalog: BUNDLED_BENCHMARK_CATALOG });
-    expect(BUNDLED_BENCHMARK_CATALOG.benchmarks.map(({ entries }) => entries.length).sort((a, b) => a - b)).toEqual([4, 7, 13]);
+    expect(BUNDLED_BENCHMARK_CATALOG.benchmarks.map(({ entries }) => entries.length).sort((a, b) => a - b)).toEqual([4, 15, 70]);
     for (const benchmark of BUNDLED_BENCHMARK_CATALOG.benchmarks) {
       for (const { url } of benchmark.sources) expect(new URL(url).protocol).toBe('https:');
       for (const entry of benchmark.entries) {
@@ -61,6 +61,8 @@ describe('benchmark catalog validation', () => {
     { benchmarks: [terminal, terminal] },
     { benchmarks: [{ ...terminal, taskCount: 0 }] },
     { benchmarks: [{ ...terminal, attribution: '' }] },
+    { benchmarks: [{ ...terminal, metricLabel: '' }] },
+    { benchmarks: [{ ...terminal, metricLabel: undefined }] },
     { benchmarks: [{ ...terminal, sources: [{ label: 'Insecure', url: 'http://example.test' }] }] },
   ])('rejects invalid catalog metadata %o', (change) => {
     expect(validateBenchmarkCatalog({ ...rawCatalog, ...change }).ok).toBe(false);
@@ -88,6 +90,34 @@ describe('benchmark catalog validation', () => {
     expect(result.ok).toBe(false);
     if (result.ok === false) expect(result.errors.join('\n')).toContain('duplicates a provider/model/effort/harness tuple');
     expect(validate([entry, { ...equivalent, harness: 'Another harness' }]).ok).toBe(true);
+  });
+});
+
+describe('bundled score data (#6101)', () => {
+  it('names each score after what its benchmark measures', () => {
+    expect([frontier, swe, terminal].map(({ metric, metricLabel }) => [metric, metricLabel])).toEqual([
+      ['Rubric score (%)', 'Rubric score'],
+      ['Issues resolved (%)', 'Resolved rate'],
+      ['Task resolution rate (%)', 'Resolution rate'],
+    ]);
+  });
+
+  it('keeps only native-harness FrontierCode rows', () => {
+    expect([...new Set(frontier.entries.map(({ harness }) => harness))].sort()).toEqual(['Antigravity CLI', 'Claude Code', 'OpenAI Codex']);
+    expect(JSON.stringify(frontier)).not.toMatch(/devin|argon/i);
+    for (const { sourceUrl } of frontier.entries) expect(sourceUrl).toBe('https://cognition.com/frontiercode');
+  });
+
+  it.each([
+    ['claude-code', 'claude-opus-5.6', 'xhigh', 57.6, 3.12],
+    ['claude-code', 'claude-opus-5.6', 'max', 56, 12.68],
+    ['claude-code', 'claude-sonnet-5.6', 'xhigh', 52.1, 1.61],
+    ['claude-code', 'claude-sonnet-5.6', 'max', 52, 3.79],
+    ['codex-cli', 'gpt-6.2-sol', 'medium', 38.3, 0.69],
+    ['codex-cli', 'gpt-6.2-sol', 'max', 43.8, 1.29],
+  ] as const)('records FrontierCode %s / %s / %s', (provider, model, effort, successRatePct, costUsdPerTask) => {
+    expect(matchPresetBenchmark({ provider, model, effort }, frontier))
+      .toMatchObject({ kind: 'exact', entry: { successRatePct, costUsdPerTask } });
   });
 });
 
@@ -120,12 +150,12 @@ describe('structured benchmark matching', () => {
     [terminal, 'codex-cli', 'gpt-6.1-sol', 'max', 'exact', 60.9],
     [terminal, 'codex-cli', 'gpt-6.2-sol', 'max', 'exact', 61.5],
     [terminal, 'codex-cli', 'gpt-6.3-astra', 'max', 'exact', 68.2],
-    [terminal, 'claude-code', 'claude-haiku-5.5', 'max', 'exact', 33.3],
+    [terminal, 'claude-code', 'claude-haiku-5.5', 'max', 'exact', 40],
     [terminal, 'claude-code', 'claude-sonnet-5.5', 'max', 'exact', 63.9],
     [terminal, 'claude-code', 'claude-opus-5.5', 'max', 'exact', 65.8],
     [terminal, 'claude-code', 'claude-opus-5-5[1m]', 'max', 'alias', 65.8],
-    [frontier, 'claude-code', 'claude-sonnet-5.6', 'high', 'exact', 52.1],
-    [frontier, 'claude-code', 'claude-opus-5.6', 'max', 'exact', 57.6],
+    [frontier, 'claude-code', 'claude-sonnet-5.6', 'xhigh', 'exact', 52.1],
+    [frontier, 'claude-code', 'claude-opus-5.6', 'xhigh', 'exact', 57.6],
     [terminal, 'antigravity-cli', 'gemini-4-neon-xhigh', null, 'alias', 61.2],
     [terminal, 'antigravity-cli', 'gemini-4-carbon-high', null, 'alias', 64.5],
     [terminal, 'antigravity-cli', 'gemini-4-hydrogen-high', null, 'alias', 56.4],
@@ -160,16 +190,16 @@ describe('structured benchmark matching', () => {
     expect(matchPresetBenchmark({ ...input, provider: 'unregistered-cli' }, terminal)).toMatchObject({ reason: 'unknown_provider' });
     expect(matchPresetBenchmark({ ...input, model: null }, terminal)).toMatchObject({ reason: 'no_effective_model' });
     expect(matchPresetBenchmark({ ...input, model: 'gpt-6.3-astra' }, terminal)).toMatchObject({ reason: 'model_not_in_benchmark' });
-    expect(matchPresetBenchmark({ ...input, provider: 'codex-cli', model: 'gpt-6-luna' }, terminal)).toMatchObject({ reason: 'model_not_in_benchmark' });
+    expect(matchPresetBenchmark({ ...input, provider: 'codex-cli', model: 'gpt-5.2' }, terminal)).toMatchObject({ reason: 'model_not_in_benchmark' });
     expect(matchPresetBenchmark({ ...input, provider: 'antigravity-cli', model: 'gemini-helium-high' }, terminal))
-      .toMatchObject({ reason: 'model_not_in_benchmark' });
+      .toMatchObject({ reason: 'effort_not_benchmarked' });
   });
 
   it('deduces an effort from the selectable ID when its resolved ID omits it, and honors explicit effort', () => {
     const input = { provider: 'antigravity-cli', model: 'gemini-4-neon-xhigh', resolvedId: 'gemini-4-neon', effort: null };
     expect(matchPresetBenchmark(input, terminal)).toMatchObject({ entry: { effort: 'xhigh' } });
     expect(matchPresetBenchmark({ ...input, effort: 'high' }, frontier)).toMatchObject({ entry: { effort: 'high' } });
-    expect(matchPresetBenchmark({ ...input, effort: 'low' }, frontier)).toMatchObject({ reason: 'effort_not_benchmarked' });
+    expect(matchPresetBenchmark({ ...input, effort: 'max' }, frontier)).toMatchObject({ reason: 'effort_not_benchmarked' });
   });
 
   it('uses only a documented default effort', () => {
@@ -187,7 +217,9 @@ describe('structured benchmark matching', () => {
   });
 
   it('retains the observed score or cost when the other metric is missing', () => {
-    expect(matchPresetBenchmark({ provider: 'copilot-cli', model: 'copilot-fusion', effort: 'max' }, terminal))
+    const fusion = terminal.entries.find(({ canonicalModelId }) => canonicalModelId === 'copilot-fusion')!;
+    expect(matchPresetBenchmark({ provider: 'copilot-cli', model: 'copilot-fusion', effort: 'max' },
+      { ...terminal, entries: [{ ...fusion, costUsdPerTask: null, costBasis: 'unavailable' }] }))
       .toMatchObject({ kind: 'exact', plottable: false, unplottableReason: 'missing_cost', entry: { successRatePct: 71.2, costUsdPerTask: null } });
     const [entry] = terminal.entries;
     expect(matchPresetBenchmark({ provider: entry.provider, model: entry.canonicalModelId, effort: entry.effort },

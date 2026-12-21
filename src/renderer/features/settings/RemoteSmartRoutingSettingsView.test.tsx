@@ -99,7 +99,8 @@ describe('Remote Smart routing benchmark chart (#6101)', () => {
       const row = chart.getByTestId(`helper-pareto-row-codex-cli-${tier}`);
       expect(row).toHaveTextContent('Effective: draft-model (gpt-6.3-astra) · max');
       expect(row).toHaveTextContent('Pending preview');
-      expect(row).toHaveTextContent('Approximate cost is unavailable');
+      expect(row).toHaveTextContent('44.1%');
+      expect(row).toHaveTextContent('$4.56');
     }
     expect(chart.queryByRole('button', { name: /Go to preset/ })).toBeNull();
     expect(remoteRead).toHaveBeenCalledTimes(1);
@@ -203,7 +204,7 @@ describe('Remote Smart routing benchmark chart (#6101)', () => {
     fireEvent.click(chart.getByRole('button', { name: 'Show data' }));
     const hard = chart.getByTestId('helper-pareto-row-codex-cli-hard');
     expect(hard).toHaveTextContent('Effective: host-model (gpt-6.2-sol) · medium');
-    expect(hard).toHaveTextContent('43.8%');
+    expect(hard).toHaveTextContent('38.3%');
     expect(hard).not.toHaveTextContent('123');
   });
 
@@ -211,7 +212,7 @@ describe('Remote Smart routing benchmark chart (#6101)', () => {
     vi.mocked(remoteRead).mockResolvedValue(routing(false));
     const chart = await renderChart();
     fireEvent.click(chart.getByRole('button', { name: /^Codex Medium,/ }));
-    expect(chart.getByRole('region', { name: /^Preset inspection/ })).toHaveTextContent('43.8%');
+    expect(chart.getByRole('region', { name: /^Preset inspection/ })).toHaveTextContent('38.3%');
     expect(chart.queryByRole('button', { name: /Go to preset/ })).toBeNull();
     act(() => { useAnnexClientStore.setState({ satellites: [{ ...host, state: 'disconnected' }] }); });
     fireEvent.change(chart.getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'terminal-bench-4.1' } });

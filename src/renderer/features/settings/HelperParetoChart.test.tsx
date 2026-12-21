@@ -91,6 +91,46 @@ describe('HelperParetoChart (#6101)', () => {
     expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
   });
 
+  it('labels scores after the selected bundled benchmark', () => {
+    const inputs: Providers = [
+      [claude, provider({
+        minimum: preset(opus, 'max'), easy: preset('claude-sonnet-5.6', 'xhigh'), medium: preset('claude-opus-5.6', 'xhigh'),
+        hard: preset('claude-opus-5.6', 'max'), maximum: preset('claude-sonnet-5.6', 'max'),
+      })],
+      [codex, provider({ easy: preset('gpt-5.2'), medium: preset(gpt, 'medium'), hard: preset(gpt, 'max') })],
+    ];
+    render(<HelperParetoChart providers={inputs} />);
+    const chart = screen.getByTestId('helper-pareto-chart');
+    const table = showData();
+    const plot = () => within(screen.getByRole('region', { name: 'Helper preset Pareto plot' }));
+    const expectLabel = (label: string) => {
+      expect(plot().getByText(label)).toBeInTheDocument();
+      expect(within(table).getByRole('columnheader', { name: label })).toBeInTheDocument();
+      expect(screen.getByTestId('helper-pareto-comparison')).toHaveTextContent(`${label} delta:`);
+      expect(chart).not.toHaveTextContent(/success|pass rate/i);
+    };
+
+    expect(screen.getByText(/FrontierCode 2.0 · Rubric score \(%\) · 132 tasks · Snapshot 2026-12-21/)).toBeVisible();
+    expectLabel('Rubric score');
+    for (const [providerId, tier, score, cost] of [
+      [claude, 'easy', '52.1%', '$1.61'], [claude, 'medium', '57.6%', '$3.12'], [claude, 'hard', '56%', '$12.68'],
+      [claude, 'maximum', '52%', '$3.79'], [codex, 'medium', '38.3%', '$0.69'], [codex, 'hard', '43.8%', '$1.29'],
+    ] as const) {
+      expect(row(providerId, tier)).toHaveTextContent(score);
+      expect(row(providerId, tier)).toHaveTextContent(cost);
+    }
+    expect(row(claude, 'hard')).toHaveTextContent('Higher cost; no measured rubric score gain (Medium → Hard)');
+    expect(screen.getByText(/costs less or has a higher rubric score/)).toBeVisible();
+    fireEvent.click(plottedPoint(/^Claude Code Medium, rubric score 57.6%/));
+    expect(inspection()).toHaveTextContent('Rubric score: 57.6%');
+
+    const select = screen.getByRole('combobox', { name: 'Benchmark' });
+    fireEvent.change(select, { target: { value: 'terminal-bench-4.1' } });
+    expectLabel('Resolution rate');
+    fireEvent.change(select, { target: { value: 'swe-bench-verified-mini' } });
+    expectLabel('Resolved rate');
+  });
+
   it('forces linear for a true zero and restores Log when the zero-cost series is hidden', () => {
     const inputs: Providers = [[claude, provider({ easy: preset(opus) })], [codex, provider({ easy: preset(gpt) })]];
     render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 0, 40), run(codex, gpt, 2, 55))} />);
@@ -140,8 +180,8 @@ describe('HelperParetoChart (#6101)', () => {
     render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 50), run(codex, gpt, 12, 82))} />);
     const readout = screen.getByTestId('helper-pareto-comparison');
     expect(readout).toHaveTextContent('Medium comparison · Baseline: Claude Code');
-    expect(readout).toHaveTextContent('Codex · Cost ratio: 6× · Success delta: +32 pp · Same harness · Same cost basis');
-    expect(readout).toHaveTextContent('Antigravity · Cost ratio: Unavailable · Success delta: Unavailable');
+    expect(readout).toHaveTextContent('Codex · Cost ratio: 6× · Rubric score delta: +32 pp · Same harness · Same cost basis');
+    expect(readout).toHaveTextContent('Antigravity · Cost ratio: Unavailable · Rubric score delta: Unavailable');
     fireEvent.mouseEnter(screen.getByRole('button', { name: 'Easy' }));
     expect(readout).toHaveTextContent('Easy comparison');
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
@@ -162,10 +202,10 @@ describe('HelperParetoChart (#6101)', () => {
     const segment = screen.getByTestId('helper-pareto-segment');
     expect(segment).toHaveAttribute('data-regression', kind);
     expect(segment).toHaveAttribute('stroke-dasharray', '5 3');
-    expect(screen.getByText(/Dashed segments: Higher cost; no measured success gain/)).toBeVisible();
+    expect(screen.getByText(/Dashed segments: Higher cost; no measured rubric score gain/)).toBeVisible();
     if (kind === 'downward') expect(Number(segment.getAttribute('y2'))).toBeGreaterThan(Number(segment.getAttribute('y1')));
     showData();
-    expect(row(claude, 'medium')).toHaveTextContent('Higher cost; no measured success gain (Easy → Medium)');
+    expect(row(claude, 'medium')).toHaveTextContent('Higher cost; no measured rubric score gain (Easy → Medium)');
     expect(row(claude, 'medium')).toHaveTextContent('Strictly dominated by Claude Code Easy (same provider)');
   });
 
@@ -343,7 +383,7 @@ describe('HelperParetoChart (#6101)', () => {
     expect(row(claude, 'easy')).toHaveTextContent('Effective: claude-sonnet-5-5 · high');
     expect(row(claude, 'easy')).toHaveTextContent('Stale fallback');
     expect(row(claude, 'easy')).toHaveTextContent('Alias');
-    expect(row(claude, 'medium')).toHaveTextContent('Documented effort default · Measured success is unavailable');
+    expect(row(claude, 'medium')).toHaveTextContent('Documented effort default · Measured rubric score is unavailable');
     expect(row(claude, 'hard')).toHaveTextContent('The effective effort has no match in this benchmark');
     rerender(<HelperParetoChart providers={inputs} catalog={{ ...testCatalog, benchmarks: [] }} />);
     expect(screen.getByRole('combobox', { name: 'Benchmark' })).toBeDisabled();
