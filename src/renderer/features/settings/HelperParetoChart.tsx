@@ -2,15 +2,15 @@ import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
   AUTO_LEVEL_FOLLOWS, AUTO_LEVELS, isAutoBoundLevel, isLastResortProvider,
-  type AutoLevel, type PresetCell, type PresetCellView, type ProviderRoutingView,
+  type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice, type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  BUNDLED_BENCHMARK_CATALOG, buildParetoView, tierComparisons,
+  BUNDLED_BENCHMARK_CATALOG, buildParetoView, parseStructuredModelIdentity, tierComparisons,
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
   type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
 import { Button } from '../../components/Button';
-import { providerName } from './helper-auto-pick';
+import { providerName, type Eligible } from './helper-auto-pick';
 import { settingsHelp, settingsInput } from './SettingsLayout';
 
 interface HelperParetoChartProps {
@@ -51,18 +51,34 @@ function projectPreset(cell: PresetCell | null | undefined): PresetCell | null {
   return { model: cell.model, effort: cell.effort };
 }
 
+function isBuiltinAvailable(provider: string, builtin: PresetCell | null, choices?: Eligible['choices']): boolean {
+  if (!builtin) return false;
+  if (choices?.source !== 'live') return true;
+  const { models } = choices;
+  const hasEffortMetadata = models.some(({ efforts }) => efforts.length > 0);
+  const permitsEffort = ({ efforts }: PresetChoice) => builtin.effort === null || !hasEffortMetadata || efforts.includes(builtin.effort);
+  const listed = models.find(({ id }) => id === builtin.model);
+  if (listed || provider !== 'claude-code') return !!listed && permitsEffort(listed);
+
+  const base = builtin.model.replace(/\[1m\]$/i, '').toLowerCase();
+  const resolved = models.find(({ id, resolvedId }) => id.toLowerCase() === base
+    || (typeof resolvedId === 'string' && resolvedId.toLowerCase() === base));
+  if (resolved) return permitsEffort(resolved);
+  if (!/^(opus|sonnet|haiku|fable)$/.test(base)) return false;
+  // Family availability is separate from benchmark identity. Only a reported resolution can identify a specific run.
+  return models.some((choice) => permitsEffort(choice) && [choice.id, choice.resolvedId].some((id) =>
+    typeof id === 'string' && parseStructuredModelIdentity(id)?.family === `claude-${base}`));
+}
+
 function benchmarkInput(provider: string, view: ProviderRoutingView): ParetoProviderInput {
   const choices = view.autoEligible ? view.choices : undefined;
   const projectCell = (tier: AutoLevel): ParetoCellInput => {
     const cell: PresetCellView | undefined = view.cells?.[tier];
     const follows = isAutoBoundLevel(tier) && cell?.follows === AUTO_LEVEL_FOLLOWS[tier] ? cell.follows : undefined;
     const builtin = projectPreset(cell?.builtin);
-    const offered = builtin && choices?.models.find(({ id }) => id === builtin.model);
-    const builtinAvailable = !!builtin && (choices?.source !== 'live'
-      || (!!offered && (builtin.effort === null || offered.efforts.includes(builtin.effort))));
     return {
       effective: projectPreset(cell?.effective), custom: projectPreset(cell?.custom), builtin: builtin ?? MISSING_BUILTIN,
-      state: cell?.state ?? 'valid', follows, builtinAvailable,
+      state: cell?.state ?? 'valid', follows, builtinAvailable: isBuiltinAvailable(provider, builtin, choices),
     };
   };
   const cells: Record<AutoLevel, ParetoCellInput> = {
