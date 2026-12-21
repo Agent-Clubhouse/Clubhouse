@@ -1766,8 +1766,13 @@ describe('annex-server', () => {
           const a = await connectAs(PHONE);
           await spawn(a, { sessionId: 'swept', projectId: 'p' });
           drop(a);
+          const { EventEmitter } = await import('events');
           vi.useFakeTimers();
-          const dead = await connectAs(PHONE);
+          const dead = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+          annexServer._testing.wsAuthTypes.set(dead as never, 'mtls');
+          annexServer._testing.registerPeerSocket(dead as never, PHONE.fingerprint, PHONE.tlsCertificateFingerprint);
+          annexServer._testing.wss!.emit('connection', dead);
+          await vi.advanceTimersByTimeAsync(0);
           const { tel } = await import('../telemetry/facade');
           const exception = vi.spyOn(tel, 'exception');
           vi.mocked(annexPeers.getPeer).mockImplementation(() => { throw new Error('peer store unreadable'); });
