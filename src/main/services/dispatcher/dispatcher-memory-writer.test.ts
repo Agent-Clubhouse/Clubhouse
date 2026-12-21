@@ -75,7 +75,7 @@ describe('write_memory and shared memory writes', () => {
     const file = path.join(root, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, topic('Original facts'));
-    const target = fs.realpathSync(file);
+    const target = fs.realpathSync.native(file);
     const old = new Date('2026-10-01T12:00:00Z');
     const newer = new Date('2026-11-11T12:00:00Z');
     fs.utimesSync(file, old, old);
@@ -89,7 +89,7 @@ describe('write_memory and shared memory writes', () => {
     hooks.onUtimesSync = stamp;
     hooks.onAsyncUtimes = asyncStamp;
     hooks.afterRename = (_from, to) => {
-      if (fs.realpathSync(to) === target) {
+      if (fs.realpathSync.native(to) === target) {
         events.push('rename');
         expect(fs.statSync(file).mtimeMs).toBe(old.getTime());
         if (externalEdit) {
