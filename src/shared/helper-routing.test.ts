@@ -356,7 +356,7 @@ describe('independent group exhaustion (#5760)', () => {
   });
 
   it('matches Antigravity model families and codenames case-insensitively (#5906)', () => {
-    const buckets = [{ group: 'Gemini Models' }, { group: 'Claude and GPT models' }];
+    const buckets = [{ group: 'Gemini Models', models: ['Gemini Neon', 'Gemini Hydrogen', 'Gemini Carbon'] }, { group: 'Claude and GPT models' }];
     for (const model of ['gemini-4-neon-high', 'gemini-3-pro', 'neon', 'Neon', 'hydrogen', 'CARBON', 'orchestrator-neon']) {
       expect(antigravityGroupForModel(model, buckets)).toBe('Gemini Models');
     }
@@ -367,4 +367,35 @@ describe('independent group exhaustion (#5760)', () => {
       expect(antigravityGroupForModel(model, buckets)).toBeUndefined();
     }
   });
+});
+
+describe('Antigravity membership and family matching', () => {
+  const gemini = ['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Gemini Argon', 'Gemini Krypton'];
+  const buckets = [{ group: 'Gemini Models', models: gemini }, { group: 'Claude and GPT models', models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'] }];
+  it.each(['gemini-helium-high', 'Gemini Helium (High)', 'helium', 'Helium', 'helium-high', 'neon', 'Neon', 'hydrogen', 'CARBON', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'gemini-5-argon-high', 'Gemini Argon', 'argon', 'krypton'])('uses membership for %s', (model) => {
+    expect(antigravityGroupForModel(model, buckets)).toBe('Gemini Models');
+  });
+  it.each(['gemini-helium-high', 'Gemini Helium (High)', 'gemini-4-neon-high', 'gemini-4-hydrogen-high', 'gemini-4-carbon-high', 'gemini-5-xenon-high', 'gemini-future-codename', 'orchestrator-neon', 'Orchestrator (Helium)', 'Orchestrator (Argon)', 'gemini-3-pro', 'agy-future', 'antigravity-future'])('uses family fallback for %s', (model) => {
+    expect(antigravityGroupForModel(model, buckets.map(({ group }) => ({ group })))).toBe('Gemini Models');
+  });
+  it.each(['claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'claude-sonnet-4-6', 'gpt-5', 'GPT-4o', 'o1', 'o3-mini', 'o4-mini', 'codex'])('keeps partner families for %s', (model) => {
+    expect(antigravityGroupForModel(model, buckets)).toBe('Claude and GPT models');
+    expect(antigravityGroupForModel(model, buckets.map(({ group }) => ({ group })))).toBe('Claude and GPT models');
+  });
+  it.each([undefined, '', 'default', 'foo1', 'unknown-model', 'pro', 'preview'])('fails closed for %s', (model) => {
+    expect(antigravityGroupForModel(model, buckets)).toBeUndefined();
+    expect(antigravityGroupForModel(model, buckets.map(({ group }) => ({ group })))).toBeUndefined();
+  });
+  it('fails closed for ambiguous membership even with a family prefix', () => {
+    expect(antigravityGroupForModel('gemini-helium-high', [...buckets, { group: 'Partner Models', models: ['Gemini Helium'] }])).toBeUndefined();
+    expect(antigravityGroupForModel('carbon', [...buckets, { group: 'Partner Models', models: ['Partner Carbon'] }])).toBeUndefined();
+    expect(antigravityGroupForModel('partner-model', [{ group: 'Partner Models' }])).toBe('Partner Models');
+  });
+});
+
+it.each(['pro', 'model', 'flash', 'unknown-pro'])('rejects generic-only membership for %s', (model) => {
+  expect(antigravityGroupForModel(model, [{ group: 'Gemini Models', models: ['pro', 'model', 'flash'] }])).toBeUndefined();
+});
+it('preserves exact group matching before generic membership guards', () => {
+  expect(antigravityGroupForModel('pro', [{ group: 'pro', models: ['pro'] }])).toBe('pro');
 });

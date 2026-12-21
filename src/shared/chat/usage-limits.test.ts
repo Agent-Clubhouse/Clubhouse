@@ -30,16 +30,27 @@ describe('resolveActiveChatModel', () => {
 });
 
 describe('scopeUsageLimits (#5906)', () => {
+  it.each(['neon', 'Neon', 'hydrogen', 'carbon', 'helium', 'argon'])('scopes bare member %s using public group metadata', (model) => {
+    const scoped = scopeUsageLimits(AGY_LIMITS, { model, provider: 'antigravity-cli', groupModels: {
+      'Gemini Models': ['Gemini Neon', 'Gemini Hydrogen', 'Gemini Carbon', 'Gemini Helium', 'Gemini Argon'],
+      'Claude and GPT models': ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+    } });
+    expect(scoped.relevant.map((l) => l.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+    expect(scoped.other.map((l) => l.window)).toEqual(['week:Claude and GPT models', 'Claude and GPT models 5h']);
+  });
+
   it.each([
     'gemini-4-neon-high',
     'gemini-4-neon-xhigh',
     'gemini-3-pro',
     'gemini-4-hydrogen-high',
     'gemini-4-carbon-high',
-    'neon',
-    'Neon',
-    'hydrogen',
-    'carbon',
+    'gemini-helium-high',
+    'Gemini Helium (High)',
+    'gemini-future-codename',
+    'Orchestrator (Argon)',
+    'Orchestrator (Helium)',
+    'gemini-5-argon-high',
     'orchestrator-neon',
     'Gemini 4 Neon (High)',
   ])('scopes Antigravity limits to Gemini Models for %s', (model) => {
@@ -185,4 +196,21 @@ describe('orderProviderQuotaGroups', () => {
     ];
     expect(orderProviderQuotaGroups('codex-cli', groups, 100).map((g) => g.group)).toEqual(['reset', 'limited']);
   });
+});
+
+it.each(['neon', 'Neon', 'hydrogen', 'carbon', 'helium', 'gemini-helium-high', 'argon'])('uses membership carried by chat limits for %s', (model) => {
+  const limits = AGY_LIMITS.map((limit) => ({ ...limit, models: limit.window.includes('Gemini Models')
+    ? ['Gemini Neon', 'Gemini Hydrogen', 'Gemini Carbon', 'Gemini Helium', 'Gemini Argon']
+    : ['Claude Opus 5.5', 'Claude Sonnet 5.5'] }));
+  const relevant = relevantUsageLimits(limits, { model, provider: 'antigravity-cli' });
+  expect(relevant.map((limit) => limit.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+  expect(relevant.some((limit) => limit.status === 'exceeded')).toBe(false);
+});
+it('merges membership from multiple limits and optional group metadata', () => {
+  const limits = AGY_LIMITS.map((limit) => ({ ...limit, models: limit.window === 'week:Gemini Models' ? ['Gemini Neon']
+    : limit.window === 'Gemini Models 5h' ? ['Gemini Helium', 'gemini neon'] : ['Claude Opus 5.5'] }));
+  for (const model of ['neon', 'helium', 'argon']) {
+    expect(relevantUsageLimits(limits, { model, provider: 'antigravity-cli', groupModels: { 'Gemini Models': ['Gemini Argon', 'Gemini Neon'] } })
+      .map((limit) => limit.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+  }
 });

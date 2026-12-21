@@ -274,6 +274,8 @@ export const TURN_USAGE_SOURCES = ['provider_turn', 'summed_calls', 'cumulative_
 export type TurnUsageSource = (typeof TURN_USAGE_SOURCES)[number];
 
 export interface UsageLimit {
+  /** Public model membership for this quota group, when the provider reports it. */
+  models?: readonly string[];
   /** e.g. '5h', 'week', 'week_opus', 'week:<model>' (Claude's per-model weekly), 'overage', or a provider-specific name. */
   window: string;
   /** 0..1, when the provider reports a fraction. */

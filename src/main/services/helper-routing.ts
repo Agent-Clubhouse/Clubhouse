@@ -498,7 +498,7 @@ async function livePoolModelList(provider: string): Promise<Awaited<ReturnType<t
  */
 function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string, buckets: NonNullable<QuotaView['buckets']>): string | undefined {
   return list?.models.find((m) => !m.hidden && m.id !== CLI_DEFAULT_MODEL && isPresetModel(m.id)
-    && antigravityGroupForModel(m.id, buckets) === pool)?.id;
+    && (antigravityGroupForModel(m.id, buckets) ?? (m.label ? antigravityGroupForModel(m.label, buckets) : undefined)) === pool)?.id;
 }
 
 /**
@@ -515,10 +515,17 @@ async function poolOptions(
 ): Promise<AutoOption[] | undefined> {
   const { provider } = base;
   const pools = quotaPools(provider, raw, now);
+  if (pools.length < 2) return undefined;
   const buckets = raw.buckets ?? [];
-  const home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
-  if (pools.length < 2 || !home || !pools.some((p) => p.id === home)) return undefined;
-  const list = await livePoolModelList(provider);
+  let home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
+  let list: Awaited<ReturnType<typeof livePoolModelList>> | undefined;
+  if (!home && homeModel) {
+    list = await livePoolModelList(provider);
+    const entry = list?.models.find((model) => model.id === homeModel);
+    home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
+  }
+  if (!home || !pools.some((p) => p.id === home)) return undefined;
+  list ??= await livePoolModelList(provider);
   const out: AutoOption[] = [];
   for (const pool of pools) {
     const isHome = pool.id === home;

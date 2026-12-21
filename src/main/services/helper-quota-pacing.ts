@@ -199,7 +199,7 @@ export function hasUnusableAntigravityFiveHourBucket(provider: string, quota: Qu
   const unusableGroups = quota.unusableFiveHourGroups ?? [];
   const allBuckets = quota.buckets ?? [];
   const groupEntries = [
-    ...allBuckets.map((b) => ({ group: b.group })),
+    ...allBuckets.map((b) => ({ group: b.group, ...(b.models && { models: b.models }) })),
     ...unusableGroups.map((group) => ({ group })),
   ];
   const targetGroup = model && groupEntries.length > 0

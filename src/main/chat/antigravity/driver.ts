@@ -55,6 +55,7 @@ export function agyQuotaToUsageLimits(reading: PlanQuotaReading): UsageLimit[] |
     usedKeys.add(key);
     limits.push({
       window: key,
+      ...(w.models?.length && { models: w.models }),
       ...(w.usedPercent !== undefined && { utilization: Math.min(1, Math.max(0, w.usedPercent / 100)) }),
       ...(w.limitReached && { status: 'exceeded' as const }),
       ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt }),

@@ -81,7 +81,7 @@ export class QuotaSampler {
     const counts: QuotaActivity = { fixedActive: 0, helperActive: 0 };
     for (const session of sessions) {
       if (window.name === 'agy_bucket') {
-        const groups = windows.filter((w) => w.name === 'agy_bucket').map((w) => ({ group: w.group ?? '' }));
+        const groups = windows.filter((w) => w.name === 'agy_bucket').map((w) => ({ group: w.group ?? '', ...(w.models && { models: w.models }) }));
         const group = session.model ? antigravityGroupForModel(session.model, groups) : undefined;
         if (!group) return undefined;
         if (group !== window.group) continue;

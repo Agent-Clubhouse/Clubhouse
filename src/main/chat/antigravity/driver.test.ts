@@ -18,6 +18,8 @@ import { agyQuotaToUsageLimits, AntigravityChatStartError, createAntigravityAcpD
 import { ANTIGRAVITY_LOGIN_HINT, antigravityAcpArgs } from './launch';
 import type { AcpStdioMcpServer, AntigravityAcpMcp } from './mcp';
 import { parseAgyUsage } from '../../orchestrators/quota-probes';
+import { AGY_GROUP_QUOTA_REPLY, AGY_QUOTA_AS_OF } from '../../../shared/__fixtures__/antigravity-group-quota';
+import { relevantUsageLimits } from '../../../shared/chat/usage-limits';
 import type { ModelProbeContext } from '../../orchestrators/model-probes';
 
 const MODES: SessionModeState = {
@@ -517,4 +519,18 @@ describe('plan quota (#4705)', () => {
       { window: 'Group B 5h', utilization: 0.5, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
     ]);
   });
+});
+
+it.each(['neon', 'Neon', 'hydrogen', 'carbon', 'helium', 'gemini-helium-high', 'argon'])('carries CLI membership into chat scoping for %s', (model) => {
+  const groups = AGY_GROUP_QUOTA_REPLY.command.data.groups.map((group) => ({
+    ...group,
+    description: group.description + (group.name === 'Gemini Models' ? ', Gemini Argon' : ''),
+  }));
+  const reading = parseAgyUsage({ command: { data: { groups } } }, AGY_QUOTA_AS_OF);
+  const limits = agyQuotaToUsageLimits(reading);
+  if (!limits) throw new Error('expected limits');
+  expect(limits[0].models).toContain('Gemini Helium');
+  const relevant = relevantUsageLimits(limits, { model, provider: 'antigravity-cli' });
+  expect(relevant.map((limit) => limit.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+  expect(relevant.some((limit) => limit.status === 'exceeded')).toBe(false);
 });

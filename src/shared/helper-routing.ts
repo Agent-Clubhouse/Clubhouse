@@ -505,6 +505,7 @@ export interface QuotaWindow {
   /** `week`, `5h`, `week_opus`, `week:<model>`, or another duration such as `1d`. */
   name: string;
   group?: string;
+  models?: readonly string[];
   bucket?: string;
   window?: string;
   usedPercent?: number;
@@ -534,6 +535,13 @@ export interface QuotaWindowView {
   syntheticReset?: boolean;
 }
 
+export interface QuotaBucket extends QuotaWindowView {
+  group: string;
+  bucket: string;
+  window: string;
+  models?: readonly string[];
+}
+
 export interface QuotaView {
   state: QuotaState;
   source: QuotaSource;
@@ -547,7 +555,7 @@ export interface QuotaView {
   fiveHour?: QuotaWindowView | null;
   /** Other plan durations, without the provider's arbitrary window labels. */
   otherWindows?: QuotaWindowView[];
-  buckets?: Array<QuotaWindowView & { group: string; bucket: string; window: string }>;
+  buckets?: QuotaBucket[];
   /** True: exhaustion applies to every group. False: bucket-only evidence. Absent: legacy/unknown scope. */
   unscopedLimitReached?: boolean;
   /** Limits for one model. They don't set this state, because they only apply to that model. */
@@ -620,7 +628,7 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     .filter(([, state]) => !state.usable)
     .map(([group]) => group);
   const listed = {
-    ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, bucket: w.bucket!, window: w.window! })) }),
+    ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, ...(w.models && { models: w.models }), bucket: w.bucket!, window: w.window! })) }),
     ...(current.some((w) => w.name === 'agy_bucket') && {
       unscopedLimitReached: readable.some((w) => w.limitReached && (w.name !== 'agy_bucket' || w.unscopedLimitReached)),
     }),
@@ -668,7 +676,7 @@ export function antigravityBucketWindowName(window: string): 'week' | '5h' | nul
 /** Map a routed model id to a single matching Antigravity bucket group, or undefined to fall back across all groups. */
 export function antigravityGroupForModel(
   model: string | undefined,
-  buckets: readonly { group: string }[] | undefined,
+  buckets: readonly { group: string; models?: readonly string[] }[] | undefined,
 ): string | undefined {
   if (!model || !buckets?.length) return undefined;
   const normalized = model.trim().toLowerCase().replace(/\[1m\]$/i, '');
@@ -676,13 +684,28 @@ export function antigravityGroupForModel(
   const groups = [...new Set(buckets.map((b) => b.group))];
   const exact = groups.find((g) => g.toLowerCase() === normalized);
   if (exact) return exact;
+  // CLI membership is authoritative, including previously unseen bare codenames.
+  const modelTokens = (value: string) => value.toLowerCase().replace(/\[1m\]$/i, '').split(/[^a-z0-9]+/).filter(Boolean);
+  const coreTokens = (tokens: string[]) => tokens.filter((token) => !/^(?:low|medium|high|xhigh|minimal|fast|max|\d+)$/.test(token));
+  const inputTokens = modelTokens(normalized);
+  const inputCore = coreTokens(inputTokens);
+  const generic = /^(?:model|models|pro|flash|mini|preview|latest|default|beta|exp|experimental|chat|code)$/;
+  const membershipMatches = groups.filter((group) => buckets.some((bucket) => bucket.group === group && bucket.models?.some((entry) => {
+    const entryTokens = modelTokens(entry);
+    const entryCore = coreTokens(entryTokens);
+    if (!inputCore.some((token) => !generic.test(token)) || !entryCore.some((token) => !generic.test(token))) return false;
+    return normalized === entry.trim().toLowerCase().replace(/\[1m\]$/i, '')
+      || (entryCore.length > 0 && entryCore.every((token) => inputTokens.includes(token)))
+      || inputCore.every((token) => entryCore.includes(token));
+  })));
+  if (membershipMatches.length > 0) return membershipMatches.length === 1 ? membershipMatches[0] : undefined;
   const tokens: string[] = [];
-  if (normalized.includes('gemini') || /(?:^|[-_/:.\s(])(?:neon|hydrogen|carbon)(?:$|[-_/:.\s)])/.test(normalized)) tokens.push('gemini');
-  else if (/claude|opus|sonnet|haiku|fable/.test(normalized)) tokens.push('claude');
+  if (/claude|opus|sonnet|haiku|fable/.test(normalized)) tokens.push('claude');
   else if (/(?:^|[-_/:.\s(])(?:gpt|o\d)(?:$|[-_/:.\s)\d])|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
+  else if (normalized.includes('gemini') || /(?:^|[-_/:.\s(])(?:orchestrator|antigravity|agy)(?:$|[-_/:.\s)])/.test(normalized)) tokens.push('gemini');
   else {
     const prefix = normalized.split(/[-_/:.\s]/)[0];
-    if (prefix && prefix.length >= 3) tokens.push(prefix);
+    if (prefix && prefix.length >= 3 && !generic.test(prefix)) tokens.push(prefix);
   }
   if (tokens.length === 0) return undefined;
   const matches = groups.filter((g) => {

@@ -168,6 +168,15 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
   const windows: QuotaWindow[] = [];
   for (const group of reply.command.data.groups) {
     if (!isObj(group) || typeof group.name !== 'string' || !Array.isArray(group.buckets)) throw fail();
+    const description = typeof group.description === 'string' ? /^Models within this group:\s*(.+)$/i.exec(group.description) : null;
+    const seenModels = new Set<string>();
+    const models = description ? description[1].split(',').map((entry) => entry.trim()).filter((entry) => {
+      const key = entry.toLowerCase();
+      if ((entry.length > 48 || !(/^(?:Gemini|Orchestrator|Claude|GPT|OpenAI|Codex|Antigravity|o\d)(?:[\s-](?:[A-Z][a-zA-Z0-9]{0,15}|\d+(?:\.\d+)*|\([A-Z][a-zA-Z0-9.]{0,15}\))){1,3}$/.test(entry)
+        || /^(?:gemini|orchestrator|claude|gpt|openai|codex|antigravity|o\d)(?:-[a-z0-9.]{1,16}){1,4}$/.test(entry))) || seenModels.has(key)) return false;
+      seenModels.add(key);
+      return true;
+    }).slice(0, 32) : [];
     for (const bucket of group.buckets) {
       if (!isObj(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
         || !finite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
@@ -175,6 +184,7 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
       windows.push({
         name: 'agy_bucket',
         group: group.name,
+        ...(models.length > 0 && { models }),
         bucket: bucket.name,
         window: bucket.window,
         usedPercent: percent(100 * (1 - bucket.remaining_fraction)),
