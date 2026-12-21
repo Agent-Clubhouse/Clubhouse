@@ -9,7 +9,7 @@ function impact(blocked = false): ManagedPluginImpactPreview {
     target: { provider: ANTIGRAVITY_PROVIDER_ID, platform: 'darwin', runtime: 'terminal', adapterVersion: 1 },
     executionPlanDigest: executionPlanDigest('a'.repeat(64)), blocked,
     reasons: blocked ? [{ code: 'skill_folder_collision', message: 'Review skill folder collision', affectedItems: ['shared:review'] }] : [],
-    plugins: [{ id: 'shared', name: 'Shared', enabled: true, revision: 2, bundleSha256: 'b'.repeat(64), excludedConstituents: ['hook'] }],
+    plugins: [{ id: 'shared', name: 'Shared', enabled: true, blocked: false, revision: 2, bundleSha256: 'b'.repeat(64), excludedConstituents: ['hook'] }],
     constituents: [], inertConstituents: [{ pluginId: 'shared', constituentKey: 'hook', excluded: true, kind: 'hook', reason: 'hook_execution_disabled', message: 'Hooks remain inert.' }],
     instructionOrder: ['block', 'shared:style'],
     antigravityBudget: { file: 'AGENTS.md', bytes: 24000, maxBytes: 24000, remainingBytes: 0, estimated: false, fits: true,

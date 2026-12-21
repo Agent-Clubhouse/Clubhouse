@@ -16,6 +16,8 @@ import { createManagedAgentsService, ManagedError } from './service';
 import { builtinParts } from './builtins';
 import { planManagedPluginProjection, type CanonicalProjectionInput } from './projection';
 import { compatibilityReceipt, pluginCarryOverDiff } from './compatibility';
+import { managedActivationFor } from './activation';
+import { resolveManagedSetup, setupFingerprint } from './delivery';
 import { readPluginCandidate } from './plugin-import';
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
@@ -159,6 +161,46 @@ describe('shared managed plugin lifecycle', () => {
     await expect(commit(preview)).rejects.toMatchObject({ code: 'stale' });
   });
 
+  it.each([
+    { name: 'future managed version', patch: { version: 3 } },
+    { name: 'malformed blocks', patch: { blocks: 'not-an-array' } },
+    { name: 'malformed skills', patch: { skills: [42] } },
+    { name: 'missing MCP list', patch: { mcps: undefined } },
+    { name: 'unknown managed field', patch: { futurePlugins: ['unseen'] } },
+    { name: 'malformed template reference', patch: { templateId: 42 } },
+    { name: 'malformed helper changes', patch: { helperChanges: { added: 'not-an-array', removed: [] as string[] } } },
+  ])('refuses $name on an otherwise non-using consumer', async ({ patch }) => {
+    addAgent('affected');
+    const unrelated = addAgent('unrelated'); unrelated.managed!.plugins = [];
+    Object.assign(unrelated.managed!, patch);
+    const preview = await previewUpdate();
+    expect(preview).toMatchObject({ unknownImpact: true, blocked: true });
+    expect(preview.confirmationToken).toBeUndefined();
+    expect((await catalog.read()).assets[pluginId].headRevision).toBe(1);
+  });
+
+  it.each([{ name: 'null', value: null }, { name: 'false', value: false }, { name: 'array', value: [] as unknown[] }])('refuses a malformed $name managed block before classifying a consumer as plain', async ({ value }) => {
+    const unrelated = addAgent('unrelated');
+    Object.assign(unrelated, { managed: value });
+    const preview = await previewUpdate();
+    expect(preview).toMatchObject({ unknownImpact: true, blocked: true });
+    expect(preview.confirmationToken).toBeUndefined();
+  });
+
+  it('reports known-empty desired evidence when the final plugin is removed from a running agent', async () => {
+    const agent = addAgent('running'); running.add(agent.id);
+    const resolved = await resolveManagedSetup(service, agent.managed!, agent, { projectPath: root });
+    const materialized = { ...setupFingerprint(agent, resolved), pluginProjection: resolved.pluginProjection };
+    const preview = await service.previewPluginImpact(pluginId, { operation: 'remove' }, 'alice');
+    expect((await commit(preview)).status).toBe('complete');
+    expect(agent.managed!.plugins).toEqual([]);
+    const activation = await managedActivationFor({ service, agent, running: true, materialized, deliveryFailed: false, projectPath: root });
+    expect(activation.compatibility).toMatchObject({ matchesDesired: false, setupChanged: true, desired: { plugins: [] } });
+    expect(activation.compatibility.running?.plugins.map(plugin => plugin.id)).toEqual([pluginId]);
+    const unknown = compatibilityReceipt({ materialized: materialized.pluginProjection, running: true });
+    expect(unknown.matchesDesired).toBeNull(); expect(unknown.setupChanged).toBe(false);
+  });
+
   it('checks UTF-8 byte budget for every Antigravity consumer without truncation', async () => {
     addAgent('one', ANTIGRAVITY_PROVIDER_ID); addAgent('two', ANTIGRAVITY_PROVIDER_ID);
     const exact = await previewUpdate('é'.repeat(12000));
@@ -266,6 +308,33 @@ describe('shared managed plugin lifecycle', () => {
   it('requires lifecycle evidence for direct legacy plugin update and deletion', async () => {
     await expect(user(() => catalog.saveRevision({ assetId: pluginId, expectedRevision: 1, payload: original }))).rejects.toMatchObject({ code: 'invalid_payload' });
     await expect(user(() => catalog.deleteAsset({ assetId: pluginId, expectedRevision: 1 }))).rejects.toMatchObject({ code: 'invalid_payload' });
+  });
+
+  it.each(['manifest', 'support-file', 'new-member'] as const)('refuses a reimport source %s mutation inside beforeCommit', async mutation => {
+    addAgent('consumer');
+    const bundleRoot = path.join(root, 'source'); fs.mkdirSync(bundleRoot);
+    const manifestPath = path.join(bundleRoot, 'plugin.json');
+    const manifest = { schemaVersion: 1, id: 'fixture', name: 'Fixture', description: '', constituents: [
+      { key: 'style', kind: 'rule', payload: { content: 'Reimported style', activation: 'always', originalTrigger: null } },
+    ] };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.writeFileSync(path.join(bundleRoot, 'support.txt'), 'Original support bytes');
+    const source = { root: bundleRoot, sourceKey: 'fixture', scope: { kind: 'app' as const }, bundleRoot: true };
+    const { discoverPluginCandidates } = await import('./plugin-import');
+    const candidate = (await discoverPluginCandidates(source))[0];
+    const readSnapshot = () => readPluginCandidate(source, candidate.id);
+    const preview = await service.previewPluginImpact(pluginId, { operation: 'reimport', readSnapshot }, 'alice');
+    expect(preview.confirmationToken).toBeDefined();
+    const before = structuredClone(agents[0]);
+    const beforeCommit = vi.fn(async () => {
+      if (mutation === 'manifest') fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, description: 'Changed during authorization' }));
+      else fs.writeFileSync(path.join(bundleRoot, mutation === 'support-file' ? 'support.txt' : 'new.txt'), 'Changed during authorization');
+    });
+    await expect(user(() => service.commitPluginImpact(pluginId, preview.confirmationToken!, preview.targetPlanDigest, 'alice', beforeCommit))).rejects.toMatchObject({ code: 'stale' });
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect((await catalog.read()).assets[pluginId].headRevision).toBe(1);
+    expect(await catalog.readRevision(pluginId, 1)).toEqual(original);
+    expect(agents[0]).toEqual(before); expect(changed).not.toHaveBeenCalled();
   });
 
   it('reimports a referenced shared plugin and refuses changed source evidence', async () => {

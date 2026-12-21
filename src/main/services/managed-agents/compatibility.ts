@@ -5,7 +5,7 @@ import type {
   ProjectionPlanSummary,
 } from '../../../shared/managed-agents-types';
 
-/** Delivery records describe the launch, never the current mutable catalog. */
+/** Delivery records describe the launch; absent desired evidence is unknown, while an empty canonical plan is known. */
 export function compatibilityReceipt(input: {
   desired?: ProjectionPlanSummary | null;
   materialized?: ProjectionPlanSummary | null;

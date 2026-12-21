@@ -5,7 +5,7 @@ import type {
   ManagedAgentSetup, ManagedPluginConsumerImpact, ManagedPluginForkTarget, ManagedPluginImpactPreview,
   ManagedPluginLifecycleOperation, ManagedPluginLifecycleReceipt, ManagedTemplate,
 } from '../../../shared/managed-agents-types';
-import { managedPluginSelections } from '../../../shared/managed-agents-types';
+import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { resolveRuntimeMode } from '../chat-runtime-settings';
@@ -16,7 +16,7 @@ import type { CanonicalProjectionInput, LoadedPluginBundle, LoadedPluginChild, L
 import { planManagedPluginProjection } from './projection';
 import { pluginCarryOverDiff } from './compatibility';
 import type { PluginSnapshot } from './plugin-import';
-import { safePluginMetadata, nameIssues, validatePayload } from '../asset-catalog/validation';
+import { safePluginMetadata, nameIssues, validatePayload, isCatalogId, isAssetId } from '../asset-catalog/validation';
 
 interface Consumer {
   kind: 'agent' | 'template'; id: string; name: string; projectPath?: string; projectId?: string;
@@ -49,13 +49,31 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
   const setupDigest = (setup: ManagedTemplate['setup']) => canonicalHash({ ...setup, mcps: withClubhousePart(setup.mcps), plugins: managedPluginSelections(setup.plugins) });
   const stale = () => new ManagedError('stale', 'Plugin source, plan, consumer or confirmation changed. Preview again.');
 
+  function validateConsumerSetup(value: unknown): void {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw unavailable();
+    const setup = value as Record<string, unknown>;
+    const fields = ['version', 'plugins', 'blocks', 'skills', 'mcps', 'templateId', 'helperChanges', 'updatedBy', 'updatedAt'];
+    const ids = (list: unknown, identifier = isAssetId) => Array.isArray(list) && list.every(identifier) && new Set(list).size === list.length;
+    if (!supportedManagedSetupVersion(setup.version) || Object.keys(setup).some(key => !fields.includes(key))
+      || !ids(setup.blocks) || !ids(setup.skills) || !ids(setup.mcps)
+      || setup.templateId !== undefined && !isCatalogId(setup.templateId)
+      || setup.updatedBy !== undefined && typeof setup.updatedBy !== 'string'
+      || setup.updatedAt !== undefined && typeof setup.updatedAt !== 'string') throw unavailable();
+    if (setup.helperChanges !== undefined) {
+      if (!setup.helperChanges || typeof setup.helperChanges !== 'object' || Array.isArray(setup.helperChanges)) throw unavailable();
+      const changes = setup.helperChanges as Record<string, unknown>;
+      if (Object.keys(changes).some(key => !['added', 'removed'].includes(key)) || !ids(changes.added, isCatalogId) || !ids(changes.removed, isCatalogId)) throw unavailable();
+    }
+    managedPluginSelections(setup.plugins);
+  }
+
   async function inventory(pluginId: string): Promise<{ consumers: Consumer[]; digest: string }> {
     if (!deps.listProjectsChecked || !deps.listAgentsChecked) throw unavailable();
     const projects = await deps.listProjectsChecked({ strict: true });
     if (!projects.readable) throw unavailable();
     const templates = await host.templates();
-    // Validate even unrelated selections: incomplete traversal cannot prove non-use.
-    for (const template of templates) managedPluginSelections(template.setup.plugins);
+    // Validate the entire schema before classifying even unrelated consumers as non-users.
+    for (const template of templates) validateConsumerSetup(template.setup);
     const references = new Set(templates.filter(t => t.setup.plugins?.some(p => p.id === pluginId)).map(t => t.id));
     const consumers: Consumer[] = templates.filter(t => references.has(t.id)).map(template => ({
       kind: 'template', id: template.id, name: template.name, template,
@@ -67,7 +85,8 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
       if (!read.readable) throw unavailable();
       evidence.push({ project, agents: read.agents });
       for (const agent of read.agents) {
-        if (agent.disposedAt || !agent.managed) continue;
+        if (agent.disposedAt || agent.managed === undefined) continue;
+        validateConsumerSetup(agent.managed);
         const selections = managedPluginSelections(agent.managed.plugins);
         const direct = selections.some(p => p.id === pluginId);
         const viaTemplate = !!agent.managed.templateId && references.has(agent.managed.templateId);
@@ -148,6 +167,16 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
     const fence = await deps.pluginConsumerFence?.();
     if (!fence) throw unavailable();
     if (target.readSnapshot) target.snapshot = await target.readSnapshot();
+    // Retain the witness from this exact read, independently of the mutable private target.
+    const sourceWitness = target.snapshot?.sourceWitness;
+    if (target.snapshot && (!sourceWitness || typeof sourceWitness.check !== 'function')) throw unavailable();
+    const checkEvidence = () => {
+      fence();
+      try { sourceWitness?.check(); }
+      catch { // telemetry-exempt: private native source evidence becomes a safe stale refusal
+        throw stale();
+      }
+    };
     const { entry, bundle } = await source(pluginId);
     const next = await prepareTarget(pluginId, target, bundle);
     const seen = await inventory(pluginId);
@@ -180,13 +209,13 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
         consumerDigest: canonicalHash(consumer.agent ?? consumer.template), before, after,
         carryOver: before.map((summary, i) => pluginCarryOverDiff(summary, after[i])) });
     }
-    fence();
+    checkEvidence();
     const expectedSourceDigest = canonicalHash(bundle.payload);
     const targetPlanDigest = canonicalHash({ operation: target.operation, source: expectedSourceDigest, revision: entry.headRevision,
       next: next?.payload ?? null, sourceFingerprint: target.snapshot?.fingerprint, inventory: seen.digest, consumers });
     const preview: ManagedPluginImpactPreview = { pluginId, operation: target.operation, expectedSourceDigest, targetPlanDigest, consumers,
       blocked: consumers.some(c => c.after.some(summary => summary.blocked)), unknownImpact: false };
-    return { preview, entry, seen, fence, target };
+    return { preview, entry, seen, fence: checkEvidence, target };
   }
 
   async function previewPluginImpact(pluginId: string, target: Target, actor: string): Promise<ManagedPluginImpactPreview> {
@@ -220,7 +249,7 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
       if (current.preview.blocked || current.preview.targetPlanDigest !== token.digest || Date.now() >= token.expires) throw stale();
       const guard = await beforeCommit?.();
       authorize = typeof guard === 'function' ? guard : undefined;
-      token.fence(); planned.fence(); authorize?.();
+      token.fence(); planned.fence(); current.fence(); authorize?.();
     };
     const publicationFence = () => { token.fence(); planned.fence(); if (Date.now() >= token.expires) throw stale(); authorize?.(); };
     let revision = planned.entry.headRevision;
