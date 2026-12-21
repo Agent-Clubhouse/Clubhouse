@@ -17,6 +17,7 @@
  * the rules here are tested without Electron.
  */
 
+import type { LocalQueueTransition } from '../message-queue-events';
 import {
   ActionError,
   DEFAULT_COALESCE_SECONDS,
@@ -81,6 +82,8 @@ export interface PersistedWait {
   actionId: string;
   /** The agent the event was about, when any: each agent has its own wait. */
   agentId?: string;
+  /** Queue identity only; never message content. */
+  messageId?: string;
   /** Keep quick-source read checks after its in-memory identity expires. */
   sourceAgentId?: string;
   device?: NonNullable<ActionRunTrigger['device']>;
@@ -144,6 +147,8 @@ export interface EngineFacts {
   deviceOnline?(deviceId: string): boolean | undefined;
   agentExists(agentId: string): boolean;
   isRunning(agentId: string): boolean;
+  /** Only an affirmative live snapshot may release a queued-message wait. */
+  isMessageStillQueued?(agentId: string, messageId: string): boolean | undefined;
   /** The agent has asked you something, or for permission, and is still waiting. */
   isWaiting?(agentId: string): boolean;
   /** Undefined means transcript unavailable: a still-waiting bus payload may be used instead. */
@@ -306,7 +311,7 @@ export const MAX_TIMER_MS = 60 * 1000;
 /** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
 export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
-  'agent.idle', 'agent.no_progress', 'agent.waiting', 'group_project.board_idle', 'device.offline',
+  'agent.idle', 'agent.no_progress', 'agent.message_queued', 'agent.waiting', 'group_project.board_idle', 'device.offline',
 ]);
 /** Runs waiting behind a running one, at most. */
 export const MAX_QUEUED_RUNS = 10;
@@ -322,6 +327,8 @@ interface Occurrence {
   kind: ActionEventKind;
   /** The agent it is about (for agent sources and per-agent waits). */
   agentId?: string;
+  /** Queue identity only; never message content. */
+  messageId?: string;
   device?: NonNullable<ActionRunTrigger['device']>;
   projectId?: string;
   groupProjectId?: string;
@@ -1232,6 +1239,9 @@ export class ActionsEngine {
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
       this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isIdleAction(w.actionId), true);
     }
+    if (event.type === 'agent.asleep' || event.type === 'agent.deleted') {
+      this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isQueuedMessageAction(w.actionId), true);
+    }
     if (event.type === 'agent.asleep' || event.type === 'agent.deleted' || event.type === 'agent.quick_finished') {
       this.dropWaitsWhere((w) => w.agentId === event.agentId && this.isNoProgressAction(w.actionId), false);
     }
@@ -1247,6 +1257,33 @@ export class ActionsEngine {
       }
     }
     if (event.type === 'agent.deleted') this.agentDeleted(event.agentId, event.name);
+  }
+
+  /** Local queue facts carry identifiers and timing, never message bodies. */
+  handleQueueTransition(event: LocalQueueTransition, chain: string[] = []): void {
+    if (!this.started) return;
+    this.reconcileClock();
+    if (event.status !== 'queued') {
+      const all = event.reason === 'clearContext' || event.reason === 'session_close';
+      this.dropWaitsWhere((w) => this.isQueuedMessageAction(w.actionId) && w.agentId === event.agentId
+        && (all || w.messageId === event.messageId), true);
+      this.armTimer();
+      return;
+    }
+    if (!event.messageId.trim() || event.messageId.length > 512 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(event.messageId) || !this.deps.facts.agentExists(event.agentId)) return;
+    const occ: Occurrence = {
+      kind: 'agent.message_queued', agentId: event.agentId, messageId: event.messageId,
+      projectId: this.deps.facts.agentProjectId(event.agentId), subject: this.agentSubject(event.agentId),
+    };
+    for (const action of this.list()) {
+      if (!action.enabled || action.trigger.kind !== 'event' || action.trigger.event !== occ.kind) continue;
+      if (this.matchesSource(action.trigger, occ)) this.onMatch(action, action.trigger, occ, chain);
+    }
+  }
+
+  private isQueuedMessageAction(actionId: string): boolean {
+    const trigger = this.actions.get(actionId)?.trigger;
+    return trigger?.kind === 'event' && trigger.event === 'agent.message_queued';
   }
 
   private noteState(event: AppEvent): void {
@@ -1270,6 +1307,8 @@ export class ActionsEngine {
       return !!since && since.value === value && since.at <= wait.startedAt;
     };
     switch (kind) {
+      case 'agent.message_queued':
+        return true;
       case 'agent.no_progress':
         return !occ.progress && this.conditionHolds(action, wait);
       // A new turn already drops an idle wait. Nothing reports the end of a wait on you, so its
@@ -1412,11 +1451,12 @@ export class ActionsEngine {
       return;
     }
     const now = this.now();
-    const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.device?.id === occ.device?.id);
+    const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.messageId === occ.messageId && w.device?.id === occ.device?.id);
     if (existing && this.keepsFirstDeadline(action, existing, occ)) return;
     const wait: PersistedWait = {
       actionId: action.id,
       ...(occ.agentId && { agentId: occ.agentId }),
+      ...(occ.messageId && { messageId: occ.messageId }),
       ...(occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && { sourceAgentId: occ.agentId }),
       ...(occ.device && { device: occ.device }),
       ...this.recheckFields(trigger.event, occ),
@@ -1573,6 +1613,8 @@ export class ActionsEngine {
     switch (kind) {
       case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
+      case 'agent.message_queued': return !!agentId && !!wait.messageId && f.agentExists(agentId)
+        && f.isMessageStillQueued?.(agentId, wait.messageId) === true;
       case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
       case 'agent.woke': return !!agentId && f.isRunning(agentId);
@@ -1817,7 +1859,10 @@ export class ActionsEngine {
   private restoreWaits(): void {
     const now = this.now();
     for (const wait of [...this.state.waits]) {
-      if (wait.dueAt <= now) this.finishWait(wait, true);
+      const action = this.actions.get(wait.actionId);
+      if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
+        this.dropWaitsWhere((w) => w === wait, true);
+      } else if (wait.dueAt <= now) this.finishWait(wait, true);
     }
   }
 

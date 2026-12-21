@@ -162,7 +162,7 @@ export function draftFrom(input: Partial<ActionInput>, now = Date.now()): Action
     d.source = t.source.kind === 'agent' ? `agent:${t.source.agentId}` : t.source.kind === 'project' ? `project:${t.source.projectId}` : t.source.kind === 'group_project' ? `group_project:${t.source.groupProjectId}` : t.source.kind === 'any' ? 'any' : '';
     if (t.source.kind === 'group_project') d.topic = t.source.topic ?? '';
     d.timing = t.source.kind === 'any' || t.coalesceSeconds !== undefined ? 'coalesce'
-      : t.delaySeconds || t.delayMinutes || t.event === 'agent.idle' || t.event === 'agent.no_progress' || t.event === 'group_project.board_idle' ? 'delay' : 'none';
+      : t.delaySeconds || t.delayMinutes || t.event === 'agent.idle' || t.event === 'agent.no_progress' || t.event === 'agent.message_queued' || t.event === 'group_project.board_idle' ? 'delay' : 'none';
     d.delayUnit = t.delaySeconds !== undefined ? 'seconds' : 'minutes';
     d.delay = t.delaySeconds !== undefined ? String(t.delaySeconds) : t.delayMinutes ? String(t.delayMinutes) : '';
     if (t.source.kind === 'device') {
@@ -234,7 +234,7 @@ export function draftToInput(d: ActionDraft, now = Date.now()): { ok: true; inpu
     if (at <= now) return { ok: false, error: 'Pick a time in the future.' };
     trigger = { kind: 'once', at };
   } else {
-    const timing = d.source === 'any' ? 'coalesce' : d.event === 'agent.idle' || d.event === 'agent.no_progress' || d.event === 'group_project.board_idle' ? 'delay' : d.timing;
+    const timing = d.source === 'any' ? 'coalesce' : d.event === 'agent.idle' || d.event === 'agent.no_progress' || d.event === 'agent.message_queued' || d.event === 'group_project.board_idle' ? 'delay' : d.timing;
     const delay = timing === 'delay' && d.delay.trim() !== '' ? Number(d.delay) : undefined;
     if (timing === 'delay' && (delay === undefined || !Number.isInteger(delay) || delay <= 0)) return { ok: false, error: `The wait must be a positive whole number of ${d.delayUnit}.` };
     trigger = {

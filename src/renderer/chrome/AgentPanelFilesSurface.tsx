@@ -93,6 +93,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
             onSave={save} onDirtyChange={setDirty} onUserEdit={stopFollowing}
             onLineSelection={lines => {
               setSelection(lines ? { identity, lines } : null);
+              useAgentPanelStore.getState().update(scope, { selection: lines ? { path, ...lines } : null });
               if (lines) stopFollowing();
             }} changedLines={tab?.changedLines}
             scrollTo={reveal} canFocusEditor={agentPanelShortcutAllowed} />

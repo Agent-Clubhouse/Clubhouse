@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor, render } from '@testing-library/react';
+import { emptyPane, validatePaneOpen, type PaneCommand, type QueuedPaneCommand } from '../../shared/agent-panel-mcp';
+import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { useAgentPanelMcpSync, resetPaneAppliedSequencesForTesting } from './useAgentPanelMcpSync';
+import { AgentPanelBrowserSurface } from './AgentPanelBrowserSurface';
+const registry = vi.hoisted(() => ({ get: vi.fn(), auth: vi.fn() }));
+vi.mock('../../main/services/agent-registry', () => ({ agentRegistry: { get: registry.get, onAuthChange: registry.auth } }));
+import { commandPane, publishPaneState, syncPaneState } from '../../main/services/agent-panel-mcp-bridge';
+const scope = { hostId: 'local', projectId: 'project', agentId: 'caller' };
+const key = panelScopeKey(scope);
+beforeEach(() => {
+ registry.get.mockReturnValue({});
+ const pending = syncPaneState('caller', emptyPane());
+ publishPaneState('caller', emptyPane(), pending.length ? pending[pending.length - 1].seq : 0);
+ resetPaneAppliedSequencesForTesting();
+ localStorage.clear();
+ useAgentPanelStore.setState({ panels: {}, activeScope: null });
+ window.clubhouse.agentPanel.sync = vi.fn().mockResolvedValue([]);
+ window.clubhouse.agentPanel.publish = vi.fn().mockResolvedValue(undefined);
+ window.clubhouse.agentPanel.onCommand = vi.fn().mockReturnValue(() => {});
+ window.clubhouse.panelBrowser.listState = vi.fn().mockResolvedValue([]);
+ window.clubhouse.panelBrowser.onStateChanged = vi.fn().mockReturnValue(() => {});
+ window.clubhouse.panelBrowser.unregisterAgent = vi.fn().mockResolvedValue(undefined);
+ window.clubhouse.panelBrowser.unregisterTab = vi.fn().mockResolvedValue(undefined);
+});
+afterEach(cleanup);
+it.each([true, false])('hydrates queued browser opening against saved Follow=%s and creates a real Browser guest', async follow => {
+ useAgentPanelStore.getState().update(scope, { follow, surface: 'files' });
+ // Commands are applied locally against the current Follow preference.
+ const request = validatePaneOpen({ surface: 'browser', url: 'https://example.com/queued' });
+ vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue([{ seq: 1, request }]);
+ renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(useAgentPanelStore.getState().panels[key].innerTabs.browser?.tabs).toHaveLength(1));
+ const state = useAgentPanelStore.getState().panels[key];
+ expect(state.open).toBe(true);
+ expect(state.surface).toBe(follow ? 'browser' : 'files');
+ expect(state.changed.browser).toBe(!follow);
+ expect(state.innerTabs.browser?.tabs[0]).toMatchObject({ title: request.url, changed: !follow });
+ const view = render(<AgentPanelBrowserSurface scope={scope} />);
+ expect(view.container.querySelector('webview')?.getAttribute('src')).toBe(request.url);
+});
+it('hydrates queued close before publishing renderer state', async () => {
+ useAgentPanelStore.getState().update(scope, { open: true });
+ vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue([{ seq: 1, request: null }]);
+ renderHook(() => useAgentPanelMcpSync(scope));
+ expect(window.clubhouse.agentPanel.publish).not.toHaveBeenCalled();
+ await waitFor(() => expect(useAgentPanelStore.getState().panels[key].open).toBe(false));
+ expect(window.clubhouse.agentPanel.publish).toHaveBeenCalledWith(scope.agentId, expect.objectContaining({ open: false }), 1);
+});
+it('drains live own commands and ignores other agents', async () => {
+ let listener: ((command: PaneCommand) => void) | undefined;
+ vi.mocked(window.clubhouse.agentPanel.onCommand).mockImplementation(callback => { listener = callback; return () => {}; });
+ renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(window.clubhouse.agentPanel.sync).toHaveBeenCalledTimes(1));
+ listener!({ agentId: 'victim', state: emptyPane() });
+ expect(window.clubhouse.agentPanel.sync).toHaveBeenCalledTimes(1);
+ listener!({ agentId: scope.agentId, state: emptyPane() });
+ await waitFor(() => expect(window.clubhouse.agentPanel.sync).toHaveBeenCalledTimes(2));
+});
+it('ignores pending replies after unmount and leaves remote scopes alone', async () => {
+ let finish: ((value: QueuedPaneCommand[]) => void) | undefined;
+ vi.mocked(window.clubhouse.agentPanel.sync).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+ const hook = renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(finish).toBeDefined());
+ hook.unmount();
+ finish!([{ seq: 1, request: { surface: 'terminal' } }]);
+ await Promise.resolve();
+ expect(useAgentPanelStore.getState().panels[key] ?? DEFAULT_PANEL).toEqual(DEFAULT_PANEL);
+ renderHook(() => useAgentPanelMcpSync({ ...scope, hostId: 'remote:host' }));
+ expect(window.clubhouse.agentPanel.sync).toHaveBeenCalledTimes(1);
+});
+
+it('replays an unacked bridge command after unmount-before-reply and applies and acks it exactly once', async () => {
+ commandPane(scope.agentId, { surface: 'browser', url: 'https://example.com/replay' });
+ const commands = syncPaneState(scope.agentId, emptyPane());
+ let finish: ((value: QueuedPaneCommand[]) => void) | undefined;
+ vi.mocked(window.clubhouse.agentPanel.sync).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+ vi.mocked(window.clubhouse.agentPanel.publish).mockImplementation(async (agentId, state, ackedSeq) => publishPaneState(agentId, state, ackedSeq));
+ const first = renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(finish).toBeDefined());
+ first.unmount();
+ await act(async () => { finish!(commands); });
+ expect(window.clubhouse.agentPanel.publish).not.toHaveBeenCalled();
+ expect(syncPaneState(scope.agentId, emptyPane())).toEqual(commands);
+ vi.mocked(window.clubhouse.agentPanel.sync).mockImplementation(async (agentId, state) => syncPaneState(agentId, state));
+ const updates = vi.fn();
+ const off = useAgentPanelStore.subscribe((state, previous) => {
+  if (state.panels[key] !== previous.panels[key]) updates();
+ });
+ const second = renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(window.clubhouse.agentPanel.publish).toHaveBeenCalledWith(scope.agentId,
+  expect.objectContaining({ open: true, surface: 'browser' }), commands[0].seq));
+ expect(updates).toHaveBeenCalledTimes(1);
+ expect(useAgentPanelStore.getState().panels[key].innerTabs.browser?.tabs).toHaveLength(1);
+ const current = { ...useAgentPanelStore.getState().panels[key], selection: null };
+ expect(syncPaneState(scope.agentId, current)).toEqual([]);
+ second.unmount();
+ // A stale duplicate response also skips application via the remembered sequence.
+ vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue(commands);
+ renderHook(() => useAgentPanelMcpSync(scope));
+ await waitFor(() => expect(window.clubhouse.agentPanel.publish).toHaveBeenCalledTimes(2));
+ expect(updates).toHaveBeenCalledTimes(1);
+ expect(syncPaneState(scope.agentId, current)).toEqual([]);
+ off();
+});

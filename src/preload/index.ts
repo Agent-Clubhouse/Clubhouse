@@ -21,6 +21,7 @@ import { annex } from './annex';
 import { annexClient } from './annexClient';
 import { window } from './window';
 import { groupProject } from './groupProject';
+import { agentPanel } from './agentPanel';
 import { panelBrowser } from './panelBrowser';
 import { mcpBinding } from './mcpBinding';
 import { canvas } from './canvas';
@@ -90,6 +91,7 @@ export const api = {
   ...groupProject,
   ...mcpBinding,
   ...panelBrowser,
+  ...agentPanel,
   ...canvas,
   ...hookServer,
   ...goobers,

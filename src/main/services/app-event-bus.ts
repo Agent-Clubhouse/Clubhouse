@@ -125,7 +125,8 @@ export function setAgentChain(agentId: string, chain: string[], now = Date.now()
   agentChains.set(agentId, { chain: [...chain], until: runScoped ? Infinity : now + CHAIN_WINDOW_MS });
 }
 
-function currentAgentChain(agentId: string, now: number): string[] | undefined {
+/** Causal ancestry for event sources consumed outside the app bus. */
+export function currentAgentChain(agentId: string, now: number): string[] | undefined {
   const entry = agentChains.get(agentId);
   if (!entry) return undefined;
   if (entry.until < now) {

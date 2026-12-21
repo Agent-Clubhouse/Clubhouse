@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { join } from 'path';
 import { MAX_RUNS_PER_HOUR, type Action, type ActionRun, type ActionStep, type ActionStepResult } from '../../../shared/actions';
+import type { LocalQueueTransition } from '../message-queue-events';
 import type { AppEvent, AppEventInput } from '../app-event-bus';
 import { CHAIN_WINDOW_MS, onAppEvent, resetAppEventBus } from '../app-event-bus';
 import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun } from '../quick-agent-events';
@@ -3667,7 +3668,6 @@ describe('subscriptions (#3042)', () => {
   });
 });
 
-
 it('keeps handoff exception receipts private to the person and cannot execute them', async () => {
   const durable = vi.fn().mockResolvedValue(undefined);
   const { engine, stepCalls } = setup({ historyFlush: durable });
@@ -3682,7 +3682,6 @@ it('keeps handoff exception receipts private to the person and cannot execute th
   expect(stepCalls).toEqual([]);
   await expect(engine.recordExternalRun({ ...receipt, chain: [], steps: [], owner: { kind: 'agent', agentId: 'lead' } })).rejects.toThrow('executable Action');
 });
-
 
 describe('remote message targets (local triggers)', () => {
   const target = `worker@${'aa:'.repeat(15)}aa`;
@@ -4466,5 +4465,144 @@ describe('delayed membership, project and branch waits re-check when the delay e
     expect(currentBranch).not.toHaveBeenCalled();
     expect(restarted.stepCalls).toHaveLength(3);
     expect(restarted.saved.state.waits).toEqual([]);
+  });
+});
+
+describe('queued message Actions (#5500)', () => {
+  const trigger = { kind: 'event', event: 'agent.message_queued', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 60 } as const;
+  function queuedSetup() {
+    const queued = new Set(['A', 'B']);
+    const h = setup({ facts: { isMessageStillQueued: (agentId, messageId) => agentId === 'lead' && queued.has(messageId) } });
+    h.engine.start();
+    const action = h.engine.create({ trigger, steps: [notify] }, user);
+    const transition = (messageId: string, status: LocalQueueTransition['status'] = 'queued', reason?: LocalQueueTransition['reason']) => {
+      if (status !== 'queued') queued.delete(messageId);
+      h.engine.handleQueueTransition({ agentId: 'lead', messageId, status, reason, source: 'user', queuedAt: START, at: h.clock.t, waitedMs: 0, queueDepth: queued.size, messageCount: 1 });
+    };
+    return { ...h, action, queued, transition };
+  }
+
+  it('fires only after the deadline while the message remains queued, without persisting content', async () => {
+    const h = queuedSetup();
+    h.transition('A');
+    expect(h.saved.state.waits).toMatchObject([{ actionId: h.action.id, agentId: 'lead', messageId: 'A', dueAt: START + MIN }]);
+    expect(Object.keys(h.saved.state.waits[0]).sort()).toEqual(['actionId', 'agentId', 'chain', 'detail', 'dueAt', 'messageId', 'startedAt']);
+    await h.clock.advance(MIN - 1);
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(1);
+    expect(h.history(h.action.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(h.action.id)[0].trigger).not.toHaveProperty('messageId');
+    await h.clock.advance(MIN);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it.each([false, undefined])('fails closed at the deadline when the queue fact is %s', async (fact) => {
+    const h = setup({ facts: { isMessageStillQueued: () => fact } });
+    h.engine.start();
+    h.engine.create({ trigger, steps: [notify] }, user);
+    h.engine.handleQueueTransition({ agentId: 'lead', messageId: 'A', status: 'queued', source: 'user', queuedAt: START, at: START, waitedMs: 0, queueDepth: 1, messageCount: 1 });
+    await h.clock.advance(MIN);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+
+  it.each(['replace', 'latest_only', 'removed', 'expired', 'send_failed'] as const)('cancels only the matching message on %s', async (reason) => {
+    const h = queuedSetup();
+    h.transition('A');
+    await h.clock.advance(10_000);
+    h.transition('B');
+    h.transition('A', 'dropped', reason);
+    expect(h.saved.state.waits.map((w) => w.messageId)).toEqual(['B']);
+    await h.clock.advance(50_000);
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(10_000);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it('keeps independent countdowns and delivering A does not cancel B', async () => {
+    const h = queuedSetup();
+    h.transition('A');
+    await h.clock.advance(20_000);
+    h.transition('B');
+    h.transition('A', 'delivered');
+    expect(h.saved.state.waits).toMatchObject([{ messageId: 'B', dueAt: START + 80_000 }]);
+    await h.clock.advance(60_000);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it.each(['clearContext', 'session_close'] as const)('cancels every message for the agent on %s', async (reason) => {
+    const h = queuedSetup();
+    h.transition('A'); h.transition('B');
+    h.transition('A', 'dropped', reason);
+    expect(h.saved.state.waits).toEqual([]);
+    await h.clock.advance(2 * MIN);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+
+  it.each(['agent.asleep', 'agent.deleted'] as const)('cancels all queue waits when %s', async (type) => {
+    const h = queuedSetup();
+    h.transition('A'); h.transition('B');
+    if (type === 'agent.asleep') h.event({ type, agentId: 'lead' });
+    else h.event({ type, agentId: 'lead', projectPath: '/p1' });
+    expect(h.saved.state.waits).toEqual([]);
+    await h.clock.advance(2 * MIN);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+
+  it('duplicate queued reports preserve the first deadline', async () => {
+    const h = queuedSetup();
+    h.transition('A');
+    await h.clock.advance(30_000);
+    h.transition('A');
+    expect(h.saved.state.waits).toMatchObject([{ messageId: 'A', startedAt: START, dueAt: START + MIN }]);
+    await h.clock.advance(30_000);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it.each([false, true])('reconciles persisted waits against the live queue after restart (%s)', async (stillQueued) => {
+    const h = queuedSetup();
+    h.transition('A');
+    const actions = JSON.parse(JSON.stringify(h.saved.actions)) as Action[];
+    const state = JSON.parse(JSON.stringify(h.saved.state)) as EngineState;
+    h.engine.stop();
+    const restarted = setup({ actions, state, facts: { isMessageStillQueued: () => stillQueued }, start: START + 30_000 });
+    restarted.engine.start();
+    expect(restarted.saved.state.waits).toHaveLength(stillQueued ? 1 : 0);
+    await restarted.clock.advance(30_000);
+    expect(restarted.stepCalls).toHaveLength(stillQueued ? 1 : 0);
+  });
+
+  it('cancels legacy queue waits without a message identity', () => {
+    const h = queuedSetup(); h.transition('A');
+    const state = JSON.parse(JSON.stringify(h.saved.state)) as EngineState;
+    delete state.waits[0].messageId;
+    h.engine.stop();
+    const restarted = setup({ actions: h.saved.actions, state, facts: { isMessageStillQueued: () => true } });
+    restarted.engine.start();
+    expect(restarted.saved.state.waits).toEqual([]);
+    expect(restarted.stepCalls).toHaveLength(0);
+  });
+
+  it('excludes computer sleep from the countdown', async () => {
+    const h = queuedSetup(); h.transition('A');
+    await h.clock.advance(20_000);
+    h.engine.suspend();
+    h.clock.t += 10 * MIN;
+    h.engine.resume();
+    expect(h.saved.state.waits[0].dueAt).toBe(START + 11 * MIN);
+    await h.clock.advance(39_999);
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(1);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it('matches project sources and preserves causal ancestry for loop protection', async () => {
+    const h = queuedSetup();
+    const action = h.engine.create({ trigger: { ...trigger, source: { kind: 'project', projectId: 'p1' } }, steps: [notify] }, user);
+    h.engine.handleQueueTransition({ agentId: 'lead', messageId: 'A', status: 'queued', source: 'action', queuedAt: START, at: START, waitedMs: 0, queueDepth: 1, messageCount: 1 }, [action.id]);
+    expect(h.saved.state.waits.find((w) => w.actionId === action.id)?.chain).toEqual([action.id]);
+    await h.clock.advance(MIN);
+    expect(h.history(action.id).some((run) => run.outcome === 'done')).toBe(false);
   });
 });

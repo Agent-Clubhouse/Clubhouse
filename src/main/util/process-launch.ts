@@ -26,7 +26,7 @@ function resolveWindowsExecutable(binary: string, env: NodeJS.ProcessEnv, cwd: s
     for (const file of windowsLauncherCandidates(candidate, envValue(env, 'PATHEXT') || '')) {
       try {
         if (fs.statSync(file).isFile()) return file;
-      } catch { /* Missing PATH entries are normal. */ }
+      } catch { /* telemetry-exempt: an inaccessible candidate is skipped during executable lookup. */ }
     }
   }
   throw new Error(`Could not find Windows executable "${binary}" on PATH`);

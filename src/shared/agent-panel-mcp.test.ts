@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { emptyPane, openPane, validatePaneOpen } from './agent-panel-mcp';
+describe('own panel requests', () => {
+ it('opens a closed panel and focuses the requested file and line range with Follow', () => {
+  const state = openPane(emptyPane(), validatePaneOpen({ surface: 'files', path: 'src/app.ts', startLine: 2, endLine: 4 }));
+  expect(state.open).toBe(true);
+  expect(state.innerTabs.files).toEqual({ activeTab: 'src/app.ts', tabs: [{ id: 'src/app.ts', title: 'src/app.ts', changed: false, changedLines: [{ startLine: 2, endLine: 4 }] }] });
+ });
+ it('opens in background with Follow off, preserving surface and active tab and setting dots', () => {
+  const state = openPane({ ...emptyPane(), follow: false, surface: 'terminal' }, { surface: 'files', path: 'a.ts' });
+  expect(state).toMatchObject({ open: true, surface: 'terminal', changed: { files: true }, innerTabs: { files: { activeTab: null, tabs: [{ changed: true }] } } });
+ });
+ it.each(['changes', 'terminal', 'browser', 'artifacts'] as const)('opens %s', surface => {
+  expect(openPane(emptyPane(), { surface }).surface).toBe(surface);
+ });
+ it('supports Changes scope and browser URL', () => {
+  expect(openPane(emptyPane(), validatePaneOpen({ surface: 'changes', scope: 'branch' })).changesScope).toBe('branch');
+  const browser = openPane(emptyPane(), validatePaneOpen({ surface: 'browser', url: 'https://example.com' })).innerTabs.browser;
+  expect(browser?.tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'https://example.com' });
+  expect(browser?.activeTab).toBe('pane-browser-1');
+ });
+ it.each(['../secret', '/absolute', 'a/../b', 'a:b', 'C:/secret', 'a' + String.fromCharCode(0), 'a' + String.fromCharCode(92) + 'b'])('refuses unsafe path %s', path => {
+  expect(() => validatePaneOpen({ surface: 'files', path })).toThrow();
+ });
+ it.each([{ startLine: 0 }, { startLine: 4, endLine: 2 }, { endLine: 3 }, { startLine: 1.5 }])('refuses invalid lines', lines => {
+  expect(() => validatePaneOpen({ surface: 'files', path: 'a', ...lines })).toThrow();
+ });
+ it.each(['javascript:alert(1)', 'file:///etc/passwd', 'https://user:pass@example.com', 'invalid'])('refuses unsafe URL %s', url => {
+  expect(() => validatePaneOpen({ surface: 'browser', url })).toThrow();
+ });
+ it.each(['agentId', 'target', 'targetId'])('refuses target argument %s', key => {
+  expect(() => validatePaneOpen({ surface: 'terminal', [key]: 'victim' })).toThrow(/own panel/);
+ });
+});
+
+it('uses a new short browser identity when a previous tab has navigated, and reuses matching URLs', () => {
+ const initial = openPane(emptyPane(), { surface: 'browser', url: 'https://example.com/first' });
+ const navigated = { ...initial, innerTabs: { browser: { activeTab: 'pane-browser-1', tabs: [{ id: 'pane-browser-1', title: 'https://example.com/other' }] } } };
+ const reopened = openPane(navigated, { surface: 'browser', url: 'https://example.com/first' });
+ expect(reopened.innerTabs.browser?.tabs).toHaveLength(2);
+ expect(reopened.innerTabs.browser?.activeTab).toBe('pane-browser-2');
+ expect(openPane(reopened, { surface: 'browser', url: 'https://example.com/first' }).innerTabs.browser?.tabs).toHaveLength(2);
+});
+
+it.each([0, 10, 13, 9, 27, 127, 133, 155])('refuses path control character code %i', code => {
+ const path = 'src/a' + String.fromCharCode(code) + '.ts';
+ expect(() => validatePaneOpen({ surface: 'files', path })).toThrow();
+});
