@@ -2,10 +2,10 @@
 // Provides a standalone embedded browser delivered through the v0.8
 // widget API so 1p widgets go through the same registration/validation path as 3p.
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useEffect, useMemo, useCallback } from 'react';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
-import { validateUrl, normalizeAddress } from './url-validation';
-import type { ProtocolSettings } from './url-validation';
+import { validateUrl } from './url-validation';
+import { BrowserWebview, useBrowserWebview, useProtocolSettings } from './BrowserWebviewSurface';
 import { useMcpBindingStore } from '../../../stores/mcpBindingStore';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
 import { useSatelliteName } from '../../../hooks/useSatelliteName';
@@ -36,114 +36,36 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
 
   const url = metadata.url as string | undefined;
 
-  const [addressBar, setAddressBar] = useState(url || '');
-  const [error, setError] = useState<string | null>(null);
-  const webviewRef = useRef<HTMLWebViewElement>(null);
-
   const registerWebview = useMcpBindingStore((s) => s.registerWebview);
   const unregisterWebview = useMcpBindingStore((s) => s.unregisterWebview);
-  const isDomReady = useRef(false);
 
-  const protocolSettings: ProtocolSettings = {
-    allowLocalhost: api.settings.get<boolean>('allowLocalhost') ?? false,
-    allowFileProtocol: api.settings.get<boolean>('allowFileProtocol') ?? false,
-  };
+  const protocolSettings = useProtocolSettings(api);
 
-  // Compute whether the webview element is rendered (must be before the
-  // registration effect so it can be used as a dependency).
-  const isWebviewRendered = !!(url && validateUrl(url, protocolSettings).valid);
+  // A saved URL is checked again: the protocol settings may have changed since.
+  const webviewSrc = url && validateUrl(url, protocolSettings).valid ? url : undefined;
 
-  // Register the webview with the MCP bridge when it becomes ready.
-  // `isWebviewRendered` is a dependency so the effect re-runs when the
-  // <webview> element appears (e.g. user enters a URL after widget mount).
-  useEffect(() => {
-    const wv = webviewRef.current as any;
-    if (!wv) return;
+  const handleNavigated = useCallback((next: string) => {
+    onUpdateMetadata({ url: next, projectId: projectId ?? null });
+  }, [onUpdateMetadata, projectId]);
 
-    isDomReady.current = false;
-
-    const handleDomReady = () => {
-      isDomReady.current = true;
-      const wcId = wv.getWebContentsId?.();
-      if (wcId != null) {
-        registerWebview(widgetId, wcId);
-      }
-    };
-
-    wv.addEventListener('dom-ready', handleDomReady);
-
-    // If the webview is already ready (dom-ready fired before this effect
-    // ran), register immediately so we don't silently miss it.
-    try {
-      const existingWcId = wv.getWebContentsId?.();
-      if (existingWcId != null) {
-        isDomReady.current = true;
-        registerWebview(widgetId, existingWcId);
-      }
-    } catch {
-      // getWebContentsId throws if dom-ready hasn't fired yet — the
-      // listener above will handle registration once it does.
-    }
-
-    return () => {
-      wv.removeEventListener('dom-ready', handleDomReady);
-      isDomReady.current = false;
-      unregisterWebview(widgetId);
-    };
-  }, [widgetId, isWebviewRendered, registerWebview, unregisterWebview]);
+  const {
+    webviewRef, addressBar, setAddressBar, error, handleKeyDown,
+    goBack, goForward, reload, toggleDevTools,
+  } = useBrowserWebview({
+    protocolSettings,
+    src: webviewSrc,
+    initialAddress: url || '',
+    onNavigate: handleNavigated,
+    requireDomReady: true,
+    registration: { widgetId, registerWebview, unregisterWebview },
+  });
 
   // Sync address bar when metadata URL changes externally
   useEffect(() => {
     if (url) {
       setAddressBar(url);
     }
-  }, [url]);
-
-  const navigateTo = useCallback((rawUrl: string) => {
-    const normalized = normalizeAddress(rawUrl);
-    if (!normalized) return;
-
-    const result = validateUrl(normalized, protocolSettings);
-    if (!result.valid) {
-      setError(result.error || 'Invalid URL.');
-      return;
-    }
-
-    setError(null);
-    setAddressBar(normalized);
-    onUpdateMetadata({ url: normalized, projectId: projectId ?? null });
-  }, [protocolSettings, onUpdateMetadata, projectId]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      navigateTo(addressBar);
-    }
-  }, [addressBar, navigateTo]);
-
-  const handleBack = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.goBack && isDomReady.current) wv.goBack();
-  }, []);
-
-  const handleForward = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.goForward && isDomReady.current) wv.goForward();
-  }, []);
-
-  const handleReload = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (wv?.reload && isDomReady.current) wv.reload();
-  }, []);
-
-  const handleDevTools = useCallback(() => {
-    const wv = webviewRef.current as any;
-    if (!wv || !isDomReady.current) return;
-    if (wv.isDevToolsOpened?.()) {
-      wv.closeDevTools?.();
-    } else {
-      wv.openDevTools?.();
-    }
-  }, []);
+  }, [url, setAddressBar]);
 
   const handleSelectProject = useCallback((pid: string) => {
     onUpdateMetadata({ projectId: pid, url: null });
@@ -170,9 +92,9 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
       {/* Header bar */}
       <div className="h-[30px] flex items-center gap-1 px-1 border-b border-surface-0 flex-shrink-0">
         {isAppMode && <ToolbarButton label="Back to projects" d="M15 6l-6 6 6 6M21 6v12" onClick={handleBackToProjects} />}
-        <ToolbarButton label="Back" d="M19 12H5M11 6l-6 6 6 6" onClick={handleBack} />
-        <ToolbarButton label="Forward" d="M5 12h14M13 6l6 6-6 6" onClick={handleForward} />
-        <ToolbarButton label="Reload" d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10" onClick={handleReload} />
+        <ToolbarButton label="Back" d="M19 12H5M11 6l-6 6 6 6" onClick={goBack} />
+        <ToolbarButton label="Forward" d="M5 12h14M13 6l6 6-6 6" onClick={goForward} />
+        <ToolbarButton label="Reload" d="M23 4v6h-6M20.49 15a9 9 0 1 1-2.12-9.36L23 10" onClick={reload} />
         <input
           type="text"
           value={addressBar}
@@ -186,7 +108,7 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
         <ToolbarButton
           label="Toggle DevTools"
           d="M16 18l6-6-6-6M8 6l-6 6 6 6"
-          onClick={handleDevTools}
+          onClick={toggleDevTools}
         />
       </div>
 
@@ -198,18 +120,8 @@ export function BrowserCanvasWidget({ widgetId, api, metadata, onUpdateMetadata,
 
       {/* Webview content */}
       <div className="flex-1 min-h-0 bg-white">
-        {isWebviewRendered ? (
-          <webview
-            ref={webviewRef as any}
-            src={url}
-            partition="persist:plugin-browser"
-            className="w-full h-full"
-            {...{
-              nodeintegration: 'false',
-              sandbox: 'true',
-              contextIsolation: 'true',
-            } as any}
-          />
+        {webviewSrc ? (
+          <BrowserWebview webviewRef={webviewRef} src={webviewSrc} />
         ) : (
           <EmptyState title="Enter a URL above to browse" compact />
         )}
