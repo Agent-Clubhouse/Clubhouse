@@ -3,6 +3,7 @@ import { createGrantAttentionNotifier } from '../services/grant-attention';
 import { networkEnabled } from '../services/annex-settings';
 import { startProjectLinksNetwork } from '../services/project-links-network';
 import { startLinkedProjectStateNetwork } from '../services/linked-project-state-network';
+import { startFederationControllerNetwork } from '../services/dispatcher-federation-network';
 import type { ReplicaNetworkOptions } from '../services/replica-network';
 import { startFederatedRequests } from '../services/dispatcher-federation-runtime';
 import { federationReceiver, readForController } from '../services/dispatcher-federation-receiver';
@@ -510,6 +511,7 @@ let stopWatchingAgentCards: (() => void) | null = null;
 let stopWatchingDispatcherConnections: (() => void) | null = null;
 let stopProjectLinksNetwork: (() => void) | undefined;
 let stopLinkedProjectStateNetwork: (() => void) | undefined;
+let stopFederationControllerNetwork: (() => void) | undefined;
 let stopFederatedRequests: (() => void) | undefined;
 let stopWatchingFederation: (() => void) | null = null;
 let stopWatchingDispatcherPresence: (() => void) | null = null;
@@ -629,6 +631,7 @@ export function restorePersistedBindings(): Promise<void> {
     stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
     // Pin and Mark inactive of linked copies, on the same members and transport.
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
+    stopFederationControllerNetwork = startFederationControllerNetwork(replicaOptions);
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
     startGroupProjectNetwork({
       transport: {
@@ -701,6 +704,8 @@ export function _resetHandlersForTesting(): void {
   stopProjectLinksNetwork = undefined;
   stopLinkedProjectStateNetwork?.();
   stopLinkedProjectStateNetwork = undefined;
+  stopFederationControllerNetwork?.();
+  stopFederationControllerNetwork = undefined;
   stopFederatedRequests?.();
   stopFederatedRequests = undefined;
   stopWatchingFederation = null;

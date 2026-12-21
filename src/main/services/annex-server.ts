@@ -121,6 +121,7 @@ import { mobileProjectLinks, MOBILE_PROJECT_LINKS_EVENT } from './mobile-project
 import { hydrateProjectLinks, projectLinksStore } from './project-links-store';
 import { projectLinksCapabilities, receiveProjectLinks } from './project-links-network';
 import { linkedProjectStateCapabilities, receiveLinkedProjectState } from './linked-project-state-network';
+import { captureFederationControllerReplicaCurrent, federationControllerCapabilities, receiveFederationController, validateFederationControllerCapabilities } from './dispatcher-federation-network';
 import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
 import { hasSessionCaptureFailure } from './session-capture-barrier';
@@ -9170,6 +9171,8 @@ async function handleNetworkAgentCallRoute(ctx: AnnexRouteContext): Promise<void
 /** A replicated set member desktops sync over the routes below (replica-network.ts). */
 interface NetworkReplicaRoute {
   capabilities(): Record<string, unknown>;
+  validateCapabilities?(body: unknown): void;
+  captureCurrent?(machine: string): () => boolean;
   receive(machine: string, body: unknown, current: () => boolean): Promise<Record<string, unknown>>;
   refused: string;
   logRefused: string;
@@ -9182,21 +9185,31 @@ const LINKED_PROJECT_STATE_ROUTE: NetworkReplicaRoute = {
   capabilities: () => linkedProjectStateCapabilities(), receive: (machine, body, current) => receiveLinkedProjectState(machine, body, current),
   refused: 'linked_project_state_refused', logRefused: 'Linked project state request refused',
 };
+const FEDERATION_CONTROLLER_ROUTE: NetworkReplicaRoute = {
+  capabilities: federationControllerCapabilities, validateCapabilities: validateFederationControllerCapabilities,
+  captureCurrent: captureFederationControllerReplicaCurrent,
+  receive: (machine, body, current) => receiveFederationController(machine, body, current),
+  refused: 'federation_controller_refused', logRefused: 'Federation controller request refused',
+};
 
 /** Same pinned-member REST shape as delivery negotiation; no /network socket extension. */
 async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: NetworkReplicaRoute, capabilities: boolean): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const machine = agentCallPeer(ctx);
   if (!machine || !annexSettings.networkEnabled()) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  if (capabilities) { ctx.req.resume(); sendJson(ctx.res, 200, replica.capabilities()); return; }
+  if (capabilities && !replica.validateCapabilities) { ctx.req.resume(); sendJson(ctx.res, 200, replica.capabilities()); return; }
+  const replicaCurrent = replica.captureCurrent?.(machine);
   const pin = annexPeers.getPeer(machine);
   const pairing = JSON.stringify([pin?.tlsCertificateFingerprint, pin?.pairingId]);
-  const current = () => agentCallPeer(ctx) === machine && annexSettings.networkEnabled()
+  const current = () => (!replicaCurrent || replicaCurrent()) && agentCallPeer(ctx) === machine && annexSettings.networkEnabled()
     && JSON.stringify([annexPeers.getPeer(machine)?.tlsCertificateFingerprint, annexPeers.getPeer(machine)?.pairingId]) === pairing;
   const body = await readAgentCallBody(ctx);
   if (body === undefined || ctx.requireMtls()) return;
   if (!current()) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  try { sendJson(ctx.res, 200, await replica.receive(machine, body, current)); }
+  try {
+    if (capabilities) { replica.validateCapabilities?.(body); sendJson(ctx.res, 200, replica.capabilities()); }
+    else sendJson(ctx.res, 200, await replica.receive(machine, body, current));
+  }
   catch (error) { // telemetry-exempt: do not return project identifiers or storage diagnostics
     appLog('core:annex', 'warn', replica.logRefused, { meta: { error: error instanceof Error ? error.message : String(error) } });
     sendJson(ctx.res, current() ? 400 : 403, { error: replica.refused });
@@ -11537,6 +11550,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/project-links$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, PROJECT_LINKS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, false) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/federation-controller-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, FEDERATION_CONTROLLER_ROUTE, true) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/federation-controller$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, FEDERATION_CONTROLLER_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: handleNetworkCapacityRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/quota-forecast$/, handler: handleNetworkQuotaForecastRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs$/, handler: handleNetworkHandoffsRoute },

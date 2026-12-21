@@ -26,6 +26,7 @@ import { getConnectionDirection, linkConnectionDirections, setConnectionDirectio
 import { devicesChanged, resetDeviceSignalForTests } from './annex-device-signal';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
+import { receiveFederationController, type FederationControllerReplicaHost } from './dispatcher-federation-network';
 const peer = (id: string, kind: 'desktop' | 'phone' = 'desktop', role = 'member') => ({ fingerprint: id, kind, role, alias: id } as AnnexPeer);
 let stop = () => {};
 beforeEach(() => {
@@ -244,5 +245,80 @@ describe('a controller publication saved under a pairing that has since ended', 
     const saved = JSON.parse(fs.readFileSync(path.join(state.base, 'dispatcher-federation.json'), 'utf8'));
     expect(saved.controllers.desk).toMatchObject({ agentId: 'controller-desk' });
     expect(saved.controllers.laptop).toMatchObject({ agentId: 'controller-laptop' });
+  });
+});
+
+describe('controller replica using the existing federation file and atomic writer (#5469)', () => {
+  const here = Array(32).fill('aa').join(':'), there = Array(32).fill('bb').join(':'), removed = Array(32).fill('cc').join(':');
+  const owner: FederationControllerReplicaHost = {
+    self: () => here, local: localFederationController, learn: learnFederationController, onLocalChanged: () => () => {},
+    publication: () => {
+      const epoch = { sender: state.selfPairing, receiver: state.peers[0]?.pairingId ?? 'legacy' };
+      return { epoch, current: () => state.selfPairing === epoch.sender && state.peers.some(p => p.fingerprint === there && p.pairingId === epoch.receiver) };
+    },
+  };
+  const request = (controller = info('controller-there')) => ({ version: 1, records: [{ machine: there, controller }], epoch: { sender: 'peer-pairing', receiver: 'self' } });
+  beforeEach(() => {
+    state.peers = [{ ...peer(there), pairingId: 'peer-pairing' }];
+    resetAllSettingsStoresForTests();
+  });
+
+  it('loads today\'s file unchanged, retains absent/stale records, and does not resurrect their authority', async () => {
+    const file = path.join(state.base, 'dispatcher-federation.json');
+    const saved = { controllers: {
+      [there]: { ...info('current-controller'), pairingId: 'peer-pairing', ownPairingId: 'self' },
+      [removed]: { ...info('removed-controller'), pairingId: 'old-pairing', ownPairingId: 'self' },
+      legacy: { ...info('legacy-controller') },
+      stale: { ...info('stale-controller'), pairingId: 'old-pairing', ownPairingId: 'earlier-self' },
+    } };
+    const bytes = JSON.stringify(saved, null, 2) + '\n';
+    fs.writeFileSync(file, bytes); resetAllSettingsStoresForTests();
+    expect(remoteFederationController(there)?.agentId).toBe('current-controller');
+    expect(remoteFederationController(removed)).toBeUndefined();
+    const response = await receiveFederationController(there, { version: 1, epoch: request().epoch }, () => true, owner);
+    expect(response.records).toEqual([{ machine: here, controller: localFederationController() }]);
+    expect(fs.readFileSync(file, 'utf8')).toBe(bytes);
+    await receiveFederationController(there, request(), () => true, owner);
+    const next = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const key of [removed, 'legacy', 'stale']) expect(next.controllers[key]).toEqual(saved.controllers[key as keyof typeof saved.controllers]);
+    expect(remoteFederationController(removed)).toBeUndefined();
+  });
+
+  it('deduplicates alternating legacy and replica publications without an echo or extra durable save', async () => {
+    await learnFederationController(there, info('same-controller'));
+    const changed = vi.fn(), off = watchFederation(changed);
+    const file = path.join(state.base, 'dispatcher-federation.json'), before = fs.readFileSync(file, 'utf8');
+    try {
+      await receiveFederationController(there, request(info('same-controller')), () => true, owner);
+      await learnFederationController(there, info('same-controller'));
+      await receiveFederationController(there, request(info('same-controller')), () => true, owner);
+      expect(changed).not.toHaveBeenCalled();
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    } finally { off(); }
+  });
+
+  it('rechecks current() during the real atomic save and leaves both disk and bindings unchanged on revocation', async () => {
+    await learnFederationController(there, info('before-controller'));
+    const file = path.join(state.base, 'dispatcher-federation.json'), before = fs.readFileSync(file, 'utf8');
+    let written!: () => void, release!: () => void;
+    const atWrite = new Promise<void>(resolve => { written = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const open = fs.promises.open.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]).includes('dispatcher-federation.json.tmp-')) { written(); await gate; }
+      return handle;
+    });
+    let current = true;
+    const pending = receiveFederationController(there, request(), () => current, owner);
+    // Attach the rejection assertion before allowing the pending save to settle.
+    const refused = expect(pending).rejects.toThrow('pairing changed');
+    try {
+      await atWrite; current = false; state.peers = []; release(); await refused;
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(remoteFederationController(there)).toBeUndefined();
+      state.peers = [{ ...peer(there), pairingId: 'replacement-pairing' }];
+      expect(remoteFederationController(there)).toBeUndefined();
+    } finally { release(); spy.mockRestore(); }
   });
 });
