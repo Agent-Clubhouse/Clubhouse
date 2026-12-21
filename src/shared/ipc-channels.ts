@@ -1,5 +1,3 @@
-import { operationIpcChannel } from './annex-operation-binding';
-
 /** Agent Artifacts: native guest data bridge and separate trusted host UI operations. */
 export const AGENT_ARTIFACT_IPC = {
   DOCUMENT: 'agent-artifact:document', DATA: 'agent-artifact:data', DELTA: 'agent-artifact:delta',
@@ -693,7 +691,7 @@ export const IPC = {
     GP_SET_AUTOMATIC_MEMBERSHIP: 'annex-client:gp-set-automatic-membership',
     GP_CREATE_HOSTS: 'annex-client:gp-create-hosts',
     GP_CREATE_ON_HOST: 'annex-client:gp-create-on-host',
-    HOST_AVAILABILITY: operationIpcChannel('host-availability'),
+    HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     AGENT_ICON: 'annex-client:agent-icon',
     CHECKPOINT_OPERATION: 'annex-client:checkpoint-operation',

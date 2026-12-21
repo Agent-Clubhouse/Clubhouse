@@ -418,7 +418,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/preload/index.ts","sha256":"4fa63f45c3ce481953570012f51df3b3d39388293dc5eb1db2b6a26b31a171a0"},
     {"file":"test/bridge-mock.ts","sha256":"7c8ff7eed99591ea12f2a05ae2a07a65146a89acb123ab4961335efc731a1323"},
     {"file":"webpack.main.config.ts","sha256":"b25fbc19f0345fccff41ad14d88372eef7450e7f3d9141d8d93715326874b175"},
-    {"file":"src/shared/ipc-channels.ts","sha256":"e7a7ce9401f825a29f7fa5a2bc1e6260879719f1320faefe052a589d6a975dff"},
+    {"file":"src/shared/ipc-channels.ts","sha256":"bbc6561cd5292bc7321f4d575eed0357f4ba4b8555c58d3201960d1bfb1289c6"},
     {"file":"src/shared/remote-parity-inventory.ts","sha256":"f721e14f42b96a33aaef91ed414a837d5c29a067d825d7d9bab9dd7228b06e78"},
     {"file":"src/main/services/agent-artifact-sandbox.ts","sha256":"b85d014ac1d157e2a4d8f36d3b1a23d90939095dd4c29546d60422602e69342e"},
     {"file":"src/main/services/agent-artifact/validation.ts","sha256":"594c62f473bbc720e40fcd701bdb915a2a73799db75c84b74cd1dff708888bd4"},

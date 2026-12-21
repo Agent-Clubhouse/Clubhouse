@@ -83,7 +83,7 @@ export function operationIpcChannel<Family extends string>(family: Family): `ann
 }
 
 export function bindOperationIpc<Handler>(
-  family: string, register: (channel: string, handler: Handler) => void, handler: Handler, expectedChannel: string,
+  family: string, register: (channel: string, handler: NoInfer<Handler>) => void, handler: Handler, expectedChannel: string,
 ): void {
   const channel = operationIpcChannel(family);
   if (channel !== expectedChannel) throw new Error(`Operation IPC drift: ${family}`);
