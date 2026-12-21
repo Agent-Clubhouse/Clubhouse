@@ -14,7 +14,7 @@ Plugins declare the permissions they need in their manifest, and Clubhouse uses 
 | **agents.free-agent-mode** | Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated, requires `agents`) |
 | **notifications** | Show notices, errors, confirmations, input prompts, open URLs |
 | **storage** | Persistent data storage (project, project-local, global scopes) |
-| **navigation** | Focus agents and switch project tabs |
+| **navigation** | Focus agents and navigate plugin views |
 | **projects** | List open projects, get active project info |
 | **commands** | Register and execute commands |
 | **events** | Subscribe to the application event bus |

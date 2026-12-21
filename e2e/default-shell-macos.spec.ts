@@ -42,6 +42,8 @@ test.afterAll(async () => {
 
 test('the title bar leaves room for the traffic lights and drags the window', async () => {
   const titleBar = w.locator('[data-testid="chrome-title-bar"]');
+  await expect(titleBar.locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+  await expect(w.getByTestId('title-more')).toHaveCount(0);
   await expect(titleBar).toHaveCSS('padding-left', '78px');
   await expect(titleBar).toHaveCSS('-webkit-app-region', 'drag');
   const box = await w.locator('[data-testid="chrome-sidebar-toggle"]').boundingBox();

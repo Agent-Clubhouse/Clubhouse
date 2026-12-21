@@ -1,3 +1,4 @@
+
 import { createHash } from 'node:crypto';
 import { reviewApprovalView } from '../../../../shared/approval-routing';
 import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
@@ -46,6 +47,7 @@ const current = vi.hoisted(() => ({
   gitCalls: [] as string[][],
 }));
 
+vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('electron', async (original) => {
   const real = await original<typeof import('electron')>();
   return {
@@ -69,6 +71,24 @@ vi.mock('fs/promises', async (original) => {
   const real = await original<typeof import('fs/promises')>();
   return {
     ...real,
+    open: async (...params: Parameters<typeof real.open>) => {
+      const handle = await real.open(...params);
+      const writeFile = handle.writeFile.bind(handle);
+      const close = handle.close.bind(handle);
+      let wrote = false;
+      handle.writeFile = async (...args: Parameters<typeof handle.writeFile>) => {
+        await writeFile(...args);
+        wrote = true;
+      };
+      handle.close = async () => {
+        await close();
+        if (wrote) {
+          wrote = false;
+          await current.afterWrite?.(String(params[0]));
+        }
+      };
+      return handle;
+    },
     rename: async (...params: Parameters<typeof real.rename>) => {
       await real.rename(...params);
       await current.afterRename?.(String(params[0]), String(params[1]));
@@ -741,7 +761,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     let staged = false;
     let changedHistory: string | undefined;
     current.afterWrite = async file => {
-      if (!path.basename(file).startsWith('projects.json.tmp.')) return;
+      if (!path.basename(file).startsWith('.projects.json.tmp-')) return;
       staged = true;
       if (change === 'directory') {
         fs.renameSync(destination, path.join(path.dirname(destination), `${path.basename(destination)}-review-original`));
@@ -1530,7 +1550,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
         if (boundary === 'backup-write' && to === mainFile) await substitute();
       };
       current.afterWrite = async (file) => {
-        if (boundary === 'backup-rename' && file.startsWith(backupFile + '.tmp.')) await substitute();
+        if (boundary === 'backup-rename' && path.dirname(file) === path.dirname(backupFile) && path.basename(file).startsWith('.agents.json.bak.tmp-')) await substitute();
       };
       const result = await call('create_managed_agent', args);
       current.afterRename = undefined;

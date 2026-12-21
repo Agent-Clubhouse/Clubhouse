@@ -1,3 +1,4 @@
+import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 /** Disposable native catalog/state/config/grant writers; external operations, audit and tool notices inert. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -8,7 +9,7 @@ import * as path from 'path';
 const f = vi.hoisted(() => ({ home: '', surface: 'system', contextCatalog: false, rename: vi.fn(), deny: vi.fn(() => { throw new Error('External action outside template fixture'); }), grants: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: () => f.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: f.deny, execSync: f.deny, execFile: f.deny, execFileSync: f.deny, spawn: f.deny }));
-vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: { ...actual.promises, rename: f.rename }, watch: vi.fn() }; });
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: await import('fs/promises'), watch: vi.fn() }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: f.rename }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: () => f.contextCatalog ? Promise.resolve({ id: 'copilot-cli', getContextWindowOptions: async () => ({ configurable: true, kind: 'tier', label: 'Context', description: 'Tier', defaultLabel: 'CLI default', choices: [{ id: 'long_context', label: 'Long context' }], defaultTokens: null, maxTokens: null, costNote: '', applies: ['launch', 'resume'] }) }) : f.deny() }));
@@ -254,10 +255,9 @@ it('pins the real Electron settings directory independently of library/project m
 
 it('refuses the native primary rename after the original authority retires during the consumer temp write, including later unscoped drains', async () => {
   const source = await open(), before = await fsp.readFile(primary, 'utf8');
-  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
-  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (String(args[0]).startsWith(primary + '.tmp.')) { retired = true; active = false; }
+  let retired = false;
+  const stagedWrite = spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.dirname(args[0]) === path.dirname(primary) && path.basename(args[0]).startsWith('.agents.json.tmp-')) { retired = true; active = false; }
   });
   const result = await source.apply(request('push'), current, authority);
   expect(retired).toBe(true); expect(result).toMatchObject({ applied: true, result: { complete: false } });
@@ -265,11 +265,11 @@ it('refuses the native primary rename after the original authority retires durin
   expect(peekCachedDurableConfig(root, 'one')?.model).toBe('old-model'); expect(peekCachedDurableConfig(root, 'two')?.model).toBe('old-model');
   expect(await fsp.readFile(primary, 'utf8')).toBe(before);
   expect(f.rename.mock.calls.filter(([, to]) => String(to) === primary)).toHaveLength(0);
-  expect((await fsp.readdir(path.dirname(primary))).filter(name => name.startsWith('agents.json.tmp.'))).toEqual([]);
-  const writes = vi.mocked(fsp.writeFile).mock.calls.length;
+  expect((await fsp.readdir(path.dirname(primary))).filter(name => name.startsWith('.agents.json.tmp-'))).toEqual([]);
+  const writes = stagedWrite.mock.calls.length;
   await expect(flushAgentConfig(root)).resolves.toBeUndefined();
   await expect(flushAllAgentConfigs()).resolves.toBeUndefined();
-  expect(vi.mocked(fsp.writeFile)).toHaveBeenCalledTimes(writes); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
+  expect(stagedWrite).toHaveBeenCalledTimes(writes); expect(await fsp.readFile(primary, 'utf8')).toBe(before);
   await updateDurableConfig(root, 'one', { mission: 'Local edit after refusal' }); await flushAgentConfig(root);
   const saved = JSON.parse(await fsp.readFile(primary, 'utf8'));
   expect(saved[0].mission).toBe('Local edit after refusal'); expect(saved.map((row: { model: string }) => row.model)).toEqual(['old-model', 'old-model']);
@@ -277,9 +277,9 @@ it('refuses the native primary rename after the original authority retires durin
 });
 it('checks the original authority when the accepted consumer write is queued, before creating a temp file', async () => {
   opened = await capture({ flush: async project => { active = false; await flushAgentConfig(project); } })({ templateId: id }, current);
-  const before = await fsp.readFile(primary, 'utf8'), write = vi.spyOn(fsp, 'writeFile');
+  const before = await fsp.readFile(primary, 'utf8'), write = spyOnAtomicFileWrites(fsp);
   expect(await opened.apply(request('push'), current, authority)).toMatchObject({ applied: true, result: { complete: false } });
-  expect(write.mock.calls.filter(([file]) => String(file).startsWith(primary + '.tmp.'))).toHaveLength(0);
+  expect(write.mock.calls.filter(([file]) => path.dirname(String(file)) === path.dirname(primary) && path.basename(String(file)).startsWith('.agents.json.tmp-'))).toHaveLength(0);
   expect(await fsp.readFile(primary, 'utf8')).toBe(before);
 });
 it('retains the original commit fence for a debounced setup write after an authority-retiring synchronous listener', async () => {
@@ -315,10 +315,9 @@ it.each(['sandbox', 'approvalPolicy'] as const)('retires the primary %s witness 
 });
 
 it('preserves a later local field accepted during the refused remote temp write while retiring only the remote delta', async () => {
-  const source = await open(), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
-  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (!retired && String(args[0]).startsWith(primary + '.tmp.') && String(args[1]).includes('new-model')) {
+  const source = await open(); let retired = false;
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (!retired && path.dirname(args[0]) === path.dirname(primary) && path.basename(args[0]).startsWith('.agents.json.tmp-') && String(args[1]).includes('new-model')) {
       retired = true; await updateDurableConfig(root, 'one', { mission: 'Local while remote write waits' }); active = false;
     }
   });
@@ -346,10 +345,9 @@ it('keeps an earlier consumer project committed while retiring only the later re
   const rows = JSON.parse(await fsp.readFile(primary, 'utf8')); await fsp.writeFile(primary, JSON.stringify([rows[0]])); await fsp.writeFile(secondPrimary, JSON.stringify([rows[1]]));
   await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }, { id: 'second-project', name: 'Second project', path: secondRoot, addedAt: '2026-01-01T00:00:00.000Z' }] }));
   const source = await open(), change = { ...request('push'), consumers: [{ projectId: 'project', agentId: 'one' }, { projectId: 'second-project', agentId: 'two' }] };
-  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises'); let retired = false;
-  vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (String(args[0]).startsWith(secondPrimary + '.tmp.') && String(args[1]).includes('new-model')) { retired = true; active = false; }
+  let retired = false;
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.dirname(args[0]) === path.dirname(secondPrimary) && path.basename(args[0]).startsWith('.agents.json.tmp-') && String(args[1]).includes('new-model')) { retired = true; active = false; }
   });
   // Only the push's own ordered drains may write. A slow run otherwise lets the 100ms debounce start the second
   // project's refused write, which apply does not await and the flush below would then join and reject with (#5139).

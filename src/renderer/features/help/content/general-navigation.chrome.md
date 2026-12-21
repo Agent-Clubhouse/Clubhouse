@@ -4,9 +4,9 @@ Clubhouse has a sidebar and a pane, with a title bar above them. What you select
 
 ## Title bar
 
-The tabs belong to the active project. **Agents** comes first, then plugin tabs such as Terminal, Files and Git. `⌘1` to `⌘9` select them in order. Tabs that don't fit go in a menu that lists them by recent use, and the tab you're on always stays visible. The breadcrumb shows where you are.
+The breadcrumb shows where you are. The **Panel** button opens or closes the active agent's panel (`⌘\`). With a canvas open, its name switches between canvases and offers **All canvases**.
 
-The New agent page, the Dispatcher, Settings, Help and app-wide views such as Canvas have no tabs.
+Project tabs have moved to the agent panel rail or the left navigation. Canvas opens from **Canvas** beside **Group Projects**.
 
 The button at the left of the title bar shows or hides the sidebar (`⌘B`).
 
@@ -45,13 +45,15 @@ Hover a project for **Pin to top**, **+** to start an agent in it, and its menu.
 
 Inside a project, sleeping agents fold into a **sleeping** row. It closes again a few seconds after you move away. The pin beside it, **Keep open**, keeps it open for that project. Finished quick agents fold into their own row, with **Clear all**.
 
-## Lists, Settings and Help in the sidebar
+## Agent panel and rail
 
-Some tabs have a list of their own, such as Files and Git. Opening one swaps the project tree for that list, with **Agents / Files** at the top. Settings and Help work the same way. Click **Agents**, press `Esc` in the sidebar, or press `⌘1` to get the tree back. **Needs you** shrinks to one line while a list fills the sidebar.
+Select a durable agent to see a 40px rail on the right of its chat: **Files** (`⌘1`), **Changes** (`⌘2`), **Terminal** (`⌘3`), **Browser** (`⌘4`) and **Artifacts** (`⌘5`). Click an icon to open that surface. Click the lit icon again to close the panel; the rail stays visible. `⌘\` and the title-bar **Panel** button also toggle it.
 
-## What the tabs point at
+Files, Changes and Terminal use this agent's worktree. Each agent keeps its panel width, open state, surface and inner tabs. Terminal and Browser have **+** buttons for new tabs. Drag the divider to resize; **Expand** fills the pane. In a narrow window the panel overlays the chat; **Pin** returns to a split when there is room. Activity on a hidden surface adds a dot.
 
-The sidebar selection decides what Terminal, Files and Git point at. Select an agent and they open in its worktree. Select the project's name and they open at the project root. Picking another agent keeps you on the same tab.
+The Dispatcher offers **Browser** (`⌘4`) and **Artifacts** (`⌘5`) only. The rail is hidden in Canvas, Group Projects, Settings, Help, New agent and views without an eligible agent; panel shortcuts do nothing there. Settings and Help keep their sidebar navigators. Closing either returns to the agent tree.
+
+Saved title-bar tabs fall back to agent chat with the panel closed. Saved tab state, plugin settings and canvas data are kept.
 
 ## Agent details
 
@@ -70,14 +72,15 @@ Press `⌘N` to give a quick agent a one-line job in the project you're looking 
 | Action | Shortcut |
 |--------|----------|
 | Open the command palette | `⌘K` |
-| Select a title-bar tab | `⌘1` to `⌘9` |
+| Pick a panel surface | `⌘1` to `⌘5` |
+| Show or hide the panel | `⌘\` |
 | Switch agent, in sidebar order | `⌥⌘1` to `⌥⌘9` |
 | Show or hide agent details | `⌥⌘D` |
 | Show or hide the sidebar | `⌘B` |
 | Open Settings | `⌘,` |
 | Open Help | `⇧⌘/` |
 
-Each project remembers its last tab and selected agent, so switching back picks up where you left off.
+Each project remembers its selected agent. Each agent keeps its own panel state.
 
 ## The classic layout
 

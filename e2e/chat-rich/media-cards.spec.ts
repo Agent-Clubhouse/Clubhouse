@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import * as path from 'path';
 import { CHAT_MEDIA, md, type ScriptStep } from '../../src/main/orchestrators/adapters/testing/chat-script';
-import { clickExplorerTab } from '../smoke-helpers';
+import { openSettings, closeSettings } from '../smoke-helpers';
 import { chatDom, openRichChat, TURN_TIMEOUT, type RichChat } from './harness';
 
 /**
@@ -240,12 +240,12 @@ test('claude: a playing card that leaves the transcript stops, and resumes where
   await expect.poll(async () => (await playerState(card))?.at ?? 0, { timeout: TURN_TIMEOUT }).toBeGreaterThan(afterScroll.at + 0.3);
   const playedTo2 = (await playerState(card))!.at;
 
-  // Closing the transcript (another tab) unmounts it too.
-  await clickExplorerTab(session.electronApp, session.window, 'explorer-tab-plugin:files');
+  // Settings unmounts the transcript; panel surfaces keep chat mounted.
+  await openSettings(session.window);
   await expect(session.chat).toHaveCount(0, { timeout: TURN_TIMEOUT });
   expect(await playingMedia(session.window)).toBe(0);
 
-  await clickExplorerTab(session.electronApp, session.window, 'explorer-tab-agents');
+  await closeSettings(session.window);
   await expect(session.chat).toBeVisible({ timeout: TURN_TIMEOUT });
   // A fresh stream opens on the latest messages; turn 1 is in the older window.
   await session.window.getByTestId('chat-window-older').click();

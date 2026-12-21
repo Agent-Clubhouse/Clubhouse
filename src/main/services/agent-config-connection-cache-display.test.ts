@@ -20,7 +20,7 @@ vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: m.external }));
 vi.mock('./agent-runtime/chat-media-retention', () => ({ removeAgentChatMedia: m.external }));
 vi.mock('./helper-auto-state', () => ({ forgetAutoHelper: m.external }));
 vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: m.external }));
-vi.mock('fs', async (original) => { const actual = await original<typeof import('fs')>(); return { ...actual,
+vi.mock('fs', async (original) => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: await import('fs/promises'),
   statSync: vi.fn(actual.statSync), readFileSync: vi.fn(actual.readFileSync), lstatSync: vi.fn(actual.lstatSync), existsSync: vi.fn(actual.existsSync),
   watch: vi.fn(() => { const watcher = { on: vi.fn(() => watcher), close: vi.fn() }; return watcher; }),
 }; });

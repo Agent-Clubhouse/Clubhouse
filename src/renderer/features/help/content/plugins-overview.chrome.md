@@ -6,17 +6,17 @@ Plugins add views, commands and tools to Clubhouse.
 
 | Scope | Where it shows up | Works with |
 |-------|-------------------|------------|
-| **Project** | A tab in the title bar, in each project where it's turned on | That project's files, Git and agents |
+| **Project** | A panel rail surface or a left-nav view, in each project where it's turned on | That project's files, Git and agents |
 | **App** | The row under Search, beside Canvas, or an icon in the sidebar footer | Everything, not tied to a project |
 | **Dual** | Both | Either |
 
-A project tab with its own list, such as Files or Git, swaps the sidebar to that list while it's open. Tabs that fill the pane, such as Canvas, keep the agent tree. App plugins that don't fit beside Canvas go in that row's **More** menu.
+Existing `sidebar-content` plugin tabs become agent panel rail surfaces below the divider. Existing `full` tabs become left-nav rows and keep the agent tree. Plugin settings carry over. Canvas has its own left-nav row beside Group Projects. App plugins that don't fit beside Canvas go in **More app views**.
 
 ## Built-in plugins
 
 | Plugin | What it does |
 |--------|--------------|
-| **Terminal** | A shell for the selected agent's worktree or the project root |
+| **Terminal** | Shell tabs in each durable agent's Terminal panel |
 | **Files** | A file browser with an editor, Markdown preview and images |
 | **Git** | Status, diffs, commits and branches for the selected agent or project |
 | **Browser** | A web browser inside the pane |
@@ -65,7 +65,7 @@ A plugin that adds instructions or MCP servers for agents adds them as parts in 
 
 ## Badges
 
-Plugins can put a count or a dot on their title-bar tab. Turn plugin badges off in **Settings > Notifications & alerts**.
+Panel rail icons can show a dot for activity on a hidden surface. Classic plugin badge preferences remain in **Settings > Notifications & alerts**.
 
 ## Plugin settings
 

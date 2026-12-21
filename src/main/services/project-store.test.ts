@@ -1,19 +1,27 @@
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { app } from 'electron';
 
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn(),
-  mkdir: vi.fn(),
-  readdir: vi.fn(() => Promise.resolve([])),
-  unlink: vi.fn(),
-  copyFile: vi.fn(),
-  rename: vi.fn(),
-  realpath: vi.fn((p: string) => Promise.resolve(p)),
-  stat: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
+  promises: await import('fs/promises'),
 }));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    mkdir: vi.fn(),
+    readdir: vi.fn(() => Promise.resolve([])),
+    unlink: vi.fn(),
+    copyFile: vi.fn(),
+    rename: vi.fn(),
+    realpath: vi.fn((p: string) => Promise.resolve(p)),
+    stat: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
+  });
+});
 
 vi.mock('./finished-quick-agents-store', () => ({
   moveFinishedQuickAgents: vi.fn(),
@@ -142,18 +150,18 @@ describe('Windows project registry replacement', () => {
     expect(fsp.writeFile).toHaveBeenCalledTimes(1);
     expect(fsp.unlink).not.toHaveBeenCalled();
     const staged = vi.mocked(fsp.writeFile).mock.calls[0][0];
-    expect(String(staged)).toContain('projects.json.tmp.');
+    expect(String(staged)).toContain('.projects.json.tmp-');
     for (const args of vi.mocked(fsp.rename).mock.calls) expect(args).toEqual([staged, STORE_PATH]);
     expect(projectRegistryMutationState().pending).toBe(false);
   });
 
-  it('stops after five failed attempts and propagates the original error', async () => {
+  it('stops after seven failed attempts and propagates the original error', async () => {
     const busy = Object.assign(new Error('still held'), { code: 'EPERM' });
     vi.mocked(fsp.rename).mockRejectedValue(busy);
     const failed = expect(update('proj_retry', { displayName: 'Changed' })).rejects.toBe(busy);
     await vi.runAllTimersAsync();
     await failed;
-    expect(fsp.rename).toHaveBeenCalledTimes(5);
+    expect(fsp.rename).toHaveBeenCalledTimes(7);
     expect(fsp.writeFile).toHaveBeenCalledTimes(1);
     expect(projectRegistryMutationState().pending).toBe(false);
   });
@@ -949,8 +957,8 @@ describe('reorder', () => {
       ).rejects.toThrow('authorization_revoked');
       expect(fsp.writeFile).toHaveBeenCalledTimes(1);
       expect(fsp.rename).not.toHaveBeenCalled();
-      expect(fsp.unlink).toHaveBeenCalledTimes(1);
-      expect(fsp.unlink).toHaveBeenCalledWith(vi.mocked(fsp.writeFile).mock.calls[0][0]);
+      expect(fsp.rm).toHaveBeenCalledTimes(1);
+      expect(fsp.rm).toHaveBeenCalledWith(vi.mocked(fsp.writeFile).mock.calls[0][0], { force: true });
       expect(listener).not.toHaveBeenCalled();
     } finally {
       unsub();
@@ -1853,8 +1861,8 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
     });
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any) => {
       const basename = path.basename(String(p));
-      // For atomic writes, temp files have names like "projects.json.tmp.xyz"
-      if (basename.startsWith('projects.json')) {
+      // For atomic writes, temp files have names like ".projects.json.tmp-xyz"
+      if (basename.startsWith('.projects.json.tmp-')) {
         callOrder.push(`writeFile:projects.json`);
       } else {
         callOrder.push(`writeFile:${basename}`);
@@ -1883,8 +1891,8 @@ describe('LB-SP-007: icon-before-JSON atomicity in remove()', () => {
     });
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any) => {
       const basename = path.basename(String(p));
-      // For atomic writes, temp files have names like "projects.json.tmp.xyz"
-      if (basename.startsWith('projects.json')) {
+      // For atomic writes, temp files have names like ".projects.json.tmp-xyz"
+      if (basename.startsWith('.projects.json.tmp-')) {
         callOrder.push(`writeFile:projects.json`);
       } else {
         callOrder.push(`writeFile:${basename}`);
@@ -1921,8 +1929,8 @@ describe('icon publication before safe cleanup in update()', () => {
     });
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any) => {
       const basename = path.basename(String(p));
-      // For atomic writes, temp files have names like "projects.json.tmp.xyz"
-      if (basename.startsWith('projects.json')) {
+      // For atomic writes, temp files have names like ".projects.json.tmp-xyz"
+      if (basename.startsWith('.projects.json.tmp-')) {
         callOrder.push(`writeFile:projects.json`);
       } else {
         callOrder.push(`writeFile:${basename}`);
@@ -1953,8 +1961,8 @@ describe('icon publication before safe cleanup in update()', () => {
     });
     vi.mocked(fsp.writeFile).mockImplementation(async (p: any) => {
       const basename = path.basename(String(p));
-      // For atomic writes, temp files have names like "projects.json.tmp.xyz"
-      if (basename.startsWith('projects.json')) {
+      // For atomic writes, temp files have names like ".projects.json.tmp-xyz"
+      if (basename.startsWith('.projects.json.tmp-')) {
         callOrder.push(`writeFile:projects.json`);
       } else {
         callOrder.push(`writeFile:${basename}`);
@@ -2018,7 +2026,7 @@ describe('Atomic write and backup recovery', () => {
     expect(vi.mocked(fsp.copyFile)).toHaveBeenCalledWith(STORE_PATH, BACKUP_PATH);
     // Verify that writeFile was called with a temp file
     const writes = vi.mocked(fsp.writeFile).mock.calls;
-    const hasTempWrite = writes.some((call) => String(call[0]).includes('.tmp.'));
+    const hasTempWrite = writes.some((call) => String(call[0]).includes('.tmp-'));
     expect(hasTempWrite).toBe(true);
   });
 
@@ -2036,7 +2044,7 @@ describe('Atomic write and backup recovery', () => {
 
     // Verify that rename was called (atomic move)
     expect(vi.mocked(fsp.rename)).toHaveBeenCalledWith(tempFilePath, STORE_PATH);
-    expect(tempFilePath).toMatch(/\.tmp\./);
+    expect(path.basename(tempFilePath)).toMatch(/^\.projects\.json\.tmp-\d+-\d+$/);
     expect(project.name).toBe('new-project');
     expect(project.path).toBe('/Users/me/new-project');
   });
@@ -2627,5 +2635,42 @@ describe('a read that fails is not a damaged file (#4474)', () => {
 
     expect(files.get(STORE_PATH)).toBe('{damaged');
     expect(files.get(BACKUP_PATH)).toBe(registry(one, two));
+  });
+});
+
+describe('project registry atomic replacement (#4401)', () => {
+  beforeEach(() => {
+    mockStoreFile({ version: 1, projects: [{ id: 'proj_atomic', name: 'Atomic', path: '/atomic' }] });
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+  });
+
+  it('flushes and closes the exclusive staging handle before rename and carries the old mode', async () => {
+    vi.mocked(fsp.stat).mockImplementation(async (_file, options) => {
+      if (options?.bigint) throw Object.assign(new Error('no cached version'), { code: 'ENOENT' });
+      return { mode: 0o640 } as Awaited<ReturnType<typeof fsp.stat>>;
+    });
+    vi.mocked(fsp.rename).mockImplementation(async (from) => {
+      const index = vi.mocked(fsp.open).mock.calls.findIndex(([file]) => String(file) === String(from));
+      expect(index).toBeGreaterThanOrEqual(0);
+      const handle = await vi.mocked(fsp.open).mock.results[index].value;
+      expect(handle.sync).toHaveBeenCalledTimes(1);
+      expect(handle.close).toHaveBeenCalledTimes(1);
+    });
+    await update('proj_atomic', { displayName: 'Saved' });
+    const mode = process.platform === 'win32' ? 0o666 : 0o640;
+    expect(fsp.open).toHaveBeenCalledWith(expect.stringContaining('.projects.json.tmp-'), 'wx', mode);
+  });
+
+  it('removes staging bytes after rename fails without a caller precondition', async () => {
+    const staging = new Map<string, string>();
+    vi.mocked(fsp.writeFile).mockImplementation(async (file, body) => { staging.set(String(file), String(body)); });
+    vi.mocked(fsp.rm).mockImplementation(async (file) => { staging.delete(String(file)); });
+    const failure = Object.assign(new Error('rename refused'), { code: 'EIO' });
+    vi.mocked(fsp.rename).mockRejectedValue(failure);
+    await expect(update('proj_atomic', { displayName: 'Saved' })).rejects.toBe(failure);
+    expect(staging.size).toBe(0);
+    expect(fsp.rm).toHaveBeenCalledWith(expect.stringContaining('.projects.json.tmp-'), { force: true });
   });
 });

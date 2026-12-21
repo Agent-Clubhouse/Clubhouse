@@ -9,7 +9,8 @@ export const PANEL_SURFACES = ['files', 'changes', 'terminal', 'browser', 'artif
 export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string; allowedSurfaces?: readonly PanelSurface[] }
 export interface ChangedLines { startLine: number; endLine: number }
-export interface PanelTab { artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+export interface PanelFileLocation { line: number; column?: number }
+export interface PanelTab { location?: PanelFileLocation; artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
@@ -91,7 +92,7 @@ interface PanelStore {
   update: (scope: AgentPanelScope, patch: Partial<AgentPanelState>) => void;
   toggle: (scope: AgentPanelScope, surface?: PanelSurface) => void;
   markChanged: (scope: AgentPanelScope, surface: PanelSurface) => void;
-  openFile: (scope: AgentPanelScope, path: string) => void;
+  openFile: (scope: AgentPanelScope, path: string, location?: PanelFileLocation) => void;
   setFileFollow: (scope: AgentPanelScope, follow: boolean) => void;
   agentEdited: (scope: AgentPanelScope, path: string, lines: ChangedLines[]) => void;
 }
@@ -118,11 +119,11 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     if (current.open && current.surface === surface) return;
     get().update(scope, { changed: { ...current.changed, [surface]: true } });
   },
-  openFile: (scope, path) => {
+  openFile: (scope, path, location) => {
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
     const files = current.innerTabs.files ?? { tabs: [], activeTab: null };
     const tabs = files.tabs.some(t => t.id === path) ? files.tabs : [...files.tabs, { id: path, title: path, follow: true }];
-    get().update(scope, { innerTabs: { ...current.innerTabs, files: { activeTab: path, tabs: tabs.map(t => t.id === path ? { ...t, changed: false } : t) } } });
+    get().update(scope, { innerTabs: { ...current.innerTabs, files: { activeTab: path, tabs: tabs.map(t => t.id === path ? { ...t, changed: false, location } : t) } } });
   },
   setFileFollow: (scope, follow) => {
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
@@ -137,7 +138,7 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
     const showing = current.open && current.surface === 'files';
     const follow = existing?.follow !== false;
     const next = { id: path, title: path, ...existing, follow, changed: !showing || !follow,
-      changedLines: lines, revision: (existing?.revision ?? 0) + 1 };
+      location: follow ? undefined : existing?.location, changedLines: lines, revision: (existing?.revision ?? 0) + 1 };
     get().update(scope, {
       innerTabs: { ...current.innerTabs, files: { tabs: existing ? files.tabs.map(t => t.id === path ? next : t) : [...files.tabs, next],
         activeTab: showing && follow ? path : files.activeTab } },

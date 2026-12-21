@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
+import { isNewLayout } from './layout';
+import { assertRunLayout, clickExplorerTab, openCanvasFilePreview } from './smoke-helpers';
 
 // Exercise the real lazy-loaded Mermaid bundle in Electron: component tests
 // mock Mermaid and cannot catch packaging or browser API incompatibilities.
@@ -19,9 +20,13 @@ test('markdown preview renders diagrams and preserves invalid source', async () 
     }, fixturePath);
 
     await window.getByTestId('nav-add-project').click();
-    await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:files');
-    // The Files tree: the accessory column on classic, the sidebar on the new layout.
-    await window.locator('[role="treeitem"][data-path$="diagrams.md"]').click();
+    if (await isNewLayout(window)) {
+      await openCanvasFilePreview(window);
+      await window.locator('[title="diagrams.md"]').click();
+    } else {
+      await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:files');
+      await window.locator('[role="treeitem"][data-path$="diagrams.md"]').click();
+    }
 
     const diagrams = window.getByTestId('mermaid-diagram');
     await expect(diagrams).toHaveCount(4, { timeout: 30_000 });

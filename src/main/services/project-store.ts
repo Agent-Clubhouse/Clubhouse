@@ -1,3 +1,4 @@
+import { replaceFile, type CommitPrecondition } from '../util/atomic-file';
 import { constants as fsConstants } from 'fs';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from './remote-management-authority';
@@ -605,25 +606,6 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   return store;
 }
 
-// Windows scanners can briefly hold the destination without delete sharing.
-// Retain the same staged bytes and atomic replacement; never unlink the target.
-const STORE_RENAME_DELAYS_MS = [50, 100, 200, 400];
-const STORE_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-async function renameStore(from: string, to: string, beforeCommit?: () => void): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    beforeCommit?.();
-    try {
-      await fsp.rename(from, to);
-      return;
-    } catch (error) {
-      const delay = STORE_RENAME_DELAYS_MS[attempt];
-      if (process.platform !== 'win32' || delay === undefined
-        || !STORE_RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '')) throw error;
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
-
 async function writeStore(
   store: ProjectStoreV1,
   beforeCommit?: () => void,
@@ -659,24 +641,22 @@ async function writeStoreInner(
 
   // Atomic write: write to temp file then rename — prevents partial/corrupt
   // files if the process crashes mid-write.
-  const tmpPath = storePath + '.tmp.' + randomUUID().slice(0, 8);
   await persist.timed('projects', async () => {
     const body = JSON.stringify(store, null, 2);
     beforeCommit?.();
-    if (retirement) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    else await fsp.writeFile(tmpPath, body, 'utf-8');
-    try {
+    let staged: ReturnType<typeof retirementFileWitness> | undefined;
+    const precondition: CommitPrecondition | undefined = beforeCommit || retirement ? {
+      prepare: async () => {},
+      staged: retirement ? (file) => {
+        staged = retirementFileWitness(file, RETIREMENT_REGISTRY_MAX_BYTES);
+        if (!staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
+      } : undefined,
       // Guarded callers retain their exact evidence through every native rename attempt.
-      const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
-      if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
-      await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
-      lastGood = { storePath, text: body };
-      listed = null;
-    } catch (err) {
-      // telemetry-exempt: best-effort cleanup of staged temp file before rethrowing the commit failure
-      try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: staged temp file may already be gone */ }
-      throw err;
-    }
+      check: () => { staged?.check(); beforeCommit?.(); },
+    } : undefined;
+    await replaceFile(storePath, body, retirement ? 0o600 : undefined, precondition);
+    lastGood = { storePath, text: body };
+    listed = null;
   });
 
   appLog('core:project-store', 'info', `Wrote ${store.projects.length} project(s) to disk`, {
@@ -892,15 +872,7 @@ async function readImportProvenance(): Promise<{ entries: RepositoryImportMember
 
 async function writeImportProvenance(entries: RepositoryImportMembership[]): Promise<void> {
   const file = path.join(getBaseDirPath(), IMPORT_PROVENANCE_FILE);
-  const temp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
-  await fsp.writeFile(temp, JSON.stringify({ version: 1, repositoryImports: entries }, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  try {
-    await renameStore(temp, file);
-  } catch (error) {
-    // telemetry-exempt: best-effort cleanup of the staged file before rethrowing
-    try { await fsp.unlink(temp); } catch { /* telemetry-exempt: may already be gone */ }
-    throw error;
-  }
+  await replaceFile(file, JSON.stringify({ version: 1, repositoryImports: entries }, null, 2), 0o600);
 }
 
 /** projects.json's entries, then provenance entries it doesn't hold. A copy in both (a crash between the two writes) reads as projects.json's. */

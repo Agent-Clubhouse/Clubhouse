@@ -40,7 +40,7 @@ Community plugins use `manifest.json`. Built-in plugins use TypeScript (`manifes
 
 | Key | What it adds |
 |-----|-------------|
-| `tab` | A project tab in the title bar (`label`, `icon`, `layout`). With `"sidebar-content"`, your `SidebarPanel` replaces the sidebar's agent tree while the tab is open. With `"full"`, the tree stays and `MainPanel` fills the pane. |
+| `tab` | A compatible tab contribution (`label`, `icon`, `layout`). Chrome remaps `"sidebar-content"` to a surface below the agent panel rail divider, rendering `SidebarPanel` and `MainPanel` inside the panel. `"full"` becomes a left-nav row whose `MainPanel` fills the pane. Classic keeps its original tab layout. |
 | `railItem` | An app-wide entry in the sidebar (`label`, `icon`, `position`). `"top"` puts it in the row under Search, or its **More** menu. `"bottom"` puts an icon in the sidebar footer. |
 | `commands` | Command palette entries (`id`, `title`) |
 | `settings` | Auto-generated settings UI (boolean, string, number, select, directory) |

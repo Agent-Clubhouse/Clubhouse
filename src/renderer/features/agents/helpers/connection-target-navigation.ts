@@ -135,7 +135,7 @@ export async function jumpToConnectionCanvas(
     ui.setActiveHost(null);
     ui.setDispatcherOpen(false);
     useProjectStore.getState().setActiveProject(hit.projectId ?? null);
-    ui.setExplorerTab(tab, hit.projectId);
+    ui.setExplorerTab(tab, hit.projectId, { canvasNavigation: tab === 'plugin:canvas' });
     const cancelIfDeparted = () => {
       if (useUIStore.getState().explorerTab !== tab
         || useUIStore.getState().activeHostId !== null
@@ -254,5 +254,5 @@ export function openConnectionPlugin(pluginId: string, projectId: string): void 
   ui.setActiveHost(null);
   ui.setDispatcherOpen(false);
   useProjectStore.getState().setActiveProject(app ? null : projectId);
-  ui.setExplorerTab(app ? `plugin:app:${pluginId}` : `plugin:${pluginId}`, app ? undefined : projectId);
+  ui.setExplorerTab(app ? `plugin:app:${pluginId}` : `plugin:${pluginId}`, app ? undefined : projectId, { canvasNavigation: !app && pluginId === 'canvas' });
 }

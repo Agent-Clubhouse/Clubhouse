@@ -25,7 +25,7 @@
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, clickExplorerTab } from './smoke-helpers';
+import { addProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
 import { isNewLayout } from './layout';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
@@ -48,12 +48,12 @@ test('clicking the canvas + button → New Canvas creates a new canvas tab', asy
 
   // 2. Select the project's Canvas tab, distinct from the app-wide Canvas
   //    (the rail button on classic, the sidebar's app row on the new layout).
-  //    On the new layout the tab is in the title bar or its More menu, which
-  //    clickExplorerTab opens when it has to.
+  //    Chrome reaches project canvases through the Canvas left-nav hub.
   if (!(await isNewLayout(window))) {
     await expect(window.locator('[data-testid="explorer-tab-plugin:canvas"]')).toBeVisible({ timeout: 10_000 });
   }
-  await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
+  if (await isNewLayout(window)) await openProjectCanvas(window);
+  else await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
   const canvasPanel = window.locator('[data-testid="canvas-panel"]');
   await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 

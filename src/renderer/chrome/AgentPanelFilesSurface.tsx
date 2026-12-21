@@ -21,6 +21,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   const [loaded, setLoaded] = useState<{ identity: string; text?: string; error?: string } | null>(null);
   const [selection, setSelection] = useState<{ identity: string; lines: ChangedLines } | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [cursor, setCursor] = useState<{ identity: string; line: number; column: number } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -53,8 +54,11 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   const current = loaded?.identity === identity ? loaded : null;
   const selected = selection?.identity === identity ? selection.lines : null;
   const stopFollowing = () => useAgentPanelStore.getState().setFileFollow(scope, false);
-  const reveal = useMemo(() => panel.open && panel.surface === 'files' && tab?.follow !== false && tab?.changedLines?.length
-    ? { line: tab.changedLines[0].startLine } : null, [panel.open, panel.surface, tab?.follow, tab?.changedLines]);
+  const reveal = useMemo(() => {
+    if (!panel.open || panel.surface !== 'files') return null;
+    return tab?.location ?? (tab?.follow !== false && tab?.changedLines?.length ? { line: tab.changedLines[0].startLine } : null);
+  }, [panel.open, panel.surface, tab?.location, tab?.follow, tab?.changedLines]);
+  const position = cursor && cursor.identity === identity ? cursor : { line: 1, column: 1 };
   const save = async (text: string): Promise<boolean> => {
     if (!files || !path || !target || !panelTargetCurrent(target)) return false;
     try {
@@ -71,8 +75,9 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
   if (!target || !files) return <p role="status" className="p-3 text-xs">This agent worktree is unavailable. Reconnect to its host or select the agent again.</p>;
   return <div className="h-full min-h-0 flex flex-col">
     <div className="flex items-center gap-2 px-2 py-1 text-xs border-b border-surface-0">
-      <span className="truncate mr-auto">{path ?? 'Select a file in this agent worktree'}</span>
-      {dirty && <span>Unsaved</span>}
+      <span data-testid="files-active-path" className="truncate mr-auto">{path ?? 'Select a file in this agent worktree'}</span>
+      {dirty && <span title="Unsaved changes">Unsaved</span>}
+      {path && <span data-testid="files-cursor">Ln {position.line}, Col {position.column}</span>}
       {selected && path && <button type="button" className="px-2 py-1 rounded hover:bg-surface-0" onClick={() => {
         usePanelChatBridge.getState().add(scope, { path, ...selected });
       }}>Add to chat</button>}
@@ -91,6 +96,7 @@ export function AgentPanelFilesSurface({ scope }: { scope: AgentPanelScope }) {
         {current?.error ? <p role="alert" className="p-3 text-xs">{current.error}</p> : current?.text !== undefined && identity && path ?
           <MonacoEditor value={current.text} filePath={identity} language={EXT_TO_LANG[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'plaintext'}
             onSave={save} onDirtyChange={setDirty} onUserEdit={stopFollowing}
+            onCursorChange={(line, column) => setCursor({ identity, line, column })}
             onLineSelection={lines => {
               setSelection(lines ? { identity, lines } : null);
               useAgentPanelStore.getState().update(scope, { selection: lines ? { path, ...lines } : null });

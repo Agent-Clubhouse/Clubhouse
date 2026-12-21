@@ -160,29 +160,18 @@ const SHARED_IDS = [
   'new-quick-agent', 'focus-active-terminal', 'toggle-agent-details', 'chat-previous-message', 'chat-next-message', 'add-project', 'close-project',
 ];
 
-/**
- * The new shell's set: ⌘1–9 retain project tabs during the panel foundation rollout
- * and ⌥⌘1–9 switch agents in sidebar order. No Home, accessory column or
- * project-N shortcuts.
- */
+/** Chrome's panel slots and agent switching; Classic retains its own definitions. */
 export const CHROME_SHORTCUTS: ShortcutSpec[] = [
   // ⌘⇧N keeps its id (and any user binding) but opens the New agent page (#2031).
   ...LEGACY_SHORTCUTS.filter((s) => SHARED_IDS.includes(s.id)).map((s) =>
     s.id === 'toggle-sidebar' ? { ...s, category: 'General' }
       : s.id === 'new-quick-agent' ? { ...s, label: 'New Agent' } : s),
   { id: 'open-quick-agent', label: 'New Quick Agent', category: 'Agents', defaultBinding: 'Meta+N' },
-  // Follow-up (#5994): retire tab-N and assign Meta+1..5 to panel surfaces after the final cutover.
-  ...Array.from({ length: 9 }, (_, i) => ({
-    id: `tab-${i + 1}`,
-    label: i === 0 ? 'Agents Tab' : `Tab ${i + 1}`,
-    category: 'Tabs',
-    defaultBinding: `Meta+${i + 1}`,
-  })),
   ...['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts'].map((label, i) => ({
     id: `panel-surface-${i + 1}`,
     label: `${label} Panel`,
     category: 'Panel',
-    defaultBinding: '',
+    defaultBinding: `Meta+${i + 1}`,
   })),
   { id: 'toggle-agent-panel', label: 'Toggle Agent Panel', category: 'Panel', defaultBinding: 'Meta+\\' },
   ...switchAgents((n) => `Meta+Alt+${n}`),
@@ -197,7 +186,7 @@ const LEGACY_DEFAULTS = new Map(LEGACY_SHORTCUTS.map((s) => [s.id, s.defaultBind
  * The new shell's first overrides: the legacy ones that mean the same thing
  * there. Retired ids are left out, and so is an "override" that only restates
  * the legacy default (⌘1 re-recorded for switch-agent-1), which would otherwise
- * take the new shell's ⌘1 from the Agents tab.
+ * take the new shell's ⌘1 from Files.
  */
 export function seedChromeOverrides(legacy: ShortcutOverrides): ShortcutOverrides {
   return Object.fromEntries(Object.entries(legacy).filter(([id, binding]) =>

@@ -3,7 +3,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { Badge } from '../components/Badge';
 import { getAgentColorHex } from '../../shared/name-generator';
-import { useProjectTabs, useTabBadge, type TabEntry } from '../chrome/useProjectTabs';
+import { useProjectTabs, useTabBadge, type TabEntry } from './useProjectTabs';
 
 function SettingsContextPicker() {
   const settingsContext = useUIStore((s) => s.settingsContext);

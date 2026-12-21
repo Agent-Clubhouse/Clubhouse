@@ -29,6 +29,20 @@ describe('Canvas hub navigation across protected hydration', () => {
     applyCanvasSelection(target.getState(), 'project-a');
     expect(target.getState().canvases).toHaveLength(before + 1);
   });
+  it('opens the first existing canvas after hydration without creating an extra tab', () => {
+    const target = createCanvasStore('project-a');
+    const before = target.getState().canvases;
+    request();
+    requestCanvasSelection('project-a', undefined, false);
+    applyCanvasSelection(target.getState(), 'project-a');
+    expect(target.getState().canvases).toBe(before);
+    target.setState({ loaded: true });
+    applyCanvasSelection(target.getState(), 'project-a');
+    expect(target.getState().canvases).toBe(before);
+    expect(target.getState().activeCanvasId).toBe(before[0].id);
+    applyCanvasSelection(target.getState(), 'project-a');
+    expect(target.getState().canvases).toBe(before);
+  });
   it('retires creation when the user leaves during hydration and later returns normally', () => {
     const target = createCanvasStore('project-a');
     const before = target.getState().canvases.length;

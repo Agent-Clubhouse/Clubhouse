@@ -26,7 +26,7 @@ Each durable agent works in its own worktree on its own branch:
 - Several agents can work on different branches at once.
 - Bring the work back with ordinary Git: merge, a pull request or cherry-pick. Clubhouse never merges on its own.
 
-Selecting the agent points the Terminal, Files and Git tabs at its worktree.
+Selecting the agent shows its panel rail. Files (`⌘1`), Changes (`⌘2`) and Terminal (`⌘3`) use its worktree.
 
 ## Configuration
 

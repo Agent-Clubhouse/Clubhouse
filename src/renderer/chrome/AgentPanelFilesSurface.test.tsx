@@ -9,20 +9,24 @@ import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 import { createChatViewState, useChatStore } from '../stores/chatStore';
+import { useChromeFlagStore } from './chromeFlag';
 import { tel } from '../telemetry';
 import { Composer } from '../features/agents/chat/Composer';
 import { promptSource } from '../features/agents/chat/prompt-editor.testing';
 import { AgentPanelShell } from './AgentPanelShell';
 import { panelScopeKey, useAgentPanelStore, type AgentPanelScope } from './agentPanelStore';
-import { changedLinesFromPatch, relativePanelPath, resolvePanelTarget, usePanelChatBridge, usePanelChatReferences } from './agentPanelChatBridge';
+import { changedLinesFromPatch, relativePanelPath, resolvePanelTarget, openActiveAgentPanelFile, usePanelChatBridge, usePanelChatReferences } from './agentPanelChatBridge';
 
 vi.mock('../plugins/builtin/files/MonacoEditor', async importOriginal => ({
   ...await importOriginal<typeof import('../plugins/builtin/files/MonacoEditor')>(),
-  MonacoEditor: (props: { filePath: string; value: string; changedLines?: unknown; scrollTo?: { line: number }; onUserEdit(): void;
+  MonacoEditor: (props: { filePath: string; value: string; changedLines?: unknown; scrollTo?: { line: number; column?: number }; onUserEdit(): void;
+    onDirtyChange(dirty: boolean): void; onCursorChange(line: number, column: number): void;
     onSave(text: string): Promise<boolean>; onLineSelection(lines: { startLine: number; endLine: number } | null): void }) => <div data-testid="shared-editor"
-      data-file={props.filePath} data-lines={JSON.stringify(props.changedLines)} data-reveal={props.scrollTo?.line}>
+      data-file={props.filePath} data-lines={JSON.stringify(props.changedLines)} data-reveal={props.scrollTo?.line} data-column={props.scrollTo?.column}>
       {props.value}
-      <button type="button" onClick={props.onUserEdit}>Type in file</button>
+      <button type="button" onClick={() => { props.onUserEdit(); props.onDirtyChange(true); }}>Type in file</button>
+      <button type="button" onClick={() => props.onDirtyChange(false)}>Undo file edit</button>
+      <button type="button" onClick={() => props.onCursorChange(props.scrollTo?.line ?? 1, props.scrollTo?.column ?? 1)}>Reveal cursor</button>
       <button type="button" onClick={() => { void props.onSave('unsaved draft'); }}>Save file</button>
       <button type="button" onClick={() => props.onLineSelection({ startLine: 2, endLine: 4 })}>Select lines</button>
     </div>,
@@ -48,6 +52,7 @@ function edited(path: string, agentId = 'agent') {
 }
 
 beforeEach(() => {
+  useChromeFlagStore.setState({ enabled: false });
   localStorage.clear(); seq = 0;
   useAgentPanelStore.setState({ panels: {}, activeScope: null });
   usePanelChatBridge.setState({ references: {} });
@@ -69,9 +74,48 @@ beforeEach(() => {
   vi.spyOn(window.clubhouse.file, 'onWatchEvent');
   vi.spyOn(window.clubhouse.file, 'offWatchEvent');
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { useChromeFlagStore.setState({ enabled: false }); cleanup(); vi.restoreAllMocks(); });
 
 describe('agent panel Files host', () => {
+  it('opens project-root agents at the requested location and exposes real dirty and cursor state', async () => {
+    useChromeFlagStore.setState({ enabled: true });
+    useProjectStore.setState({ activeProjectId: 'project' });
+    useAgentStore.setState({ agents: { agent: { ...agent, worktreePath: undefined } } });
+    render(<AgentPanelShell scope={scope}><div>Chat</div></AgentPanelShell>);
+    act(() => { expect(openActiveAgentPanelFile('/work/first.ts', 3, 2, 'agent')).toBe(true); });
+    const editor = await screen.findByTestId('shared-editor');
+    expect(editor).toHaveAttribute('data-reveal', '3');
+    expect(editor).toHaveAttribute('data-column', '2');
+    expect(screen.getByTestId('files-active-path')).toHaveTextContent('first.ts');
+    expect(window.clubhouse.file.read).toHaveBeenCalledWith('/work/first.ts', { withinRoot: '/work' });
+    fireEvent.click(screen.getByRole('button', { name: /^Reveal cursor$/ }));
+    expect(screen.getByTestId('files-cursor')).toHaveTextContent('Ln 3, Col 2');
+    fireEvent.click(screen.getByRole('button', { name: /^Type in file$/ }));
+    expect(screen.getByTitle('Unsaved changes')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /^Undo file edit$/ }));
+    expect(screen.queryByTitle('Unsaved changes')).toBeNull();
+    act(() => useAgentPanelStore.getState().setFileFollow(scope, true));
+    edited('/work/first.ts');
+    expect(editor).toHaveAttribute('data-reveal', '2');
+    expect(editor).not.toHaveAttribute('data-column');
+    act(() => { expect(openActiveAgentPanelFile('first.ts', 2, 1, 'agent')).toBe(true); });
+    expect(editor).toHaveAttribute('data-reveal', '2');
+    expect(editor).toHaveAttribute('data-column', '1');
+  });
+
+  it('rejects chip navigation outside the active agent scope and preserves hidden panel state', () => {
+    useChromeFlagStore.setState({ enabled: true });
+    useProjectStore.setState({ activeProjectId: 'project' });
+    useAgentPanelStore.setState({ activeScope: scope });
+    expect(openActiveAgentPanelFile('/work/other/file.ts', 1, 1, 'agent')).toBe(false);
+    expect(openActiveAgentPanelFile('first.ts', 1, 1, 'other')).toBe(false);
+    useAgentPanelStore.setState({ activeScope: { ...scope, allowedSurfaces: ['browser', 'artifacts'] } });
+    expect(openActiveAgentPanelFile('first.ts')).toBe(false);
+    useAgentPanelStore.setState({ activeScope: null });
+    expect(openActiveAgentPanelFile('first.ts')).toBe(false);
+    expect(state()).toBeUndefined();
+  });
+
   it('ignores unpinned satellite entries and remote agents without a project when resolving composer references', () => {
     const remoteId = 'remote||paired||agent';
     const remoteScope = { hostId: 'remote:pinned', projectId: 'project', agentId: 'agent' };

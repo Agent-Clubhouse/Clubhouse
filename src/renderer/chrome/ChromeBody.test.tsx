@@ -13,6 +13,7 @@ vi.mock('../features/dispatcher/useDispatcherSync', () => ({ useDispatcherSync: 
 vi.mock('./pages/NewAgentPage', () => ({ NewAgentPage: ({ request }: { request: { kind: string } }) => <div data-testid="new-agent-page">{request.kind}</div> }));
 
 import { ChromeBody } from './ChromeBody';
+import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useChromeFlagStore } from './chromeFlag';
 import { useChromeStore } from './chromeStore';
 import { useGroupProjectsNavStore } from '../features/group-projects/groupProjectsNavStore';
@@ -26,11 +27,13 @@ import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });
-  useUIStore.setState({ explorerTab: 'agents', activeHostId: null });
+  useAgentPanelStore.setState({ panels: {}, activeScope: null });
+  useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, activeHostId: null });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Clubhouse', path: '/ch' }] as never, projectsLoaded: true, activeProjectId: 'p1' });
   useAgentStore.setState({
     agents: { a1: { id: 'a1', projectId: 'p1', name: 'gallant-swift', kind: 'durable', status: 'running', color: 'blue' } } as never,
     activeAgentId: 'a1',
+    projectActiveAgent: { p1: 'a1' },
   });
   useQuickAgentStore.setState({ selectedCompletedId: null });
   useChromeStore.setState({ projectScopeId: null, newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
@@ -94,7 +97,7 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(screen.getByTestId('main-content')).toBeTruthy();
 
     act(() => openDispatcher());
-    act(() => useUIStore.getState().setExplorerTab('plugin:files', 'p1'));
+    act(() => useUIStore.getState().setExplorerTab('help'));
     expect(useUIStore.getState().dispatcherOpen).toBe(false);
   });
 
@@ -209,10 +212,10 @@ describe('ChromeBody', () => {
     expect(useChromeStore.getState().newAgent).toBeNull();
   });
 
-  it('closes the page for a tab change while busy (⌘1–9, title-bar tabs)', async () => {
+  it('closes the page for navigation to Help while busy', async () => {
     await renderSettled(<ChromeBody />);
     act(() => { useChromeStore.getState().openNewAgent('quick'); goBusy(); });
-    act(() => useUIStore.setState({ explorerTab: 'plugin:files' }));
+    act(() => useUIStore.setState({ explorerTab: 'help' }));
     expect(useChromeStore.getState().newAgent).toBeNull();
   });
 
@@ -271,11 +274,13 @@ describe('ChromeBody', () => {
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 
-  it('shows the tab content on other tabs, even with the project as scope', async () => {
+  it('recovers a retired project tab to the project start page when the project is selected', async () => {
     await act(async () => { useChromeStore.setState({ projectScopeId: 'p1' }); });
     await act(async () => { useUIStore.setState({ explorerTab: 'plugin:terminal' }); });
     await renderSettled(<ChromeBody />);
-    expect(screen.getByTestId('main-content')).toBeTruthy();
+    expect(screen.getByTestId('start-page')).toBeTruthy();
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(screen.queryByTestId('agent-panel-rail')).toBeNull();
   });
 
   it('shows nothing until the project list has loaded', async () => {
@@ -308,16 +313,20 @@ async function renderSettled(...args: Parameters<typeof render>) {
   return view;
 }
 
-describe('project tab routes alongside the panel foundation (#5995)', () => {
-  it('keeps saved project tab routes and layout data until the final cutover', async () => {
+describe('retired project tab recovery (#5995)', () => {
+  it('recovers saved project tab routes to chat with the panel closed and preserves disk data', async () => {
     const saved = '["agents","plugin:files"]';
     localStorage.setItem('clubhouse_explorer_tab_order_p1', saved);
     useUIStore.setState({ explorerTab: 'plugin:files', dispatcherOpen: false });
+    const key = panelScopeKey({ hostId: 'local', projectId: 'p1', agentId: 'a1' });
+    useAgentPanelStore.setState({ panels: { [key]: { ...DEFAULT_PANEL, open: true } } });
     await renderSettled(<ChromeBody />);
-    expect(useUIStore.getState().explorerTab).toBe('plugin:files');
+    expect(useUIStore.getState().explorerTab).toBe('agents');
     expect(useAgentStore.getState().activeAgentId).toBe('a1');
     expect(screen.getByTestId('main-content')).toBeInTheDocument();
-    expect(screen.queryByTestId('agent-panel-rail')).toBeNull();
+    expect(screen.getByTestId('agent-panel-rail')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-panel')).not.toBeVisible();
+    expect(useAgentPanelStore.getState().panels[key].open).toBe(false);
     expect(localStorage.getItem('clubhouse_explorer_tab_order_p1')).toBe(saved);
     act(() => useUIStore.setState({ explorerTab: 'agents' }));
     expect(screen.getByTestId('agent-panel-rail')).toBeInTheDocument();

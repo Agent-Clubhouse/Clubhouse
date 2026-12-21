@@ -1,3 +1,4 @@
+import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 /** Real local catalogue/service/config writers and disposable registered sources; inert audit/watch only. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -9,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 const fixture = vi.hoisted(() => ({ home: '', rename: vi.fn(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
 vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
-vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: { ...actual.promises, rename: fixture.rename }, watch: vi.fn() }; });
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: await import('fs/promises'), watch: vi.fn() }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: fixture.rename }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));
@@ -94,11 +95,10 @@ it('keeps a created id after an uncertain metadata write and never selects a sec
   expect(Object.values((await catalog.read()).assets).filter(p => p.name === draft.name)).toHaveLength(1);
 });
 it('refuses a revoked agents.json pre-rename, retires only its unsaved selection, and permits later local edits', async () => {
-  const source = await prepare(), before = await fsp.readFile(primary, 'utf8'), actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  const source = await prepare(), before = await fsp.readFile(primary, 'utf8');
   let revoked = false;
-  const sync = vi.spyOn(fsp, 'writeFile').mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (String(args[0]).startsWith(primary + '.tmp.') && !revoked) { revoked = true; active = false; }
+  const sync = spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.dirname(args[0]) === path.dirname(primary) && path.basename(args[0]).startsWith('.agents.json.tmp-') && !revoked) { revoked = true; active = false; }
   });
   try {
     const outcome = await source.apply('fork', undefined, current); expect(revoked).toBe(true);
