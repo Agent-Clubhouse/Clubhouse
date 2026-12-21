@@ -1,3 +1,4 @@
+import { autoCandidateProviders, collectAutoCandidates, probeAutoAvailability } from './auto-routing-candidates';
 /**
  * Main-process bridge for durable-agent opt-in Auto provider routing (#4766, Part of #4763).
  *
@@ -21,7 +22,6 @@ import {
 import { accessLevelsFor } from '../../shared/agent-access';
 import { executionPolicyReason, hasExecutionPolicy } from '../../shared/execution-policy';
 import {
-  AUTO_CANDIDATE_PROVIDERS,
   autoPolicySkip,
   isLastResortProvider,
   type QuotaView,
@@ -103,14 +103,7 @@ function quotaSnapshotForSelection(
 }
 
 async function checkProviderAvailable(provider: string): Promise<boolean> {
-  try {
-    const instance = getProvider(provider as OrchestratorId);
-    if (!instance) return false;
-    return (await instance.checkAvailability()).available;
-  } catch {
-    // telemetry-exempt: treated as unavailable without logging raw provider messages.
-    return false;
-  }
+  return probeAutoAvailability(() => getProvider(provider as OrchestratorId));
 }
 
 export interface ResolveDurableWakeRequest {
@@ -169,7 +162,7 @@ export async function resolveDurableAgentWakeProvider(
     const hasExplicitOrder = Array.isArray(autoConfig.providerOrder) && autoConfig.providerOrder.length > 0;
     const providerIds: OrchestratorId[] = hasExplicitOrder
       ? [...autoConfig.providerOrder!]
-      : AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p));
+      : autoCandidateProviders(getProvider);
 
     if (!hasExplicitOrder && currentProvider && !providerIds.includes(currentProvider)) {
       providerIds.push(currentProvider);
@@ -178,8 +171,8 @@ export async function resolveDurableAgentWakeProvider(
     const access = agentAccess(config, projectPath);
     const hasPolicy = hasExecutionPolicy(config);
 
-    const candidates: DurableAutoCandidateInput[] = await Promise.all(
-      providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
+    const candidates: DurableAutoCandidateInput[] = await collectAutoCandidates(
+      providerIds, async (provider): Promise<DurableAutoCandidateInput> => {
         const enabled = enabledList.length === 0 || enabledList.includes(provider);
         const policySkip = autoPolicySkip(provider, autoAllowed(provider));
         const instance = getProvider(provider as OrchestratorId);
@@ -230,7 +223,7 @@ export async function resolveDurableAgentWakeProvider(
           compatibleRuntime,
           lastResort: isLastResortProvider(provider),
         };
-      }),
+      },
     );
 
     return selectDurableAgentProvider({

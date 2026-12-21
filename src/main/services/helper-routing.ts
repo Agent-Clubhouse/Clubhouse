@@ -1,3 +1,4 @@
+import { autoCandidateProviders, collectAutoCandidates, probeAutoAvailability } from './auto-routing-candidates';
 import { providerAvailabilityForDisplay } from './provider-availability-display';
 import { antigravityAutoQuota, antigravityBucketWindowName, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
@@ -27,7 +28,6 @@ import {
 
 import { createHash, randomUUID } from 'crypto';
 import {
-  AUTO_CANDIDATE_PROVIDERS,
   AUTO_LEVEL_FOLLOWS,
   autoPolicySkip,
   AUTO_LEVELS,
@@ -452,15 +452,10 @@ function decisionQuota(quota: QuotaView): QuotaDecisionView {
 }
 
 async function providerUsable(provider: string): Promise<boolean> {
-  try {
-    const instance = getProvider(provider as OrchestratorId);
-    if (!instance) return false;
-    return (await instance.checkAvailability()).available;
-  } catch (err) {
+  return probeAutoAvailability(() => getProvider(provider as OrchestratorId), (err) => {
     // telemetry-exempt: logged; a provider that can't be checked isn't a candidate.
     appLog('core:mcp', 'warn', 'Auto: could not check a provider', { meta: { provider, error: err instanceof Error ? err.name : 'unknown' } });
-    return false;
-  }
+  });
 }
 
 /**
@@ -586,7 +581,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   // kick off a single-flight background refresh via the host bridge (no static
   // annex-settings import) while Auto consumes the synchronous in-memory cache.
   triggerSharedPeerForecastRefresh();
-  await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
+  await collectAutoCandidates(autoCandidateProviders(getProvider), async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));
     if (policySkip) { skipped[provider] = policySkip; return; }
@@ -612,7 +607,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
-  }));
+  });
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
