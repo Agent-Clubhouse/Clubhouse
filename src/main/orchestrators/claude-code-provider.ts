@@ -1,3 +1,4 @@
+import { protectedMandatoryHandlers } from './managed-hook-contract';
 import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { PassiveSessionLookup } from './passive-session-lookup';
@@ -255,7 +256,7 @@ export class ClaudeCodeProvider extends BaseProvider implements HookCapable, Hea
       // PermissionRequest uses a longer timeout so that the hook server can
       // hold the response while waiting for a remote approval decision from
       // the Annex iOS client.
-      PermissionRequest: [{ hooks: [{ type: 'command', command: curl, timeout: PERMISSION_HOOK_TIMEOUT_SEC }] }],
+      PermissionRequest: protectedMandatoryHandlers(this.id, 'PermissionRequest', [{ hooks: [{ type: 'command', command: curl, timeout: PERMISSION_HOOK_TIMEOUT_SEC }] }]),
     };
 
     const claudeDir = path.join(cwd, '.claude');

@@ -1,3 +1,4 @@
+import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
 import * as http from 'http';
 import { IPC } from '../../shared/ipc-channels';
@@ -30,6 +31,9 @@ const STUCK_PERMISSION_AGE_MS = 30_000;
 
 let server: any = null;
 let serverPort = 0;
+const managedHookChannels = new HookCallbackChannelGeneration(getAgentNonce);
+/** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
+export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
 let readyPromise: Promise<number> | null = null;
 let stuckScanTimer: ReturnType<typeof setInterval> | null = null;
 let enabled = true;
@@ -118,6 +122,7 @@ function noteHookForSummary(agentId: string, orchestrator: string | undefined, k
 export function setEnabled(value: boolean): void {
   if (enabled === value) return;
   enabled = value;
+  managedHookChannels.advance();
   appLog('core:hook-server', 'info', `Hook server ${value ? 'enabled' : 'disabled'}`, {
     meta: { enabled: value },
   });
@@ -543,6 +548,7 @@ export function scanForStuckPermissions(): void {
 }
 
 export function start(): Promise<number> {
+  managedHookChannels.advance();
   // A run ends when the agent is untracked or respawned with a new nonce.
   if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
   readyPromise = new Promise((resolve, reject) => {
@@ -580,6 +586,7 @@ export function start(): Promise<number> {
 }
 
 export function stop(): void {
+  managedHookChannels.advance();
   if (stuckScanTimer) {
     clearInterval(stuckScanTimer);
     stuckScanTimer = null;

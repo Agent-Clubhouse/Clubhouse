@@ -1,3 +1,4 @@
+import { managedHookChannelGeneration } from '../hook-server';
 /**
  * The app's managed-agents service (#2819) with real dependencies, plus what
  * running agents need: which setup each session started with, whether it has
@@ -81,6 +82,7 @@ export function managedAgents(): ManagedAgentsService {
         return { projects: projects.map((p) => ({ id: p.id, path: p.path, name: p.displayName || p.name })), readable };
       },
       pluginGrantedSkillIds: managedGrantedSkillIds,
+      pluginHookCallbackGeneration: managedHookChannelGeneration,
       pluginConsumerFence: () => pluginConsumerFence(() => projectStore.peekProjectsChecked({ strict: true })),
       listAgentsChecked: (projectPath, options) => agentConfig.peekDurableConfigsChecked(projectPath, options),
       getAgent: (projectPath, agentId) => agentConfig.getDurableConfig(projectPath, agentId),

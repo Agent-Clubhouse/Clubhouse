@@ -1,3 +1,4 @@
+import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
 import { isManagedPartTarget, isManagedPartChange } from '../../shared/remote-managed-parts';
@@ -1727,6 +1728,13 @@ export function registerAnnexClientHandlers(): void {
     }
     document.current(); return result;
   }, IPC.ANNEX_CLIENT.AGENT_PROVIDER_SKILLS));
+  ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_HOOKS, withHostValidatedArgs(
+    [stringArg({ maxLength: 256 }), objectArg<import('../../shared/remote-managed-setup').ManagedSetupTarget>({ validate: isManagedSetupTarget }), objectArg<RemoteHookRequest>({ validate: isRemoteHookRequest })],
+    async (event, host, target, request) => {
+      const document = instructionDocument(event);
+      const result = await annexClient.requestManagedHooks(host, target, request, document);
+      document.current(); return result;
+    }, IPC.ANNEX_CLIENT.MANAGED_HOOKS));
   ipcMain.handle(IPC.ANNEX_CLIENT.MANAGED_SETUP, withHostSender(async (event, host: string, action: string, raw: unknown) => {
     const document = instructionDocument(event);
     stringArg({ minLength: 1, maxLength: 256 })(host, 'host');

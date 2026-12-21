@@ -1,3 +1,4 @@
+import { protectedMandatoryHandlers } from './managed-hook-contract';
 import { tel } from '../telemetry/facade';
 import { codexTerminalSettings } from '../../shared/codex-policy-settings';
 import { PassiveSessionLookup } from './passive-session-lookup';
@@ -651,7 +652,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     ]);
     // A longer timeout so the hook server can hold the response while a
     // remote approval decision comes back from the Annex iOS client.
-    args.push('-c', `hooks.PermissionRequest=[{hooks=[{type="command",command=${command},timeout=${PERMISSION_HOOK_TIMEOUT_SEC}}]}]`);
+    const mandatory = protectedMandatoryHandlers(this.id, 'PermissionRequest', [`{hooks=[{type="command",command=${command},timeout=${PERMISSION_HOOK_TIMEOUT_SEC}}]}`]);
+    args.push('-c', `hooks.PermissionRequest=[${mandatory.join(',')}]`);
     return args;
   }
 

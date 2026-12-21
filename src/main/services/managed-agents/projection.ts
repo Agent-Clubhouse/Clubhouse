@@ -27,7 +27,6 @@ import type {
   SkillAssetPayload,
 } from '../../../shared/asset-catalog-types';
 import {
-  executionPlanDigest,
   skillFolderClashMessage,
   type AntigravityByteBudgetContribution,
   type AntigravityByteBudgetPreview,
@@ -44,7 +43,8 @@ import {
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
-import { canonicalHash } from '../asset-catalog/canonical-hash';
+import { canonicalExecutionPlan, canonicalInventory, hookExecutionSemantics, type ExecutionAdmissionBinding } from './execution-plan';
+import { protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
 import { composeInstructions } from '../asset-catalog/composer';
 import {
   antigravityInstructionsTooLargeMessage,
@@ -135,6 +135,7 @@ export interface CanonicalProjectionInput {
     conventions?: { instructionsFile: string; skillsRoot: string };
   };
   projectId?: string;
+  admissionBinding?: ExecutionAdmissionBinding;
   extraSkillFolders?: readonly string[];
   renderInstructions?: (rawText: string) => string;
   estimatedBudget?: boolean;
@@ -512,9 +513,9 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
       }
 
       if (child.kind === 'hook') {
-        // Hooks stay strictly INERT in Phase 1B. ZERO execution, ZERO staging.
+        // No production execution tuple is admitted by a status-hook adapter.
         const reasonCode: ManagedPluginProjectionReasonCode = 'hook_execution_disabled';
-        const message = `Plugin "${loaded.name}" hook "${constituent.key}" (${child.payload.sourceEvent}) is strictly inert in Phase 1B. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
+        const message = `Plugin "${loaded.name}" hook "${constituent.key}" (${child.payload.sourceEvent}) requires host Needs you review and verified provider/confinement evidence. Execution is unsupported for this tuple. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
         const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
         inertConstituents.push({
           pluginId: loaded.id,
@@ -598,17 +599,15 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     });
     pluginDigestInputs.push({
       id: loaded.id,
-      revision: loaded.revision,
-      bundleSha256: payload.bundleSha256,
-      enabled: selection.enabled,
-      excludedConstituents: [...selection.excludedConstituents],
-      constituents: payload.constituents.map((c) => ({
-        key: c.key,
-        kind: c.kind,
-        assetId: c.assetId,
-        revision: c.revision,
-        sha256: c.sha256,
-      })),
+      scope: payload.scope,
+      // Cosmetic library labels/provenance and revision counters confer no execution authority.
+      // Copies have distinct stable IDs and cannot inherit an admission.
+      inventory: canonicalInventory(payload.inventoryFiles).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+      constituents: payload.constituents.map(c => {
+        const child = childByKey.get(c.key);
+        return { key: c.key, kind: c.kind, assetId: c.assetId, sha256: c.sha256,
+          semantics: child && !('corrupt' in child) ? child.kind === 'hook' ? hookExecutionSemantics(child.payload) : child.payload : null };
+      }),
     });
   }
 
@@ -641,18 +640,21 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
   }
 
   const blocked = reasons.length > 0;
-  const digest = executionPlanDigest(canonicalHash({
-    schema: 'managed-plugin-projection-plan-v1',
+  const digest = canonicalExecutionPlan({
     target,
-    standaloneBlocks: input.standaloneBlocks.map((b) => ({ id: b.id, revision: b.revision })),
-    standaloneSkills: input.standaloneSkills.map((s) => ({ id: s.id, revision: s.revision, skillName: s.content.skillName })),
-    standaloneMcps: input.standaloneMcps.map((m) => ({ id: m.id, revision: m.revision, serverKey: m.content.serverKey })),
+    selections: input.selections,
     plugins: pluginDigestInputs,
-    projectedBlockIds: blocks.map((b) => b.id),
-    projectedSkills: skills.map((s) => ({ id: s.id, skillName: s.content.skillName, revision: s.revision })),
-    inertConstituents: inertConstituents.map((i) => ({ pluginId: i.pluginId, key: i.constituentKey, excluded: i.excluded, reason: i.reason })),
-    renderedInstructionsSha256: canonicalHash(renderedInstructions),
-  }));
+    standalone: { blocks: input.standaloneBlocks, skills: input.standaloneSkills, mcps: input.standaloneMcps },
+    projection: {
+      instructionsFile, skillsRoot, renderedInstructions, blocks, skills, mcps,
+      handlerOrder: constituentReceipts.filter(c => c.constituentKind === 'hook').map(c => `${c.pluginId}:${c.constituentKey}`),
+      inertConstituents, blocked,
+    },
+    composition: protectedCompositionContract(target.provider),
+    nativeIsolation: { version: 1, strategy: 'isolate-or-refuse', reload: 'recheck-every-launch-resume-dispatch',
+      effectiveRuntime: target.runtime, witness: input.admissionBinding?.nativeIsolation ?? null },
+    admissionBinding: input.admissionBinding ?? null,
+  });
 
   const summary: ManagedPluginProjectionSummary = {
     target,
@@ -664,6 +666,11 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     inertConstituents,
     antigravityBudget,
     instructionOrder: blocks.map((block) => block.id),
+    hooks: constituentReceipts.filter(c => c.constituentKind === 'hook').map(c => ({
+      pluginId: c.pluginId, constituentKey: c.constituentKey, executionPlanDigest: digest,
+      state: 'unapproved', registration: 'not_registered', lastInvocation: 'never', capability: 'unsupported',
+      reason: 'provider_confinement_evidence_unavailable', reviewId: null, expiresAt: null,
+    })),
   };
 
   return {

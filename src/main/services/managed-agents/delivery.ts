@@ -178,6 +178,8 @@ async function resolveSetup(
       }),
     },
     projectId,
+    ...(plugins.length && opts?.projectPath && agent && service.hookExecutionBinding
+      ? { admissionBinding: await service.hookExecutionBinding(opts.projectPath, agent.id) } : {}),
     ...(renderInstructions && { renderInstructions }),
   });
   out.blocks = plan.blocks;
