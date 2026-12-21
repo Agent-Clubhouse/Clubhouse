@@ -8,7 +8,7 @@ beforeEach(() => { vi.clearAllMocks(); mocks.invoke.mockResolvedValue(undefined)
 it('publishes state on its host channel', async () => {
  const state = emptyPane();
  await agentPanel.agentPanel.publish('caller', state);
- expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.PUBLISH, 'caller', state);
+ expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.PUBLISH, 'caller', state, 0);
 });
 it('delivers and removes command listeners', () => {
  const callback = vi.fn();
@@ -22,7 +22,14 @@ it('delivers and removes command listeners', () => {
 
 it('returns queued hydration on the host sync channel', async () => {
  const state = emptyPane();
- mocks.invoke.mockResolvedValue({ ...state, open: true });
- await expect(agentPanel.agentPanel.sync('caller', state)).resolves.toMatchObject({ open: true });
+ const commands = [{ seq: 4, request: { surface: 'terminal' } }];
+ mocks.invoke.mockResolvedValue(commands);
+ await expect(agentPanel.agentPanel.sync('caller', state)).resolves.toEqual(commands);
  expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.SYNC, 'caller', state);
+});
+
+it('publishes the applied sequence acknowledgement with state', async () => {
+ const state = emptyPane();
+ await agentPanel.agentPanel.publish('caller', state, 7);
+ expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.PUBLISH, 'caller', state, 7);
 });

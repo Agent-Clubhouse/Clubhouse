@@ -10,13 +10,24 @@ export interface PaneState {
 }
 export interface PaneOpen { surface: PaneSurface; path?: string; startLine?: number; endLine?: number; scope?: 'uncommitted' | 'branch' | 'turn'; url?: string }
 export interface PaneCommand { agentId: string; state: PaneState }
+export interface QueuedPaneCommand { seq: number; request: PaneOpen | null }
+export function applyPaneRequest(state: PaneState, request: PaneOpen | null): PaneState {
+ return request ? openPane(state, request) : { ...state, open: false };
+}
+function hasControlCharacters(value: string): boolean {
+ for (let index = 0; index < value.length; index += 1) {
+  const code = value.charCodeAt(index);
+  if (code < 32 || code === 127 || (code >= 128 && code <= 159)) return true;
+ }
+ return false;
+}
 export const emptyPane = (): PaneState => ({ open: false, surface: 'files', follow: true, innerTabs: {}, changed: {}, selection: null });
 export function validatePaneOpen(args: Record<string, unknown>): PaneOpen {
  if (Object.keys(args).some(k => !['surface', 'path', 'startLine', 'endLine', 'scope', 'url'].includes(k))) throw new Error('Only the calling agent’s own panel is allowed; targeting arguments refused');
  if (!['files', 'changes', 'terminal', 'browser', 'artifacts'].includes(String(args.surface))) throw new Error('Invalid surface');
  if (args.surface === 'files') {
   const path = args.path;
-  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes(String.fromCharCode(0)) || path.includes(':') || path.includes(String.fromCharCode(92)) || path.startsWith('/') || path.split('/').some(p => p === '..' || p === '.' || !p)) throw new Error('Expected a worktree-relative path without traversal');
+  if (typeof path !== 'string' || !path || path.length > 4096 || hasControlCharacters(path) || path.includes(':') || path.includes(String.fromCharCode(92)) || path.startsWith('/') || path.split('/').some(p => p === '..' || p === '.' || !p)) throw new Error('Expected a worktree-relative path without traversal');
   for (const k of ['startLine', 'endLine']) if (args[k] !== undefined && (!Number.isSafeInteger(args[k]) || (args[k] as number) < 1)) throw new Error('Invalid line number');
   if (args.endLine !== undefined && (args.startLine === undefined || (args.endLine as number) < (args.startLine as number))) throw new Error('Invalid line range');
  } else if (args.path !== undefined || args.startLine !== undefined || args.endLine !== undefined) throw new Error('File arguments require files');

@@ -41,3 +41,8 @@ it('uses a new short browser identity when a previous tab has navigated, and reu
  expect(reopened.innerTabs.browser?.activeTab).toBe('pane-browser-2');
  expect(openPane(reopened, { surface: 'browser', url: 'https://example.com/first' }).innerTabs.browser?.tabs).toHaveLength(2);
 });
+
+it.each([0, 10, 13, 9, 27, 127, 133, 155])('refuses path control character code %i', code => {
+ const path = 'src/a' + String.fromCharCode(code) + '.ts';
+ expect(() => validatePaneOpen({ surface: 'files', path })).toThrow();
+});

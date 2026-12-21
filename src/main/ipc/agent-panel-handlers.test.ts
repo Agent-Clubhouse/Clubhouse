@@ -17,7 +17,7 @@ const event = () => ({ sender, senderFrame: sender.mainFrame });
 beforeEach(() => { vi.clearAllMocks(); installTestHostEntryUrl(); mocks.host = true; registerAgentPanelHandlers(); });
 it('accepts host state publication', async () => {
  await mocks.handlers.get(IPC.AGENT_PANEL.PUBLISH)!(event(), 'caller', emptyPane());
- expect(mocks.publish).toHaveBeenCalledWith('caller', emptyPane());
+ expect(mocks.publish).toHaveBeenCalledWith('caller', emptyPane(), undefined);
 });
 it('refuses non-host senders and malformed state', async () => {
  mocks.host = false;
@@ -28,10 +28,17 @@ it('refuses non-host senders and malformed state', async () => {
 });
 
 it('validates host sync and returns drained state', async () => {
- const state = { ...emptyPane(), open: true };
+ const state = [{ seq: 1, request: { surface: 'terminal' } }];
  mocks.sync.mockReturnValue(state);
  expect(await mocks.handlers.get(IPC.AGENT_PANEL.SYNC)!(event(), 'caller', emptyPane())).toEqual(state);
  expect(mocks.sync).toHaveBeenCalledWith('caller', emptyPane());
  mocks.host = false;
  await expect(async () => mocks.handlers.get(IPC.AGENT_PANEL.SYNC)!(event(), 'caller', emptyPane())).rejects.toThrow();
+});
+
+it('validates and forwards applied acknowledgements', async () => {
+ await mocks.handlers.get(IPC.AGENT_PANEL.PUBLISH)!(event(), 'caller', emptyPane(), 3);
+ expect(mocks.publish).toHaveBeenCalledWith('caller', emptyPane(), 3);
+ await expect(async () => mocks.handlers.get(IPC.AGENT_PANEL.PUBLISH)!(event(), 'caller', emptyPane(), -1)).rejects.toThrow();
+ await expect(async () => mocks.handlers.get(IPC.AGENT_PANEL.PUBLISH)!(event(), 'caller', emptyPane(), 1.5)).rejects.toThrow();
 });

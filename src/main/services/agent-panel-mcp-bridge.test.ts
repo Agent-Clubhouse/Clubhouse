@@ -1,9 +1,15 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { emptyPane } from '../../shared/agent-panel-mcp';
+import { emptyPane, applyPaneRequest } from '../../shared/agent-panel-mcp';
 const mocks = vi.hoisted(() => ({ get: vi.fn(), auth: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: mocks.get, onAuthChange: mocks.auth } }));
 import { paneState, publishPaneState, commandPane, onPaneCommand, syncPaneState } from './agent-panel-mcp-bridge';
-beforeEach(() => { mocks.get.mockImplementation((id: string) => id === 'caller' || id === 'victim' ? {} : undefined); syncPaneState('caller', emptyPane()); syncPaneState('victim', emptyPane()); publishPaneState('caller', emptyPane()); publishPaneState('victim', emptyPane()); });
+beforeEach(() => {
+ mocks.get.mockImplementation((id: string) => id === 'caller' || id === 'victim' ? {} : undefined);
+ for (const id of ['caller', 'victim']) {
+  const commands = syncPaneState(id, emptyPane());
+  publishPaneState(id, emptyPane(), commands.length ? commands[commands.length - 1].seq : 0);
+ }
+});
 it('isolates state and closes only the caller', () => {
  publishPaneState('victim', { ...emptyPane(), surface: 'artifacts' });
  publishPaneState('caller', { ...emptyPane(), open: true, follow: false, selection: { path: 'a', startLine: 1, endLine: 2 } });
@@ -22,10 +28,13 @@ it('rejects unknown authenticated identities', () => {
 it.each([true, false])('replays unmounted browser commands on current Follow=%s and drains exactly once', follow => {
  commandPane('caller', { surface: 'browser', url: 'https://example.com/a' });
  const human = { ...emptyPane(), follow, surface: 'terminal' };
- const hydrated = syncPaneState('caller', human)!;
+ const commands = syncPaneState('caller', human);
+ const hydrated = commands.reduce((state, command) => applyPaneRequest(state, command.request), human);
  expect(hydrated).toMatchObject({ open: true, follow, surface: follow ? 'browser' : 'terminal', changed: { browser: !follow } });
  expect(hydrated.innerTabs.browser?.tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'https://example.com/a' });
- expect(syncPaneState('caller', hydrated)).toBeNull();
+ expect(syncPaneState('caller', human)).toEqual(commands);
+ publishPaneState('caller', hydrated, commands[commands.length - 1].seq);
+ expect(syncPaneState('caller', hydrated)).toEqual([]);
  expect(paneState('victim')).toEqual(emptyPane());
 });
 it('preserves queued ordering through stale state publications, including close', () => {
@@ -34,7 +43,22 @@ it('preserves queued ordering through stale state publications, including close'
  commandPane('caller', null);
  publishPaneState('caller', emptyPane());
  expect(paneState('caller')).toMatchObject({ open: false, surface: 'browser' });
- const state = syncPaneState('caller', emptyPane())!;
+ const commands = syncPaneState('caller', emptyPane());
+ const state = commands.reduce((current, command) => applyPaneRequest(current, command.request), emptyPane());
  expect(state).toMatchObject({ open: false, surface: 'browser' });
  expect(state.innerTabs.terminal?.tabs).toHaveLength(1);
+});
+
+it('acknowledges only the applied prefix and retains commands queued after a read', () => {
+ commandPane('caller', { surface: 'terminal' });
+ const first = syncPaneState('caller', emptyPane());
+ commandPane('caller', { surface: 'browser', url: 'https://example.com/new' });
+ const applied = applyPaneRequest(emptyPane(), first[0].request);
+ publishPaneState('caller', applied, first[0].seq);
+ const remaining = syncPaneState('caller', applied);
+ expect(remaining).toHaveLength(1);
+ expect(remaining[0].seq).toBeGreaterThan(first[0].seq);
+ expect(remaining[0].request).toMatchObject({ surface: 'browser' });
+ expect(() => publishPaneState('caller', applied, -1)).toThrow();
+ expect(() => publishPaneState('caller', applied, Number.MAX_SAFE_INTEGER)).toThrow();
 });

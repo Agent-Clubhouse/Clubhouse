@@ -1,6 +1,9 @@
 import { useEffect } from 'react';
+import { applyPaneRequest, type PaneState } from '../../shared/agent-panel-mcp';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore, type AgentPanelScope, type AgentPanelState } from './agentPanelStore';
 import { reportChromeActionFailed } from './telemetry';
+const lastAppliedSeq = new Map<string, number>();
+export function resetPaneAppliedSequencesForTesting(): void { lastAppliedSeq.clear(); }
 export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  useEffect(() => {
  if (!scope || scope.hostId !== 'local') return;
@@ -14,30 +17,38 @@ export function useAgentPanelMcpSync(scope: AgentPanelScope | null): void {
  return { ...state, selection: state.selection ?? null };
  };
  const report = (error: unknown) => reportChromeActionFailed('chrome_state_save', error);
- const publish = () => {
- if (active) void window.clubhouse.agentPanel.publish(scope.agentId, snapshot()).catch(report);
- };
- // Subscribe before draining so a command arriving during mount cannot be lost.
- // Serialize drains and sample the store at execution time, after earlier replies apply.
+ const publish = () => window.clubhouse.agentPanel.publish(scope.agentId, snapshot(), lastAppliedSeq.get(scope.agentId) ?? 0);
+ // Subscribe before reading. Unmounted readers neither apply nor acknowledge replies.
+ // Applied sequences survive shell remounts so retries after a lost ack are idempotent.
  const sync = () => {
  queue = queue.then(async () => {
  if (!active) return;
- const state = await window.clubhouse.agentPanel.sync(scope.agentId, snapshot());
+ const commands = await window.clubhouse.agentPanel.sync(scope.agentId, snapshot());
  if (!active) return;
- if (state) {
+ let through = lastAppliedSeq.get(scope.agentId) ?? 0;
+ let state: PaneState = snapshot();
+ let changed = false;
+ for (const command of commands) {
+ if (command.seq <= through) continue;
+ state = applyPaneRequest(state, command.request);
+ through = command.seq;
+ changed = true;
+ }
+ if (changed) {
  applying = true;
  useAgentPanelStore.getState().update(scope, state as Partial<AgentPanelState>);
  applying = false;
+ lastAppliedSeq.set(scope.agentId, through);
  }
  hydrating = false;
- publish();
+ await publish();
  }).catch(report);
  };
  const stop = window.clubhouse.agentPanel.onCommand(command => {
  if (command.agentId === scope.agentId) sync();
  });
  const unsubscribe = useAgentPanelStore.subscribe((state, previous) => {
- if (!hydrating && !applying && state.panels[key] !== previous.panels[key]) publish();
+ if (active && !hydrating && !applying && state.panels[key] !== previous.panels[key]) void publish().catch(report);
  });
  sync();
  return () => { active = false; stop(); unsubscribe(); };
