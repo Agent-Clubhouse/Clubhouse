@@ -4,7 +4,7 @@ export function serialQueue() {
   function enqueue<T>(work: () => T | PromiseLike<T>): Promise<T> {
     const result = tail.then(work);
     // telemetry-exempt: callers receive the original rejection; the internal tail must settle.
-    tail = result.then(() => undefined, () => undefined);
+    tail = result.then((): void => undefined, (): void => undefined);
     return result;
   }
   return Object.assign(enqueue, { settled: (): Promise<void> => tail });

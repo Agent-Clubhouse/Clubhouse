@@ -142,7 +142,10 @@ const asynchronousReplacementIO: ReplacementIO = {
   remove: (file) => fs.promises.rm(file, { force: true }),
 };
 const synchronousReplacementIO: ReplacementIO = {
-  existingMode: (file) => { try { return fs.statSync(file).mode & 0o777; } catch { return undefined; } },
+  existingMode: (file) => { try { return fs.statSync(file).mode & 0o777; } catch {
+    // telemetry-exempt: no file yet, so the new one gets the default permissions.
+    return undefined;
+  } },
   open: (file, mode) => {
     const fd = fs.openSync(file, REPLACEMENT_OPEN_FLAGS, mode);
     return { writeFile: (body, encoding) => fs.writeFileSync(fd, body, encoding),
@@ -161,7 +164,10 @@ export async function replaceFile(
   while (!step.done) {
     let result: unknown;
     try { result = await step.value; }
-    catch (err) { step = steps.throw(err); continue; }
+    catch (err) {
+      // telemetry-exempt: forward the failure into the replacement plan for cleanup and rethrow.
+      step = steps.throw(err); continue;
+    }
     step = steps.next(result);
   }
 }
