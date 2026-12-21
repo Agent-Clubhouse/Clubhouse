@@ -18,6 +18,8 @@
  */
 
 import * as fsp from 'fs/promises';
+import { removedProfilesMessage } from '../../shared/notice-messages';
+import { postNotice } from './one-time-notices';
 import * as path from 'path';
 import { app } from 'electron';
 import { appLog } from './log-service';
@@ -191,25 +193,19 @@ export async function noteRemovedProviderProfiles(): Promise<RemovedProfilesOutc
   }
 }
 
-/**
- * The one-time notice for the app: which profiles were removed and the
- * variable names they set, never values. Returned once, then marked shown;
- * null when there were no saved profiles or it was already shown. Never throws.
- */
-export async function takeRemovedProfilesNotice(): Promise<RemovedProfilesNotice | null> {
+/** Stage the migration explanation without consuming its old on-disk receipt. */
+export async function postRemovedProfilesNotice(): Promise<void> {
   try {
-    return await updateMarker(async (state) => {
-      if (state.noticeShownAt) return { result: null };
+    await updateMarker(async state => {
+      if (state.noticeShownAt) return { result: undefined };
       const profiles = await readSavedProfiles();
-      if (!Array.isArray(profiles) || profiles.length === 0) return { result: null };
-      return {
-        result: { profiles: profiles.map((p) => ({ name: p.name, variables: p.variables })) },
-        next: { ...state, noticeShownAt: new Date().toISOString() },
-      };
+      if (Array.isArray(profiles) && profiles.length > 0) {
+        postNotice({ id: 'removed-provider-profiles', text: removedProfilesMessage({ profiles }), kind: 'info', once: true, mainOnly: true });
+      }
+      return { result: undefined };
     });
-  } catch (err) {
-    // telemetry-exempt: the log line still says it; the next launch tries the notice again.
-    appLog('core:agent', 'warn', 'Could not read the removed provider profiles notice', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
-    return null;
+  } catch (error) {
+    // telemetry-exempt: the migration log still explains the removal; retry the notice next launch.
+    appLog('core:agent', 'warn', 'Could not stage the removed provider profiles notice', { meta: { error: String(error) } });
   }
 }

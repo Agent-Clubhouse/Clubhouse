@@ -174,7 +174,7 @@ vi.mock('../services/voice/group/group-call-service', () => ({
   onGroupCallSettingsChanged: vi.fn(async () => undefined),
 }));
 
-vi.mock('../services/provider-profiles-removed', () => ({ takeRemovedProfilesNotice: vi.fn(async () => null) }));
+vi.mock('../services/one-time-notices', () => ({ notices: { takePendingNotices: vi.fn(() => []), forgetWindow: vi.fn(), pauseWindow: vi.fn() } }));
 vi.mock('../services/preview-eligible', () => ({
   isPreviewEligible: vi.fn(() => true),
 }));

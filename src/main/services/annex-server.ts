@@ -13320,10 +13320,16 @@ function startServer(strict = false): Promise<void> {
   // The same notices reach every connected peer, including phones. No approval
   // is answered here; this is presentation only.
   unsubNotices = onWindowBroadcast((channel, args) => {
+    if (channel === IPC.APP.NOTICE) {
+      const notice = args[0] as import('../../shared/one-time-notices').AppNotice;
+      if (notice.action?.type === 'action') {
+        broadcastAndBuffer('host:notice', { channel: 'actions:notice', args: [notice.action.payload], ...thisMachine(), nextAction: 'Open Actions to review the run.' });
+      }
+      return;
+    }
     if (![IPC.APP.AGENT_ATTENTION, IPC.AGENT.AGENT_WAKE_FAILED,
-      IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE,
-      IPC.ACTIONS.NOTICE].some((allowed) => allowed === channel)) return;
-    broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: channel === IPC.ACTIONS.NOTICE ? 'Open Actions to review the run.' : 'Open the agent to review and respond.' });
+      IPC.AGENT.AGENT_SLEEP_REASON, IPC.CHAT.RUNTIME_NOTICE].some((allowed) => allowed === channel)) return;
+    broadcastAndBuffer('host:notice', { channel, args, ...thisMachine(), nextAction: 'Open the agent to review and respond.' });
   });
 
   unsubPtyData = annexEventBus.onPtyData((agentId, data, outputSeq) => {

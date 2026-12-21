@@ -65,7 +65,6 @@ vi.mock('./helper-index', async (importOriginal) => {
 });
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./agent-settings-service', async (importOriginal) => ({
-  applyAgentDefaults: vi.fn(async () => undefined),
   readProjectAgentDefaults: vi.fn(async () => ({})),
   // The real check, so a CLI without permission rules refuses them as it does in the app.
   assertPermissionRulesSupported: (await importOriginal<typeof import('./agent-settings-service')>()).assertPermissionRulesSupported,
@@ -102,7 +101,7 @@ import {
   setManagedSetup,
   renameDurable,
 } from './agent-config';
-import { applyAgentDefaults, readProjectAgentDefaults } from './agent-settings-service';
+import { readProjectAgentDefaults } from './agent-settings-service';
 import { copyIntoNewAgent } from './legacy-defaults';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { cancelDurableCreation, onDurableCreationEvent, startDurableCreation } from './agent-creation';
@@ -906,7 +905,6 @@ describe('the project\'s legacy defaults at creation (#3243, #3245)', () => {
     const started = await startDurableCreation(PROJECT_PATH, { name: 'helper', color: 'indigo' }, { inject: async () => undefined, injectRequired: true });
     expect(await started.done).toBe('ready');
     expect(copyIntoNewAgent).not.toHaveBeenCalled();
-    expect(applyAgentDefaults).not.toHaveBeenCalled();
   });
 
   it('copies into the new worktree when asked, before ready, saving the commands on the agent', async () => {

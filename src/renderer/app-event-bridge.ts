@@ -27,7 +27,6 @@ import { useFilePreviewStore } from './stores/filePreviewStore';
 import { isNewChromeEnabled } from './chrome/chromeFlag';
 import { openActiveAgentPanelFile } from './chrome/agentPanelChatBridge';
 import { useToastStore } from './stores/toastStore';
-import { openActionsSettings } from './features/actions/useActions';
 import { useQuickAgentStore } from './stores/quickAgentStore';
 import { handleShortcutKeydown } from './shortcut-dispatch';
 import { pluginEventBus } from './plugins/plugin-events';
@@ -48,11 +47,11 @@ import { isQuestionStatus } from '../shared/chat-agent-status';
 import { initToolActivityListener } from './plugins/builtin/canvas/useWireActivity';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { removeHomeViewData } from './services/removed-home-data';
-import { showRemovedPluginApiNotice } from './services/removed-plugin-api-notice';
+import { initNoticeListener } from './one-time-notices';
 import { showChatDefaultTip } from './features/agents/chat/chat-default-tip';
 import { isDispatcherAgent, isDispatcherProjectId, useDispatcherStore } from './features/dispatcher/dispatcherStore';
 import { DISPATCHER_PROJECT_ID } from '../shared/dispatcher-types';
-import { closeDispatcher, openAutoSettings, openDispatcher, openDispatcherNavTarget } from './features/dispatcher/dispatcherNav';
+import { closeDispatcher, openDispatcher, openDispatcherNavTarget } from './features/dispatcher/dispatcherNav';
 import { requestLeaveAgentSettings } from './features/agents/agentSettingsPages';
 import { openAgent } from './features/agents/helpers/orchestration-hooks';
 import { useAgentDetailsStore } from './features/agents/details/detailsStore';
@@ -77,10 +76,6 @@ function initWindowListeners(): (() => void)[] {
     }
   }));
 
-  removers.push(window.clubhouse.app.onModelCatalogNotice((message) => {
-    if (window.clubhouse.window.isPopout()) return;
-    useToastStore.getState().addToast(message, 'info', { label: 'Review Smart routing', onClick: openAutoSettings });
-  }));
 
   // Open Settings from menu
   removers.push(
@@ -908,15 +903,6 @@ function initProtocolActionListener(): () => void {
   return removeListener;
 }
 
-/** Actions (#2918): a toast for a mechanical failure or an action Clubhouse turned off, never for a task that went badly. */
-function initActionNoticeListener(): () => void {
-  return window.clubhouse.actions.onNotice((notice) => {
-    useToastStore.getState().addToast(notice.message, 'error', notice.exists ? {
-      label: 'Open',
-      onClick: () => openActionsSettings({ cardId: notice.actionId }),
-    } : undefined);
-  });
-}
 
 export function initAppEventBridge(): () => void {
   // Tear down previous subscriptions to prevent accumulation on re-init
@@ -942,10 +928,9 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initAgentStatusEmitter());
   cleanups.push(initNotificationClearing());
   cleanups.push(initAgentAttentionListener());
-  cleanups.push(initActionNoticeListener());
+  cleanups.push(initNoticeListener());
   cleanups.push(initStaleStatusCleanup());
 
-  showRemovedPluginApiNotice().catch(() => { /* best-effort one-time notice */ });
   // The one call site for the first-launch Chat tip: a welcome intro (#2814) can run first or gate it here.
   showChatDefaultTip().catch(() => { /* best-effort one-time tip; asked again next launch */ });
   // Before the shortcuts load, so the removed Go to Home binding isn't read back (#2943).

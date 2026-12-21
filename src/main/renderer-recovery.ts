@@ -10,12 +10,14 @@
  * logged but never reloaded: their owners retire them.
  *
  * After a recovery reload the main window's renderer pulls one notice with
- * `takeRendererRecoveryNotice` so it can say what happened.
+ * the unified pending-notice service so it can say what happened.
  */
 import { app, BrowserWindow, dialog, type WebContents } from 'electron';
 import { appLog } from './services/log-service';
 import { recordBreadcrumb } from './services/breadcrumbs';
 import { windowKindFor } from './telemetry/renderer-bridge';
+import { notices, postNotice } from './services/one-time-notices';
+import { RENDERER_RECOVERY_MESSAGE } from '../shared/notice-messages';
 
 export const MAX_RELOADS = 3;
 export const RELOAD_WINDOW_MS = 5 * 60_000;
@@ -25,7 +27,13 @@ type Kind = 'main' | 'popout' | 'guest';
 
 const reloadTimes = new Map<number, number[]>();
 const dialogOpen = new Set<number>();
-const pendingNotice = new Set<number>();
+const pendingNotice = {
+  add(id: number): void {
+    notices.pauseWindow(id);
+    postNotice({ id: 'renderer-recovery', text: RENDERER_RECOVERY_MESSAGE, kind: 'info', once: false, mainOnly: true }, id);
+  },
+  delete(id: number): void { notices.forgetWindow(id); },
+};
 /** The last `close` event per window id; a window is closing only while that close was not prevented. */
 const closeEvents = new Map<number, { defaultPrevented?: boolean }>();
 let quitting = false;
@@ -33,7 +41,7 @@ let installed = false;
 
 function kindOf(wc: WebContents): Kind {
   let type: string | undefined;
-  try { type = wc.getType(); } catch { /* treated as a guest below */ }
+  try { type = wc.getType(); } catch { /* telemetry-exempt: an unavailable type is treated as a guest below. */ }
   if (type !== 'window') return 'guest';
   return windowKindFor(wc);
 }
@@ -124,17 +132,19 @@ export function handleRendererGone(wc: WebContents, details: GoneDetails): void 
   const kind = kindOf(wc);
   const clean = details.reason === 'clean-exit';
   let id: number;
-  try { id = wc.id; } catch { return; }
+  try { id = wc.id; } catch { /* telemetry-exempt: a destroyed WebContents cannot be recovered. */ return; }
   const meta = { reason: details.reason, exitCode: details.exitCode, windowKind: kind };
   try {
     appLog('core:process', clean ? 'info' : 'error', 'Renderer process gone', { meta });
     if (!clean) recordBreadcrumb('error', `renderer.gone.${details.reason}`.slice(0, 60).toLowerCase(), details.exitCode);
   } catch {
-    // Recovery must not depend on logging.
+    // telemetry-exempt: recovery must not depend on logging.
   }
   if (clean || kind === 'guest') return;
   // Shutting down, or the window is closing or gone: nothing to recover.
   if (!liveWindow(wc, id)) return;
+
+  notices.pauseWindow(id);
 
   const now = Date.now();
   const recent = (reloadTimes.get(id) ?? []).filter((t) => now - t < RELOAD_WINDOW_MS);
@@ -149,11 +159,6 @@ export function handleRendererGone(wc: WebContents, details: GoneDetails): void 
   if (kind === 'main') pendingNotice.add(id);
   appLog('core:process', 'warn', 'Reloading the window after its renderer process was gone', { meta: { ...meta, reloads: recent.length } });
   reloadSafely(wc, id);
-}
-
-/** True once after a recovery reload of this window; the renderer shows its notice then. */
-export function takeRendererRecoveryNotice(webContentsId: number): boolean {
-  return pendingNotice.delete(webContentsId);
 }
 
 /** Listen for dead renderers. Call once, beside `installCrashTelemetry`. */
@@ -175,10 +180,10 @@ export function installRendererRecovery(): void {
 
 /** Test-only reset. */
 export function _resetRendererRecoveryForTests(): void {
+  for (const id of new Set([...reloadTimes.keys(), ...closeEvents.keys()])) notices.forgetWindow(id);
   installed = false;
   reloadTimes.clear();
   dialogOpen.clear();
-  pendingNotice.clear();
   closeEvents.clear();
   quitting = false;
 }

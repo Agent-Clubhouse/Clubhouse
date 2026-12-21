@@ -16,6 +16,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { GrantAction } from '../../shared/agent-grants';
 import { recordGrantRequest as recordRequestEvent } from './grant-telemetry';
+import { PendingRequestQueue } from './pending-request-queue';
 import {
   BROWSER_EVALUATE_APPROVAL_TTL_MS, GRANT_REQUEST_TTL_MS, MAX_PENDING_GRANT_REQUESTS_PER_AGENT, MAX_PENDING_REMOTE_CREATES, type GrantRequest,
 } from '../../shared/grant-requests';
@@ -44,13 +45,22 @@ export interface ConsumedCallApproval {
 
 interface Entry { request: GrantRequest; key: string; scope?: CallApprovalScope }
 
-const pending = new Map<string, Entry>();
-/** Requests taken for an unfinished answer, preserving original scope: only these can be put back. */
-const answering = new Map<string, Entry>();
+const pending = new PendingRequestQueue<Entry, GrantRequestChange>({
+  key: (entry) => entry.request.requestId,
+  inFlight: true,
+  expiry: {
+    at: (entry) => Date.parse(entry.request.expiresAt),
+    timer: 'soonest',
+    expired: (gone, now) => {
+      for (const e of gone) recordRequestEvent({ agentId: e.request.agentId, kind: e.request.kind, outcome: 'expired', actions: e.request.actions });
+      for (const [key, approval] of approvals) if (approval.until <= now) approvals.delete(key);
+      emit({ kind: 'closed', requestIds: gone.map((e) => e.request.requestId), reason: 'expired' });
+    },
+  },
+});
 /** One-time approvals of call requests, by call key, with when they lapse. */
 const approvals = new Map<string, { until: number; requestId: string; scope?: CallApprovalScope }>();
 const approvalVersions = new Map<string, number>();
-const listeners = new Set<Listener>();
 
 /** At most this many answers wait for an agent that wasn't running; the oldest goes first (#4442). */
 export const MAX_QUEUED_ANSWERS_PER_AGENT = 8;
@@ -70,17 +80,10 @@ export function takeQueuedAnswers(agentId: string, now = Date.now()): QueuedAnsw
   queuedAnswers.delete(agentId);
   return kept.filter((answer) => answer.until > now);
 }
-let timer: ReturnType<typeof setTimeout> | null = null;
 
 function emit(change: GrantRequestChange): void {
   if (change.kind === 'closed' && change.requestIds.length === 0) return;
-  for (const listener of listeners) {
-    try {
-      listener(change);
-    } catch {
-      // telemetry-exempt: one listener failing must not stop the others
-    }
-  }
+  pending.emit(change);
 }
 
 /** Sorted keys, so the same arguments in another order are the same call. */
@@ -99,22 +102,7 @@ export function callKey(agentId: string, toolName: string, args: Record<string, 
 }
 
 function sweep(now: number): void {
-  const gone = [...pending.values()].filter((e) => Date.parse(e.request.expiresAt) <= now);
-  const expired = gone.map((e) => e.request.requestId);
-  for (const id of expired) pending.delete(id);
-  for (const e of gone) recordRequestEvent({ agentId: e.request.agentId, kind: e.request.kind, outcome: 'expired', actions: e.request.actions });
-  for (const [key, approval] of approvals) if (approval.until <= now) approvals.delete(key);
-  emit({ kind: 'closed', requestIds: expired, reason: 'expired' });
-}
-
-/** One timer for the soonest expiry, so a request leaves Needs you on time. */
-function schedule(): void {
-  if (timer) clearTimeout(timer);
-  timer = null;
-  const soonest = Math.min(...[...pending.values()].map((e) => Date.parse(e.request.expiresAt)));
-  if (!Number.isFinite(soonest)) return;
-  timer = setTimeout(() => { sweep(Date.now()); schedule(); }, Math.max(0, soonest - Date.now()) + 1);
-  timer.unref?.();
+  pending.expire(now);
 }
 
 export type RecordGrantRequestResult =
@@ -135,25 +123,25 @@ export function recordGrantRequest(
   // Creates other computers ask for (#3547) have their own cap, so they never crowd out the agent's own requests.
   const remote = !!request.remoteCreateReview;
   const owner = scope?.pendingOwner ?? request.agentId;
-  let mine = [...pending.values()].filter((e) => (e.scope?.pendingOwner ?? e.request.agentId) === owner && !!e.request.remoteCreateReview === remote);
-  const existing = mine.find((e) => e.key === key);
-  if (existing) {
-    if (JSON.stringify(stable(existing.scope)) === JSON.stringify(stable(scope))) return { ok: true, request: existing.request, reused: true };
-    pending.delete(existing.request.requestId);
-    emit({ kind: 'closed', requestIds: [existing.request.requestId], reason: 'withdrawn' });
-    mine = mine.filter((entry) => entry !== existing);
-  }
-  if (mine.length >= (remote ? MAX_PENDING_REMOTE_CREATES : MAX_PENDING_GRANT_REQUESTS_PER_AGENT)) return { ok: false, reason: 'too_many', waiting: mine.length };
-  const full: GrantRequest = {
-    ...request,
-    requestId: `grant_${randomUUID()}`,
-    createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + (request.browserEvaluateReview ? BROWSER_EVALUATE_APPROVAL_TTL_MS : GRANT_REQUEST_TTL_MS)).toISOString(),
-  };
-  pending.set(full.requestId, { request: full, key, ...(scope && { scope: structuredClone(scope) }) });
-  schedule();
-  emit({ kind: 'added', request: full });
-  return { ok: true, request: full, reused: false };
+  const result = pending.record({
+    mine: (e) => (e.scope?.pendingOwner ?? e.request.agentId) === owner && !!e.request.remoteCreateReview === remote,
+    duplicate: (e) => e.key === key,
+    reuse: (existing) => JSON.stringify(stable(existing.scope)) === JSON.stringify(stable(scope)),
+    beforeReplace: (existing) => emit({ kind: 'closed', requestIds: [existing.request.requestId], reason: 'withdrawn' }),
+    limit: remote ? MAX_PENDING_REMOTE_CREATES : MAX_PENDING_GRANT_REQUESTS_PER_AGENT,
+    create: () => ({
+      request: {
+        ...request,
+        requestId: `grant_${randomUUID()}`,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + (request.browserEvaluateReview ? BROWSER_EVALUATE_APPROVAL_TTL_MS : GRANT_REQUEST_TTL_MS)).toISOString(),
+      },
+      key, ...(scope && { scope: structuredClone(scope) }),
+    }),
+  });
+  if (result.ok === false) return result;
+  if (!result.reused) emit({ kind: 'added', request: result.entry.request });
+  return { ok: true, request: result.entry.request, reused: result.reused };
 }
 
 /** A waiting request, without using it up; null for an unknown or expired id. */
@@ -169,24 +157,22 @@ export function peekGrantRequest(requestId: string, now = Date.now()): GrantRequ
  * waits instead). True when it was put back.
  */
 export function restoreGrantRequest(request: GrantRequest, key: string, now = Date.now()): boolean {
-  const taken = answering.get(request.requestId);
-  answering.delete(request.requestId);
-  if (!taken || Date.parse(request.expiresAt) <= now || pending.has(request.requestId)) return false;
-  if ([...pending.values()].some((e) => e.key === key && e.request.agentId === request.agentId)) return false;
-  pending.set(request.requestId, { request, key, ...(taken.scope && { scope: taken.scope }) });
-  schedule();
+  const restored = pending.restore(request.requestId,
+    () => !(Date.parse(request.expiresAt) <= now) && ![...pending.values()].some((e) => e.key === key && e.request.agentId === request.agentId),
+    (taken) => ({ request, key, ...(taken.scope && { scope: taken.scope }) }));
+  if (!restored) return false;
   emit({ kind: 'added', request });
   return true;
 }
 
 /** An answer to a taken request went through: it can't be put back. */
 export function finishGrantAnswer(requestId: string): void {
-  answering.delete(requestId);
+  pending.finish(requestId);
 }
 
 /** Main-only scope captured when a request was taken for answering. */
 export function takenGrantRequestScope(requestId: string): CallApprovalScope | undefined {
-  const scope = answering.get(requestId)?.scope;
+  const scope = pending.taken(requestId)?.scope;
   return scope ? structuredClone(scope) : undefined;
 }
 
@@ -201,15 +187,12 @@ export function grantRequestKey(requestId: string): string | null {
  */
 export function takeGrantRequest(requestId: string, allowed: boolean, now = Date.now()): GrantRequest | null {
   sweep(now);
-  const entry = pending.get(requestId);
+  const entry = pending.take(requestId);
   if (!entry) return null;
-  pending.delete(requestId);
-  answering.set(requestId, entry);
   if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview && !entry.request.fileOfferReview) approvals.set(entry.key, {
     until: Date.parse(entry.request.expiresAt), requestId,
     ...(entry.scope && { scope: structuredClone(entry.scope) }),
   });
-  schedule();
   emit({ kind: 'closed', requestIds: [requestId], reason: 'answered', allowed });
   return entry.request;
 }
@@ -268,8 +251,7 @@ export function withdrawPendingGrantRequestsFor(agentId: string): string[] {
     .filter((e) => e.request.agentId === agentId && e.request.kind === 'grant')
     .map((e) => e.request.requestId);
   if (ids.length === 0) return [];
-  for (const id of ids) pending.delete(id);
-  schedule();
+  for (const id of ids) pending.remove(id);
   emit({ kind: 'closed', requestIds: ids, reason: 'withdrawn' });
   return ids;
 }
@@ -277,26 +259,23 @@ export function withdrawPendingGrantRequestsFor(agentId: string): string[] {
 /** Drop an agent's waiting requests, approvals and kept answers (it was deleted). Returns their ids. */
 export function dropGrantRequestsFor(agentId: string): string[] {
   const ids = [...pending.values()].filter((e) => e.request.agentId === agentId).map((e) => e.request.requestId);
-  for (const id of ids) pending.delete(id);
+  for (const id of ids) pending.remove(id);
   // An answer still saving for this agent can't put its request back.
-  for (const [id, entry] of answering) if (entry.request.agentId === agentId) answering.delete(id);
+  pending.forgetTaken((entry) => entry.request.agentId === agentId);
   dropCallApprovalsFor(agentId);
   queuedAnswers.delete(agentId);
-  schedule();
   emit({ kind: 'closed', requestIds: ids, reason: 'withdrawn' });
   return ids;
 }
 
 /** Subscribe to added and closed requests. Returns the unsubscribe function. */
 export function onGrantRequestsChanged(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return pending.subscribe(listener);
 }
 
 /** End one held request when its target or caller disappears. Never grants an approval. */
 export function withdrawGrantRequest(requestId: string): void {
-  if (!pending.delete(requestId)) return;
-  schedule();
+  if (!pending.remove(requestId)) return;
   emit({ kind: 'closed', requestIds: [requestId], reason: 'withdrawn' });
 }
 
@@ -307,12 +286,8 @@ export function retireGrantRequest(requestId: string): void {
 }
 
 export function _resetGrantRequestsForTesting(opts: { keepListeners?: boolean } = {}): void {
-  if (timer) clearTimeout(timer);
-  timer = null;
-  pending.clear();
-  answering.clear();
+  pending.reset(opts);
   approvals.clear();
   approvalVersions.clear();
   queuedAnswers.clear();
-  if (!opts.keepListeners) listeners.clear();
 }

@@ -1,7 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { ActionInput, ActionOwnerUsage, ActionRun } from '../shared/actions';
-import type { ActionView, ActionNotice } from '../shared/actions/view';
+import type { ActionView } from '../shared/actions/view';
 
 export const actions = {
   actions: {
@@ -17,11 +17,6 @@ export const actions = {
       const listener = () => callback();
       ipcRenderer.on(IPC.ACTIONS.CHANGED, listener);
       return () => { ipcRenderer.removeListener(IPC.ACTIONS.CHANGED, listener); };
-    },
-    onNotice: (callback: (notice: ActionNotice) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, notice: ActionNotice) => callback(notice);
-      ipcRenderer.on(IPC.ACTIONS.NOTICE, listener);
-      return () => { ipcRenderer.removeListener(IPC.ACTIONS.NOTICE, listener); };
     },
   },
 };

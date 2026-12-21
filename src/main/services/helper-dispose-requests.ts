@@ -12,6 +12,7 @@
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import type { HelperDisposeChecks, HelperDisposeRequest } from '../../shared/types';
+import { PendingRequestQueue } from './pending-request-queue';
 
 /** A recorded dispose request, as listed for a phone. */
 export interface PendingDisposeRequest {
@@ -28,23 +29,16 @@ export type DisposeRequestChange =
 
 type Listener = (change: DisposeRequestChange) => void;
 
-interface Entry { orchestratorId: string; pending?: PendingDisposeRequest }
+interface Entry { key: string; orchestratorId: string; pending?: PendingDisposeRequest }
 
-const pending = new Map<string, Entry>();
-const listeners = new Set<Listener>();
+const pending = new PendingRequestQueue<Entry, DisposeRequestChange>({ key: (entry) => entry.key });
 
 function key(projectPath: string, helperId: string): string {
   return `${path.resolve(projectPath)}\0${helperId}`;
 }
 
 function emit(change: DisposeRequestChange): void {
-  for (const listener of listeners) {
-    try {
-      listener(change);
-    } catch {
-      // telemetry-exempt: one listener failing must not stop the others
-    }
-  }
+  pending.emit(change);
 }
 
 /**
@@ -54,10 +48,17 @@ function emit(change: DisposeRequestChange): void {
  */
 export function recordDisposeRequest(projectPath: string, helperId: string, orchestratorId: string, request?: HelperDisposeRequest, now = Date.now()): void {
   const k = key(projectPath, helperId);
-  const previous = pending.get(k)?.pending;
-  const entry: Entry = { orchestratorId };
-  if (request) entry.pending = { requestId: `hdispose_${randomUUID()}`, request: { ...request, checks: { ...request.checks } }, createdAt: new Date(now).toISOString() };
-  pending.set(k, entry);
+  const result = pending.record({
+    mine: (entry) => entry.key === k,
+    duplicate: () => true,
+    reuse: () => false,
+    create: () => ({
+      key: k, orchestratorId,
+      ...(request && { pending: { requestId: `hdispose_${randomUUID()}`, request: { ...request, checks: { ...request.checks } }, createdAt: new Date(now).toISOString() } }),
+    }),
+  });
+  if (result.ok === false) return;
+  const previous = result.previous?.pending, entry = result.entry;
   // The helper still has a request waiting: only the listed one changed.
   if (previous) emit({ kind: 'closed', requestId: previous.requestId, projectPath, helperId, replaced: true });
   if (entry.pending) emit({ kind: 'added', pending: entry.pending });
@@ -72,7 +73,7 @@ export function takeDisposeRequest(projectPath: string, helperId: string, orches
   const k = key(projectPath, helperId);
   const entry = pending.get(k);
   if (entry?.orchestratorId !== orchestratorId) return false;
-  pending.delete(k);
+  pending.take(k);
   if (entry.pending) emit({ kind: 'closed', requestId: entry.pending.requestId, projectPath, helperId });
   return true;
 }
@@ -113,11 +114,9 @@ export function updateDisposeRequestChecks(requestId: string, checks: HelperDisp
 
 /** Subscribe to added and closed requests. Returns the unsubscribe function. */
 export function onDisposeRequestsChanged(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return pending.subscribe(listener);
 }
 
 export function _resetDisposeRequestsForTesting(): void {
-  pending.clear();
-  listeners.clear();
+  pending.reset();
 }

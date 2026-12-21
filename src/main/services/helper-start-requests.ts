@@ -17,6 +17,7 @@ import type { HelperStartArgs, HelperStartRequest } from '../../shared/types';
 import type { DisplayReceipt, DisplayValue } from './display-settings';
 import { redactChangeText } from './read-only-display-text';
 import { display } from './remote-details-presentation';
+import { PendingRequestQueue } from './pending-request-queue';
 
 export const START_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_PENDING_STARTS_PER_ORCHESTRATOR = 3;
@@ -28,13 +29,17 @@ export type StartRequestChange =
 
 type Listener = (change: StartRequestChange) => void;
 
-const pending = new Map<string, HelperStartRequest>();
 // Maintained only by existing mutation paths. Display never materializes an
 // index, scans unrelated requests, sweeps expiry, or touches timers/listeners.
-const pendingByOwner = new Map<string, Set<string>>();
-const ownerByRequest = new Map<string, string>();
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const listeners = new Set<Listener>();
+const pending = new PendingRequestQueue<HelperStartRequest, StartRequestChange>({
+  key: (request) => request.requestId,
+  owner: (request) => ownerKey(request.projectPath, request.orchestratorId),
+  expiry: {
+    at: (request) => Date.parse(request.expiresAt),
+    timer: { delay: () => START_REQUEST_TTL_MS + 1 },
+    expired: (gone) => emit({ kind: 'closed', requestIds: gone.map((request) => request.requestId) }),
+  },
+});
 
 function norm(p: string): string {
   const resolved = path.resolve(p);
@@ -44,13 +49,7 @@ const ownerKey = (projectPath: string, orchestratorId: string) => JSON.stringify
 
 function emit(change: StartRequestChange): void {
   if (change.kind === 'closed' && change.requestIds.length === 0) return;
-  for (const listener of listeners) {
-    try {
-      listener(change);
-    } catch {
-      // telemetry-exempt: one listener failing must not stop the others
-    }
-  }
+  pending.emit(change);
 }
 
 /** The fields that make two starts the same request. */
@@ -60,28 +59,9 @@ function sameArgs(a: HelperStartArgs, b: HelperStartArgs): boolean {
   return ARG_KEYS.every((k) => (a[k] ?? null) === (b[k] ?? null));
 }
 
-function isExpired(request: HelperStartRequest, now: number): boolean {
-  return Date.parse(request.expiresAt) <= now;
-}
-
-function remove(requestId: string): boolean {
-  const timer = timers.get(requestId);
-  if (timer) clearTimeout(timer);
-  timers.delete(requestId);
-  const owner = ownerByRequest.get(requestId);
-  if (owner !== undefined) {
-    const ids = pendingByOwner.get(owner); ids?.delete(requestId);
-    if (ids?.size === 0) pendingByOwner.delete(owner);
-    ownerByRequest.delete(requestId);
-  }
-  return pending.delete(requestId);
-}
-
 /** Drop every expired request. */
 function sweep(now: number): void {
-  const expired = [...pending.values()].filter((r) => isExpired(r, now)).map((r) => r.requestId);
-  for (const id of expired) remove(id);
-  emit({ kind: 'closed', requestIds: expired });
+  pending.expire(now);
 }
 
 export type RecordStartResult =
@@ -102,29 +82,23 @@ export function recordStartRequest(
   warning?: HelperStartRequest['warning'],
 ): RecordStartResult {
   sweep(now);
-  const mine = [...pending.values()].filter((r) => r.orchestratorId === orchestratorId && norm(r.projectPath) === norm(projectPath));
-  const existing = mine.find((r) => sameArgs(r.args, args));
-  if (existing) return { ok: true, request: existing, reused: true };
-  if (mine.length >= MAX_PENDING_STARTS_PER_ORCHESTRATOR) return { ok: false, reason: 'too_many', waiting: mine.length };
-
-  const request: HelperStartRequest = {
-    requestId: `hstart_${randomUUID()}`,
-    projectPath,
-    orchestratorId,
-    orchestratorName,
-    args: { ...args },
-    createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + START_REQUEST_TTL_MS).toISOString(),
-    ...(warning && { warning }),
-  };
-  pending.set(request.requestId, request);
-  const owner = ownerKey(projectPath, orchestratorId), ids = pendingByOwner.get(owner) ?? new Set<string>();
-  ids.add(request.requestId); pendingByOwner.set(owner, ids); ownerByRequest.set(request.requestId, owner);
-  const timer = setTimeout(() => sweep(Date.now()), START_REQUEST_TTL_MS + 1);
-  timer.unref?.();
-  timers.set(request.requestId, timer);
-  emit({ kind: 'added', request });
-  return { ok: true, request, reused: false };
+  const result = pending.record({
+    mine: (r) => r.orchestratorId === orchestratorId && norm(r.projectPath) === norm(projectPath),
+    duplicate: (r) => sameArgs(r.args, args),
+    reuse: () => true,
+    limit: MAX_PENDING_STARTS_PER_ORCHESTRATOR,
+    create: () => ({
+      requestId: `hstart_${randomUUID()}`,
+      projectPath, orchestratorId, orchestratorName,
+      args: { ...args },
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + START_REQUEST_TTL_MS).toISOString(),
+      ...(warning && { warning }),
+    }),
+  });
+  if (result.ok === false) return result;
+  if (!result.reused) emit({ kind: 'added', request: result.entry });
+  return { ok: true, request: result.entry, reused: result.reused };
 }
 
 /**
@@ -135,7 +109,7 @@ export function takeStartRequest(projectPath: string, requestId: string, now = D
   sweep(now);
   const request = pending.get(requestId);
   if (!request || norm(request.projectPath) !== norm(projectPath)) return null;
-  remove(requestId);
+  pending.take(requestId);
   emit({ kind: 'closed', requestIds: [requestId] });
   return request;
 }
@@ -183,12 +157,12 @@ export function readStartRequestsForDisplay(projectPath: string, orchestratorId:
     const source = createHash('sha256');
     const stampText = (value: unknown) => typeof value === 'string' ? value.length <= 64 * 1024 ? value : { length: value.length, withheld: 'read-limit' } : { type: typeof value };
     const now = Date.now(), inputs = [{ field: 'Selected pending helper starts', source: 'host-cache' as const, observedAt: now }];
-    const ids = pendingByOwner.get(owner);
+    const ids = pending.ownerKeys(owner);
     if ((ids?.size ?? 0) > MAX_PENDING_STARTS_PER_ORCHESTRATOR) return { result: { state: 'unavailable', reason: 'limit', inputs }, stamp: 'limit' };
     const value: HelperStartRequestDisplay[] = [];
     for (const id of ids ?? []) {
       const request = pending.get(id);
-      if (!request || request.requestId !== id || ownerByRequest.get(id) !== owner || request.orchestratorId !== orchestratorId
+      if (!request || request.requestId !== id || pending.ownerOf(id) !== owner || request.orchestratorId !== orchestratorId
         || typeof request.projectPath !== 'string' || request.projectPath.length > 4096 || norm(request.projectPath) !== norm(projectPath)
         || !request.args || typeof request.args !== 'object' || Array.isArray(request.args)
         || typeof request.createdAt !== 'string' || request.createdAt.length > 64 || !Number.isFinite(Date.parse(request.createdAt))
@@ -204,7 +178,15 @@ export function readStartRequestsForDisplay(projectPath: string, orchestratorId:
   const observed = read(), result = observed.result;
   if (options.receipts) {
     const signature = JSON.stringify({ state: result.state, value: result.state === 'ok' ? result.value : undefined, stamp: observed.stamp });
-    options.receipts.push({ current: () => { try { const next = read(), now = next.result; return JSON.stringify({ state: now.state, value: now.state === 'ok' ? now.value : undefined, stamp: next.stamp }) === signature; } catch { return false; } } });
+    options.receipts.push({ current: () => {
+      try {
+        const next = read(), now = next.result;
+        return JSON.stringify({ state: now.state, value: now.state === 'ok' ? now.value : undefined, stamp: next.stamp }) === signature;
+      } catch {
+        // telemetry-exempt: a failed display receipt read refuses stale evidence
+        return false;
+      }
+    } });
   }
   return result;
 }
@@ -221,21 +203,16 @@ export function dropStartRequestsFor(orchestratorId: string, projectPath?: strin
   const ids = [...pending.values()]
     .filter((r) => r.orchestratorId === orchestratorId && (projectPath === undefined || norm(r.projectPath) === norm(projectPath)))
     .map((r) => r.requestId);
-  for (const id of ids) remove(id);
+  for (const id of ids) pending.remove(id);
   emit({ kind: 'closed', requestIds: ids });
   return ids;
 }
 
 /** Subscribe to added and closed requests. Returns the unsubscribe function. */
 export function onStartRequestsChanged(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return pending.subscribe(listener);
 }
 
 export function _resetStartRequestsForTesting(options: { keepListeners?: boolean } = {}): void {
-  for (const timer of timers.values()) clearTimeout(timer);
-  timers.clear();
-  pending.clear();
-  pendingByOwner.clear(); ownerByRequest.clear();
-  if (!options.keepListeners) listeners.clear();
+  pending.reset(options);
 }

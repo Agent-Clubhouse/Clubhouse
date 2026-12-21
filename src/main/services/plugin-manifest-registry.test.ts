@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { notices, postNotice } from './one-time-notices';
+vi.mock('./one-time-notices', () => ({ notices: { isKnown: vi.fn(() => false) }, postNotice: vi.fn() }));
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
@@ -49,9 +51,37 @@ function makeManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
 }
 
 describe('plugin-manifest-registry', () => {
+  it('stages the exact removed-API explanation, excluding retired, supported, and shown plugins', async () => {
+    vi.mocked(notices.isKnown).mockImplementation(id => id === 'removed-plugin-api:seen');
+    vi.mocked(pluginDiscovery.discoverCommunityPlugins).mockResolvedValue([
+      { manifest: makeManifest({ id: 'old-a', name: 'Old A', engine: { api: 0.6 } }), pluginPath: '/plugins/a', fromMarketplace: false },
+      { manifest: makeManifest({ id: 'old-b', name: 'Old B', engine: { api: 0.5 } }), pluginPath: '/plugins/b', fromMarketplace: true },
+      { manifest: makeManifest({ id: 'lounge', engine: { api: 0.6 } }), pluginPath: '/plugins/lounge', fromMarketplace: false },
+      { manifest: makeManifest({ id: 'seen', engine: { api: 0.5 } }), pluginPath: '/plugins/seen', fromMarketplace: false },
+      { manifest: makeManifest({ id: 'current' }), pluginPath: '/plugins/current', fromMarketplace: false },
+    ]);
+    await initializeTrustedManifests();
+    expect(postNotice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: 'These plugins use plugin API versions removed in Clubhouse 1.0, so they no longer load: Old A (API 0.6), Old B (API 0.5). Settings > Plugins has the details.',
+      kind: 'info', once: true, onceIds: ['removed-plugin-api:old-a', 'removed-plugin-api:old-b'],
+    }));
+    vi.mocked(notices.isKnown).mockReturnValue(false);
+  });
+  it('uses the renderer fallback identity and singular wording for a refused manifest', async () => {
+    vi.mocked(pluginDiscovery.discoverCommunityPlugins).mockResolvedValue([
+      { manifest: { engine: { api: 0.5 } } as PluginManifest, pluginPath: '/plugins/fallback/', fromMarketplace: false },
+    ]);
+    await initializeTrustedManifests();
+    expect(postNotice).toHaveBeenLastCalledWith(expect.objectContaining({
+      text: 'This plugin uses a plugin API version removed in Clubhouse 1.0, so it no longer loads: Unknown Plugin (API 0.5). Settings > Plugins has the details.',
+      onceIds: ['removed-plugin-api:fallback'],
+    }));
+  });
   beforeEach(async () => {
     delete process.env.CLUBHOUSE_SAFE_MODE;
     vi.clearAllMocks();
+    vi.mocked(pluginDiscovery.discoverCommunityPlugins).mockResolvedValue([]);
+    vi.mocked(notices.isKnown).mockReturnValue(false);
     clear();
     vi.mocked(fs.readFileSync).mockReturnValue('true');
     await initializeTrustedManifests();

@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelList, OrchestratorProvider } from '../orchestrators/types';
 import type { SavedPresets } from '../../shared/helper-routing';
 
-const W = vi.hoisted(() => ({ dir: '', notices: vi.fn(), log: vi.fn(), presets: {} as SavedPresets, enabled: ['codex-cli', 'copilot-cli'] }));
+const W = vi.hoisted(() => ({ dir: '', notices: vi.fn(), payload: vi.fn(), log: vi.fn(), presets: {} as SavedPresets, enabled: ['codex-cli', 'copilot-cli'] }));
 vi.mock('electron', () => ({ app: { getPath: () => W.dir } }));
-vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: W.notices }));
+vi.mock('./one-time-notices', () => ({ postNotice: (notice: { text: string }) => { W.payload(notice); W.notices(notice.text); } }));
 vi.mock('./log-service', () => ({ appLog: W.log }));
 vi.mock('./orchestration-settings', () => ({ getPresets: () => W.presets }));
 vi.mock('./orchestrator-settings', () => ({ getSettings: () => ({ enabled: W.enabled }) }));
@@ -24,6 +24,7 @@ beforeEach(async () => {
   vi.resetModules();
   W.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-model-catalog-'));
   W.notices.mockClear();
+  W.payload.mockClear();
   W.log.mockClear();
   W.presets = {};
   W.enabled = ['codex-cli', 'copilot-cli'];
@@ -130,7 +131,8 @@ describe('model catalog notices', () => {
     expect(W.notices).not.toHaveBeenCalled();
     await Promise.all([observe(provider, catalog(['old', 'new', 'other'], 2)), observe(provider, catalog(['old', 'new', 'other'], 2))]);
     await observe(provider, catalog(['other', 'old', 'new'], 3));
-    expect(W.notices).toHaveBeenCalledExactlyOnceWith('app:model-catalog-notice', 'New models for Codex: NEW, OTHER. Review Smart routing');
+    expect(W.notices).toHaveBeenCalledExactlyOnceWith('New models for Codex: NEW, OTHER. Review Smart routing');
+    expect(W.payload).toHaveBeenCalledWith(expect.objectContaining({ kind: 'info', once: false, mainOnly: true, action: { type: 'smart-routing' } }));
   });
 
   it('notifies about a removed saved or built-in model, never changing presets', async () => {
@@ -138,8 +140,7 @@ describe('model catalog notices', () => {
     const before = structuredClone(W.presets);
     await observe(provider, catalog(['custom', 'gpt-6.1-sol', 'other'], 1));
     await observe(provider, catalog(['other', 'new'], 2));
-    expect(W.notices).toHaveBeenCalledExactlyOnceWith('app:model-catalog-notice',
-      'New models for Codex: NEW. Models no longer offered for Codex: CUSTOM, GPT-6.1-SOL. Review Smart routing');
+    expect(W.notices).toHaveBeenCalledExactlyOnceWith(      'New models for Codex: NEW. Models no longer offered for Codex: CUSTOM, GPT-6.1-SOL. Review Smart routing');
     expect(W.presets).toEqual(before);
   });
 
@@ -183,7 +184,7 @@ describe('model catalog notices', () => {
     vi.resetModules(); observe = (await import('./helper-model-catalog')).observeHelperModelCatalog;
     await observe(provider, catalog(['temporary'], 3, { source: 'fallback', via: 'static' }));
     await observe(provider, catalog(['model-v1', 'model-v2'], 4));
-    expect(W.notices).toHaveBeenCalledExactlyOnceWith('app:model-catalog-notice', 'New models for Codex: MODEL-V2. Review Smart routing');
+    expect(W.notices).toHaveBeenCalledExactlyOnceWith('New models for Codex: MODEL-V2. Review Smart routing');
     W.notices.mockClear(); // Dismissal changes no mapping and does not clear persisted seen state.
     await observe(provider, catalog(['model-v1', 'model-v2'], 5));
     expect(W.notices).not.toHaveBeenCalled();
@@ -206,8 +207,7 @@ describe('model catalog notices', () => {
     W.presets = { 'codex-cli': { hard: { model: 'custom', effort: null } } };
     await observe(provider, catalog(['custom', 'gpt-6.1-sol'], 1));
     await observe(provider, catalog(['custom'], 2));
-    expect(W.notices).toHaveBeenCalledExactlyOnceWith('app:model-catalog-notice',
-      'Models no longer offered for Codex: GPT-6.1-SOL. Review Smart routing');
+    expect(W.notices).toHaveBeenCalledExactlyOnceWith(      'Models no longer offered for Codex: GPT-6.1-SOL. Review Smart routing');
   });
 
   it('bounds cumulative history without evicting returning ids or damaging the last snapshot', async () => {

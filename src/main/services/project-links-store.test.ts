@@ -109,3 +109,17 @@ describe('tombstone collection and the record cap (#3484)', () => {
     expect(store.records().map((r) => r.linked)).toEqual([false]);
   });
 });
+
+it('unsubscribes activity observers without altering saved links', async () => {
+  const f = replica(), store = f.make(), listener = vi.fn();
+  await store.migrate();
+  const before = f.disk();
+  const unsubscribe = store.onChange(listener);
+  store.activityChanged();
+  unsubscribe();
+  store.activityChanged();
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(listener).toHaveBeenCalledWith({ recordsChanged: false });
+  expect(f.disk()).toEqual(before);
+  expect(store.records()).toEqual(before.records);
+});

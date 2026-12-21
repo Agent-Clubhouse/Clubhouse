@@ -5,6 +5,7 @@ import type { AppUpdateRequest } from '../shared/app-update';
 import type { WelcomeTourState } from '../shared/welcome-tour';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import type { AppNotice } from '../shared/one-time-notices';
 import type { CliInstallStatus, NotificationSettings, BadgeSettings, ResolvedProtocolAction, TerminalColors, ThemeColors, ThemeDefinition, ThemeGradients, LiveAgentInfo, UpdateAgentAction, UpdateAgentActionResult } from '../shared/types';
 
 export const app = {
@@ -43,10 +44,10 @@ export const app = {
     ipcRenderer.on(IPC.APP.OPEN_ABOUT, listener);
     return () => { ipcRenderer.removeListener(IPC.APP.OPEN_ABOUT, listener); };
   },
-  onModelCatalogNotice: (callback: (message: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, message: string) => callback(message);
-    ipcRenderer.on(IPC.APP.MODEL_CATALOG_NOTICE, listener);
-    return () => { ipcRenderer.removeListener(IPC.APP.MODEL_CATALOG_NOTICE, listener); };
+  onNotice: (callback: (notice: AppNotice) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, notice: AppNotice) => callback(notice);
+    ipcRenderer.on(IPC.APP.NOTICE, listener);
+    return () => { ipcRenderer.removeListener(IPC.APP.NOTICE, listener); };
   },
 
   getTheme: () =>
@@ -81,10 +82,8 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.GET_VERSION),
   isPreviewEligible: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP.IS_PREVIEW_ELIGIBLE),
-  takeRendererRecoveryNotice: (): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE),
-  takeRemovedProfilesNotice: (): Promise<{ profiles: Array<{ name: string; variables: Record<string, string[]> }> } | null> =>
-    ipcRenderer.invoke(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE),
+  takePendingNotices: (): Promise<AppNotice[]> =>
+    ipcRenderer.invoke(IPC.APP.TAKE_PENDING_NOTICES),
   getArchInfo: (): Promise<{ arch: string; platform: string; rosetta: boolean }> =>
     ipcRenderer.invoke(IPC.APP.GET_ARCH_INFO),
   getCliInstallStatus: (): Promise<CliInstallStatus> =>

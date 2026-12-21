@@ -22,7 +22,6 @@ vi.mock('electron', () => ({
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => state.baseDir }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../agent-settings-service', () => ({
-  applyAgentDefaults: vi.fn(async () => undefined),
   readProjectAgentDefaults: vi.fn(async (p: string) => (p.endsWith('auto-off-repo') ? { helperAuto: 'off' } : {})),
   updateProjectAgentDefaults: vi.fn(async () => undefined),
 }));

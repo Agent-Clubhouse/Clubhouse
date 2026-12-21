@@ -62,7 +62,7 @@ import {
   listSkills,
   readMcpRawJson, writeMcpRawJson, readMcpConfig, readCodexMcpConfig,
   readLaunchWrapper, readDefaultMcps, writeDefaultMcps,
-  readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState, applyAgentDefaults,
+  readProjectAgentDefaults, writeProjectAgentDefaults, projectSettingsMutationState,
   readWrapperCatalogSnapshot, writeWrapperCatalogSnapshot,
   readMcpConfigs,
   readSourceMissionContent,
@@ -594,118 +594,6 @@ describe('writeProjectAgentDefaults', () => {
   });
 });
 
-describe('applyAgentDefaults', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
-
-  it('writes instructions to CLAUDE.md', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-      defaults: {},
-      quickOverrides: {},
-      agentDefaults: { instructions: '# Agent Template' },
-    }));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    await applyAgentDefaults(WORKTREE, PROJECT);
-
-    const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const claudeMdCall = writeCalls.find((c) => String(c[0]).endsWith('CLAUDE.md'));
-    expect(claudeMdCall).toBeDefined();
-    expect(claudeMdCall![1]).toBe('# Agent Template');
-  });
-
-  it('writes permissions to settings.local.json', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p).includes('settings.json') && !String(p).includes('settings.local')) {
-        return Promise.resolve(JSON.stringify({
-          defaults: {},
-          quickOverrides: {},
-          agentDefaults: { permissions: { allow: ['Read'], deny: ['WebFetch'] } },
-        }));
-      }
-      return Promise.resolve('{}');
-    });
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    await applyAgentDefaults(WORKTREE, PROJECT);
-
-    const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const permCall = writeCalls.find((c) => String(c[0]).includes('settings.local.json'));
-    expect(permCall).toBeDefined();
-    const written = JSON.parse(permCall![1] as string);
-    expect(written.permissions.allow).toEqual(['Read']);
-    expect(written.permissions.deny).toEqual(['WebFetch']);
-  });
-
-  it('fills the new agent\'s @@ wildcards in instructions, permission rules and MCP JSON (#2439)', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p).includes('settings.json') && !String(p).includes('settings.local')) {
-        return JSON.stringify({
-          defaults: {},
-          quickOverrides: {},
-          agentDefaults: {
-            instructions: 'You are @@AgentName on @@StandbyBranch, in @@Path. @@Mission stays.',
-            permissions: { allow: ['Read(@@Path**)', 'Bash(git checkout @@StandbyBranch)'], deny: ['Read(../**)'] },
-            mcpJson: '{"mcpServers":{"x":{"command":"run","args":["@@AgentName"]}}}',
-          },
-        });
-      }
-      return '{}';
-    });
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-
-    await applyAgentDefaults(WORKTREE, PROJECT, undefined, undefined, { agentName: 'bold-falcon', standbyBranch: 'bold-falcon/standby', agentPath: '.clubhouse/agents/bold-falcon/' });
-
-    const written = (end: string) => String(vi.mocked(fsp.writeFile).mock.calls.find((c) => String(c[0]).endsWith(end))![1]);
-    expect(written('CLAUDE.md')).toBe('You are bold-falcon on bold-falcon/standby, in .clubhouse/agents/bold-falcon/. @@Mission stays.');
-    expect(JSON.parse(written('settings.local.json')).permissions).toEqual({
-      allow: ['Read(.clubhouse/agents/bold-falcon/**)', 'Bash(git checkout bold-falcon/standby)'],
-      deny: ['Read(../**)'],
-    });
-    expect(written('.mcp.json')).toContain('"bold-falcon"');
-  });
-
-  it('escapes filled values inside MCP JSON, so a quote in a name or command keeps it valid (#2439)', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async () => JSON.stringify({
-      defaults: {}, quickOverrides: {},
-      agentDefaults: { mcpJson: '{"mcpServers":{"x":{"command":"@@BuildCommand","args":["@@AgentName"]}}}' },
-    }));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    await applyAgentDefaults(WORKTREE, PROJECT, undefined, undefined, { agentName: 'say "hi"', standbyBranch: 'b', agentPath: 'p/', buildCommand: '"C:\\tools\\build.cmd"' });
-    const json = String(vi.mocked(fsp.writeFile).mock.calls.find((c) => String(c[0]).endsWith('.mcp.json'))![1]);
-    expect(JSON.parse(json).mcpServers.x).toEqual({ command: '"C:\\tools\\build.cmd"', args: ['say "hi"'] });
-  });
-
-  it('writes mcp.json when default is set', async () => {
-    const mcpContent = '{"mcpServers": {"test": {"command": "npx"}}}';
-    vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-      defaults: {},
-      quickOverrides: {},
-      agentDefaults: { mcpJson: mcpContent },
-    }));
-    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    await applyAgentDefaults(WORKTREE, PROJECT);
-
-    const writeCalls = vi.mocked(fsp.writeFile).mock.calls;
-    const mcpCall = writeCalls.find((c) => String(c[0]).endsWith('.mcp.json'));
-    expect(mcpCall).toBeDefined();
-    expect(mcpCall![1]).toBe(mcpContent);
-  });
-
-  it('does nothing when no defaults are set', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
-
-    await applyAgentDefaults(WORKTREE, PROJECT);
-
-    // Only the readFile call, no writes
-    expect(fsp.writeFile).not.toHaveBeenCalled();
-    expect(appLog).not.toHaveBeenCalled();
-  });
-});
-
 // =============================================================================
 // Architectural guard: all settings functions must respect orchestrator conventions
 // =============================================================================
@@ -824,16 +712,6 @@ describe('orchestrator convention routing', () => {
     await writePermissions(WORKTREE, {}, COPILOT_CONVENTIONS);
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
-
-  it('reports unsupported project default rules instead of creating a hook document', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-      defaults: {}, quickOverrides: {}, agentDefaults: { permissions: { deny: ['WebFetch'] } },
-    }));
-    await expect(applyAgentDefaults(WORKTREE, PROJECT, undefined, COPILOT_CONVENTIONS))
-      .rejects.toThrow('No permission rules were applied');
-    expect(fsp.writeFile).not.toHaveBeenCalled();
-  });
-
 });
 
 // =============================================================================
@@ -876,39 +754,6 @@ describe('TOML settingsFormat guard', () => {
     expect(fsp.writeFile).not.toHaveBeenCalled();
   });
 
-  it('applyAgentDefaults skips permissions but writes TOML MCP for TOML conventions', async () => {
-    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      const s = String(p);
-      if (s.includes('settings.json') && !s.includes('config.toml')) {
-        return Promise.resolve(JSON.stringify({
-          defaults: {},
-          quickOverrides: {},
-          agentDefaults: {
-            instructions: '# Codex Agent',
-            mcpJson: '{"mcpServers": {"test": {"command": "node"}}}',
-            permissions: { allow: ['shell(git:*)'] },
-          },
-        }));
-      }
-      return Promise.reject(makeEnoent());
-    });
-
-    const writeInstructions = vi.fn();
-    await applyAgentDefaults(WORKTREE, PROJECT, writeInstructions, CODEX_CONVENTIONS);
-
-    // Instructions should still be written via the custom writer
-    expect(writeInstructions).toHaveBeenCalledWith(WORKTREE, '# Codex Agent');
-
-    // MCP config should be written as TOML (permissions still skipped)
-    const writes = vi.mocked(fsp.writeFile).mock.calls;
-    const tomlWrites = writes.filter(c => String(c[0]).includes('config.toml'));
-    expect(tomlWrites.length).toBeGreaterThan(0);
-    const content = String(tomlWrites[0][1]);
-    expect(content).toContain('[mcp_servers.test]');
-    // No permissions file should be written
-    const permWrites = writes.filter(c => String(c[0]).includes('settings.local.json'));
-    expect(permWrites).toHaveLength(0);
-  });
 });
 
 // =============================================================================
@@ -1074,22 +919,6 @@ describe('error logging in catch blocks', () => {
     vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent());
     await readMcpRawJson(WORKTREE);
     expect(appLog).not.toHaveBeenCalled();
-  });
-
-  it('applyAgentDefaults logs warning on invalid MCP JSON', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({
-      defaults: {},
-      quickOverrides: {},
-      agentDefaults: { mcpJson: 'not valid json' },
-    }));
-
-    await applyAgentDefaults(WORKTREE, PROJECT);
-
-    expect(appLog).toHaveBeenCalledWith(
-      'core:agent-settings', 'warn',
-      expect.stringContaining('Skipped invalid MCP config'),
-      expect.objectContaining({ meta: expect.objectContaining({ error: expect.any(String) }) }),
-    );
   });
 
   it('writePermissions does not log warning when existing file is ENOENT', async () => {

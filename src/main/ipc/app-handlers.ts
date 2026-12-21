@@ -26,8 +26,8 @@ import * as sessionSettings from '../services/session-settings';
 import * as fsp from 'fs/promises';
 import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
-import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
-import { takeRendererRecoveryNotice } from '../renderer-recovery';
+import { notices } from '../services/one-time-notices';
+import { windowKindFor } from '../telemetry/renderer-bridge';
 import { ExperimentalSettings, SoundSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
@@ -43,6 +43,7 @@ import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
 import { getActiveThemeDefinition, syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
+
 import { consumePendingProtocolAction } from '../services/protocol-service';
 import { flushBeforeExit } from '../telemetry/facade';
 import { getLogDir, syncLocalRecording } from '../telemetry/local-control';
@@ -58,6 +59,8 @@ import type { WelcomeTourState } from '../../shared/welcome-tour';
 import { loadGroupService, loadVoiceSession } from '../services/voice-loaders';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+
+const noticeSubscriptions = new WeakSet<Electron.WebContents>();
 
 /**
  * What follows a saved experimental flag, however it was saved (the Settings
@@ -127,10 +130,17 @@ export function registerAppHandlers(): void {
     return isPreviewEligible();
   }, IPC.APP.IS_PREVIEW_ELIGIBLE));
 
-  ipcMain.handle(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE, withHostSender(() => takeRemovedProfilesNotice(), IPC.APP.TAKE_REMOVED_PROFILES_NOTICE));
-
-  ipcMain.handle(IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE, withHostSender((event) => takeRendererRecoveryNotice(event.sender.id), IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE));
-
+  ipcMain.handle(IPC.APP.TAKE_PENDING_NOTICES, withHostSender((event) => {
+    const id = event.sender.id;
+    if (!noticeSubscriptions.has(event.sender)) {
+      noticeSubscriptions.add(event.sender);
+      event.sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) notices.pauseWindow(id);
+      });
+      event.sender.once('destroyed', () => notices.forgetWindow(id));
+    }
+    return notices.takePendingNotices(id, windowKindFor(event.sender) === 'main');
+  }, IPC.APP.TAKE_PENDING_NOTICES));
   ipcMain.handle(IPC.APP.GET_CLI_INSTALL_STATUS, withHostSender(() => getCliInstallStatus(), IPC.APP.GET_CLI_INSTALL_STATUS));
   ipcMain.handle(IPC.APP.INSTALL_CLI, withHostSender(() => installCli(), IPC.APP.INSTALL_CLI));
   ipcMain.handle(IPC.APP.UNINSTALL_CLI, withHostSender(() => uninstallCli(), IPC.APP.UNINSTALL_CLI));

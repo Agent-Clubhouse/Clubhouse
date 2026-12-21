@@ -23,8 +23,8 @@ import {
 } from '../indicator/indicator-state';
 import { createIndicatorLoop, watchDevicePixelRatio } from '../indicator/indicator-loop';
 import { tel } from '../../../../telemetry/facade';
-import { indicatorLabel } from '../indicator/CosmicIndicator';
-import { drawAvatarDisc } from '../indicator-v2/CosmicIndicatorV2';
+import { indicatorLabel } from './indicator-label';
+import { drawAvatarDisc } from './indicator-avatar';
 import {
   DEFAULT_BACKDROP,
   SAMPLE_SIZE,

@@ -17,7 +17,7 @@ function sources(dir: string): string[] {
   });
 }
 
-/** A call's text, from `createSettingsStore<` to its closing parenthesis. */
+/** A store or replica disk call's text, through its closing parenthesis. */
 function wholeCall(text: string, start: number): string {
   let depth = 0;
   for (let i = text.indexOf('(', start); i < text.length; i++) {
@@ -29,6 +29,8 @@ function wholeCall(text: string, start: number): string {
 
 /** Not a person's choices: where the app keeps its own place. */
 const NOT_SETTINGS = new Set([
+  // Delivery receipts for notices are operational state, not personal settings.
+  'one-time-notices.json',
   // Actions (#2918): the actions themselves and their run history, kept and shown by Actions.
   'actions.json',
   'action-history.json',
@@ -82,9 +84,10 @@ describe('settings audit inventory', () => {
   it('every settings store either reports to the audit or is named here as not settings', () => {
     const missing: string[] = [];
     for (const file of sources(MAIN)) {
-      if (file.endsWith('settings-store.ts')) continue;
+      // Parameterized wrappers: their concrete callers declare the filenames to audit.
+      if (file.endsWith('settings-store.ts') || file.endsWith('replica-store.ts')) continue;
       const text = fs.readFileSync(file, 'utf8');
-      for (const match of text.matchAll(/createSettingsStore</g)) {
+      for (const match of text.matchAll(/(?:createSettingsStore|createReplicaDisk)</g)) {
         const call = wholeCall(text, match.index);
         if (call.includes('audit:')) continue;
         const name = /'([^']+\.json)'/.exec(call)?.[1] ?? path.relative(MAIN, file);
