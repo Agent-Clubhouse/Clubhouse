@@ -16,7 +16,8 @@ import { isEffortValue } from './agent-helpers';
 import type { AgentRuntimeMode, ChatDriverId, ChatRuntimeSettings } from './chat';
 import { chatFailsExplicitly } from './chat/start-failure';
 import {
-  executionPolicyReason, helperExecutionPolicy, type AgentApprovalPolicy, type AgentSandbox, type ExecutionPolicy,
+  executionPolicyReason, helperExecutionPolicy, supportsIndependentCodexPolicy, validateStoredExecutionPolicy,
+  type AgentApprovalPolicy, type AgentSandbox, type ExecutionPolicy,
 } from './execution-policy';
 import {
   effectiveHelperRequestedAccess, isLowerAccess, launchAccessFor, providerAccessLevel, rankHelperLaunch,
@@ -34,7 +35,7 @@ const APP_DEFAULT_ORCHESTRATOR: OrchestratorId = 'claude-code';
 export type LaunchRecord = Partial<Pick<DurableAgentConfig,
   | 'orchestrator' | 'model' | 'effort' | 'contextWindow' | 'runtimeMode' | 'access' | 'freeAgentMode'
   | 'sandbox' | 'approvalPolicy' | 'mcpIds' | 'mcpConfigs' | 'agentFile' | 'agentSource'
-  | 'parentAgentId' | 'requestedAccess' | 'managed' | 'providerTransition'>>;
+  | 'parentAgentId' | 'requestedAccess' | 'managed' | 'providerTransition' | 'id' | 'worktreePath'>>;
 
 /** What this start was asked for. A passive reader passes only `kind`. */
 export interface LaunchRequest extends ExecutionPolicy {
@@ -53,10 +54,23 @@ export interface LaunchRequest extends ExecutionPolicy {
   permissionMode?: FreeAgentPermissionMode;
   agentFile?: string;
   agentSource?: string;
+  /** Replaced by a durable agent's saved choice, when it has one. */
+  contextWindow?: string;
+  systemPrompt?: string;
+  mission?: string;
 }
 
 export interface LaunchSettings {
   request: LaunchRequest;
+  /**
+   * `preview` (the default) shows what the next start of a saved agent uses,
+   * when its caller passes the saved CLI as every caller does today. `spawn`
+   * reads `request` as the literal `spawnAgent` params, which never take the
+   * CLI from the record.
+   */
+  mode?: 'preview' | 'spawn';
+  /** The project's shell command prefix. */
+  commandPrefix?: string;
   /** The project's "Agents run on". */
   projectOrchestrator?: OrchestratorId;
   /** The `chat` experimental flag. */
@@ -71,6 +85,16 @@ export interface LaunchSettings {
   defaultMcps?: string[];
   projectMcpConfigs?: Record<string, Record<string, string>>;
 }
+
+export type ManagedAdmissionRefusal =
+  | 'managed_transition_stale'
+  | 'managed_delivery_unsupported'
+  | 'managed_workspace_unsupported'
+  | 'native_input_unisolated';
+
+export type ChatStartFailure =
+  | 'paused' | 'handshake_failed' | 'login_required' | 'version_below_min' | 'version_known_bad'
+  | 'start_failed' | 'failed_after_session_start';
 
 /**
  * Evidence the caller already holds about this machine and this agent. An
@@ -87,15 +111,37 @@ export interface LaunchFacts {
   helperPolicy?: HelperAccessResolution;
   /** The running orchestrator's sandbox and approval boundaries. */
   parentExecutionPolicy?: ExecutionPolicy;
+  /**
+   * The verdict of the managed lane's checks for this start: the isolated
+   * worktree, the transition binding and native inputs, on the CLI they were
+   * run for. A managed lane without it is refused.
+   */
+  managedAdmission?: { admitted: true; provider: OrchestratorId } | { admitted: false; refusal: ManagedAdmissionRefusal };
   cliAvailable?: boolean;
-  /** Whether a chat driver resolves for the preferred driver. */
-  chatDriverAvailable?: boolean;
+  /** The folder has leftover Clubhouse terminal hooks that stop Copilot chat. */
+  copilotTerminalHooks?: boolean;
+  /** `chatDriverCandidates` for the preferred driver, in the order tried. */
+  chatCandidates?: readonly ChatDriverId[];
+  /** What probing and starting the candidates did. Absent: not tried yet. */
+  chatOutcome?: { started: true; driver: ChatDriverId } | { started: false; reason: ChatStartFailure };
+  /** The CLI version chat reports, for the sandbox and approval gate. */
+  chatCliVersion?: string;
   cliBinaryFound?: boolean;
   headlessCapable?: boolean;
-  /** Whether the launch wrapper passes validation for this CLI. */
+  /**
+   * Whether the CLI builds a headless command for this start. Absent: a
+   * preview assumes so; a spawn needs a mission, as every CLI does.
+   */
+  headlessCommandEligible?: boolean;
+  /** Whether a mapped launch wrapper passes the rest of its validation. */
   wrapperValid?: boolean;
-  /** The CLI's catalog no longer offers the saved context choice. */
-  contextWindowRejected?: boolean;
+  /**
+   * The catalog's verdict on the saved context choice. `refused` also clears
+   * the saved choice; `unavailable` (not checkable now) keeps it.
+   */
+  contextWindowCheck?: 'refused' | 'unavailable';
+  /** The request's or record's `agentSource` with `~` expanded. */
+  expandedAgentSource?: string;
   /** Auto routing picked the CLI for this wake; `request` carries its choice. */
   reroute?: { kind: 'durable_auto' } | { kind: 'helper_auto'; cliChanged: boolean };
 }
@@ -112,15 +158,19 @@ export interface LaunchParameter extends Sourced<string | undefined> {
   applied: boolean;
 }
 
-export type RuntimeFallbackReason = 'kind' | 'chat_disabled' | 'no_driver' | 'binary_missing';
+export type RuntimeFallbackReason = 'kind' | 'chat_disabled' | 'no_driver' | 'binary_missing' | ChatStartFailure;
 
 export type LaunchRefusal =
   | 'config_unreadable'
   | 'cli_unavailable'
+  | 'saved_execution_policy_invalid'
+  | 'execution_policy_invalid'
   | 'execution_policy'
+  | ManagedAdmissionRefusal
+  | 'managed_admission_unverified'
   | 'managed_requires_terminal'
-  | 'managed_delivery_unsupported'
   | 'managed_no_terminal_fallback'
+  | 'chat_hooks_conflict'
   | 'chat_start_failed'
   | 'headless_unavailable'
   | 'access_above_terminal_ceiling'
@@ -132,12 +182,17 @@ export interface LaunchPlan {
   orchestrator: Sourced<OrchestratorId, 'override' | 'record' | 'project' | 'default'>;
   model: Sourced<string | undefined>;
   effort: LaunchParameter;
-  contextWindow: LaunchParameter;
+  contextWindow: LaunchParameter & { dropped?: 'refused' | 'unavailable' };
   runtime: {
     /** The Chat / CLI preference, as `resolveRuntimeMode` answers it. */
     mode: AgentRuntimeMode;
+    /** The preferred driver. */
     driver?: ChatDriverId;
+    /** The driver chat runs on, or tries first. */
+    selectedDriver?: ChatDriverId;
     willUseChat: boolean;
+    /** `unprobed`: chat will be tried, and can still fall back or fail. */
+    chatStart?: 'confirmed' | 'unprobed';
     process: 'chat' | 'pty' | 'headless' | 'none';
     fallbackReason?: RuntimeFallbackReason;
     source: 'record' | 'provider_setting' | 'default' | 'chat_disabled';
@@ -168,7 +223,8 @@ export interface LaunchPlan {
     source: 'wrapper' | 'none';
   };
   agentFile: LaunchParameter;
-  agentSource: LaunchParameter;
+  /** `value` is as saved or asked; `forwarded` is what the process is given. */
+  agentSource: LaunchParameter & { needsHomeExpansion: boolean; forwarded?: string };
 }
 
 /** The rule `resolveRuntimeMode` applies, with its two settings passed in. */
@@ -187,13 +243,13 @@ export function resolveRuntimeModePure(
   };
 }
 
-/** Request, then the saved agent, then the project, then the app default. */
+/** Request, then (in a preview) the saved agent, then the project, then the app default. */
 export function resolveLaunchOrchestrator(
   record: LaunchRecord | null | undefined,
-  settings: Pick<LaunchSettings, 'request' | 'projectOrchestrator'>,
+  settings: Pick<LaunchSettings, 'request' | 'projectOrchestrator' | 'mode'>,
 ): LaunchPlan['orchestrator'] {
   if (settings.request.orchestrator) return { value: settings.request.orchestrator, source: 'override' };
-  if (record?.orchestrator) return { value: record.orchestrator, source: 'record' };
+  if (settings.mode !== 'spawn' && record?.orchestrator) return { value: record.orchestrator, source: 'record' };
   if (settings.projectOrchestrator) return { value: settings.projectOrchestrator, source: 'project' };
   return { value: APP_DEFAULT_ORCHESTRATOR, source: 'default' };
 }
@@ -220,6 +276,16 @@ function requestedValue(override: string | undefined, saved: string | undefined)
   return { value: undefined, source: 'default' };
 }
 
+function invalidPolicy(policy: { sandbox?: unknown; approvalPolicy?: unknown }): boolean {
+  try {
+    validateStoredExecutionPolicy(policy);
+    return false;
+  } catch (error: unknown) { // telemetry-exempt: the plan reports the refusal; the start raises the message.
+    void error;
+    return true;
+  }
+}
+
 function policyAxis<T>(override: T | undefined, saved: T | undefined, resume: boolean): Sourced<T | undefined, ValueSource | 'parent'> {
   // A resume takes the saved boundary, even when that is none.
   if (resume || (override === undefined && saved !== undefined)) return { value: saved, source: saved === undefined ? 'default' : 'record' };
@@ -238,10 +304,34 @@ export function resolveLaunchPlan(
   let refusal: LaunchRefusal | undefined;
   const refuse = (reason: LaunchRefusal): void => { refusal ??= reason; };
   if (facts.configUnreadable) refuse('config_unreadable');
-  if (facts.cliAvailable === false) refuse('cli_unavailable');
+  // The saved boundary is checked before anything overrides it.
+  if (saved && invalidPolicy(saved)) refuse('saved_execution_policy_invalid');
 
   const orchestrator = resolveLaunchOrchestrator(saved, settings);
   const provider = orchestrator.value;
+
+  // Managed lanes: what the request may not change, then the caller's checks.
+  const marker = saved?.providerTransition;
+  const transition = !!marker;
+  const strictDelivery = !transition && !!request.strictManagedDelivery && !!saved?.managed;
+  if (saved && (transition || strictDelivery)) {
+    if (request.systemPrompt || request.agentFile || request.agentSource || saved.agentFile || saved.agentSource) {
+      refuse('managed_delivery_unsupported');
+    }
+    if ((request.model !== undefined && request.model !== saved.model)
+      || (request.effort !== undefined && request.effort !== saved.effort)) refuse('managed_transition_stale');
+    if (marker && (marker.version !== 2 || marker.delivery !== 'read_only_managed' || marker.agentId !== saved.id
+      || marker.provider !== provider || saved.orchestrator !== provider || !saved.managed)) refuse('managed_transition_stale');
+    if (!saved.worktreePath) refuse('managed_workspace_unsupported');
+    // The read-only lane has no way to pass a context choice.
+    if (marker && saved.contextWindow) refuse('managed_delivery_unsupported');
+    const admission = facts.managedAdmission;
+    if (!admission) refuse('managed_admission_unverified');
+    else if (admission.admitted === false) refuse(admission.refusal);
+    else if (admission.provider !== provider) refuse('managed_transition_stale');
+    if (settings.commandPrefix || settings.launchWrapper) refuse('managed_delivery_unsupported');
+  }
+  if (facts.cliAvailable === false) refuse('cli_unavailable');
 
   // Model, effort and context choice belong to one CLI, so a reroute leaves the saved ones behind.
   const rerouted = facts.reroute !== undefined;
@@ -250,12 +340,13 @@ export function resolveLaunchPlan(
   const effort: Sourced<string | undefined> = !rerouted && isEffortValue(saved?.effort)
     ? { value: saved.effort, source: 'record' }
     : { value: request.effort, source: request.effort === undefined ? 'default' : 'override' };
-  const contextDropped = facts.reroute?.kind === 'durable_auto'
-    || (facts.reroute?.kind === 'helper_auto' && facts.reroute.cliChanged)
-    || !!facts.contextWindowRejected;
-  const contextWindow: Sourced<string | undefined> = saved?.contextWindow && !contextDropped
-    ? { value: saved.contextWindow, source: 'record' }
-    : { value: undefined, source: 'default' };
+  // A saved context choice replaces the request's, even when the catalog drops it.
+  const savedContext = facts.reroute?.kind === 'durable_auto' || (facts.reroute?.kind === 'helper_auto' && facts.reroute.cliChanged)
+    ? undefined : saved?.contextWindow;
+  const droppedContext = savedContext ? facts.contextWindowCheck : undefined;
+  const contextWindow: Sourced<string | undefined> = savedContext
+    ? { value: droppedContext ? undefined : savedContext, source: droppedContext ? 'default' : 'record' }
+    : { value: request.contextWindow, source: request.contextWindow === undefined ? 'default' : 'override' };
 
   // Access: what was asked, then the helper ceiling, then the runtime.
   const legacyMode = request.permissionMode ?? settings.legacyPermissionMode;
@@ -274,6 +365,7 @@ export function resolveLaunchPlan(
     ...(sandbox.value && { sandbox: sandbox.value }),
     ...(approvalPolicy.value && { approvalPolicy: approvalPolicy.value }),
   });
+  if (invalidPolicy({ sandbox: sandbox.value, approvalPolicy: approvalPolicy.value })) refuse('execution_policy_invalid');
   if (executionPolicyReason(provider, 'chat', policy()) && (sandbox.value || approvalPolicy.value)) refuse('execution_policy');
 
   if (saved && helper) {
@@ -310,29 +402,34 @@ export function resolveLaunchPlan(
   const chatEligible = request.kind === 'durable' || !!request.interactive;
   let fallbackReason: RuntimeFallbackReason | undefined;
   let willUseChat = false;
+  const fallBack = (reason: RuntimeFallbackReason): void => {
+    fallbackReason = reason;
+    if (chatFailsExplicitly(provider)) refuse('chat_start_failed');
+  };
   if (!chatEligible) fallbackReason = 'kind';
   else if (!settings.chatEnabled) fallbackReason = 'chat_disabled';
   else if (preference.mode === 'chat') {
-    if (facts.chatDriverAvailable === false) fallbackReason = 'no_driver';
-    else if (facts.cliBinaryFound === false) {
-      fallbackReason = 'binary_missing';
-      if (chatFailsExplicitly(provider)) refuse('chat_start_failed');
-    } else willUseChat = true;
+    if (provider === 'copilot-cli' && facts.copilotTerminalHooks) refuse('chat_hooks_conflict');
+    // With no driver there is no chat to fail, so every CLI opens the terminal.
+    if (facts.chatCandidates?.length === 0) fallbackReason = 'no_driver';
+    else if (facts.cliBinaryFound === false) fallBack('binary_missing');
+    else if ((sandbox.value || approvalPolicy.value) && facts.chatCliVersion !== undefined
+      && !supportsIndependentCodexPolicy(facts.chatCliVersion)) fallBack('start_failed');
+    else if (facts.chatOutcome?.started === false) fallBack(facts.chatOutcome.reason);
+    else willUseChat = true;
   }
+  const selectedDriver = !willUseChat ? undefined
+    : facts.chatOutcome?.started ? facts.chatOutcome.driver : facts.chatCandidates?.[0];
 
   // Managed lanes with their own runtime rules.
-  const transition = !!saved?.providerTransition;
-  const strictDelivery = !transition && !!request.strictManagedDelivery && !!saved?.managed;
   if (transition && preference.mode !== 'terminal') refuse('managed_requires_terminal');
-  if ((transition || strictDelivery) && (settings.launchWrapper || request.agentFile || request.agentSource || saved?.agentFile || saved?.agentSource)) {
-    refuse('managed_delivery_unsupported');
-  }
   if (strictDelivery && chatEligible && preference.mode === 'chat' && !willUseChat) refuse('managed_no_terminal_fallback');
 
   const unattended = request.kind === 'quick' && !!request.headless && !request.interactive;
   const wantsHeadless = !willUseChat && request.kind === 'quick' && !request.interactive
     && (settings.quickSpawnMode === 'headless' || unattended);
-  const headless = wantsHeadless && facts.headlessCapable !== false;
+  const eligible = facts.headlessCommandEligible ?? (settings.mode !== 'spawn' || !!request.mission);
+  const headless = wantsHeadless && facts.headlessCapable !== false && eligible;
   if (unattended && !headless) refuse('headless_unavailable');
   const runner: 'chat' | 'pty' | 'headless' = willUseChat ? 'chat' : headless ? 'headless' : 'pty';
 
@@ -367,7 +464,7 @@ export function resolveLaunchPlan(
   if (clampedByRuntime) accessSource = 'runtime_clamp';
 
   if (runner !== 'chat' && (sandbox.value || approvalPolicy.value)
-    && executionPolicyReason(provider, runner === 'headless' ? 'headless' : 'terminal', policy(), !!request.resume)) {
+    && executionPolicyReason(provider, runner === 'headless' ? 'headless' : 'terminal', policy(), runner === 'pty' && !!request.resume)) {
     refuse('execution_policy');
   }
 
@@ -379,22 +476,28 @@ export function resolveLaunchPlan(
   const mcpConfigs: LaunchPlan['mcp']['mcpConfigs'] = !wrapper ? { value: {}, source: 'none' }
     : saved?.mcpConfigs ? { value: saved.mcpConfigs, source: 'record' }
       : { value: settings.projectMcpConfigs ?? {}, source: 'project' };
-  const enabled = !refusal && wrapper && runner !== 'chat' && facts.wrapperValid !== false;
+  const mapped = !!settings.launchWrapper?.orchestratorMap[provider];
+  const enabled = !refusal && mapped && runner !== 'chat' && facts.wrapperValid !== false;
 
   const starts = !refusal;
   const parameter = (value: Sourced<string | undefined>, reaches: boolean): LaunchParameter =>
     ({ ...value, applied: starts && reaches && !!value.value });
+  const agentSource = parameter(requestedValue(request.agentSource, saved?.agentSource), runner === 'pty');
+  const needsHomeExpansion = /^~($|[/\\])/.test(agentSource.value ?? '');
+  const forwarded = !agentSource.applied ? undefined : needsHomeExpansion ? facts.expandedAgentSource : agentSource.value;
 
   return {
     ...(refusal && { refusal }),
     orchestrator,
     model,
     effort: parameter(effort, runner !== 'headless'),
-    contextWindow: parameter(contextWindow, runner !== 'headless'),
+    contextWindow: { ...parameter(contextWindow, runner !== 'headless'), ...(droppedContext && { dropped: droppedContext }) },
     runtime: {
       mode: preference.mode,
       ...(preference.driver && { driver: preference.driver }),
+      ...(starts && selectedDriver && { selectedDriver }),
       willUseChat: starts && willUseChat,
+      ...(starts && willUseChat && { chatStart: facts.chatOutcome ? 'confirmed' as const : 'unprobed' as const }),
       process: starts ? runner : 'none',
       ...(fallbackReason && { fallbackReason }),
       source: runtimeSource,
@@ -413,6 +516,6 @@ export function resolveLaunchPlan(
     executionPolicy: { sandbox, approvalPolicy },
     mcp: { enabled, mcpIds, mcpConfigs, source: enabled ? 'wrapper' : 'none' },
     agentFile: parameter(requestedValue(request.agentFile, saved?.agentFile), runner === 'pty'),
-    agentSource: parameter(requestedValue(request.agentSource, saved?.agentSource), runner === 'pty'),
+    agentSource: { ...agentSource, needsHomeExpansion, ...(forwarded !== undefined && { forwarded }) },
   };
 }

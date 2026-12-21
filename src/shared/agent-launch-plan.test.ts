@@ -28,7 +28,16 @@ import type { LaunchWrapperConfig } from './types';
 
 const PROVIDERS = ['claude-code', 'codex-cli', 'copilot-cli', 'antigravity-cli'] as const;
 const LEVELS: readonly AccessLevel[] = ['plan', 'ask', 'auto_edit', 'auto', 'full_access'];
-const WRAPPER: LaunchWrapperConfig = { binary: 'wrap', separator: '--', orchestratorMap: {} };
+const WRAPPER: LaunchWrapperConfig = { binary: 'wrap', separator: '--', orchestratorMap: { 'claude-code': { subcommand: 'claude' } } };
+const MANAGED = {} as NonNullable<LaunchRecord['managed']>;
+const TRANSITION_RECORD: LaunchRecord = {
+  id: 'agent-1', orchestrator: 'codex-cli', worktreePath: '/work', managed: MANAGED, runtimeMode: 'terminal',
+  providerTransition: {
+    version: 2, provider: 'codex-cli', agentId: 'agent-1', delivery: 'read_only_managed', composition: 'c', nativeFingerprint: 'n',
+  },
+};
+const STRICT_RECORD: LaunchRecord = { managed: MANAGED, worktreePath: '/work' };
+const admitted = (provider: string): LaunchFacts => ({ managedAdmission: { admitted: true, provider } });
 
 function settings(request: Partial<LaunchRequest> = {}, rest: Partial<Omit<LaunchSettings, 'request'>> = {}): LaunchSettings {
   return {
@@ -201,20 +210,165 @@ describe('runtime', () => {
     { name: 'chat flag off', record: { runtimeMode: 'chat' }, rest: { chatEnabled: false }, expected: { mode: 'terminal', process: 'pty', fallbackReason: 'chat_disabled', source: 'chat_disabled' } },
     { name: 'provider set to terminal', rest: { providerRuntime: { 'claude-code': { mode: 'terminal' } } }, expected: { mode: 'terminal', process: 'pty', source: 'provider_setting' } },
     { name: 'agent override wins', record: { runtimeMode: 'chat' }, rest: { providerRuntime: { 'claude-code': { mode: 'terminal' } } }, expected: { mode: 'chat', willUseChat: true, source: 'record' } },
-    { name: 'no chat driver', facts: { chatDriverAvailable: false }, expected: { process: 'pty', fallbackReason: 'no_driver' } },
+    { name: 'no chat driver', facts: { chatCandidates: [] }, expected: { process: 'pty', fallbackReason: 'no_driver' } },
     { name: 'no CLI binary', facts: { cliBinaryFound: false }, expected: { process: 'pty', fallbackReason: 'binary_missing' } },
     { name: 'no CLI binary, explicit failure', record: { orchestrator: 'antigravity-cli' }, facts: { cliBinaryFound: false }, expected: { process: 'none', fallbackReason: 'binary_missing' }, refusal: 'chat_start_failed' },
     { name: 'CLI unavailable', facts: { cliAvailable: false }, expected: { process: 'none' }, refusal: 'cli_unavailable' },
-    { name: 'read-only managed lane in the terminal', record: { providerTransition: {} as LaunchRecord['providerTransition'], runtimeMode: 'terminal' }, expected: { process: 'pty' } },
-    { name: 'read-only managed lane set to chat', record: { providerTransition: {} as LaunchRecord['providerTransition'], runtimeMode: 'chat' }, expected: { process: 'none' }, refusal: 'managed_requires_terminal' },
-    { name: 'strict delivery never falls back', record: { managed: {} as LaunchRecord['managed'] }, request: { strictManagedDelivery: true }, facts: { chatDriverAvailable: false }, expected: { process: 'none' }, refusal: 'managed_no_terminal_fallback' },
-    { name: 'strict delivery refuses a wrapper', record: { managed: {} as LaunchRecord['managed'] }, request: { strictManagedDelivery: true }, rest: { launchWrapper: WRAPPER }, expected: { process: 'none' }, refusal: 'managed_delivery_unsupported' },
   ];
 
   it.each(cases)('$name', ({ record, request, rest, facts, expected, refusal }) => {
     const plan = resolveLaunchPlan(record, settings(request, rest), facts);
     expect(plan.runtime).toMatchObject(expected);
     expect(plan.refusal).toBe(refusal);
+  });
+});
+
+describe('managed lanes', () => {
+  interface Case {
+    name: string;
+    record: LaunchRecord;
+    request?: Partial<LaunchRequest>;
+    rest?: Partial<Omit<LaunchSettings, 'request'>>;
+    facts?: LaunchFacts;
+    refusal?: string;
+  }
+  const codex = admitted('codex-cli');
+  const claude = admitted('claude-code');
+  const strict = { strictManagedDelivery: true };
+  const transition = (extra: LaunchRecord): LaunchRecord => ({ ...TRANSITION_RECORD, ...extra });
+  const cases: Case[] = [
+    { name: 'admits a verified transition', record: TRANSITION_RECORD, facts: codex },
+    { name: 'refuses a transition nobody verified', record: TRANSITION_RECORD, refusal: 'managed_admission_unverified' },
+    { name: 'refuses an empty marker', record: { providerTransition: {} as LaunchRecord['providerTransition'], runtimeMode: 'terminal' }, facts: claude, refusal: 'managed_transition_stale' },
+    { name: 'refuses a marker for another agent', record: transition({ id: 'agent-2' }), facts: codex, refusal: 'managed_transition_stale' },
+    { name: 'refuses a marker without a managed setup', record: transition({ managed: undefined }), facts: codex, refusal: 'managed_transition_stale' },
+    { name: 'refuses a start on another CLI', record: TRANSITION_RECORD, request: { orchestrator: 'claude-code' }, facts: claude, refusal: 'managed_transition_stale' },
+    { name: 'refuses a saved context choice', record: transition({ contextWindow: 'long' }), facts: codex, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses the lane set to chat', record: transition({ runtimeMode: 'chat' }), facts: codex, refusal: 'managed_requires_terminal' },
+    { name: 'carries a native-input refusal', record: TRANSITION_RECORD, facts: { managedAdmission: { admitted: false, refusal: 'native_input_unisolated' } }, refusal: 'native_input_unisolated' },
+    { name: 'admits strict delivery', record: STRICT_RECORD, request: strict, facts: claude },
+    { name: 'carries an unisolated worktree', record: STRICT_RECORD, request: strict, facts: { managedAdmission: { admitted: false, refusal: 'managed_delivery_unsupported' } }, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses strict delivery without a worktree', record: { managed: MANAGED }, request: strict, facts: claude, refusal: 'managed_workspace_unsupported' },
+    { name: 'never falls back under strict delivery', record: STRICT_RECORD, request: strict, facts: { ...claude, chatCandidates: [] }, refusal: 'managed_no_terminal_fallback' },
+    { name: 'refuses a system prompt', record: STRICT_RECORD, request: { ...strict, systemPrompt: 'x' }, facts: claude, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses an agent file', record: STRICT_RECORD, request: { ...strict, agentFile: 'x' }, facts: claude, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses a saved agent source', record: { ...STRICT_RECORD, agentSource: '/x' }, request: strict, facts: claude, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses another model', record: STRICT_RECORD, request: { ...strict, model: 'x' }, facts: claude, refusal: 'managed_transition_stale' },
+    { name: 'refuses another effort', record: STRICT_RECORD, request: { ...strict, effort: 'low' }, facts: claude, refusal: 'managed_transition_stale' },
+    { name: 'refuses a command prefix', record: STRICT_RECORD, request: strict, rest: { commandPrefix: 'source .env' }, facts: claude, refusal: 'managed_delivery_unsupported' },
+    { name: 'refuses a wrapper', record: STRICT_RECORD, request: strict, rest: { launchWrapper: WRAPPER }, facts: claude, refusal: 'managed_delivery_unsupported' },
+  ];
+
+  it.each(cases)('$name', ({ record, request, rest, facts, refusal }) => {
+    expect(resolveLaunchPlan(record, settings(request, rest), facts).refusal).toBe(refusal);
+  });
+});
+
+describe('chat admission and outcomes', () => {
+  const candidates = ['claude_agent_sdk', 'claude_stream_json'] as const;
+
+  it('separates a start not tried from a confirmed one', () => {
+    const untried = resolveLaunchPlan({}, settings(), { chatCandidates: candidates });
+    expect(untried.runtime).toMatchObject({ willUseChat: true, chatStart: 'unprobed', selectedDriver: 'claude_agent_sdk' });
+    const started = resolveLaunchPlan({}, settings(), {
+      chatCandidates: candidates, chatOutcome: { started: true, driver: 'claude_stream_json' },
+    });
+    expect(started.runtime).toMatchObject({ chatStart: 'confirmed', selectedDriver: 'claude_stream_json' });
+  });
+
+  it('falls back to the terminal, and clamps there, when the start failed', () => {
+    const plan = resolveLaunchPlan(
+      { ...leveled('auto_edit'), orchestrator: 'codex-cli' }, settings(),
+      { chatOutcome: { started: false, reason: 'handshake_failed' } },
+    );
+    expect(plan.runtime).toMatchObject({ willUseChat: false, process: 'pty', fallbackReason: 'handshake_failed' });
+    expect(plan.access.effective).toBe('ask');
+  });
+
+  it('does not fall back for a CLI whose chat fails explicitly', () => {
+    const plan = resolveLaunchPlan(
+      { orchestrator: 'antigravity-cli' }, settings(), { chatOutcome: { started: false, reason: 'login_required' } },
+    );
+    expect(plan.refusal).toBe('chat_start_failed');
+  });
+
+  it('refuses Copilot chat over leftover terminal hooks', () => {
+    const plan = resolveLaunchPlan({ orchestrator: 'copilot-cli' }, settings(), { copilotTerminalHooks: true });
+    expect(plan.refusal).toBe('chat_hooks_conflict');
+  });
+
+  it.each([
+    { version: '0.162.0', runner: 'pty', fallbackReason: 'start_failed' },
+    { version: '0.163.0', runner: 'chat', fallbackReason: undefined },
+  ])('gates a sandbox on Codex chat $version', ({ version, runner, fallbackReason }) => {
+    const plan = resolveLaunchPlan({ orchestrator: 'codex-cli', sandbox: 'read-only' }, settings(), { chatCliVersion: version });
+    expect(plan.runtime.process).toBe(runner);
+    expect(plan.runtime.fallbackReason).toBe(fallbackReason);
+  });
+});
+
+describe('headless command', () => {
+  const quick: Partial<LaunchRequest> = { kind: 'quick' };
+  const headlessProject: Partial<Omit<LaunchSettings, 'request'>> = { quickSpawnMode: 'headless', mode: 'spawn' };
+
+  it('opens a terminal when a spawn has no mission', () => {
+    expect(resolveLaunchPlan(undefined, settings(quick, headlessProject)).runtime.process).toBe('pty');
+    expect(resolveLaunchPlan(undefined, settings({ ...quick, mission: 'go' }, headlessProject)).runtime.process).toBe('headless');
+  });
+
+  it('follows the command-level fact', () => {
+    const declined = { headlessCommandEligible: false };
+    expect(resolveLaunchPlan(undefined, settings({ ...quick, mission: 'go' }, headlessProject), declined).runtime.process).toBe('pty');
+    expect(resolveLaunchPlan(undefined, settings({ ...quick, headless: true }), declined).refusal).toBe('headless_unavailable');
+  });
+
+  it('does not check a resume for a quick headless run', () => {
+    const plan = resolveLaunchPlan(undefined, settings(
+      { ...quick, orchestrator: 'codex-cli', sandbox: 'read-only', resume: true }, { quickSpawnMode: 'headless' },
+    ));
+    expect(plan.refusal).toBeUndefined();
+    expect(plan.runtime.process).toBe('headless');
+  });
+});
+
+describe('preview and spawn', () => {
+  const record: LaunchRecord = { orchestrator: 'codex-cli' };
+
+  it.each([
+    { mode: undefined, request: undefined, value: 'codex-cli', source: 'record' },
+    { mode: 'preview', request: undefined, value: 'codex-cli', source: 'record' },
+    { mode: 'spawn', request: undefined, value: 'copilot-cli', source: 'project' },
+    { mode: 'spawn', request: 'codex-cli', value: 'codex-cli', source: 'override' },
+  ] as const)('$mode with request $request', ({ mode, request, value, source }) => {
+    const plan = resolveLaunchPlan(record, settings({ orchestrator: request }, { mode, projectOrchestrator: 'copilot-cli' }));
+    expect(plan.orchestrator).toEqual({ value, source });
+  });
+
+  it('falls to the app default in a spawn with no project CLI', () => {
+    expect(resolveLaunchPlan(record, settings({}, { mode: 'spawn' })).orchestrator).toEqual({ value: 'claude-code', source: 'default' });
+  });
+});
+
+describe('forwarded context choice and agent source', () => {
+  it.each([
+    { name: 'a quick agent', record: { contextWindow: 'saved' }, request: { kind: 'quick', contextWindow: 'asked' }, value: 'asked' },
+    { name: 'no saved choice', record: {}, request: { contextWindow: 'asked' }, value: 'asked' },
+    { name: 'a saved choice', record: { contextWindow: 'saved' }, request: { contextWindow: 'asked' }, value: 'saved' },
+  ] as const)('forwards the right choice for $name', ({ record, request, value }) => {
+    expect(resolveLaunchPlan(record, settings(request)).contextWindow.value).toBe(value);
+  });
+
+  it.each(['refused', 'unavailable'] as const)('reports a %s context choice', (contextWindowCheck) => {
+    const plan = resolveLaunchPlan({ contextWindow: 'long' }, settings(), { contextWindowCheck });
+    expect(plan.contextWindow).toEqual({ value: undefined, source: 'default', applied: false, dropped: contextWindowCheck });
+  });
+
+  it('keeps the raw agent source beside what the terminal is given', () => {
+    const record: LaunchRecord = { runtimeMode: 'terminal', agentSource: '~/agents' };
+    const plan = resolveLaunchPlan(record, settings(), { expandedAgentSource: '/home/me/agents' });
+    expect(plan.agentSource).toMatchObject({ value: '~/agents', needsHomeExpansion: true, forwarded: '/home/me/agents' });
+    expect(resolveLaunchPlan(record, settings()).agentSource.forwarded).toBeUndefined();
+    expect(resolveLaunchPlan({ ...record, agentSource: '/abs' }, settings()).agentSource.forwarded).toBe('/abs');
   });
 });
 
@@ -227,6 +381,16 @@ describe('execution policy', () => {
     const plan = resolveLaunchPlan({ orchestrator: provider, runtimeMode, approvalPolicy }, settings());
     expect(plan.refusal).toBe(refusal);
     expect(plan.executionPolicy.approvalPolicy).toEqual({ value: approvalPolicy, source: 'record' });
+  });
+
+  it('checks the saved policy before a request overrides it', () => {
+    const record = { orchestrator: 'codex-cli', sandbox: 'everything' } as unknown as LaunchRecord;
+    expect(resolveLaunchPlan(record, settings({ sandbox: 'read-only' })).refusal).toBe('saved_execution_policy_invalid');
+  });
+
+  it.each([null, 'everything'])('refuses a requested sandbox of %s', (sandbox) => {
+    const request = { sandbox } as unknown as Partial<LaunchRequest>;
+    expect(resolveLaunchPlan({ orchestrator: 'codex-cli' }, settings(request)).refusal).toBe('execution_policy_invalid');
   });
 
   it('takes the request, except on resume where the saved boundary wins', () => {
@@ -267,7 +431,7 @@ describe('CLI, model, effort, context and agent file', () => {
     expect(plan.effort).toEqual({ value: 'high', source: 'record', applied: true });
     expect(plan.contextWindow).toEqual({ value: 'long', source: 'record', applied: true });
     expect(plan.agentFile).toEqual({ value: 'saved-agent', source: 'record', applied: true });
-    expect(plan.agentSource).toEqual({ value: '~/saved', source: 'record', applied: true });
+    expect(plan.agentSource).toEqual({ value: '~/saved', source: 'record', applied: true, needsHomeExpansion: true });
   });
 
   it('lets the request win, except over a saved effort', () => {
@@ -300,9 +464,6 @@ describe('CLI, model, effort, context and agent file', () => {
     expect(plan.contextWindow.value).toBe(context);
   });
 
-  it('drops a context choice the catalog no longer offers', () => {
-    expect(resolveLaunchPlan(record, settings(), { contextWindowRejected: true }).contextWindow.value).toBeUndefined();
-  });
 });
 
 describe('launch wrapper MCPs', () => {
@@ -328,6 +489,7 @@ describe('launch wrapper MCPs', () => {
     { name: 'chat', agent: { ...record, runtimeMode: 'chat' } as LaunchRecord, rest: project, facts: {} },
     { name: 'a wrapper that fails validation', agent: record, rest: project, facts: { wrapperValid: false } },
     { name: 'no wrapper', agent: record, rest: {}, facts: {} },
+    { name: 'a CLI the wrapper does not map', agent: { ...record, orchestrator: 'codex-cli' } as LaunchRecord, rest: project, facts: {} },
   ])('is off for $name', ({ agent, rest, facts }) => {
     const plan = resolveLaunchPlan(agent, settings({}, rest), facts);
     expect(plan.mcp).toMatchObject({ enabled: false, source: 'none' });
