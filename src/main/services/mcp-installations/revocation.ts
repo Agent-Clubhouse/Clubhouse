@@ -1,3 +1,5 @@
+import { REVOCATION_RETRY_BASE_SECONDS, REVOCATION_RETRY_CAP_SECONDS, REVOCATION_RETRY_MAX_ATTEMPT } from '../backoff-constants';
+import { backoff } from '../timing';
 import { ServiceVerifier } from './attestation';
 import { snapshotBinding, type Binding } from './host-entry';
 import { bounded, capture, fenced, lifetime, live, sameLease, type AuthorityHost, type FamilyKey, type Operation } from './oauth';
@@ -38,6 +40,8 @@ type Revocation =
   | { readonly revocation: 'confirmed'; readonly transport: 'connected' | 'offline' }
   | { readonly revocation: 'unconfirmed'; readonly transport: 'failed' | 'offline' | 'connected' };
 
+// Attempts are one-based after send; attempt zero retains the legacy 30s delay.
+const revocationBackoff = backoff(REVOCATION_RETRY_BASE_SECONDS, REVOCATION_RETRY_CAP_SECONDS);
 const windowSeconds = 30 * 86400;
 const pending = new Set<string>();
 
@@ -108,7 +112,7 @@ export async function revoke(
       }, body => { signed = body; }, () => {
         // The service explicitly declined the operation. Delay the next attempt
         // from this response, never from the previous scheduled time.
-        const delay = Math.min(86400, 60 * 2 ** Math.min(11, attempts - 1));
+        const delay = revocationBackoff(Math.min(REVOCATION_RETRY_MAX_ATTEMPT, attempts));
         persist('pending', Math.min(expiry, host.now() + delay));
         deferred = true;
       }, () => {

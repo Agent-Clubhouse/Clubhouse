@@ -1,3 +1,4 @@
+import { RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER, UNKNOWN_PEER_PROBE_MS } from './backoff-constants';
 import { DELETE_REVIEW_MODE, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import type { SnapshotVersions } from '../../shared/annex-snapshot-protocol';
 import { serializeAnnexClientHeader, parseAnnexClientInfo, type AnnexClientInfo } from '../../shared/annex-client-info';
@@ -57,7 +58,7 @@ import {
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
-import { socketLiveness } from './timing';
+import { backoff, socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { ControlBulkLane, BULK_CHUNK_BYTES, type BulkKind } from './annex-control-bulk';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
@@ -78,9 +79,9 @@ export const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the connection is dead. */
 export const HEARTBEAT_MS = 30_000;
 /** Reconnect backoff has a hard final cap, including jitter. */
-export const RECONNECT_MAX_MS = 30_000;
+export { RECONNECT_MAX_MS } from './backoff-constants';
+const reconnectBackoff = backoff(RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_JITTER);
 /** An old server may reset an unknown upgrade path without an HTTP refusal. */
-const UNKNOWN_PEER_PROBE_MS = 10 * 60_000;
 const UNKNOWN_PEER_RESET_LIMIT = 6;
 /** Request timeout, refreshed by progress on its bulk body as with a direct REST call. */
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -1823,11 +1824,10 @@ function dialKept(connection: KeptConnection): void {
 function scheduleKept(connection: KeptConnection): void {
   const plan = currentPlan(connection);
   if (!plan || !allowedRoutes(plan).length || connection.timer || connection.socket || !connectionSource?.autoReconnect()) return;
-  const base = Math.min(1_000 * 2 ** connection.attempt, RECONNECT_MAX_MS);
   const slow = connection.refused || connection.resetFailures >= UNKNOWN_PEER_RESET_LIMIT && !connection.everReady;
   const delay = slow
     ? Math.round(UNKNOWN_PEER_PROBE_MS * (0.5 + Math.random()))
-    : Math.min(RECONNECT_MAX_MS, Math.round(base * (0.5 + Math.random())));
+    : Math.round(reconnectBackoff(connection.attempt));
   connection.attempt = Math.min(connection.attempt + 1, 5);
   connection.timer = setTimeout(() => {
     connection.timer = null;

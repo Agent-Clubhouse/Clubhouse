@@ -1,5 +1,6 @@
+import { UPDATE_RETRY_COUNT as RETRY_COUNT, UPDATE_RETRY_BASE_MS as RETRY_BASE_DELAY_MS, UPDATE_RETRY_CAP_MS } from './backoff-constants';
 import { APP_UPDATE_CHECK_INTERVAL_MS as CHECK_INTERVAL_MS } from './update-check-intervals';
-import { every } from './timing';
+import { backoff, every } from './timing';
 import { app, BrowserWindow, shell } from 'electron';
 import * as https from 'https';
 import * as http from 'http';
@@ -30,8 +31,6 @@ const HISTORY_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/
 const SQUIRREL_BASE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/squirrel';
 const MAX_HISTORY_VERSIONS = 5;
 const MAX_HISTORY_MONTHS = 3;
-const RETRY_COUNT = 3;
-const RETRY_BASE_DELAY_MS = 5_000; // 5s, 10s, 20s with exponential backoff
 
 // ---------------------------------------------------------------------------
 // Retry helpers
@@ -128,7 +127,10 @@ export async function withRetry<T>(
     } catch (err) {
       lastError = err;
       if (attempt < retries && isTransientError(err)) {
-        const delay = baseDelayMs * Math.pow(2, attempt);
+        // Preserve the public override's legacy non-finite/negative behavior.
+        const delay = baseDelayMs >= 0 && Number.isFinite(baseDelayMs * Math.pow(2, attempt))
+          ? backoff(baseDelayMs, UPDATE_RETRY_CAP_MS)(attempt)
+          : baseDelayMs * Math.pow(2, attempt);
         appLog('update:retry', 'info', `${label} attempt ${attempt + 1}/${retries + 1} failed, retrying in ${Math.round(delay / 1000)}s`, {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });

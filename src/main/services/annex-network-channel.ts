@@ -1,3 +1,4 @@
+import { NETWORK_REDIAL_BASE_MS, NETWORK_REDIAL_MAX_MS, NETWORK_REDIAL_JITTER } from './backoff-constants';
 /**
  * The Annex Network channel (#3060): a WebSocket between two paired desktops
  * that carries network membership and nothing else.
@@ -37,7 +38,7 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
-import { socketLiveness } from './timing';
+import { backoff, socketLiveness } from './timing';
 
 // ---------------------------------------------------------------------------
 // State
@@ -79,7 +80,8 @@ const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the channel is dead (sleep, a network change). */
 export const HEARTBEAT_MS = 30_000;
 /** The longest wait before dialing a kept channel again, jitter included. */
-export const NETWORK_REDIAL_MAX_MS = 30_000;
+export { NETWORK_REDIAL_MAX_MS } from './backoff-constants';
+const redialBackoff = backoff(NETWORK_REDIAL_BASE_MS, NETWORK_REDIAL_MAX_MS, NETWORK_REDIAL_JITTER);
 
 /**
  * An outgoing channel kept open while this machine's `/ws` to the peer is (#4477).
@@ -469,7 +471,7 @@ function outgoingClosed(ch: Channel, code: number, reason: string): void {
     appLog('core:annex', 'info', 'Annex Network channel refused; waiting for the next connection to dial it', { meta: { fingerprint: ch.fingerprint, code } });
     return;
   }
-  const delay = Math.min(NETWORK_REDIAL_MAX_MS, Math.round(Math.min(1_000 * 2 ** entry.attempt, NETWORK_REDIAL_MAX_MS) * (0.5 + Math.random())));
+  const delay = Math.round(redialBackoff(entry.attempt));
   entry.attempt = Math.min(entry.attempt + 1, 5);
   entry.timer = setTimeout(() => {
     entry.timer = null;
