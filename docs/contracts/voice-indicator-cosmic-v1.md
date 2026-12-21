@@ -2,7 +2,7 @@
 
 - **Contract Version:** `cosmic-v1-1208`
 - **Canonical Direction:** Smooth volumetric layered cosmic dust cloud, depth parallax, coherent curl-noise fluid advection, subtle emissive glow/lighting, dark orbital sanctuary (Dispatcher picture or initials + luminous harmonic waveform), organic audio responsiveness. Supersedes visible-pixel Bayer dithering.
-- **Target Consumers:** Desktop Electron (`src/renderer/features/dispatcher/voice/indicator/{CosmicIndicator.tsx,indicator-state.ts,indicator-palette.ts,shaders,tests}`) and Mobile (SwiftUI `Canvas` / Metal).
+- **Target Consumers:** Desktop Electron (`src/renderer/features/dispatcher/voice/indicator-v3/ (with shared indicator state and palette modules)`) and Mobile (SwiftUI `Canvas` / Metal).
 - **Scope Boundary:** Visual state, palette, waveform, phase/timebase, and quality-target contract ONLY. No new voice-approval mechanics, no network/mic capture APIs, no forced session-state schema changes.
 
 ---

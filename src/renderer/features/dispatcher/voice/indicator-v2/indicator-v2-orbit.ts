@@ -390,7 +390,7 @@ const flowScratch: Flow = { vx: 0, vy: 0 };
 /**
  * Compute a single mote's exact 3D pose and screen projection for this frame.
  *
- * Pure and zero-allocation when `out` is provided. Used both by `drawFrameV2`
+ * Pure and zero-allocation when `out` is provided. Used by the orbital renderer
  * (populating the pre-allocated scene pose buffer once per frame) and directly
  * by unit tests and verification harnesses.
  */

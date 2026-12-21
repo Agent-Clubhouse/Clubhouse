@@ -39,7 +39,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./project-store', () => ({ list: vi.fn(async () => disk.projects.map((p, i) => ({ id: `p${i + 1}`, path: p }))) }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
-vi.mock('./agent-settings-service', () => ({ applyAgentDefaults: vi.fn(), readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 vi.mock('./free-agent-settings', async (original) => ({ ...await original<typeof import('./free-agent-settings')>(), agentAccess: () => 'ask' }));
 

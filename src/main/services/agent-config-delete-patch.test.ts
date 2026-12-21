@@ -36,7 +36,7 @@ vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => false) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn(async () => []) }));
-vi.mock('./agent-settings-service', () => ({ applyAgentDefaults: vi.fn(async () => {}), readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./agent-runtime/chat-media-retention', () => ({ removeAgentChatMedia: vi.fn(async () => {}) }));
 vi.mock('./managed-agents/delivery-records', () => ({ forgetDelivery: vi.fn() }));
 vi.mock('./grant-requests', () => ({ dropGrantRequestsFor: vi.fn() }));

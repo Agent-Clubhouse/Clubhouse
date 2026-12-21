@@ -10,7 +10,7 @@ vi.mock('fs', async (importOriginal) => ({
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
-vi.mock('./agent-settings-service', () => ({ applyAgentDefaults: vi.fn(), readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 import { addSessionEntry, auditRecovery, clearAgentConfigCache, getBackupInfo, getDurableConfig, getParentAgent, getSessionHistory, getWorktreeStatus, initializeDurableProjects, onAgentConfigChanged, peekCachedDurableConfig, listDurable, listHelpers, quarantineSession, restoreFromBackup, updateSessionId } from './agent-config';
 

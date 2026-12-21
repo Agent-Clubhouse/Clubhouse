@@ -75,7 +75,6 @@ vi.mock('./fs-utils', () => ({
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => false) }));
 vi.mock('./agent-settings-service', () => ({
-  applyAgentDefaults: vi.fn(async () => undefined),
   readProjectAgentDefaults: vi.fn(async () => ({})),
 }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
