@@ -6,7 +6,7 @@
  * lazily via dynamic import, bounding list/response sizes, redacting secrets,
  * and sanitizing embedded host paths. Reads never rewrite saved group data.
  */
-import * as path from 'path';
+import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
@@ -49,13 +49,8 @@ import {
   type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
 import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../shared/annex-device-name';
-import { redactSecretValues } from '../telemetry/diag-redaction';
 
 export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
-
-const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
-const EMBEDDED_POSIX_PATH_RE = /(^|[\s('"`])((?:\/[A-Za-z0-9._@-]+){2,}\/?)/g;
-const EMBEDDED_WIN_PATH_RE = /(^|[\s('"`])([A-Za-z]:\\(?:[^\s'"`),;:]+))/g;
 
 export interface GroupParityRuntimeHandle {
   kind: 'pty' | 'structured' | string;
@@ -212,21 +207,6 @@ function parsePositiveInt(raw: string | null): number | null {
   if (raw === null || !/^[1-9][0-9]{0,15}$/.test(raw)) return null;
   const n = Number(raw);
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
-}
-
-function sanitizeDisplayPath(value: string): string {
-  const clean = redactSecretValues(value);
-  if (!clean.startsWith('~') && (path.isAbsolute(clean) || WINDOWS_ABS_RE.test(clean))) {
-    const base = path.posix.basename(clean.replace(/\\/g, '/').replace(/\/+$/, ''));
-    return clean.endsWith('/') ? `.../${base}/` : `.../${base}`;
-  }
-  return clean;
-}
-
-function sanitizeText(text: string): string {
-  const clean = redactSecretValues(text);
-  const noPosix = clean.replace(EMBEDDED_POSIX_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
-  return noPosix.replace(EMBEDDED_WIN_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
 }
 
 function stripForbiddenNameChars(text: string): string {
@@ -841,3 +821,6 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
 export function createDefaultAnnexGroupParityHost() {
   return createAnnexGroupParityHost(getDefaultDeps());
 }
+
+/** Formatting contract for this route family. */
+export const GroupParityFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.groupParity;

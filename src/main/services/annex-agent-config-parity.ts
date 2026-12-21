@@ -8,6 +8,7 @@
  * Reuses the exact same host functions as local IPC handlers while enforcing
  * strict name/path validation, symlink refusal, and secret redaction.
  */
+import { ANNEX_CONFIG_FORMAT_CONTRACTS, redactArgs, redactEnv } from './annex-config-format';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -38,9 +39,6 @@ import {
 import { isSecretEnvName } from './asset-catalog/validation';
 import { PluginInjectionRemovalError, type RemovePluginInjectionOptions } from './config-provenance-service';
 
-const SECRET_FLAG_RE = /^--?([A-Za-z][\w-]*)(?:=(.*))?$/;
-const SECRET_FLAG_NAME_RE = /^(?:pass|pwd|pat|cred|creds|key)$/i;
-
 export class AgentConfigParityError extends Error {
   constructor(readonly code: string, readonly statusCode: number) {
     super(code);
@@ -60,52 +58,6 @@ export interface AgentConfigParityHostDeps {
   deleteSkill: (worktreePath: string, skillName: string, conv?: SettingsConventions) => Promise<void>;
   getProjectConfigBreakdown: (projectPath: string, knownPluginIds: string[]) => Promise<ProjectConfigBreakdown>;
   removePluginInjectionItem: (projectPath: string, itemId: string, options?: RemovePluginInjectionOptions) => Promise<boolean>;
-}
-
-function isSecretFlagName(name: string): boolean {
-  const stripped = name.replace(/^--?/, '');
-  return isSecretKey(name) || isSecretKey(stripped) || SECRET_FLAG_NAME_RE.test(stripped) || isSecretEnvName(stripped);
-}
-
-function redactArgs(args: readonly string[] | undefined): string[] | undefined {
-  if (!args) return undefined;
-  const out: string[] = [];
-  let redactNext = false;
-  for (const arg of args) {
-    if (redactNext) {
-      out.push(arg ? REDACTED : arg);
-      redactNext = false;
-      continue;
-    }
-    const match = SECRET_FLAG_RE.exec(arg);
-    if (match && isSecretFlagName(match[1])) {
-      if (match[2] !== undefined) {
-        const prefix = arg.slice(0, arg.indexOf('=') + 1);
-        out.push(match[2] ? `${prefix}${REDACTED}` : arg);
-      } else {
-        out.push(arg);
-        redactNext = true;
-      }
-      continue;
-    }
-    out.push(redactSecretValues(arg));
-  }
-  return out;
-}
-
-function redactEnv(env: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (!env) return env;
-  const out: Record<string, string> = {};
-  for (const [key, val] of Object.entries(env)) {
-    if (typeof val !== 'string') {
-      out[key] = val;
-    } else if (val && (isSecretKey(key) || isSecretEnvName(key))) {
-      out[key] = REDACTED;
-    } else {
-      out[key] = redactSecretValues(val);
-    }
-  }
-  return out;
 }
 
 export function redactMcpServerEntryForRemote(entry: McpServerEntry): McpServerEntry {
@@ -439,3 +391,6 @@ export async function removePluginInjectionItemForRemote(
     removed,
   };
 }
+
+/** Formatting contract for this route family. */
+export const AgentConfigFormatContract = ANNEX_CONFIG_FORMAT_CONTRACTS.agentConfig;
