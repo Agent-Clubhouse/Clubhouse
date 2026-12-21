@@ -43,6 +43,7 @@ function getShellEnv(): Record<string, string> {
     });
     cachedShellEnv = cleanInheritedEnv({ ...process.env, ...parseEnvOutput(raw) } as Record<string, string>);
   } catch {
+    // telemetry-exempt: fall back to the inherited environment when the login shell read fails.
     cachedShellEnv = cleanInheritedEnv({ ...process.env } as Record<string, string>);
   }
   return cachedShellEnv;
