@@ -17,6 +17,7 @@ import { registerPluginHandlers } from './plugin-handlers';
 import { registerProcessHandlers } from './process-handlers';
 import { registerWindowHandlers } from './window-handlers';
 import { registerAnnexHandlers, maybeStartAnnex, maybeStartAnnexClient } from './annex-handlers';
+import { registerAgentPanelHandlers } from './agent-panel-handlers';
 import { registerPanelBrowserHandlers } from './panel-browser-handlers';
 import { registerMcpBindingHandlers, startMcpBridge, restorePersistedBindings, ensureMcpBridgeStarted } from './mcp-binding-handlers';
 import { setMcpBridgeStarter } from '../services/mcp-bridge-starter';
@@ -114,6 +115,7 @@ export function registerAllHandlers(): void {
   setMcpBridgeStarter(ensureMcpBridgeStarted);
   registerMcpBindingHandlers();
   registerPanelBrowserHandlers();
+  registerAgentPanelHandlers();
   registerGroupProjectHandlers();
   registerCanvasIndexHandlers();
   registerDispatcherHandlers();

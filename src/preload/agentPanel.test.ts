@@ -1,0 +1,21 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() }));
+vi.mock('electron', () => ({ ipcRenderer: mocks }));
+import { agentPanel } from './agentPanel';
+import { IPC } from '../shared/ipc-channels';
+import { emptyPane } from '../shared/agent-panel-mcp';
+beforeEach(() => { vi.clearAllMocks(); mocks.invoke.mockResolvedValue(undefined); });
+it('publishes state on its host channel', async () => {
+ const state = emptyPane();
+ await agentPanel.agentPanel.publish('caller', state);
+ expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.PUBLISH, 'caller', state);
+});
+it('delivers and removes command listeners', () => {
+ const callback = vi.fn();
+ const stop = agentPanel.agentPanel.onCommand(callback);
+ const command = { agentId: 'caller', state: emptyPane() };
+ mocks.on.mock.calls[0][1]({}, command);
+ expect(callback).toHaveBeenCalledWith(command);
+ stop();
+ expect(mocks.removeListener).toHaveBeenCalledWith(IPC.AGENT_PANEL.COMMAND, mocks.on.mock.calls[0][1]);
+});

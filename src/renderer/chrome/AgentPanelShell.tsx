@@ -1,3 +1,4 @@
+import { useAgentPanelMcpSync } from './useAgentPanelMcpSync';
 import { useProjectStore } from '../stores/projectStore';
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { LegacyPluginSurface } from './LegacyPluginSurface';
@@ -27,6 +28,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   renderSurface?: (surface: PanelSurface, scope: AgentPanelScope) => ReactNode;
 }) {
   useAgentPanelEditBridge(scope);
+  useAgentPanelMcpSync(scope);
   const projectId = useProjectStore(s => s.activeProjectId);
   const pluginTabs = useLegacyPluginTabs(projectId).filter(tab => tab.layout === 'sidebar-content');
   const root = useRef<HTMLDivElement>(null);
@@ -80,7 +82,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   useEffect(() => {
     if (!visible) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!currentMode.current.modal && !hasOpenModal()) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    if (!state.backgroundOpen && state.follow && !currentMode.current.modal && !hasOpenModal()) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
     return () => {
       const mayRestore = sheetToken.current ? isTopModal(sheetToken.current) : !hasOpenModal();
       if (mayRestore && previousFocus?.isConnected && !previousFocus.closest('[hidden], [inert]')) previousFocus.focus();
@@ -94,7 +96,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
     sheetToken.current = token;
     setAgentPanelSheetToken(token);
     const previousFocus = isTopModal(token) && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (previousFocus && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
+    if (!state.backgroundOpen && previousFocus && !panel.current?.contains(previousFocus)) panel.current?.querySelector<HTMLElement>(focusable)?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (!isTopModal(token) || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }

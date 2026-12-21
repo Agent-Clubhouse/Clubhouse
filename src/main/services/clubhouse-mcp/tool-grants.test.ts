@@ -56,6 +56,10 @@ describe('tool grant declarations (#2967)', () => {
   it('every declaration names known actions and a known target', () => {
     for (const tool of registerAll()) {
       if (isToolGrantPassThrough(tool.grant)) continue;
+      if (tool.kind === 'global' && ['pane_state', 'pane_open', 'pane_close'].includes(tool.name)) {
+        expect(tool.grant).toEqual([]);
+        continue;
+      }
       const declarations = toolGrantDeclarations(tool.grant);
       expect(declarations.length, `${tool.kind}:${tool.name}`).toBeGreaterThan(0);
       for (const d of declarations) {
@@ -133,7 +137,7 @@ describe('tool grant declarations (#2967)', () => {
   });
 
   it('the whole map: every tool and its declaration', () => {
-    const table = registerAll().map((t) => `${t.kind === 'global' ? '' : `${t.kind} `}${t.name}: ${describeToolGrant(t.grant)}`);
+    const table = registerAll().map((t) => `${t.kind === 'global' ? '' : `${t.kind} `}${t.name}: ${describeToolGrant(t.grant)}`.trimEnd());
     expect(table.join('\n')).toMatchInlineSnapshot(`
       "agent preview_provider: agent.configure on bound
       agent change_provider: agent.configure on bound
@@ -191,6 +195,9 @@ describe('tool grant declarations (#2967)', () => {
       preview_remote_agent_provider: (called_tool)
       change_remote_agent_provider: (called_tool)
       offer_handoff_to_remote_dispatcher: (called_tool)
+      pane_state:
+      pane_open:
+      pane_close:
       list_group_projects: settings.app.read on app
       open_group_project_directory: settings.app.read on app
       notify_user: user.notify on app
