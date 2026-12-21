@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PluginHookGovernance } from './plugin-hook-governance';
 import type { ExecutionAdmissionBinding } from './execution-plan';
-import { hookInput, planHook, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
+import { hookInput, planHook, twoPluginHookInput, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
 
 let ledger: PluginHookGovernance;
 let clock: number;
@@ -83,6 +83,27 @@ describe('exact-plan human hook admission', () => {
       expect(JSON.stringify(before.finalPlan)).not.toContain(hidden);
       expect(JSON.stringify(after.finalPlan)).not.toContain(hidden);
     }
+  });
+  it('returns the changed second selected plugin while keeping the reviewed hook unchanged', () => {
+    const first = twoPluginHookInput('First companion rule'), proposal = ledger.propose(first, reviewer);
+    const before = ledger.review(first, reviewer, proposal.reviewId!, first.digest.sha256);
+    const changed = twoPluginHookInput('Changed companion rule'), next = ledger.propose(changed, reviewer);
+    const after = ledger.review(changed, reviewer, next.reviewId!, changed.digest.sha256);
+    expect(changed.binding).toEqual(first.binding);
+    expect(changed.target).toEqual(first.target);
+    expect(changed.hook).toEqual(first.hook);
+    expect(changed.inventory).toEqual(first.inventory);
+    expect(after.files).toEqual(before.files);
+    expect(after.finalPlan.selections).toEqual(before.finalPlan.selections);
+    expect(after.finalPlan.plugins.map(plugin => plugin.id)).toEqual(['plugin', 'companion']);
+    expect(after.finalPlan.plugins[0]).toEqual(before.finalPlan.plugins[0]);
+    expect(after.finalPlan.provenance[0]).toEqual(before.finalPlan.provenance[0]);
+    expect(changed.digest).not.toEqual(first.digest);
+    expect(after.status.executionPlanDigest).toEqual(changed.digest);
+    expect(after.finalPlan.plugins[1].inventory).not.toEqual(before.finalPlan.plugins[1].inventory);
+    expect(after.finalPlan.plugins[1].constituents).not.toEqual(before.finalPlan.plugins[1].constituents);
+    expect(after.finalPlan.projection.instructions.sha256).not.toBe(before.finalPlan.projection.instructions.sha256);
+    expect(after.finalPlan.digestContext).toEqual({ previous: first.digest, proposed: changed.digest });
   });
   it('refuses final-plan records that contain private bindings or host paths', () => {
     const original = hookInput();

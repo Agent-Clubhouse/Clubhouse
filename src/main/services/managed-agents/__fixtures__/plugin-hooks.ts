@@ -1,3 +1,4 @@
+import type { RuleAssetPayload } from '../../../../shared/asset-catalog-types';
 import type { HookTupleEvidence } from '../../../orchestrators/managed-hook-contract';
 import { HOOK_COMPOSITION_GENERATION, HOOK_RUNNER_GENERATION } from '../../../orchestrators/managed-hook-contract';
 import { canonicalHash } from '../../asset-catalog/canonical-hash';
@@ -9,7 +10,7 @@ export const TEST_HOOK_EVIDENCE: HookTupleEvidence[] = [{ provider: 'claude-code
   adapterGeneration: 'fixture-shim-v1', confinementGeneration: HOOK_RUNNER_GENERATION, compositionGeneration: HOOK_COMPOSITION_GENERATION,
   nativeApproval: true, mandatoryChecks: true, isolationThroughReload: true }];
 export function planHook(input: Omit<PluginHookInput, 'finalPlan'> & { finalPlan?: PluginHookInput['finalPlan'] },
-  standaloneBlocks: readonly StandaloneBlockInput[] = []): PluginHookInput {
+  standaloneBlocks: readonly StandaloneBlockInput[] = [], additionalPlugins: readonly LoadedPluginBundle[] = []): PluginHookInput {
   const constituent = { key: input.constituentKey, kind: 'hook' as const, assetId: 'guard-child', revision: 1, sha256: canonicalHash(input.hook) };
   const bundle: LoadedPluginBundle = { id: input.pluginId, name: 'Fixture', revision: 1, payload: {
     schemaVersion: 1, scope: { kind: 'app' }, description: '', constituents: [constituent], inventoryFiles: [...input.inventory],
@@ -17,8 +18,9 @@ export function planHook(input: Omit<PluginHookInput, 'finalPlan'> & { finalPlan
       manifestSha256: canonicalHash('manifest'), sourceSnapshotSha256: canonicalHash(input.inventory) } },
     children: [{ constituent, kind: 'hook', name: 'Guard', payload: input.hook }] };
   const plan = planManagedPluginProjection({ standaloneBlocks, standaloneSkills: [], standaloneMcps: [],
-    selections: [{ id: input.pluginId, enabled: input.enabled, excludedConstituents: input.excluded ? [input.constituentKey] : [] }],
-    loadedPlugins: new Map([[input.pluginId, bundle]]), target: input.target, admissionBinding: input.binding });
+    selections: [{ id: input.pluginId, enabled: input.enabled, excludedConstituents: input.excluded ? [input.constituentKey] : [] },
+      ...additionalPlugins.map(plugin => ({ id: plugin.id, enabled: true, excludedConstituents: [] as string[] }))],
+    loadedPlugins: new Map<string, LoadedPluginBundle>([[input.pluginId, bundle], ...additionalPlugins.map(plugin => [plugin.id, plugin] as const)]), target: input.target, admissionBinding: input.binding });
   return { ...input, digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan };
 }
 export function hookInput(): PluginHookInput {
@@ -33,4 +35,18 @@ export function hookInput(): PluginHookInput {
     inventory: [{ path: 'guard.js', content: 'console.log(JSON.stringify({decision:"allow"}));', encoding: 'utf8' },
       { path: 'support/config.json', content: '{"deny":false}', encoding: 'utf8', executable: false }],
     enabled: true, excluded: false, current: () => {}, executionCurrent: () => {} });
+}
+
+/** Both selected plugins have stable identities/revisions; only companion bytes/semantics vary. */
+export function twoPluginHookInput(companionContent: string): PluginHookInput {
+  const input = hookInput();
+  const rule: RuleAssetPayload = { content: companionContent, sourceLocation: 'rules/style.md', activation: 'always', originalTrigger: null };
+  const constituent = { key: 'style', kind: 'rule' as const, assetId: 'companion-rule', revision: 1, sha256: canonicalHash(rule) };
+  const inventory = [{ path: 'rules/style.md', content: companionContent, encoding: 'utf8' as const }];
+  const companion: LoadedPluginBundle = { id: 'companion', name: 'Companion', revision: 1, payload: {
+    schemaVersion: 1, scope: { kind: 'app' }, description: '', constituents: [constituent], inventoryFiles: inventory,
+    bundleSha256: canonicalHash(inventory), provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'companion-fixture',
+      manifestSha256: canonicalHash('companion-manifest'), sourceSnapshotSha256: canonicalHash(inventory) } },
+    children: [{ constituent, kind: 'rule', name: 'Style', payload: rule }] };
+  return planHook(input, [], [companion]);
 }

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PluginHookRemote, type RemoteHookHost } from './plugin-hook-remote';
 import { PluginHookGovernance } from './plugin-hook-governance';
-import { hookInput, planHook, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
+import { hookInput, planHook, twoPluginHookInput, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
 import { HOOK_REMOTE_LIMITS, isRemoteHookReply, isHookReview, type RemoteHookRequest } from '../../../shared/remote-managed-hooks';
 
 let clock: number;
@@ -32,6 +32,18 @@ async function proposeReview() {
   return { request, inspection: reviewed.inspection! };
 }
 
+async function inspectReview(issued: Awaited<ReturnType<typeof proposeReview>>) {
+  const chunks: Buffer[] = []; let offset = 0;
+  while (offset < issued.inspection.size) {
+    const reply = await remote.request(owner, target, { ...issued.request, action: 'chunk', inspectionId: issued.inspection.id, offset }, host, current);
+    expect(isRemoteHookReply(reply)).toBe(true);
+    chunks.push(Buffer.from(reply.chunk!.data, 'base64')); offset = reply.chunk!.nextOffset;
+  }
+  const review: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!isHookReview(review)) throw new Error('Missing complete final plan.');
+  return review;
+}
+
 describe('bounded target-host Annex Needs you parity', () => {
   it('advertises individual gated actions and no portable approval or implicit fallback', async () => {
     const reply = await remote.request(owner, target, { version: 1, action: 'status' }, host, current);
@@ -59,20 +71,9 @@ describe('bounded target-host Annex Needs you parity', () => {
     const block = { id: 'standalone', name: 'Instructions', builtin: false, revision: 1, content: 'First instruction' };
     input = planHook(input, [block]);
     const first = await proposeReview();
-    const inspect = async (issued: Awaited<ReturnType<typeof proposeReview>>) => {
-      const chunks: Buffer[] = []; let offset = 0;
-      while (offset < issued.inspection.size) {
-        const reply = await remote.request(owner, target, { ...issued.request, action: 'chunk', inspectionId: issued.inspection.id, offset }, host, current);
-        expect(isRemoteHookReply(reply)).toBe(true);
-        chunks.push(Buffer.from(reply.chunk!.data, 'base64')); offset = reply.chunk!.nextOffset;
-      }
-      const review: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (!isHookReview(review)) throw new Error('Missing complete final plan.');
-      return review;
-    };
-    const before = await inspect(first), priorDigest = input.digest;
+    const before = await inspectReview(first), priorDigest = input.digest;
     input = planHook(input, [{ ...block, revision: 2, content: 'Changed standalone instruction' }]);
-    const next = await proposeReview(), after = await inspect(next);
+    const next = await proposeReview(), after = await inspectReview(next);
     expect(input.digest).not.toEqual(priorDigest);
     expect(after.finalPlan.projection.instructions.sha256).not.toBe(before.finalPlan.projection.instructions.sha256);
     expect(after.finalPlan.projection.instructions.order[0].revision).toBe(2);
@@ -81,6 +82,28 @@ describe('bounded target-host Annex Needs you parity', () => {
     expect((await remote.request(owner, target, { ...first.request, action: 'chunk', inspectionId: first.inspection.id, offset: first.inspection.size }, host, current)).error).toBe('stale');
     expect(JSON.stringify(next.inspection)).not.toContain('finalPlan');
     expect(JSON.stringify(after.finalPlan)).not.toContain(input.binding.externalBindingsGeneration);
+  });
+  it('returns changed companion-plugin inventory and semantics and refuses the old inspection', async () => {
+    input = twoPluginHookInput('First companion rule');
+    const original = input, first = await proposeReview(), before = await inspectReview(first);
+    input = twoPluginHookInput('Changed companion rule');
+    const next = await proposeReview(), after = await inspectReview(next);
+    expect(input.binding).toEqual(original.binding);
+    expect(input.target).toEqual(original.target);
+    expect(input.hook).toEqual(original.hook);
+    expect(input.inventory).toEqual(original.inventory);
+    expect(after.files).toEqual(before.files);
+    expect(after.finalPlan.selections).toEqual(before.finalPlan.selections);
+    expect(after.finalPlan.plugins.map(plugin => plugin.id)).toEqual(['plugin', 'companion']);
+    expect(after.finalPlan.plugins[0]).toEqual(before.finalPlan.plugins[0]);
+    expect(after.finalPlan.provenance[0]).toEqual(before.finalPlan.provenance[0]);
+    expect(input.digest).not.toEqual(original.digest);
+    expect(after.status.executionPlanDigest).toEqual(input.digest);
+    expect(after.finalPlan.plugins[1].inventory).not.toEqual(before.finalPlan.plugins[1].inventory);
+    expect(after.finalPlan.plugins[1].constituents).not.toEqual(before.finalPlan.plugins[1].constituents);
+    expect(after.finalPlan.projection.instructions.sha256).not.toBe(before.finalPlan.projection.instructions.sha256);
+    expect(after.finalPlan.digestContext).toEqual({ previous: original.digest, proposed: input.digest });
+    expect((await remote.request(owner, target, { ...first.request, action: 'chunk', inspectionId: first.inspection.id, offset: first.inspection.size }, host, current)).error).toBe('stale');
   });
   it('isolates owners/targets and checks expiry, cancellation, revocation and live authority', async () => {
     const { request, inspection } = await proposeReview();
