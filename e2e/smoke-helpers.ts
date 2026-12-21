@@ -100,43 +100,48 @@ async function returnToAgentChat(window: Page): Promise<void> {
 type PanelSurfaceName = 'Files' | 'Changes' | 'Terminal' | 'Browser' | 'Artifacts';
 
 /** Select a real sleeping durable agent without starting a CLI. New fixtures use the project root. */
-export async function ensurePanelAgent(window: Page): Promise<void> {
-  await showProjectTree(window);
-  if (await window.getByTestId('agent-panel-rail').isVisible()) return;
-  const selected = window.getByTestId('project-tree').locator('[data-testid^="agent-item-"][data-active="true"]').first();
-  if (await selected.count()) {
+export async function ensurePanelAgent(page: Page): Promise<void> {
+  await showProjectTree(page);
+  if (await page.getByTestId('agent-panel-rail').isVisible()) return;
+  const selected = page.getByTestId('project-tree').locator('[data-testid^="agent-item-"][data-active="true"]').first();
+  if (await selected.isVisible()) {
     await selected.click();
-    if (await window.getByTestId('agent-panel-rail').isVisible()) return;
+    if (await page.getByTestId('agent-panel-rail').isVisible()) return;
   }
-  const projects = await window.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; path: string }>);
+  const projects = await page.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; path: string }>);
   let project = projects[0];
   for (const candidate of projects) {
-    if (await window.getByTestId(`project-${candidate.id}`).getAttribute('data-active') === 'true') project = candidate;
+    if (await page.getByTestId(`project-${candidate.id}`).getAttribute('data-active') === 'true') project = candidate;
   }
   if (!project) throw new Error('Panel navigation needs an open project');
-  const fixture = await window.evaluate(async ({ path: projectPath }) => {
-    const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<Record<string, unknown> & { id: string; name: string }>;
-    const existing = agents.find(agent => agent.name === 'panel-tools');
+  const fixture = await page.evaluate(async ({ path: projectPath }) => {
+    const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<{ id: string; name: string; disposedAt?: string }>;
+    const existing = agents.find(agent => agent.name === 'panel-tools' && !agent.disposedAt);
     if (existing) return { id: existing.id, created: false };
-    // A test-only sleeping durable record rooted in this fixture. No CLI or Git worktree starts.
-    const id = `durable_panel_tools_${Date.now()}`;
-    const created = { id, name: 'panel-tools', color: 'blue', createdAt: new Date().toISOString(), worktreePath: projectPath };
-    await window.clubhouse.file.mkdir(`${projectPath}/.clubhouse`);
-    await window.clubhouse.file.write(`${projectPath}/.clubhouse/agents.json`, JSON.stringify([...agents, created]));
-    return { id, created: true };
+    // Use the normal creation service without a worktree or a running CLI.
+    const created = await window.clubhouse.agent.createDurable(projectPath, 'panel-tools', 'blue', undefined, false) as { id: string };
+    return { id: created.id, created: true };
   }, project);
   if (fixture.created) {
-    await expect.poll(async () => window.evaluate(async ({ path: projectPath, id }) => {
-      const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<{ id: string; worktreePath?: string }>;
-      return agents.find(agent => agent.id === id)?.worktreePath;
-    }, { path: project.path, id: fixture.id }), { timeout: 15_000 }).toBe(project.path);
-    // The normal configs-changed event refreshes the renderer agent list.
+    await expect.poll(async () => page.evaluate(async ({ path: projectPath, id }) => {
+      const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<{ id: string }>;
+      return agents.some(agent => agent.id === id);
+    }, { path: project.path, id: fixture.id }), { timeout: 15_000 }).toBe(true);
+    // Reload after persistence so renderer hydration, not a filesystem-watcher race, supplies the row.
+    await page.reload();
   }
-  await showProjectTree(window);
-  const header = window.getByTestId(`project-${project.id}`);
-  if (await header.getAttribute('data-active') !== 'true') await header.click();
-  await (await revealAgent(window, fixture.id)).click();
-  await expect(window.getByTestId('agent-panel-rail')).toBeVisible({ timeout: 15_000 });
+  await showProjectTree(page);
+  await page.getByTestId(`project-${project.id}`).click();
+  const row = page.getByTestId(`agent-item-${fixture.id}`);
+  if (!await row.isVisible()) {
+    const fold = page.getByTestId(`sleeping-fold-${project.id}`);
+    await expect(fold).toBeVisible({ timeout: 10_000 });
+    if (await fold.getAttribute('aria-expanded') !== 'true') await fold.click();
+    await fold.hover();
+  }
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.click();
+  await expect(page.getByTestId('agent-panel-rail')).toBeVisible({ timeout: 15_000 });
 }
 
 export async function openAgentPanelSurface(window: Page, surface: PanelSurfaceName): Promise<void> {
@@ -151,20 +156,21 @@ export async function openAgentPanelSurface(window: Page, surface: PanelSurfaceN
 }
 
 /** Chrome Canvas always opens through its left-nav hub, including project canvases. */
-export async function openProjectCanvas(window: Page): Promise<void> {
-  await showProjectTree(window);
-  const active = window.getByTestId('project-tree').locator('button[data-testid^="project-"][data-active="true"]').first();
+export async function openProjectCanvas(page: Page): Promise<void> {
+  await showProjectTree(page);
+  const active = page.getByTestId('project-tree').locator('button[data-testid^="project-"][data-active="true"]').first();
   const projectId = (await active.getAttribute('data-testid'))?.slice('project-'.length);
-  const projects = await window.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; name: string; displayName?: string }>);
+  const projects = await page.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; name: string; displayName?: string }>);
   const project = projects.find(candidate => candidate.id === projectId);
   if (!project) throw new Error('Canvas navigation needs an active project');
-  await window.getByTestId('app-row-canvas').click();
-  const section = window.getByTestId('canvas-hub').getByRole('region', { name: project.displayName || project.name, exact: true });
+  await page.getByTestId('app-row-canvas').click();
+  const section = page.getByTestId('canvas-hub').getByRole('region', { name: project.displayName || project.name, exact: true });
+  await expect(section).toHaveAttribute('aria-busy', 'false');
   const board = section.getByRole('list').getByRole('button').first();
   if (await board.count()) await board.click();
-  else await section.getByRole('button', { name: /^New canvas/ }).click();
-  await expect(window.getByTestId('canvas-panel')).toBeVisible({ timeout: 15_000 });
-  await expect(window.getByTestId('agent-panel-rail')).toHaveCount(0);
+  else await section.getByRole('button', { name: /^Open canvas/ }).click();
+  await expect(page.getByTestId('canvas-panel')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('agent-panel-rail')).toHaveCount(0);
 }
 
 /** Preview-capable Files remains available as a Canvas widget. */

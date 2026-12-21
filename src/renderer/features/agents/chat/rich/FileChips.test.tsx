@@ -1,3 +1,5 @@
+import { useChromeFlagStore } from '../../../../chrome/chromeFlag';
+import { panelScopeKey, useAgentPanelStore } from '../../../../chrome/agentPanelStore';
 import { useFilePreviewStore } from '../../../../stores/filePreviewStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -54,13 +56,15 @@ const UNAVAILABLE: Record<string, ChatFileInfo> = {
 };
 const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
 
-const statPaths = vi.fn(async (_agent: string, paths: string[]) => paths.map((p) => EXISTING[p] ?? UNAVAILABLE[p] ?? { path: p, exists: false }));
-const readFilePreview = vi.fn(async (_agent: string, p: string): Promise<ChatFilePreview> => (p.endsWith('.pdf')
+const statPathsImpl = async (_agent: string, paths: string[]) => paths.map((p) => EXISTING[p] ?? UNAVAILABLE[p] ?? { path: p, exists: false });
+const statPaths = vi.fn<typeof statPathsImpl>();
+const readFilePreviewImpl = async (_agent: string, p: string): Promise<ChatFilePreview> => (p.endsWith('.pdf')
   ? EXISTING[p]?.tooLarge ? { kind: 'pdf', name: 'huge.pdf', size: 40_000_000, tooLarge: true } : { kind: 'pdf', name: p.split('/').pop()!, size: 2048, mimeType: 'application/pdf', data: PDF_BYTES }
   : p === 'shots/a.png'
   ? { kind: 'image', name: 'a.png', size: 11, mimeType: 'image/png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]) }
   : p === 'big.log' ? { kind: 'text', name: 'big.log', size: 900_000, text: 'a\nb\nc', truncated: true }
-    : { kind: 'text', name: 'main.ts', size: 20, text: 'export const x = 1;\n', truncated: false }));
+    : { kind: 'text', name: 'main.ts', size: 20, text: 'export const x = 1;\n', truncated: false });
+const readFilePreview = vi.fn<typeof readFilePreviewImpl>();
 const fileAction = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
 
 function setFlag(on: boolean) {
@@ -74,14 +78,16 @@ async function renderRich(ui: React.ReactElement, agentId: string | null = 'a1')
 }
 
 beforeEach(() => {
+  useChromeFlagStore.setState({ enabled: false });
+  useAgentPanelStore.setState({ panels: {}, activeScope: null });
   resetRichChatContentFlag();
   clearFileChipCache();
-  statPaths.mockClear();
-  readFilePreview.mockClear();
+  statPaths.mockImplementation(statPathsImpl);
+  readFilePreview.mockImplementation(readFilePreviewImpl);
   fileAction.mockReset();
   fileAction.mockImplementation(async () => null);
   bridge.handleProtocolAction.mockClear();
-  pdfjs.renderPage.mockClear();
+  pdfjs.renderPage.mockImplementation((_n: number) => ({ done: Promise.resolve(), cancel: () => undefined }));
   pdfjs.close.mockClear();
   pdfjs.openPdf.mockReset();
   pdfjs.openPdf.mockImplementation(async () => ({ numPages: 3, renderPage: pdfjs.renderPage, close: pdfjs.close }));
@@ -89,9 +95,11 @@ beforeEach(() => {
   pdfjs.loadPdfDocument.mockImplementation(async () => ({ openPdf: pdfjs.openPdf }));
   Object.assign(window.clubhouse.chat, { statPaths, readFilePreview, fileAction });
   window.clubhouse.git.githubRepo = vi.fn(async () => null);
-  useAgentStore.setState({ agents: { a1: { id: 'a1', projectId: 'p1', name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
-  useProjectStore.setState({ projects: [{ id: 'p1', name: 'proj', path: '/repo' } as never] });
+  useAgentStore.setState({ activeAgentId: 'a1', agents: { a1: { id: 'a1', projectId: 'p1', name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
+  useProjectStore.setState({ activeProjectId: 'p1', projects: [{ id: 'p1', name: 'proj', path: '/repo' } as never] });
 });
+
+afterEach(() => useChromeFlagStore.setState({ enabled: false }));
 
 describe('file chips off', () => {
   it('renders markdown exactly as without chips', async () => {
@@ -221,6 +229,23 @@ describe('file chip locations (#2424)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open in Files' }));
     await waitFor(() => expect(bridge.handleProtocolAction).toHaveBeenCalledWith({ kind: 'open-file', projectId: 'p1', relativePath: 'src/main.ts', line: 12, column: 5 }));
     expect(fileAction).toHaveBeenCalledWith('a1', 'src/main.ts', 'open');
+  });
+
+  it('opens the active agent Files panel at the chip location in Chrome without reviving a project tab', async () => {
+    useChromeFlagStore.setState({ enabled: true });
+    const scope = { hostId: 'local', projectId: 'p1', agentId: 'a1' };
+    useAgentPanelStore.setState({ activeScope: scope });
+    fileAction.mockImplementation(async () => ({ kind: 'open-file', projectId: 'p1', relativePath: 'src/main.ts' }));
+    await openChip('`src/main.ts:12:5`');
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Files' }));
+    await waitFor(() => expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({
+      open: true, surface: 'files', innerTabs: { files: { activeTab: 'src/main.ts', tabs: [
+        expect.objectContaining({ id: 'src/main.ts', location: { line: 12, column: 5 } }),
+      ] } },
+    }));
+    expect(fileAction).toHaveBeenCalledWith('a1', 'src/main.ts', 'open');
+    expect(bridge.handleProtocolAction).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('chat-file-preview')).toBeNull();
   });
 
   it('opens Files at the top for a plain path', async () => {
@@ -399,7 +424,7 @@ describe("the Dispatcher's notes (#2557)", () => {
 it.each(['remote||satellite||p1', 'p1'])('uses the project resource policy in a %s chat file preview', async (projectId) => {
   setFlag(true);
   useFilePreviewStore.getState().close();
-  useAgentStore.setState({ agents: { a1: { id: 'a1', projectId, name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
+  useAgentStore.setState({ activeAgentId: 'a1', agents: { a1: { id: 'a1', projectId, name: 'a', kind: 'durable', status: 'running', color: 'indigo' } as never } });
   readFilePreview.mockResolvedValueOnce({ kind: 'text', name: 'README.md', size: 100, text: '[local](/tmp/local.md) ![relative](./photo.png) ![absolute](/tmp/photo.png)' });
   const { container } = await renderRich(<Markdown text={'`/repo/README.md`'} />);
   const chip = await waitFor(() => { const el = container.querySelector('code[data-chat-file]'); expect(el).not.toBeNull(); return el!; });

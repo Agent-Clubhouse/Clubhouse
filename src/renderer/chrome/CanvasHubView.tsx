@@ -10,10 +10,10 @@ import { switchHost } from './hosts';
 import { openAppView } from './openAppView';
 
 interface Board { id: string; name: string }
-interface Section { projectId?: string; name: string; boards: Board[]; error?: boolean }
+interface Section { projectId?: string; name: string; boards: Board[]; loading?: boolean; error?: boolean }
 const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-ctp-blue';
 export function openCanvasHub() { openAppView(CANVAS_HUB_VIEW_ID); }
-function openCanvas(projectId?: string, canvasId?: string) {
+function openCanvas(projectId?: string, canvasId?: string, create = true) {
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
   const route = projectId ? 'plugin:canvas' : 'plugin:app:canvas';
   const sameView = useUIStore.getState().explorerTab === route && useProjectStore.getState().activeProjectId === (projectId ?? null) && useUIStore.getState().activeHostId === null;
@@ -21,11 +21,12 @@ function openCanvas(projectId?: string, canvasId?: string) {
   switchHost(null);
   if (sameView && store.getState().loaded && !store.getState().loadError) {
     if (canvasId) store.getState().setActiveCanvas(canvasId);
-    else store.getState().addCanvas();
+    else if (create || !store.getState().canvases[0]) store.getState().addCanvas();
+    else store.getState().setActiveCanvas(store.getState().canvases[0].id);
   }
   useProjectStore.getState().setActiveProject(projectId ?? null);
   useUIStore.getState().setExplorerTab(route, projectId, { canvasNavigation: true });
-  if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasHubSelection(projectId, canvasId);
+  if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasHubSelection(projectId, canvasId, create);
 }
 function useSections() {
   const projects = useProjectStore(s => s.projects);
@@ -34,7 +35,7 @@ function useSections() {
     let cancelled = false;
     const scopes = [{ projectId: undefined as string | undefined, name: 'App canvases', path: undefined as string | undefined },
       ...projects.map(p => ({ projectId: p.id, name: p.displayName || p.name, path: p.path }))];
-    setSections(scopes.map(scope => ({ ...scope, boards: [] as Board[] })));
+    setSections(scopes.map(scope => ({ ...scope, boards: [] as Board[], loading: true })));
     const unsubscribes = scopes.map(scope => {
       const store = scope.projectId ? getProjectCanvasStore(scope.projectId) : useAppCanvasStore;
       let revision = 0;
@@ -46,11 +47,11 @@ function useSections() {
           const raw = state.loaded && state.dataOrigin === 'local' ? state.canvases
             : await createScopedStorage('canvas', scope.projectId ? 'project-local' : 'global', scope.path).read('canvas-instances');
           const boards = Array.isArray(raw) ? raw.filter((b): b is Board => !!b && typeof b.id === 'string' && typeof b.name === 'string') : [];
-          section = { ...scope, boards };
+          section = { ...scope, boards, loading: false };
         } catch (error) {
           // telemetry-exempt: This read-only inventory logs the failed scope through the renderer logger and displays an inline error.
           rendererLog('canvas', 'error', 'Canvas hub inventory failed', { meta: { error: String(error) } });
-          section = { ...scope, boards: [], error: true };
+          section = { ...scope, boards: [], loading: false, error: true };
         }
         // A live edit or a newer read wins over an older disk response.
         if (!cancelled && current === revision) setSections(previous => previous.map(entry => entry.projectId === scope.projectId ? section : entry));
@@ -70,12 +71,15 @@ export function CanvasHubView() {
   return <div className="h-full overflow-auto p-6 text-ctp-text" data-testid="canvas-hub">
     <h1 className="text-xl font-semibold mb-4">All canvases</h1>
     {sections.length === 0 && <p role="status">Loading canvases…</p>}
-    {sections.map(section => <section key={section.projectId ?? 'app'} className="mb-6" aria-label={section.name}>
+    {sections.map(section => <section key={section.projectId ?? 'app'} className="mb-6" aria-label={section.name} aria-busy={section.loading === true}>
       <h2 className="font-medium">{section.name}</h2>
       {section.error ? <p role="alert">Canvases could not be read. Reopen the hub to retry.</p> : <>
-        {section.boards.length === 0 && <p className="text-sm text-ctp-subtext0">No canvases yet.</p>}
+        {section.loading ? <p role="status">Loading canvases…</p> : section.boards.length === 0 && <>
+          <p className="text-sm text-ctp-subtext0">No saved canvases yet.</p>
+          <button className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId, undefined, false)}>Open canvas<span className="sr-only"> in {section.name}</span></button>
+        </>}
         <ul>{section.boards.map(board => <li key={board.id}><button className={`rounded px-2 py-1 hover:bg-surface-0 ${focus}`} onClick={() => openCanvas(section.projectId, board.id)}>{board.name}</button></li>)}</ul>
-        <button className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId)}>New canvas<span className="sr-only"> in {section.name}</span></button>
+        <button disabled={section.loading} className={`rounded px-2 py-1 text-sm text-ctp-blue ${focus}`} onClick={() => openCanvas(section.projectId)}>New canvas<span className="sr-only"> in {section.name}</span></button>
       </>}
     </section>)}
   </div>;

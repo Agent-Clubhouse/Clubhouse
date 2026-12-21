@@ -62,3 +62,20 @@ it('uses the app canvas and creates in app scope despite a retained active proje
   expect(useAppCanvasStore.getState().canvases).toHaveLength(before + 1);
   expect(getProjectCanvasStore).not.toHaveBeenCalled();
 });
+
+it('opens the hydrated default canvas from an empty saved inventory without adding a tab', async () => {
+  useUIStore.setState({ explorerTab: 'canvas-hub' });
+  useAppCanvasStore.setState({ loaded: false });
+  const before = useAppCanvasStore.getState().canvases;
+  await act(async () => { render(<CanvasHubView />); });
+  const section = screen.getByRole('region', { name: 'App canvases' });
+  expect(section).toHaveAttribute('aria-busy', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'Open canvas in App canvases' }));
+  expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
+  act(() => {
+    useAppCanvasStore.setState({ loaded: true });
+    applyCanvasSelection(useAppCanvasStore.getState());
+  });
+  expect(useAppCanvasStore.getState().canvases).toBe(before);
+  expect(useAppCanvasStore.getState().activeCanvasId).toBe(before[0].id);
+});

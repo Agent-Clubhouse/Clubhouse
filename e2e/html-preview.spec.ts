@@ -31,6 +31,8 @@ async function start(): Promise<App> {
 async function open(app: App, file: string) {
   if (await isNewLayout(app.window)) await app.window.locator(`[title="${file}"]`).click();
   else await app.window.locator(`[role="treeitem"][data-path$="${file}"]`).click();
+  const preview = app.window.getByRole('button', { name: 'Preview', exact: true });
+  await preview.click();
   await expect(app.window.getByTestId('html-preview')).toBeVisible();
 }
 async function guest(app: ElectronApp, expression: string) {

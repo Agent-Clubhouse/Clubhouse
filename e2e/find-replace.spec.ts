@@ -303,7 +303,7 @@ test.describe('Replace Functionality', () => {
     const viewLines = window.locator('.monaco-editor .view-lines');
     await expect(viewLines).toContainText('_replacedName', { timeout: 5_000 });
     await expect(matchInfo).toHaveText('No results', { timeout: 5_000 });
-    const dirtyDot = window.getByTestId('files-tab-strip').getByTitle('Unsaved changes');
+    const dirtyDot = (await isNewLayout(window) ? window.getByTestId('agent-panel-surface-files') : window.getByTestId('files-tab-strip')).getByTitle('Unsaved changes');
     await expect(dirtyDot).toBeVisible({ timeout: 5_000 });
   });
 
@@ -318,7 +318,7 @@ test.describe('Replace Functionality', () => {
     const viewLines = window.locator('.monaco-editor .view-lines');
     await expect(viewLines).toContainText('_defaultName', { timeout: 5_000 });
     await expect(viewLines).not.toContainText('_replacedName', { timeout: 5_000 });
-    const dirtyDot = window.getByTestId('files-tab-strip').getByTitle('Unsaved changes');
+    const dirtyDot = (await isNewLayout(window) ? window.getByTestId('agent-panel-surface-files') : window.getByTestId('files-tab-strip')).getByTitle('Unsaved changes');
     await expect(dirtyDot).toBeHidden({ timeout: 5_000 });
   });
 });

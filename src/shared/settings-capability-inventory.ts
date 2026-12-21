@@ -438,7 +438,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/ipc/managed-agents-handlers.test.ts","sha256":"15bc5d5acde859daf05493579598e72c4bf354a6b77b863f968a5de8efb91041"},
 
 
-    {"file":"src/renderer/chrome/AgentPanelFilesSurface.tsx","sha256":"ce607a3c40b2d4a0586d40ff97c726d781f04d745cabb25fc4c65f098dc8a81e"},
+    {"file":"src/renderer/chrome/AgentPanelFilesSurface.tsx","sha256":"82d52ef6efcc62395324a7238144d82738bd844ad0980a9e287458d64d811c48"},
     {"file":"src/main/ipc/agent-panel-handlers.test.ts","sha256":"4f9be21ed8b75b70aa8f0350ebf7788fb5c35d0bcd23382182cd957bd77f773c"},
     {"file":"src/main/ipc/agent-panel-handlers.ts","sha256":"a2dab9c0d6124dbaf1511f0aa5833d794dab30ee7e20af104abb10ee9a44681b"},
     {"file":"src/main/services/agent-panel-mcp-bridge.test.ts","sha256":"33ee16bee83ad650be6c60dddacfac7150f85f001976bad4b2b152b4b616f96f"},
@@ -455,7 +455,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/chrome/ChromeTitleBar.tsx","sha256":"1a882b868316be59f6236c1710a21307ffeeff236db0669fd18259dd969e758e"},
     {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"dbe9a625692c160d3cf0519a18737aff5f3bf0c1c640869ae67e9f30a0934e96"},
     {"file":"src/renderer/chrome/agentPanelScope.ts","sha256":"85d170b21c19d9216fe4301ab71ea8bc04a520db7387bf059b55c6218ed47c9d"},
-    {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"0541e7d293c40b5bbc2a31b893b7c8610316e87953a0bf96b96a57056359500a"},
+    {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"78676707bb492701fd920a2809a81154182344eac43f8d98f1431415a8bbbb6c"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"d11618821cad08f7b87210a7c8805d8301c009c2d5b6d1e949004031d4a36e96"},
     {"file":"src/renderer/chrome/AgentPanelRail.tsx","sha256":"0c318826b5ea6b98e412f04f6a612ddb7ba7e06cbe5673396a11f2c23d132651"},
     {"file":"src/main/services/agent-config.ts","sha256":"c3e144ef426672db6e28bbe83bc80e8ff1d6ec8543c2a5cb8c4ece90c8f06809"},
@@ -572,7 +572,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/stores/uiStore.ts","sha256":"45c77aec68ae7f51bfd0d430c31f2f502bc9235be877050602611f9b8d7861f0"},
     {"file":"src/renderer/chrome/ChromeSidebar.tsx","sha256":"e9f8adb470e5b973bc37f12c747b4acd31ff67a521e20f675c4425130c354ed8"},
     {"file":"src/renderer/chrome/sidebar/AgentRow.tsx","sha256":"2bd79f2ed89c9b3d98143589477759e270c062bed57421d39af574f73e97517b"},
-    {"file":"src/renderer/chrome/CanvasHubView.tsx","sha256":"1accc348acf6615c293c5f1b77cbfb908ad3938730af5237460de18d0b622daf"},
+    {"file":"src/renderer/chrome/CanvasHubView.tsx","sha256":"3fe74c5b45a9b8793f9296b7e02872ad1f23f0a0cca21e9a7952f0ea5d0d1b5d"},
     {"file":"src/renderer/chrome/chromeStore.ts","sha256":"af75d2cb49e6bbb199edf3340282fcb21a5a753e0ed283238a2839c495a21ecb"},
     {"file":"src/renderer/chrome/listTabs.ts","sha256":"3b6600089f82a6a4eaeab55f453c843ed7e4c893d7b3f9096c470ab04f8929c0"},
     {"file":"src/renderer/App.tsx","sha256":"b5f31555670ec36eeb4726a21f2901a950d4d06f07c4c63ed03eb82a8af2ee0c"},

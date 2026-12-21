@@ -26,6 +26,7 @@ import { HtmlPreview } from '../../../../components/HtmlPreview';
 import { isHtmlFile } from '../../../../utils/html-preview';
 import { languageFromPath, ReadOnlyMonacoEditor } from '../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor';
 import { rendererLog } from '../../../../plugins/renderer-logger';
+import { openActiveAgentPanelFile } from '../../../../chrome/agentPanelChatBridge';
 import { findFilePaths, namesFileClearly, wholeFilePath, type FilePathMatch } from './file-paths';
 import { dataUrlOf } from './media';
 import { PdfPreview } from './PdfPreview';
@@ -373,6 +374,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
     try {
       const result = await window.clubhouse.chat.fileAction(agentId, target.path, action);
       if (action === 'open' && result) {
+        if (openActiveAgentPanelFile(target.path, target.line, target.col, agentId)) { onClose(); return; }
         // Loaded on use: the bridge pulls in most of the app's stores.
         const { handleProtocolAction } = await import('../../../../app-event-bridge');
         // The location stays here: main only resolves which project holds the file.
@@ -404,7 +406,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
     >
       <div className="flex items-center gap-2 h-9 px-3 border-b border-surface-0 text-[12.5px] min-w-0">
         <span className="font-medium text-ctp-text flex-shrink-0">{name}</span>
-        <span className="font-mono text-[11px] text-ctp-overlay1 truncate min-w-0" title={target.path}>{target.path}{locationSuffix(target)}</span>
+        <span className="font-mono text-xs text-ctp-overlay1 truncate min-w-0" title={target.path}>{target.path}{locationSuffix(target)}</span>
         {preview && <span className="ml-auto text-[11.5px] text-ctp-overlay0 flex-shrink-0">{formatSize(preview.size)}</span>}
       </div>
       {preview === undefined && <div className="p-4 text-[12.5px] text-ctp-overlay1 flex-1">Loading…</div>}

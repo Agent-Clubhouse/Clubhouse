@@ -10,7 +10,8 @@ import { onRemoteChatEvent, useAnnexClientStore, type SatelliteConnection } from
 import { useChatStore, type ToolCallItem } from '../stores/chatStore';
 import { remoteFiles } from '../plugins/remote-files';
 import { tel } from '../telemetry';
-import { panelScopeKey, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
+import { isNewChromeEnabled } from './chromeFlag';
+import { panelScopeKey, panelSurfaceAllowed, useAgentPanelStore, type AgentPanelScope, type ChangedLines } from './agentPanelStore';
 
 export interface PanelTarget {
   scope: AgentPanelScope;
@@ -26,8 +27,8 @@ export function resolvePanelTarget(scope: AgentPanelScope): PanelTarget | null {
   if (scope.hostId === 'local') {
     const agent = useAgentStore.getState().agents[scope.agentId];
     const project = useProjectStore.getState().projects.find(p => p.id === scope.projectId);
-    if (!agent || !project || agent.projectId !== project.id || agent.kind !== 'durable' || !agent.worktreePath) return null;
-    return { scope, root: agent.worktreePath, agentId: agent.id, projectId: project.id };
+    if (!agent || !project || agent.projectId !== project.id || agent.kind !== 'durable') return null;
+    return { scope, root: agent.worktreePath ?? project.path, agentId: agent.id, projectId: project.id };
   }
   const satellite = useAnnexClientStore.getState().satellites.find(s => !!s.fingerprint && `remote:${s.fingerprint.toLowerCase()}` === scope.hostId);
   if (!satellite || satellite.state !== 'connected' || satellite.needsPairing) return null;
@@ -37,6 +38,23 @@ export function resolvePanelTarget(scope: AgentPanelScope): PanelTarget | null {
   const project = useRemoteProjectStore.getState().satelliteProjects[satellite.id]?.find(p => p.id === projectId);
   if (!agent || !project || agent.projectId !== projectId || agent.kind !== 'durable' || !agent.worktreePath) return null;
   return { scope, root: agent.worktreePath, agentId, projectId, satelliteId: satellite.id, generation: satellite.connectionGeneration };
+}
+
+/** Open only the main window's current local durable agent, after main resolves the file action. */
+export function openActiveAgentPanelFile(path: string, line?: number, column?: number, agentId?: string): boolean {
+  if (!isNewChromeEnabled()) return false;
+  const store = useAgentPanelStore.getState();
+  const scope = store.activeScope;
+  if (!scope || scope.hostId !== 'local' || !panelSurfaceAllowed(scope, 'files')
+    || (agentId !== undefined && agentId !== scope.agentId)
+    || scope.agentId !== useAgentStore.getState().activeAgentId
+    || scope.projectId !== useProjectStore.getState().activeProjectId) return false;
+  const target = resolvePanelTarget(scope);
+  const relative = target ? relativePanelPath(target.root, path) : null;
+  if (!relative) return false;
+  store.openFile(scope, relative, line !== undefined ? { line, column } : undefined);
+  store.update(scope, { open: true, surface: 'files' });
+  return true;
 }
 
 export function usePanelTarget(scope: AgentPanelScope | null): PanelTarget | null {

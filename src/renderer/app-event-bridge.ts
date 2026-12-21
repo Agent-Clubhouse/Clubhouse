@@ -24,6 +24,8 @@ import { useHelperDisposeRequestStore, describeHelperDispose } from './stores/he
 import { useHelperStartRequestStore } from './stores/helperStartRequestStore';
 import { useGrantRequestStore } from './stores/grantRequestStore';
 import { useFilePreviewStore } from './stores/filePreviewStore';
+import { isNewChromeEnabled } from './chrome/chromeFlag';
+import { openActiveAgentPanelFile } from './chrome/agentPanelChatBridge';
 import { useToastStore } from './stores/toastStore';
 import { openActionsSettings } from './features/actions/useActions';
 import { useQuickAgentStore } from './stores/quickAgentStore';
@@ -855,6 +857,16 @@ export function handleProtocolAction(action: ResolvedProtocolAction): void {
         useToastStore.getState().addToast(`${action.relativePath} is in the Dispatcher’s folder, which doesn’t open in Files.`, 'error');
         break;
       }
+      if (isNewChromeEnabled()) {
+        const project = useProjectStore.getState().projects.find(item => item.id === action.projectId);
+        if (project) {
+          const path = `${project.path.replace(/[/\\]+$/, '')}/${action.relativePath}`;
+          if (!openActiveAgentPanelFile(path, action.line, action.column)) {
+            useFilePreviewStore.getState().open(path, action.line, action.column);
+          }
+        }
+        break;
+      }
       useProjectStore.getState().setActiveProject(action.projectId);
       useUIStore.getState().setExplorerTab('plugin:files', action.projectId);
       const { relativePath, line, column } = action;
@@ -867,7 +879,7 @@ export function handleProtocolAction(action: ResolvedProtocolAction): void {
     case 'open-folder': {
       useProjectStore.getState().addProject(action.folderPath)
         .then((project) => {
-          useUIStore.getState().setExplorerTab('plugin:files', project.id);
+          useUIStore.getState().setExplorerTab(isNewChromeEnabled() ? 'agents' : 'plugin:files', project.id);
         })
         .catch(() => {
           useToastStore.getState().addToast('Failed to open folder as a project', 'error');

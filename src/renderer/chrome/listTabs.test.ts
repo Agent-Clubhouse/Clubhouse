@@ -4,8 +4,7 @@ import { useSidebarMode } from './listTabs';
 import { useUIStore } from '../stores/uiStore';
 
 describe('Chrome sidebar routing', () => {
-  it.each(['agents', 'plugin:files', 'plugin:git', 'plugin:terminal', 'plugin:canvas', 'plugin:custom', 'plugin:app:canvas'])
-    ('keeps the agent tree for %s rather than reviving retired plugin lists', explorerTab => {
+  it.each(['agents', 'plugin:files', 'plugin:git', 'plugin:terminal', 'plugin:canvas', 'plugin:custom', 'plugin:app:canvas'])('keeps the agent tree for %s rather than reviving retired plugin lists', explorerTab => {
       useUIStore.setState({ explorerTab });
       expect(renderHook(() => useSidebarMode()).result.current).toBe('tree');
     });
