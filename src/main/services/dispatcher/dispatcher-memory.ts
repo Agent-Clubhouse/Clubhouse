@@ -729,10 +729,16 @@ export async function memoryWrite(
     if (previous !== null) await rememberVersion(relative, previous, root, now);
     if (next !== previous) {
       await fsp.mkdir(path.dirname(file), { recursive: true });
-      await replaceFile(file, next, undefined);
+      const timestamps = options.timestamps ?? (options.preserveFreshness && stat ? stat : undefined);
+      await replaceFile(file, next, undefined, timestamps ? {
+        prepare: async (): Promise<void> => undefined,
+        check: (): void => undefined,
+        // Stamp only our staged page, so a later external edit keeps its own freshness.
+        staged: (tmpPath): void => {
+          fs.utimesSync(tmpPath, timestamps.atimeMs / 1000, timestamps.mtimeMs / 1000);
+        },
+      } : undefined);
     }
-    const timestamps = options.timestamps ?? (options.preserveFreshness && stat ? stat : undefined);
-    if (next !== previous && timestamps) await fsp.utimes(file, timestamps.atimeMs / 1000, timestamps.mtimeMs / 1000);
     const written = await fsp.stat(file);
     const stamp = { mtimeMs: written.mtimeMs, hash: hashMemory(next) };
     await rememberVersion(relative, next, root, now + 1);

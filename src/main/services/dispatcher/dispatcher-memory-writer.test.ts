@@ -35,6 +35,49 @@ function versions(page: string): string[] {
 }
 
 describe('write_memory and shared memory writes', () => {
+  it.each([false, true])('stamps maintenance staging before publication (external edit: %s)', async (externalEdit) => {
+    const relative = 'topics/freshness.md';
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, topic('Original facts'));
+    const old = new Date('2026-10-01T12:00:00Z');
+    const newer = new Date('2026-11-11T12:00:00Z');
+    fs.utimesSync(file, old, old);
+    const events: string[] = [];
+    const utimes = fs.utimesSync;
+    const stamp = vi.spyOn(fs, 'utimesSync').mockImplementation((staged, atime, mtime) => {
+      expect(String(staged)).not.toBe(file);
+      expect(path.basename(String(staged))).toMatch(/^\.freshness\.md\.tmp-/);
+      events.push('stamp');
+      utimes(staged, atime, mtime);
+    });
+    const asyncStamp = vi.spyOn(fs.promises, 'utimes');
+    const rename = fs.promises.rename;
+    const publish = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (String(to) === file) {
+        events.push('rename');
+        expect(fs.statSync(file).mtimeMs).toBe(old.getTime());
+        if (externalEdit) {
+          fs.writeFileSync(file, topic('New external facts'));
+          utimes(file, newer, newer);
+        }
+      }
+    });
+    try {
+      await memoryWrite(relative, topic('Maintenance facts'), 'maintenance', root, { preserveFreshness: true });
+      expect(events).toEqual(['stamp', 'rename']);
+      expect(stamp).toHaveBeenCalledTimes(1);
+      expect(asyncStamp).not.toHaveBeenCalled();
+      expect(fs.readFileSync(file, 'utf8')).toContain(externalEdit ? 'New external facts' : 'Maintenance facts');
+      expect(fs.statSync(file).mtimeMs).toBe((externalEdit ? newer : old).getTime());
+    } finally {
+      stamp.mockRestore();
+      asyncStamp.mockRestore();
+      publish.mockRestore();
+    }
+  });
+
   it.each(['tool', 'shared', 'mechanical'])('bounds dated conflicts through %s writes without splitting Unicode', async (writer) => {
     const body = [
       `Conflicting: 2026-11-09 newest ${'🙂'.repeat(600)}`,
