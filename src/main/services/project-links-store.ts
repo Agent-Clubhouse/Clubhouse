@@ -1,4 +1,4 @@
-import { serialQueue } from '../util/serial-queue';
+import { createReplicaDisk, createReplicaStore } from './replica-store';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
@@ -8,7 +8,7 @@ import {
   collectProjectLinkTombstones, mergeIncomingProjectLinkRecords, isNetworkMachine, PROJECT_LINKS_REMOVED_RETENTION_MS,
   type ForgottenComputers, type ProjectLinkRecord, type ProjectLinksView,
 } from '../../shared/project-links';
-import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
+import { peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
@@ -39,16 +39,24 @@ interface StoreOptions {
 
 /** A durable replica, serialized so disk writes and incoming merges cannot overtake each other. */
 export class ProjectLinksStore {
-  private state: Saved | undefined;
   private revision = 0;
-  private readonly pending = serialQueue();
   private pendingLegacy: unknown;
-  private listeners = new Set<(change: ProjectLinksChange) => void>();
   private reportedFull = false;
-  constructor(private options: StoreOptions) {}
+  private readonly replica;
+  constructor(private options: StoreOptions) {
+    this.replica = createReplicaStore<ProjectLinkRecord, Saved>({
+      read: () => options.read(), save: (value, current) => options.save(value, current),
+      keyOf: (r) => projectLinkPairKey(...r.projects), pageSize: PROJECT_LINKS_PAGE_SIZE, maxRecords: this.max,
+      pairingChanged: 'Project link pairing changed.',
+      parseIncoming: (raw) => parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (options.now ?? Date.now)()),
+      merge: (state, incoming) => { const { records } = this.take(state.records, incoming, state.forgotten); return records === state.records ? state : { ...state, records }; },
+      publishable: (r) => this.acts(r), committed: () => { this.revision++; },
+      observerFailed: (error) => { appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } }); },
+    });
+  }
   private get max(): number { return this.options.maxRecords ?? PROJECT_LINKS_MAX_RECORDS; }
   /** At the record cap: another computer's records may be missing here. */
-  full(): boolean { return this.get().records.length >= this.max; }
+  full(): boolean { return this.replica.full(); }
   /** Merge records from another computer or a legacy source, saying so once when some don't fit. */
   private take(records: ProjectLinkRecord[], incoming: readonly ProjectLinkRecord[], forgotten?: ForgottenComputers) {
     const result = mergeIncomingProjectLinkRecords(records, incoming, forgotten, this.max);
@@ -60,17 +68,12 @@ export class ProjectLinksStore {
     } else if (result.records.length < this.max) this.reportedFull = false;
     return result;
   }
-  private get(): Saved { return this.state ??= this.options.read(); }
+  private get(): Saved { return this.replica.get(); }
   /** Every saved record, inactive ones included. */
-  records(): ProjectLinkRecord[] { return structuredClone(this.get().records); }
+  records(): ProjectLinkRecord[] { return this.replica.records(); }
   /** Which links act changed without any record changing, as when a pairing ends: views read again; records stay. */
   activityChanged(): void {
-    for (const listener of this.listeners) {
-      try { listener({ recordsChanged: false }); }
-      catch (error) { // telemetry-exempt: committed settings survive a failed observer
-        appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
-      }
-    }
+    this.replica.notify({ recordsChanged: false });
   }
   /** A link that acts: Keep separate always does; a link only while its pairings are current. */
   private acts = (record: ProjectLinkRecord) => !record.linked || (this.options.active?.(record) ?? true);
@@ -79,20 +82,9 @@ export class ProjectLinksStore {
   publishable(): ProjectLinkRecord[] { return structuredClone(this.acting()); }
   groups() { return projectLinkGroups(this.acting()); }
   page(after?: string): { records: ProjectLinkRecord[]; next?: string } {
-    const rows = this.get().records;
-    let low = 0, high = rows.length;
-    if (after !== undefined) while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (projectLinkPairKey(...rows[middle].projects) <= after) low = middle + 1;
-      else high = middle;
-    }
-    // Skip what isn't shared, and keep reading so a page is empty only at the end.
-    const records: ProjectLinkRecord[] = [];
-    let index = low;
-    for (; index < rows.length && records.length < PROJECT_LINKS_PAGE_SIZE; index++) if (this.acts(rows[index])) records.push(structuredClone(rows[index]));
-    const more = rows.slice(index).some(this.acts);
-    return { records, ...(more && records.length > 0 && { next: projectLinkPairKey(...records[records.length - 1].projects) }) };
+    return this.replica.page(after);
   }
+
   view(): ProjectLinksView {
     const self = this.options.self();
     if (!self) return { revision: this.revision, links: [], keptSeparate: [] };
@@ -105,34 +97,18 @@ export class ProjectLinksStore {
     return !!self && this.get().migrated.includes(`${self}/mirror`);
   }
   onChange(listener: (change: ProjectLinksChange) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return this.replica.onChange(listener);
   }
   private update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true,
     binding: { bind: boolean; relinked?: (previous: Saved, next: Saved) => ProjectLinkRecord[]; onCommitted?: () => void } = { bind: true }): Promise<ProjectLinksView> {
-    const work = async () => {
-      if (!current()) throw new Error('Project link pairing changed.');
-      const previous = this.get(), next = change(previous);
-      if (next !== previous) {
-        if (binding.bind && this.options.bind) {
-          const before = new Set(previous.records.map((r) => projectLinkPairKey(...r.projects)));
-          this.options.bind(next.records.filter((r) => !before.has(projectLinkPairKey(...r.projects))), binding.relinked?.(previous, next) ?? []);
-        }
-        await this.options.save(next, current);
-        binding.onCommitted?.();
-        this.state = next;
-        this.revision++;
-        for (const listener of this.listeners) {
-          try { listener({ source, recordsChanged: next.records !== previous.records }); }
-          catch (error) { // telemetry-exempt: committed settings survive a failed observer
-            appLog('core:annex', 'warn', 'Project link observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
-          }
-        }
+    return this.replica.update(change, source, current, (previous, next) => {
+      if (binding.bind && this.options.bind) {
+        const before = new Set(previous.records.map((r) => projectLinkPairKey(...r.projects)));
+        this.options.bind(next.records.filter((r) => !before.has(projectLinkPairKey(...r.projects))), binding.relinked?.(previous, next) ?? []);
       }
-      return this.view();
-    };
-    return this.pending(work);
+    }, binding.onCommitted, () => this.view());
   }
+
   /** Each computer imports each legacy source once, at clock zero, without rewriting it. */
   migrate(legacy?: unknown): Promise<ProjectLinksView> {
     if (legacy !== undefined) this.pendingLegacy = legacy;
@@ -231,17 +207,10 @@ function parseSaved(raw: Record<string, unknown>): Saved {
 let store: ProjectLinksStore | undefined;
 export function projectLinksStore(): ProjectLinksStore {
   if (store) return store;
-  let unreadable = false;
-  const disk = createSettingsStore<Saved>('network-project-links.json', { version: 1, records: [], migrated: [] }, parseSaved, {
-    atomic: true, mode: 0o600, rollBackFailedSaves: true,
-    onLoad: (result) => {
-      if ('error' in result) unreadable = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-      else { try { parseSaved(JSON.parse(result.raw)); } catch { unreadable = true; /* telemetry-exempt: never overwrite an unreadable shared record */ } }
-    },
-  });
+  const disk = createReplicaDisk<Saved>('network-project-links.json', { version: 1, records: [], migrated: [] }, parseSaved,
+    'Shared project links could not be read.', 'Project link pairing changed.');
   store = new ProjectLinksStore({
-    read: () => { const value = disk.get(); if (unreadable) throw new Error('Shared project links could not be read.'); return value; },
-    save: (value, current) => disk.save(value, { prepare: async () => {}, check: () => { if (current && !current()) throw new Error('Project link pairing changed.'); } }),
+    read: disk.read, save: disk.save,
     self: () => getIdentity()?.fingerprint.toLowerCase() ?? null,
     active: projectLinkActive,
     bind: bindProjectLinks,
