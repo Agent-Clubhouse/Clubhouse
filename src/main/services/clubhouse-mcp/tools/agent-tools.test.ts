@@ -1957,7 +1957,7 @@ describe('AgentTools', () => {
 
     it('preserves the physical sender id in chat message and file metadata', async () => {
       const receive = vi.fn().mockResolvedValue({ delivery: 'prompt' });
-      registerChatRuntime({ agentId: 'orch-1', kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: receive } as AgentRuntime);
+      registerChatRuntime({ agentId: 'orch-1', kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: receive } as unknown as AgentRuntime);
       try {
         expect((await callTool('dispatcher-1', agentToolName(toOrchestrator, 'send_message'), { message: 'hi', task_id: 'chat-message' })).isError).toBeFalsy();
         expect(receive).toHaveBeenLastCalledWith(expect.stringContaining('[FROM:Dispatcher] hi'), expect.objectContaining({
