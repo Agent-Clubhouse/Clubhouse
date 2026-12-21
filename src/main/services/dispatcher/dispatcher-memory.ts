@@ -15,6 +15,7 @@ import { replaceFile } from '../../util/atomic-file';
  * Every helper takes the memory root, defaulting to the Dispatcher's, so tests
  * and later callers can point it anywhere. Nothing here knows about a provider.
  */
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
