@@ -26,20 +26,33 @@ vi.mock('fs/promises', async (importOriginal) => {
   const mkdir = vi.fn(async () => undefined);
   return { ...actual, mkdir, default: { ...actual, mkdir } };
 });
-vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./dispatcher-paths', () => ({
+// Transitive imports and barrel re-exports need each service's complete surface;
+// override only the behavior controlled by this lifecycle characterization.
+vi.mock('../log-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../log-service')>(), appLog: vi.fn(),
+}));
+vi.mock('./dispatcher-paths', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./dispatcher-paths')>(),
   getDispatcherPath: () => '/dispatcher',
   getDispatcherHelpersPath: () => '/dispatcher-helpers',
   getControllerHelperDir: (id: string) => `/dispatcher-helpers/${id}`,
 }));
-vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'controller' }));
-vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: (id: string) => id === 'controller' }));
-vi.mock('../clubhouse-mcp/access-ceiling', () => ({ callerRunningAccess: () => state.ceiling, accessAbove: vi.fn() }));
-vi.mock('../clubhouse-mcp/grant-check', () => ({
+vi.mock('./dispatcher-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./dispatcher-service')>(), getDispatcherAgentId: () => 'controller',
+}));
+vi.mock('../clubhouse-mcp/dispatcher-gate', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../clubhouse-mcp/dispatcher-gate')>(), isDispatcherAgent: (id: string) => id === 'controller',
+}));
+vi.mock('../clubhouse-mcp/access-ceiling', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../clubhouse-mcp/access-ceiling')>(), callerRunningAccess: () => state.ceiling, accessAbove: vi.fn(),
+}));
+vi.mock('../clubhouse-mcp/grant-check', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../clubhouse-mcp/grant-check')>(),
   callerGrants: vi.fn(() => state.grants),
   decideGrant: vi.fn(() => ({ outcome: state.fallback })),
 }));
-vi.mock('../clubhouse-mcp/tools/helper-tools', () => ({
+vi.mock('../clubhouse-mcp/tools/helper-tools', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../clubhouse-mcp/tools/helper-tools')>(),
   currentHelperLoad: vi.fn(async () => ({})),
   withStartLock: vi.fn(<T>(fn: () => Promise<T>): Promise<T> => {
     const run = state.chain.then(fn, fn);
@@ -47,7 +60,8 @@ vi.mock('../clubhouse-mcp/tools/helper-tools', () => ({
     return run;
   }),
 }));
-vi.mock('../orchestration-policy', () => ({
+vi.mock('../orchestration-policy', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../orchestration-policy')>(),
   checkControllerHelperLimitFor: vi.fn(async () => {
     const helperCount = state.existing + state.configs.size;
     return helperCount < state.cap
@@ -55,7 +69,8 @@ vi.mock('../orchestration-policy', () => ({
       : { ok: false, helperCount, maxHelpers: state.cap, message: 'Controller cap is full.' };
   }),
 }));
-vi.mock('../agent-config', () => ({
+vi.mock('../agent-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agent-config')>(),
   beginDurableCreation: vi.fn(async (_path: string, params: StartDurableCreationParams) => {
     if (state.createGate) await state.createGate;
     const id = `helper-${++state.nextId}`;
@@ -69,7 +84,8 @@ vi.mock('../agent-config', () => ({
     return { ok: true, message: 'Deleted' };
   }),
 }));
-vi.mock('../agent-system', () => ({
+vi.mock('../agent-system', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agent-system')>(),
   spawnAgent: vi.fn(async (params: { agentId: string }) => {
     if (state.spawnGate) await state.spawnGate;
     state.order.push('spawn');
@@ -78,27 +94,36 @@ vi.mock('../agent-system', () => ({
   isAgentRunning: vi.fn(() => false),
   killAgent: vi.fn(async () => { state.order.push('kill'); }),
 }));
-vi.mock('../agent-runtime/chat-event-bus', () => ({
+vi.mock('../agent-runtime/chat-event-bus', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../agent-runtime/chat-event-bus')>(),
   onChatEvent: (listener: (event: ChatEvent) => void) => {
     state.listeners.add(listener);
     return () => { state.listeners.delete(listener); };
   },
 }));
-vi.mock('../helper-routing', () => ({
+vi.mock('../helper-routing', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../helper-routing')>(),
   AUTO_CLI: 'auto',
   planControllerHelperStart: vi.fn(),
   decideAutoPlan: vi.fn(),
   startDecisionRecord: vi.fn(() => ({ decisionId: 'summary-decision' })),
   resolveAutoLevel: vi.fn(async (provider: string) => ({ ok: true, provider, model: 'judge-model', effort: 'medium' })),
 }));
-vi.mock('../helper-auto-state', () => ({ commitAutoDecision: vi.fn(), settleAutoDecision: vi.fn() }));
-vi.mock('../../telemetry/helper-usage', () => ({ recordHelperDecision: vi.fn(), recordHelperSpawnResult: vi.fn() }));
-vi.mock('../scribe/scribe-settings', () => ({
+vi.mock('../helper-auto-state', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../helper-auto-state')>(), commitAutoDecision: vi.fn(), settleAutoDecision: vi.fn(),
+}));
+vi.mock('../../telemetry/helper-usage', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../telemetry/helper-usage')>(), recordHelperDecision: vi.fn(), recordHelperSpawnResult: vi.fn(),
+}));
+vi.mock('../scribe/scribe-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../scribe/scribe-settings')>(),
   isScribeEnabled: () => true,
   isScribeSynthesisEnabled: () => true,
   isScribeShadowRunsEnabled: () => true,
 }));
-vi.mock('../orchestrator-settings', () => ({ getSettings: () => ({ enabled: ['codex-cli'] }) }));
+vi.mock('../orchestrator-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../orchestrator-settings')>(), getSettings: () => ({ enabled: ['codex-cli'] }),
+}));
 
 import * as agentConfig from '../agent-config';
 import * as agentSystem from '../agent-system';
