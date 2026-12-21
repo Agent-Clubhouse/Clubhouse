@@ -25,7 +25,7 @@ vi.mock('./orchestration-policy', () => ({
 }));
 vi.mock('./agent-runtime', () => ({
   getAgentRuntime: vi.fn((id: string) => (id === 'durable_orch'
-    ? { sendMessage: async (text: string) => { sent.push(text); return { delivery: 'prompt' }; } }
+    ? { agentId: id, kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: async (text: string) => { sent.push(text); return { delivery: 'prompt' }; } }
     : undefined)),
 }));
 
@@ -89,4 +89,22 @@ it('claims Just sleep once before stopping, and never deletes files', async () =
   await expect(first).resolves.toMatchObject({ ok: true, stopped: true });
   expect(agentConfig.disposeHelper).not.toHaveBeenCalled();
   expect(sent).toHaveLength(1);
+});
+
+import { getAgentRuntime } from './agent-runtime';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
+import { appLog } from './log-service';
+
+it.each(['missing', 'asleep', 'stopping', 'error'] as const)('reports delivery refusal: %s', async (mode) => {
+  recordDisposeRequest(helperProject, 'durable_far', 'durable_orch', {
+    projectPath: helperProject, orchestratorId: 'durable_orch', helperId: 'durable_far', helperName: 'far', checks: clean, forceRequested: false,
+  });
+  const sendMessage = vi.fn(async () => {
+    throw mode === 'stopping' ? new AgentStoppingError('durable_orch') : new Error('ordinary failure');
+  });
+  vi.mocked(getAgentRuntime).mockReturnValueOnce(mode === 'missing' ? undefined : { agentId: 'durable_orch', kind: 'chat', isRunning: () => mode !== 'asleep', getState: () => 'idle', sendMessage } as never);
+  const message = (mode === 'asleep' || mode === 'missing') ? "The orchestrator isn't running" : mode === 'stopping' ? 'The orchestrator is shutting down, so it was not told.' : 'ordinary failure';
+  expect(await reportDisposeDecision(helperProject, 'durable_far', 'declined')).toEqual({ ok: true, delivered: false, message });
+  if (mode === 'asleep' || mode === 'missing') { expect(sendMessage).not.toHaveBeenCalled(); expect(appLog).not.toHaveBeenCalled(); }
+  else expect(appLog).toHaveBeenCalledWith('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: 'durable_orch', error: message } });
 });

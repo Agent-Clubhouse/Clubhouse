@@ -504,3 +504,32 @@ describe('GroupProjectLifecycle', () => {
     });
   });
 });
+
+vi.mock('./agent-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agent-runtime')>();
+  return { ...actual, getAgentRuntime: vi.fn(actual.getAgentRuntime) };
+});
+import { getAgentRuntime } from './agent-runtime';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
+
+it.each(['sent', 'asleep', 'stopping', 'error'] as const)('chat lifecycle injection: %s', async (mode) => {
+  const { appLog } = await import('./log-service');
+  vi.mocked(appLog).mockClear();
+  const sendMessage = vi.fn(async () => {
+    if (mode === 'stopping') throw new AgentStoppingError('chat');
+    if (mode === 'error') throw new Error('ordinary failure');
+    return { delivery: 'prompt' as const };
+  });
+  vi.mocked(getAgentRuntime).mockReturnValueOnce({ agentId: 'chat', kind: 'chat', isRunning: () => mode !== 'asleep', getState: () => 'idle', sendMessage } as never);
+  injectPtyMessage('chat', 'hello');
+  // Drain delivery, its outcome handler, and the existing warning boundary.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  if (mode === 'sent') {
+    expect(sendMessage).toHaveBeenCalledWith('hello', { source: 'group_project' });
+    expect(appLog).not.toHaveBeenCalled();
+  } else {
+    if (mode === 'asleep') expect(sendMessage).not.toHaveBeenCalled();
+    const error = mode === 'asleep' ? 'Agent chat is not running' : mode === 'stopping' ? new AgentStoppingError('chat').message : 'ordinary failure';
+    expect(appLog).toHaveBeenCalledWith('core:group-project', 'warn', 'Chat injection failed', { meta: { agentId: 'chat', error } });
+  }
+});

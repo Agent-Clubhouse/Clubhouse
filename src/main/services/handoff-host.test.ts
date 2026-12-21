@@ -49,7 +49,7 @@ vi.mock('./annex-client', () => ({
 }));
 vi.mock('./annex-agent-calls', () => ({ isNetworkComputer: () => state.member, currentRemoteCaller: () => undefined }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: (): undefined => undefined } }));
-vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => ({ isRunning: () => state.running, sendMessage: state.send }) }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: (agentId: string) => ({ agentId, kind: 'chat', getState: () => 'idle', isRunning: () => state.running, sendMessage: state.send }) }));
 vi.mock('./agent-config', () => ({ agentConfigGeneration: () => state.generation, peekDurableConfigs: async () => [{ id: 'sender', name: 'Sender' }, { id: 'receiver', name: 'Receiver' }, ...(state.extraAgent ? [state.extraAgent] : [])] }));
 vi.mock('./project-store', () => ({ peekProjects: async () => {
   if (state.projectLookup) await state.projectLookup();
@@ -858,4 +858,33 @@ it('admits a new offer when 512 old finished records were never acknowledged (#4
   expect(handoffHost().store.list()).toHaveLength(512);
   expect((await handoffHost().coordinator.offer(offer(), from)).state).toBe('offered');
   expect(handoffHost().store.list()).toHaveLength(1);
+});
+
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
+
+it.each(['sent', 'asleep', 'stopping', 'error', 'refused'] as const)('handoff notice custody: %s', async (mode) => {
+  const active = handoffHost();
+  await active.ready;
+  const delivered = vi.spyOn(active.commands, 'deliveredNotice');
+  const claim = active.commands.claimNotice.bind(active.commands);
+  const claimed = vi.spyOn(active.commands, 'claimNotice').mockImplementation(async (key, version) => {
+    const result = await claim(key, version);
+    if (mode === 'refused') state.running = false;
+    return result;
+  });
+  if (mode === 'asleep') state.running = false;
+  if (mode === 'stopping' || mode === 'error') state.send.mockRejectedValueOnce(mode === 'stopping' ? new AgentStoppingError('receiver') : new Error('ordinary failure'));
+  const record = await active.coordinator.offer(offer(), localHandoffAgent('sender'));
+  if (mode === 'sent') expect(delivered).toHaveBeenCalledWith(`${record.id}:receiver`, record.version);
+  else {
+    expect(delivered).not.toHaveBeenCalled();
+    if (mode !== 'asleep') {
+      const notices = JSON.parse(fs.readFileSync(path.join(state.dir, 'handoff-commands.json'), 'utf8')).notices;
+      expect(notices).toEqual([expect.objectContaining({ state: 'claimed' })]);
+    }
+  }
+  if (mode === 'asleep') expect(claimed).not.toHaveBeenCalled();
+  else expect(claimed).toHaveBeenCalledWith(`${record.id}:receiver`, record.version);
+  if (mode === 'asleep' || mode === 'refused') expect(state.send).not.toHaveBeenCalled();
+  delivered.mockRestore(); claimed.mockRestore();
 });

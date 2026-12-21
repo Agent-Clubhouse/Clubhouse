@@ -885,3 +885,27 @@ it('marks remote create as a person only at the human IPC boundary', async () =>
     expect(create).toHaveBeenCalledWith('other', 'Team', undefined, undefined, { kind: 'person' });
   } finally { create.mockRestore(); }
 });
+
+vi.mock('../services/agent-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/agent-runtime')>();
+  return { ...actual, getAgentRuntime: vi.fn(actual.getAgentRuntime) };
+});
+import { getAgentRuntime } from '../services/agent-runtime';
+import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
+
+it.each(['sent', 'asleep', 'stopping', 'error'] as const)('chat IPC injection: %s', async (mode) => {
+  const failure = mode === 'stopping' ? new AgentStoppingError('chat') : new Error('ordinary failure');
+  const sendMessage = vi.fn(async () => {
+    if (mode === 'stopping' || mode === 'error') throw failure;
+    return { delivery: 'prompt' as const };
+  });
+  vi.mocked(getAgentRuntime).mockReturnValueOnce({ agentId: 'chat', kind: 'chat', isRunning: () => mode !== 'asleep', getState: () => 'idle', sendMessage } as never);
+  const work = getHandler(IPC.GROUP_PROJECT.INJECT_MESSAGE)(fakeEvent, 'chat', 'hello');
+  if (mode === 'sent') {
+    await expect(work).resolves.toBe(true);
+    expect(sendMessage).toHaveBeenCalledWith('hello', { source: 'group_project' });
+  } else if (mode === 'asleep') {
+    await expect(work).rejects.toThrow('Agent chat is not running');
+    expect(sendMessage).not.toHaveBeenCalled();
+  } else await expect(work).rejects.toThrow(failure.message);
+});

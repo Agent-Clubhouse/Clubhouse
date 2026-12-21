@@ -8,8 +8,7 @@ import * as agentConfig from './agent-config';
 import * as agentSystem from './agent-system';
 import * as orchestrationPolicy from './orchestration-policy';
 import { appLog } from './log-service';
-import { getAgentRuntime } from './agent-runtime';
-import { isAgentStoppingError } from './agent-runtime/agent-stopping';
+import { deliverToAgent } from './deliver-to-agent';
 import { takeDisposeRequest, findDisposeRequest } from './helper-dispose-requests';
 import type { HelperDisposeChecks, HelperDisposeDecision, HelperDisposeResult } from '../../shared/types';
 
@@ -123,21 +122,25 @@ export async function sleepDisposeRequest(projectPath: string, helperId: string,
 }
 
 async function deliverDisposeDecision(config: { name: string }, parentId: string, decision: HelperDisposeDecision): Promise<{ ok: boolean; delivered: boolean; message: string }> {
-  const runtime = getAgentRuntime(parentId);
-  if (!runtime) return { ok: true, delivered: false, message: 'The orchestrator isn\'t running' };
   const text = decision === 'disposed'
     ? `The user approved your request and disposed of ${config.name}.`
     : `The user declined your request to dispose of ${config.name}. Nothing was changed.`;
   try {
-    await runtime.sendMessage(`[Clubhouse] ${text}`, {
-      source: 'mcp', taskId: `dispose_${Date.now().toString(36)}`, routed: [{ fromClubhouse: true, text }],
+    const outcome = await deliverToAgent(parentId, `[Clubhouse] ${text}`, {
+      asleep: 'refuse', busy: 'send', options: {
+        source: 'mcp', taskId: `dispose_${Date.now().toString(36)}`, routed: [{ fromClubhouse: true, text }],
+      },
     });
+    if (outcome.outcome === 'refused') return { ok: true, delivered: false, message: "The orchestrator isn't running" };
+    if (outcome.outcome === 'stopping') {
+      const message = 'The orchestrator is shutting down, so it was not told.';
+      appLog('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: parentId, error: message } });
+      return { ok: true, delivered: false, message };
+    }
     return { ok: true, delivered: true, message: 'Reported' };
   } catch (err) {
     // telemetry-exempt: logged; the user's decision already stands
-    const message = isAgentStoppingError(err)
-      ? 'The orchestrator is shutting down, so it was not told.'
-      : err instanceof Error ? err.message : String(err);
+    const message = err instanceof Error ? err.message : String(err);
     appLog('core:orchestration', 'warn', 'Dispose decision not delivered', { meta: { orchestratorId: parentId, error: message } });
     return { ok: true, delivered: false, message };
   }

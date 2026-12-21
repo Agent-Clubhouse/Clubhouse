@@ -682,7 +682,7 @@ describe('agent-handlers', () => {
 
       beforeEach(() => {
         _resetStartRequestsForTesting();
-        sendMessage = vi.fn(async () => {});
+        sendMessage = vi.fn(async () => ({ delivery: 'prompt', messageId: 'm1' }));
         vi.mocked(getAgentRuntime).mockReturnValue({ kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage } as never);
       });
 
@@ -722,7 +722,7 @@ describe('agent-handlers', () => {
 
       beforeEach(() => {
         _resetDisposeRequestsForTesting();
-        sendMessage = vi.fn(async () => {});
+        sendMessage = vi.fn(async () => ({ delivery: 'prompt', messageId: 'm1' }));
         vi.mocked(getAgentRuntime).mockReturnValue({ kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage } as never);
       });
 
