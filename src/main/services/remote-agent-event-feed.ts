@@ -19,6 +19,7 @@ export function publishRemoteAgentEvent(machineId: string, kind: RemoteAgentFeed
   const event: RemoteAgentFeedEvent = Object.freeze({ machineId: machineId.toLowerCase(), kind, agentId: typeof id === 'string' ? id.slice(0, 200) : null });
   for (const listener of [...listeners]) {
     try { listener(event); } catch {
+      // telemetry-exempt: subscriber error is logged once per listener and isolated so annex-client forwarding is never disrupted
       if (!reportedFailures.has(listener)) {
         reportedFailures.add(listener);
         appLog('core:annex-client', 'warn', 'Remote agent event subscriber failed');
