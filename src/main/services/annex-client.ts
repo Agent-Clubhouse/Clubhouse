@@ -420,7 +420,8 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
-import { socketLiveness } from './timing';
+import { backoff, socketLiveness } from './timing';
+
 import { publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
@@ -526,6 +527,8 @@ import type { RemoteFileWatchUpdate } from '../../shared/remote-file-watch';
 import { RemoteDeletePatchClient } from './remote-delete-patch-client';
 import { DELETE_PATCH_RESPONSE_BYTES } from '../../shared/delete-patch-wire';
 import { savedPairingIncarnation } from './annex-pairing-incarnation';
+
+const reconnectBackoff = backoff(1_000, 30_000, 0.5);
 
 /**
  * When each machine's connection was last confirmed alive: its open and every
@@ -2356,8 +2359,7 @@ function scheduleReconnect(sat: SatelliteConnectionInternal): void {
   } else {
     // Exponential backoff with jitter: 1s, 2s, 4s, 8s, 30s cap
     // Jitter (0.5–1.5x) prevents thundering herd when multiple satellites reconnect
-    const baseDelay = Math.min(1000 * Math.pow(2, sat.reconnectAttempt), 30_000);
-    delay = Math.min(30_000, Math.round(baseDelay * (0.5 + Math.random())));
+    delay = Math.round(reconnectBackoff(sat.reconnectAttempt));
     sat.reconnectAttempt++;
   }
   recordReconnectScheduled(sat.reconnectAttempt, delay);

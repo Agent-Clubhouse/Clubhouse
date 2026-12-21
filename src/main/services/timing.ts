@@ -125,7 +125,7 @@ export async function withTimeout<T>(operation: PromiseLike<T>, timeoutMs: numbe
 }
 
 /** Symmetric fractional jitter, clamped to [0, cap], with attempts starting at zero. */
-export function backoff(base: number, cap: number, jitter = 0, rng: () => number = Math.random) {
+export function backoff(base: number, cap: number, jitter = 0, rng: () => number = () => Math.random()) {
   if (!Number.isFinite(base) || !Number.isFinite(cap) || base < 0 || cap < base
     || !Number.isFinite(jitter) || jitter < 0 || jitter > 1) throw new RangeError('Invalid backoff bounds');
   return (attempt: number): number => {

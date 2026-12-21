@@ -1,5 +1,5 @@
 import { APP_UPDATE_CHECK_INTERVAL_MS as CHECK_INTERVAL_MS } from './update-check-intervals';
-import { every } from './timing';
+import { backoff, every } from './timing';
 import { app, BrowserWindow, shell } from 'electron';
 import * as https from 'https';
 import * as http from 'http';
@@ -128,7 +128,10 @@ export async function withRetry<T>(
     } catch (err) {
       lastError = err;
       if (attempt < retries && isTransientError(err)) {
-        const delay = baseDelayMs * Math.pow(2, attempt);
+        // Preserve the public override's legacy non-finite/negative behavior.
+        const delay = baseDelayMs >= 0 && Number.isFinite(baseDelayMs * Math.pow(2, attempt))
+          ? backoff(baseDelayMs, Number.MAX_VALUE)(attempt)
+          : baseDelayMs * Math.pow(2, attempt);
         appLog('update:retry', 'info', `${label} attempt ${attempt + 1}/${retries + 1} failed, retrying in ${Math.round(delay / 1000)}s`, {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });

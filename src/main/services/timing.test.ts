@@ -192,7 +192,21 @@ describe('every', () => {
   });
 });
 
+// Constructed before each test installs its RNG spy, like service-level policies.
+const moduleBackoff = backoff(1_000, 30_000, 0.5);
+
 describe('backoff', () => {
+  it('resolves the default RNG dynamically after module initialization', () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      expect(moduleBackoff(0)).toBe(500);
+      random.mockReturnValue(1);
+      expect(moduleBackoff(0)).toBe(1_500);
+      expect(moduleBackoff(5)).toBe(30_000);
+      expect(random).toHaveBeenCalledTimes(3);
+    } finally { random.mockRestore(); }
+  });
+
   it('doubles from attempt zero and caps without overflow', () => {
     const delay = backoff(10, 50);
     expect([0, 1, 2, 3, 1024].map(delay)).toEqual([10, 20, 40, 50, 50]);
