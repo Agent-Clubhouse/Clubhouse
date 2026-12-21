@@ -1,9 +1,13 @@
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
-import * as fs from 'node:fs';
+import * as fs from 'fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrchestratorConventions } from '../../orchestrators/types';
+
+const io = vi.hoisted(() => ({ rename: vi.fn<typeof import('fs/promises').rename>() }));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>(), rename: io.rename }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -33,7 +37,9 @@ const makeService = (catalog: AssetCatalogStore, state: ManagedStateStore, overr
 });
 
 beforeEach(async () => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-import-'));
+  const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+  io.rename.mockImplementation(actual.rename);
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'managed-import-')));
   fs.mkdirSync(path.join(root, '.github/skills/review'), { recursive: true });
   fs.writeFileSync(path.join(root, '.github/skills/review/SKILL.md'), '---\nname: review\n---\nReview it.\n');
   _resetSettingsAuditForTesting(false);
@@ -116,13 +122,15 @@ describe('controlled managed library imports (#2855)', () => {
 
   it('revalidates source bytes after asynchronous payload writes, before the catalog commit', async () => {
     let changed = false;
-    const catalog = createAssetCatalogStore({ dir: path.join(root, 'late-catalog'), rename: async (from, to) => {
-      await fs.promises.rename(from, to);
-      if (!changed && to.includes(`${path.sep}revisions${path.sep}`)) {
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    io.rename.mockImplementation(async (from, to) => {
+      await actual.rename(from, to);
+      if (!changed && String(to).startsWith(path.join(root, 'late-catalog', 'revisions') + path.sep)) {
         changed = true;
         fs.writeFileSync(path.join(root, '.github/skills/review/SKILL.md'), 'Changed during payload IO.\n');
       }
-    } });
+    });
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'late-catalog') });
     const late = makeService(catalog, createManagedStateStore(path.join(root, 'late-state')));
     const plan = await prepareManagedAssetImport(late, { root, conventions }, { candidateId, mode: 'copy', name: 'Late source edit' }, 'project-1');
     await expect(user(() => plan.commit('Dispatcher'))).rejects.toMatchObject({ code: 'stale' });
@@ -136,10 +144,13 @@ describe('controlled managed library imports (#2855)', () => {
     const wait = new Promise<void>((resolve) => { release = resolve; });
     const importQueued = new Promise<void>((resolve) => { queued = resolve; });
     let paused = false;
-    const catalog = createAssetCatalogStore({ dir: path.join(root, 'queued-catalog'), rename: async (from, to) => {
-      if (!paused && path.basename(to) === 'catalog.json') { paused = true; entered(); await wait; }
-      await fs.promises.rename(from, to);
-    } });
+    const catalogDir = path.join(root, 'queued-catalog');
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    io.rename.mockImplementation(async (from, to) => {
+      if (!paused && String(to) === path.join(catalogDir, 'catalog.json')) { paused = true; entered(); await wait; }
+      await actual.rename(from, to);
+    });
+    const catalog = createAssetCatalogStore({ dir: catalogDir });
     const late = makeService(catalog, createManagedStateStore(path.join(root, 'queued-state')));
     const writer = user(() => catalog.createAsset({ kind: 'block', name: 'Concurrent library change', payload: { content: 'Unrelated block' } }));
     await writing;

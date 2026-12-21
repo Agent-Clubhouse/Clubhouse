@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { retirementFileWitness } from '../services/project-import/retirement-witness';
-import { replaceFile, type CommitPrecondition } from './atomic-file';
+import { replaceFile, _setRenameSleepForTesting, RENAME_RETRY_DELAYS_MS, type ReplaceFileOptions, type CommitPrecondition } from './atomic-file';
 
 let directory: string;
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -102,5 +102,89 @@ describe('durable replacement (#4401)', () => {
     expect(rename).not.toHaveBeenCalled();
     expect(fs.readFileSync(file, 'utf8')).toBe('original');
     expect(fs.readdirSync(directory)).toEqual(['projects.json']);
+  });
+});
+
+
+describe('caller-owned rename recovery', () => {
+  it.each(['recovered', 'retain', undefined, 'reject'] as const)('handles %s without writing another candidate or losing the original error', async disposition => {
+    const file = path.join(directory, 'state.json');
+    fs.writeFileSync(file, 'original');
+    const events: string[] = [];
+    observeHandles(events);
+    const failure = Object.assign(new Error('rename refused'), { code: 'ENOSPC' });
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValue(failure);
+    const onRenamed = vi.fn(), atomicCommitted = vi.fn();
+    const recovery = vi.fn<NonNullable<ReplaceFileOptions['onRenameError']>>(async (error, temp) => {
+      expect(error).toBe(failure); expect(events).toEqual(['synced', 'closed']);
+      expect(fs.readFileSync(temp, 'utf8')).toBe('replacement');
+      if (disposition === 'reject') throw new Error('recovery callback failed');
+      if (disposition === 'recovered') await fs.promises.copyFile(temp, file);
+      return disposition;
+    });
+    const saving = replaceFile(file, 'replacement', 0o600, {
+      prepare: async () => {}, check: () => {}, atomicCommitted,
+    }, { onRenameError: recovery, onRenamed });
+    if (disposition === 'recovered') await expect(saving).resolves.toBeUndefined();
+    else await expect(saving).rejects.toBe(failure);
+    const [temp] = rename.mock.calls[0];
+    expect(recovery).toHaveBeenCalledExactlyOnceWith(failure, temp);
+    expect(fs.promises.open).toHaveBeenCalledTimes(1);
+    expect(onRenamed).not.toHaveBeenCalled(); expect(atomicCommitted).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file, 'utf8')).toBe(disposition === 'recovered' ? 'replacement' : 'original');
+    if (disposition === 'retain' || disposition === 'reject') expect(fs.readFileSync(temp, 'utf8')).toBe('replacement');
+    else expect(fs.existsSync(temp)).toBe(false);
+  });
+
+  it('does not offer a candidate to recovery when staging or a post-rename observer fails', async () => {
+    const file = path.join(directory, 'state.json');
+    const recovery = vi.fn<NonNullable<ReplaceFileOptions['onRenameError']>>();
+    await expect(replaceFile(file, 'replacement', 0o600, {
+      prepare: async () => {}, check: () => {}, staged: () => { throw new Error('staged refused'); },
+    }, { onRenameError: recovery })).rejects.toThrow('staged refused');
+    expect(recovery).not.toHaveBeenCalled(); expect(fs.readdirSync(directory)).toEqual([]);
+    await expect(replaceFile(file, 'replacement', 0o600, undefined, {
+      onRenameError: recovery, onRenamed: () => { throw new Error('observer failed'); },
+    })).rejects.toThrow('observer failed');
+    expect(recovery).not.toHaveBeenCalled(); expect(fs.readFileSync(file, 'utf8')).toBe('replacement');
+  });
+
+  it('never offers recovery after authority retires during a native retry', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const restore = _setRenameSleepForTesting(async () => {});
+    try {
+      const file = path.join(directory, 'state.json');
+      let current = true;
+      const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async () => {
+        current = false; throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+      });
+      const recovery = vi.fn<NonNullable<ReplaceFileOptions['onRenameError']>>();
+      await expect(replaceFile(file, 'replacement', 0o600, {
+        prepare: async () => {}, check: () => { if (!current) throw new Error('retired'); },
+      }, { onRenameError: recovery })).rejects.toThrow('retired');
+      expect(rename).toHaveBeenCalledTimes(1); expect(recovery).not.toHaveBeenCalled();
+      expect(fs.readdirSync(directory)).toEqual([]);
+    } finally { restore(); }
+  });
+
+  it.each([false, true])('retries EEXIST only when the async caller opts in (opt in: %s)', async optIn => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const delays: number[] = [];
+    const restore = _setRenameSleepForTesting(async ms => { delays.push(ms); });
+    try {
+      const file = path.join(directory, 'state.json');
+      const nativeRename = fs.promises.rename;
+      const failure = Object.assign(new Error('exists'), { code: 'EEXIST' });
+      const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(failure).mockImplementation(nativeRename);
+      const saving = replaceFile(file, 'replacement', 0o600, undefined, optIn ? { retryCodes: new Set(['EEXIST']) } : undefined);
+      if (optIn) {
+        await expect(saving).resolves.toBeUndefined();
+        expect(rename).toHaveBeenCalledTimes(2); expect(delays).toEqual([RENAME_RETRY_DELAYS_MS[0]]);
+      } else {
+        await expect(saving).rejects.toBe(failure);
+        expect(rename).toHaveBeenCalledTimes(1); expect(delays).toEqual([]);
+        expect(fs.readdirSync(directory)).toEqual([]);
+      }
+    } finally { restore(); }
   });
 });

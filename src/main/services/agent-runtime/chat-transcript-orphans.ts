@@ -1,3 +1,4 @@
+import { replaceFile } from '../../util/atomic-file';
 /**
  * One-time removal of transcript folders left behind by agents that no longer
  * exist (#4485). It deletes conversation history, so it only ever removes a
@@ -96,6 +97,7 @@ async function savedAgents(folder: string): Promise<{ ids: string[]; file: boole
     try {
       raw = await fsp.readFile(primary, 'utf-8');
     } catch (error) {
+      // telemetry-exempt: unreadable or ambiguous saved-agent evidence keeps transcripts intact.
       if (errorCode(error) !== 'ENOENT') return undefined;
       // No agents only when neither file is there: a backup without its
       // primary doesn't say who exists now.
@@ -260,9 +262,7 @@ async function confirmedGone(candidate: Candidate, read: (folder: string) => Ret
 }
 
 async function writeMarker(content: Record<string, unknown>): Promise<void> {
-  const temp = `${markerPath()}.tmp`;
-  await fsp.writeFile(temp, JSON.stringify(content), 'utf-8');
-  await fsp.rename(temp, markerPath());
+  await replaceFile(markerPath(), JSON.stringify(content), undefined);
 }
 
 /** Run the cleanup, unless it has already completed for this profile. */

@@ -5,6 +5,8 @@ import type { TelemetryMutationToken } from '../telemetry/mutation-lock';
 export interface CommitPrecondition {
   prepare(): Promise<void>;
   check(): void;
+  /** Optional caller fence after opening staging and before writing its body. */
+  beforeWrite?(): void;
   /** Inspect the closed, flushed staging file before the first rename attempt. */
   staged?(filePath: string): void;
   /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
@@ -39,37 +41,58 @@ const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath
  * the search indexer) has the file open. Retry with backoff for about 3 seconds.
  */
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1500];
+export const RENAME_RETRY_DELAYS_MS: readonly number[] = [50, 100, 200, 400, 800, 1500];
 const renameWait = new Int32Array(new SharedArrayBuffer(4));
-function renameRetryDelay(attempt: number, error: unknown): number | undefined {
-  const code = (error as NodeJS.ErrnoException)?.code;
-  return process.platform === 'win32' && code && RENAME_RETRY_CODES.has(code) ? RENAME_RETRY_DELAYS_MS[attempt] : undefined;
+let renameSleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let renameSleepSync: (ms: number) => void = (ms) => { Atomics.wait(renameWait, 0, 0, ms); };
+
+/** Replace the retry sleep for tests; returns a restore function. */
+export function _setRenameSleepForTesting(fn: (ms: number) => Promise<void>): () => void {
+  const previous = renameSleep;
+  renameSleep = fn;
+  return () => { renameSleep = previous; };
 }
-function renameOverSync(from: string, to: string): void {
+
+/** Replace the synchronous retry sleep for tests; returns a restore function. */
+export function _setRenameSyncSleepForTesting(fn: (ms: number) => void): () => void {
+  const previous = renameSleepSync;
+  renameSleepSync = fn;
+  return () => { renameSleepSync = previous; };
+}
+function renameRetryDelay(attempt: number, error: unknown, retryCodes: ReadonlySet<string> = RENAME_RETRY_CODES): number | undefined {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return process.platform === 'win32' && code && retryCodes.has(code) ? RENAME_RETRY_DELAYS_MS[attempt] : undefined;
+}
+function renameOverSync(from: string, to: string, renameSync: typeof fs.renameSync = fs.renameSync): void {
   for (let attempt = 0; ; ++attempt) {
-    try { fs.renameSync(from, to); return; }
+    try { renameSync(from, to); return; }
     catch (error) {
       const delay = renameRetryDelay(attempt, error);
       if (delay === undefined) throw error;
-      Atomics.wait(renameWait, 0, 0, delay);
+      renameSleepSync(delay);
     }
   }
 }
 
 
-async function renameOver(from: string, to: string, precondition?: CommitPrecondition): Promise<void> {
+async function renameOver(
+  from: string, to: string, precondition?: CommitPrecondition, retryCodes?: ReadonlySet<string>, onRenameFailure?: () => void,
+): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     if (precondition) { await precondition.prepare(); precondition.check(); }
     try {
       await fs.promises.rename(from, to);
       return;
     } catch (err) {
-      const delay = renameRetryDelay(attempt, err);
-      if (delay === undefined) throw err;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      const delay = renameRetryDelay(attempt, err, retryCodes);
+      if (delay === undefined) { onRenameFailure?.(); throw err; }
+      await renameSleep(delay);
     }
   }
 }
+
+/** Standalone publication of an already-staged file uses the same retry policy. */
+export { renameOver as renameWithRetry, renameOverSync as renameSyncWithRetry };
 
 /** The target's permission bits, to carry over to its replacement. */
 async function existingMode(filePath: string): Promise<number | undefined> {
@@ -96,7 +119,7 @@ interface ReplacementIO {
   existingMode(file: string): number | undefined | Promise<number | undefined>;
   open(file: string, mode: number): ReplacementHandle | Promise<ReplacementHandle>;
   chmod(file: string, mode: number): void | Promise<void>;
-  rename(from: string, to: string, precondition?: CommitPrecondition): void | Promise<void>;
+  rename(from: string, to: string, precondition?: CommitPrecondition, retryCodes?: ReadonlySet<string>, onRenameFailure?: () => void): void | Promise<void>;
   remove(file: string): void | Promise<void>;
 }
 export interface AtomicReplacementOptions {
@@ -106,20 +129,36 @@ export interface AtomicReplacementOptions {
   onRenamed?: () => void;
 }
 
+/** Async-only, caller-owned fallback for a fully written, flushed and closed candidate. */
+export interface ReplaceFileOptions extends AtomicReplacementOptions {
+  /** Optional Windows retry codes; the default remains EPERM/EACCES/EBUSY. */
+  retryCodes?: ReadonlySet<string>;
+  /**
+   * Runs only after a native rename exhausts retries, never for a precondition
+   * refusal. recovered: remove staging and return without
+   * native-rename observations; retain: preserve staging and rethrow the original
+   * rename error; undefined: ordinary cleanup and rethrow. A rejected hook also
+   * retains the candidate and preserves the original error.
+   */
+  onRenameError?: (error: unknown, tempPath: string) => Promise<'recovered' | 'retain' | undefined>;
+}
+
 // Both drivers execute this one plan: naming, modes, write/flush/close ordering,
 // permissions, rename, directory durability and cleanup cannot diverge.
 function* replacementSteps(
   filePath: string, body: string, mode: number | undefined, io: ReplacementIO,
-  precondition?: CommitPrecondition, options: AtomicReplacementOptions = {},
+  precondition?: CommitPrecondition, options: ReplaceFileOptions = {},
 ): Generator<unknown, void, unknown> {
   const tmp = `${tempPrefix(filePath)}${process.pid}-${++tempFileCounter}`;
   const keep = mode ?? (process.platform === 'win32' ? undefined : (yield io.existingMode(filePath)) as number | undefined);
   let created = false;
+  let retain = false;
   try {
     if (precondition) { yield precondition.prepare(); precondition.check(); }
     const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
     created = true;
     try {
+      precondition?.beforeWrite?.();
       yield handle.writeFile(body, 'utf-8');
       yield handle.sync();
     } finally { yield handle.close(); }
@@ -127,12 +166,31 @@ function* replacementSteps(
     // temporary files. Other stores retain the previous permission-bit behavior.
     if (keep != null && keep !== 0o600 && process.platform !== 'win32') yield io.chmod(tmp, keep);
     precondition?.staged?.(tmp);
-    yield io.rename(tmp, filePath, precondition);
+    let renameFailed = false;
+    try {
+      yield io.rename(tmp, filePath, precondition, options.retryCodes, () => { renameFailed = true; });
+    } catch (err) {
+      if (!renameFailed || !options.onRenameError) throw err;
+      let recovery: unknown;
+      try { recovery = yield options.onRenameError(err, tmp); }
+      catch {
+        // telemetry-exempt: preserve complete recovery bytes and the original publication error.
+        retain = true;
+        throw err;
+      }
+      if (recovery === 'recovered') {
+        yield io.remove(tmp);
+        created = false;
+        return;
+      }
+      retain = recovery === 'retain';
+      throw err;
+    }
     try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
     options.onRenamed?.();
     if (options.syncDirectory) syncRecoveryDirectory(path.dirname(filePath));
   } catch (err) {
-    if (created) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }
+    if (created && !retain) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }
     throw err;
   }
 }
@@ -155,14 +213,14 @@ const synchronousReplacementIO: ReplacementIO = {
       sync: () => fs.fsyncSync(fd), close: () => fs.closeSync(fd) };
   },
   chmod: (file, mode) => fs.chmodSync(file, mode),
-  rename: renameOverSync,
+  rename: (from, to) => renameOverSync(from, to),
   remove: (file) => fs.rmSync(file, { force: true }),
 };
 
 export async function replaceFile(
-  filePath: string, body: string, mode: number | undefined, precondition?: CommitPrecondition,
+  filePath: string, body: string, mode: number | undefined, precondition?: CommitPrecondition, options?: ReplaceFileOptions,
 ): Promise<void> {
-  const steps = replacementSteps(filePath, body, mode, asynchronousReplacementIO, precondition);
+  const steps = replacementSteps(filePath, body, mode, asynchronousReplacementIO, precondition, options);
   let step = steps.next();
   while (!step.done) {
     let result: unknown;

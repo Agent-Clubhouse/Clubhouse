@@ -12,6 +12,7 @@ import * as path from 'path';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/clubhouse-test' } }));
 // Real file operations, with link and open wrapped so tests can inject failures.
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
   return {

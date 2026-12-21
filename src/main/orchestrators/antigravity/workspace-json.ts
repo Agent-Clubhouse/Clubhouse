@@ -34,6 +34,7 @@ import { assertRemoteManagementAuthority } from '../../services/remote-managemen
  * the old file and writes through it after the compare, and readers during
  * the moment the file is moved aside, which see no file.
  */
+import { replaceFile } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
@@ -177,11 +178,7 @@ export function fileReceiptStore(storeFile: () => string): ReceiptStore {
         const all = await load(target);
         if (receipt) all[file] = receipt; else delete all[file];
         await fsp.mkdir(path.dirname(target), { recursive: true });
-        const tmp = `${target}.tmp.${randomUUID().slice(0, 8)}`;
-        const handle = await fsp.open(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-        try { await handle.writeFile(JSON.stringify(all), 'utf-8'); await handle.sync(); }
-        finally { await handle.close(); }
-        await fsp.rename(tmp, target);
+        await replaceFile(target, JSON.stringify(all), 0o600);
       });
     },
   };

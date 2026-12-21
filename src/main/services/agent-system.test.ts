@@ -228,14 +228,18 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
 const mockReadFile = vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
 const mockWriteFile = vi.fn(async (_file: unknown, _content: unknown, _encoding?: unknown) => {});
 const mockRename = vi.fn(async (_from: unknown, _to: unknown) => {});
-vi.mock('fs/promises', () => ({
-  // The real pty-manager's cwd check.
-  realpath: async (p: string) => p,
-  stat: async () => ({ isDirectory: () => true }),
-  readFile: (...args: unknown[]) => mockReadFile(...args),
-  writeFile: (...args: Parameters<typeof mockWriteFile>) => mockWriteFile(...args),
-  rename: (...args: Parameters<typeof mockRename>) => mockRename(...args),
-}));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    // The real pty-manager's cwd check.
+    realpath: async (p: string) => p,
+    stat: async () => ({ isDirectory: () => true }),
+    readFile: (...args: unknown[]) => mockReadFile(...args),
+    writeFile: (...args: Parameters<typeof mockWriteFile>) => mockWriteFile(...args),
+    rename: (...args: Parameters<typeof mockRename>) => mockRename(...args),
+  });
+});
 
 // The project list, where "Agents run on" is saved (#2975).
 const mockPeekProjects = vi.fn(async (): Promise<Array<{ path: string; orchestrator?: string }>> => []);

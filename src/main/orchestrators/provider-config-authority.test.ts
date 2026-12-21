@@ -1,9 +1,11 @@
+import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 /** Controlled native files only: no CLI, process, socket or approval answer. */
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, readFile: vi.fn(actual.readFile), writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) }; });
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile), writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) }; });
 import { withRemoteManagementAuthority } from '../services/remote-management-authority';
 import { writeTerminalHooksConfig } from './shared';
 import { CopilotCliProvider } from './copilot-cli-provider';
@@ -38,10 +40,11 @@ it('refuses legacy Copilot repair at its final native rename', async () => {
   const file = path.join(root, '.github', 'hooks', 'hooks.json');
   await actual.mkdir(path.dirname(file), { recursive: true }); await actual.writeFile(file, '{"version":1}');
   let live = true, staged = false;
-  vi.mocked(fs.writeFile).mockImplementation(async (...args) => { await actual.writeFile(...args); staged = true; live = false; });
+  spyOnAtomicFileWrites(fs).mockImplementation(async () => { staged = true; live = false; });
   await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); }, () => readCopilotHooksConfig(root))).rejects.toThrow('remote revoked');
-  expect(staged).toBe(true); expect(fs.rename).not.toHaveBeenCalled();
+  expect(staged).toBe(true); expect(fs.open).toHaveBeenCalledTimes(1); expect(fs.rename).not.toHaveBeenCalled();
   expect(await actual.readFile(file, 'utf8')).toBe('{"version":1}');
+  expect(await actual.readdir(path.dirname(file))).toEqual(['hooks.json']);
 });
 
 it('restores an accepted config receipt after revocation while preserving user settings', async () => {

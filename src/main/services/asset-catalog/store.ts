@@ -29,6 +29,7 @@ import { openCatalogMetadataForDisplay } from './display-metadata';
 import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { replaceFile } from '../../util/atomic-file';
 import {
   ASSET_CATALOG_VERSION,
   type AssetCatalogErrorCode,
@@ -95,25 +96,6 @@ const INDEX_FILE = 'catalog.json';
  * the app's single-instance lock, and a dev build's base dir differs from a packaged one's.
  */
 const writeQueues = new Map<string, Promise<unknown>>();
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_ATTEMPTS = 5;
-const RENAME_BACKOFF_MS = 50;
-
-/** Windows refuses a rename while something, often a virus scanner, holds the target open for a moment. */
-async function renameWithRetry(rename: (from: string, to: string) => Promise<void>, from: string, to: string, beforeCommit?: () => Promise<void>, check?: () => void): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    if (beforeCommit) await beforeCommit();
-    check?.();
-    try {
-      await rename(from, to);
-      return;
-    } catch (err) {
-      if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
-      await new Promise((resolve) => setTimeout(resolve, RENAME_BACKOFF_MS * attempt));
-    }
-  }
-}
-
 function emptyIndex(): CatalogIndex {
   return { version: ASSET_CATALOG_VERSION, assets: {}, compositions: {}, runs: {} };
 }
@@ -149,8 +131,6 @@ export interface AssetCatalogStoreOptions {
   dir: string;
   now?: () => string;
   newId?: () => string;
-  /** For tests: fail or stall the rename that commits a write. */
-  rename?: (from: string, to: string) => Promise<void>;
 }
 
 /** A built-in's definition, as Clubhouse ships it. */
@@ -194,7 +174,6 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
   const { dir } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const newId = options.newId ?? (() => `asset-${randomUUID()}`);
-  const rename = options.rename ?? fsp.rename;
 
   const indexPath = path.join(dir, INDEX_FILE);
   const revisionsDir = path.join(dir, 'revisions');
@@ -208,25 +187,21 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     return run;
   };
 
-  async function writeAtomically(file: string, body: string, beforeCommit?: () => Promise<void>, precondition?: NativeWritePrecondition): Promise<void> {
+  async function writeCatalogFile(file: string, body: string, beforeCommit?: () => Promise<void>, precondition?: NativeWritePrecondition): Promise<void> {
     precondition?.check(); precondition?.effect();
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
-    try {
-      precondition?.check();
-      const handle = await fsp.open(tmp, 'w');
-      try {
+    let staged = false;
+    await replaceFile(file, body, undefined, {
+      // The legacy creation guard runs only after the payload has been staged.
+      // Re-run it before each publication attempt, alongside native authority.
+      prepare: async () => {
+        if (staged) await beforeCommit?.();
         precondition?.check();
-        await handle.writeFile(body, 'utf-8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await renameWithRetry(rename, tmp, file, beforeCommit, precondition && (() => precondition.check()));
-    } catch (err) {
-      await fsp.rm(tmp, { force: true }).catch((): void => undefined);
-      throw err;
-    }
+      },
+      check: () => precondition?.check(),
+      beforeWrite: () => precondition?.check(),
+      staged: () => { staged = true; precondition?.check(); },
+    });
   }
 
   async function loadIndex(): Promise<CatalogIndex> {
@@ -258,11 +233,11 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
   }
 
   async function commitIndex(index: CatalogIndex, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<void> {
-    await persist.timed('asset_catalog', () => writeAtomically(indexPath, JSON.stringify(index, null, 2), beforeCommit, writePrecondition(precondition, 'catalog')));
+    await persist.timed('asset_catalog', () => writeCatalogFile(indexPath, JSON.stringify(index, null, 2), beforeCommit, writePrecondition(precondition, 'catalog')));
   }
 
   async function writeRevisionFile(entry: Pick<CatalogEntry, 'id' | 'kind'>, record: AssetRevisionRecord, payload: AssetPayload, precondition?: AssetCatalogWritePrecondition): Promise<void> {
-    await writeAtomically(revisionPath(entry.id, record.revision), JSON.stringify({
+    await writeCatalogFile(revisionPath(entry.id, record.revision), JSON.stringify({
       assetId: entry.id,
       kind: entry.kind,
       revision: record.revision,
