@@ -132,6 +132,16 @@ describe('complete-bundle confinement', () => {
     fs.linkSync(path.join(root, 'outside'), path.join(root, base, 'linked'));
     expect((await discoverPluginCandidates(source()))[0].state).toBe('refused');
   });
+  it('keeps a frozen native source witness outside serialized plugin data', async () => {
+    const base = native();
+    const result = await snapshot();
+    expect(Object.isFrozen(result.sourceWitness)).toBe(true);
+    expect(() => result.sourceWitness.check()).not.toThrow();
+    expect(JSON.stringify(result.plugin)).not.toContain('sourceWitness');
+    write(`${base}/rules/style.md`, 'Changed bytes');
+    expect(() => result.sourceWitness.check()).toThrow('The plugin source changed');
+  });
+
   it('refuses root links and junction-shaped directory links', async () => {
     const base = native();
     fs.symlinkSync(path.join(root, base, 'skills'), path.join(root, base, 'linked-skills'), 'dir');

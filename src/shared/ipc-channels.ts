@@ -93,6 +93,9 @@ export const IPC = {
     DISCOVER_PLUGINS: 'managed:discover-plugins',
     PREVIEW_PLUGIN_IMPORT: 'managed:preview-plugin-import',
     IMPORT_PLUGIN: 'managed:import-plugin',
+    PREVIEW_PLUGIN_IMPACT: 'managed:preview-plugin-impact',
+    COMMIT_PLUGIN_IMPACT: 'managed:commit-plugin-impact',
+    FORK_PLUGIN: 'managed:fork-plugin',
     PREVIEW_SETUP: 'managed:preview-setup',
   },
   /** The project's legacy agent defaults (#3245): read-only, imported as parts or copied into a plain agent when asked. */

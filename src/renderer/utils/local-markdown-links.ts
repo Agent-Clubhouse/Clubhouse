@@ -12,6 +12,7 @@ function needsLocalTarget(href: string): boolean {
     const url = new URL(href);
     return !url.hostname || url.hostname.toLowerCase() === 'localhost';
   } catch {
+    // telemetry-exempt: malformed file URLs are rejected as non-local links.
     return false;
   }
 }

@@ -532,8 +532,8 @@ export function registerManagedTools(): void {
     });
 
   tool('import_agent_asset', IMPORT_GRANTS,
-    'Preview, then explicitly confirm importing one discovered asset into the shared part library. project/agent name the source, not a target to change. candidateId comes from discover_agent_assets. mode copy requires name and makes an independent bundle; reuse requires an exactly matching partId and follows that shared part. No assignment, conversion, restart or probe. Supporting/binary files and executable flags are kept; links, unsafe paths, credentials and unsupported fields refuse the whole import. Preview returns no content or source paths. Confirm with identical arguments and the single-use token; source/library changes require a new preview.',
-    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse'] }, partId: S, name: S, confirm: S, includePlugins: { type: 'boolean', description: 'Include inert managed plugins. Defaults to false.' }, source: { type: 'string', enum: ['registered-project'] } },
+    'Preview, then explicitly confirm importing one discovered asset into the shared part library. project/agent name the source, not a target to change. candidateId comes from discover_agent_assets. mode copy requires name and makes an independent bundle; reuse requires an exactly matching partId; reimport requires an explicit plugin partId and reviews complete per-consumer compatibility impact before updating the shared immutable snapshot. No assignment, conversion, restart or probe. Supporting/binary files and executable flags are kept; links, unsafe paths, credentials and unsupported fields refuse the whole import. Preview returns no content or source paths. Confirm with identical arguments and the single-use token; source/library changes require a new preview.',
+    { project: PROJECT, agent: AGENT, candidateId: S, mode: { type: 'string', enum: ['copy', 'reuse', 'reimport'] }, partId: S, name: S, confirm: S, includePlugins: { type: 'boolean', description: 'Include inert managed plugins. Defaults to false.' }, source: { type: 'string', enum: ['registered-project'] } },
     ['project', 'agent', 'candidateId', 'mode'],
     async (callerId, args) => {
       if (args.includePlugins !== undefined && typeof args.includePlugins !== 'boolean') throw new ArgError('includePlugins must be boolean.');
@@ -546,13 +546,13 @@ export function registerManagedTools(): void {
         if (!agent?.worktreePath) throw new ArgError('The source agent has no own folder.');
         const provider = await resolveOrchestrator(t.project.path, agent.orchestrator);
         const mode = requireString(args, 'mode');
-        if (mode !== 'copy' && mode !== 'reuse') throw new ArgError('mode must be copy or reuse.');
+        if (mode !== 'copy' && mode !== 'reuse' && mode !== 'reimport') throw new ArgError('mode must be copy or reuse.');
         const request: ManagedAssetImportRequest = { candidateId: requireString(args, 'candidateId'), mode,
           partId: optionalString(args, 'partId'), name: optionalString(args, 'name') };
         const source = { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, conventions: provider.conventions, registeredProject: args.source === 'registered-project',
           ...(args.includePlugins === true && { plugins: { root: args.source === 'registered-project' ? t.project.path : agent.worktreePath, sourceKey: t.project.id, projectId: t.project.id } }) };
         const sourceOrchestrator = agent.orchestrator;
-        const plan = await prepareManagedAssetImport(svc(), source, request, t.project.id);
+        const plan = await prepareManagedAssetImport(svc(), source, request, t.project.id, callerId);
         const digest = digestOf('import_agent_asset', t.project.id, t.agentId, provider.id, plan.fingerprint, canonicalHash({ ...args, confirm: undefined }));
         const confirm = optionalString(args, 'confirm');
         if (!confirm) return json({ status: 'needs_confirmation', confirm: issueConfirm(callerId, digest), ...plan.preview });
@@ -577,7 +577,7 @@ export function registerManagedTools(): void {
             }
           };
         })));
-        return json({ status: mode === 'copy' ? 'imported' : 'reused', part, assigned: false, providerLoaded: 'not_confirmed' });
+        return json({ status: mode === 'copy' ? 'imported' : mode === 'reimport' ? 'updated' : 'reused', part, assigned: false, providerLoaded: 'not_confirmed' });
       } finally { releaseProject(); }
     });
 
@@ -669,7 +669,7 @@ export function registerManagedTools(): void {
     { project: PROJECT, agent: AGENT }, ['project', 'agent'],
     async (_c, args) => {
       const t = await resolveAgent(args);
-      return json({ setup: await svc().getSetup(t.project.path, t.agentId), status: await statusFor(t.project.path, t.agentId) });
+      return json({ setup: await svc().getSetup(t.project.path, t.agentId), status: await statusFor(t.project.path, t.agentId), compatibility: (await activationFor(t.project.path, t.agentId)).compatibility });
     });
 
   tool('get_agent_activation', { actions: ['agent.read'], target: 'agent_arg', from: { args: ['agent'], project: 'project' } },

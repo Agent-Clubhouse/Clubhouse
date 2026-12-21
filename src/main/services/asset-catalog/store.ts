@@ -534,50 +534,61 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     /** Publish children first and the composite last, in one index commit. Failed staging leaves no visible partial bundle. */
     createPluginBundle(input: {
       name: string; plugin: Omit<ManagedPluginPayload, 'constituents'>;
+      replace?: { assetId: string; expectedRevision: number };
       source: Extract<AssetSource, { kind: 'managed-plugin-import' }>;
       existingConstituents?: ManagedPluginPayload['constituents'];
       constituentOrder?: string[];
-      children: Array<{ key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; name: string; payload: AssetPayloadByKind['skill' | 'rule' | 'mcp' | 'hook'] }>;
-    }, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
+      children: Array<{ assetId?: string; key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; name: string; payload: AssetPayloadByKind['skill' | 'rule' | 'mcp' | 'hook'] }>;
+    }, beforeCommit?: () => Promise<void>, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.plugin' }, () => serial(async () => {
         requireValidName(input.name);
         if (!safePluginMetadata(input.name)) throw new AssetCatalogError('invalid_payload');
         if (sourceIssues(input.source).length) throw new AssetCatalogError('invalid_payload');
         const index = await loadIndex();
+        const previous = input.replace ? getLiveEntry(index, input.replace.assetId) : undefined;
+        if (previous && (previous.kind !== 'plugin' || previous.headRevision !== input.replace!.expectedRevision)) throw new AssetCatalogError('stale_revision');
+        if (previous && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
+        if (previous && previous.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only');
         const savedAt = now();
         const owner: AssetOwner = input.plugin.scope.kind === 'project' ? { kind: 'project', projectId: input.plugin.scope.projectId } : { kind: 'library' };
         const staged: Array<{ entry: CatalogEntry; payload: AssetPayload }> = [];
         const pins: ManagedPluginPayload['constituents'] = [...(input.existingConstituents ?? [])];
-        const stage = (kind: AssetKind, name: string, raw: unknown): CatalogEntry => {
+        const stage = (kind: AssetKind, name: string, raw: unknown, issuedId?: string): CatalogEntry => {
           requireValidName(name);
           const { payload, projection } = validated(kind, raw, input.source);
-          const record: AssetRevisionRecord = { revision: 1, savedAt, contentHash: canonicalHash(payload), projection };
-          const id = newId();
+          const replacing = kind === 'plugin' ? previous : undefined;
+          const record: AssetRevisionRecord = { revision: replacing ? replacing.headRevision + 1 : 1, savedAt, contentHash: canonicalHash(payload), projection };
+          if (replacing) {
+            const entry: CatalogEntry = { ...replacing, headRevision: record.revision, revisions: [...replacing.revisions, record] };
+            staged.push({ entry, payload }); return entry;
+          }
+          const id = issuedId ?? newId();
           if (!isAssetId(id) || hasOwn(index.assets, id) || staged.some(s => s.entry.id === id)) throw new AssetCatalogError('asset_exists');
           const entry: CatalogEntry = { id, kind, name, owner, source: input.source, createdAt: savedAt, headRevision: 1, revisions: [record] };
           staged.push({ entry, payload }); return entry;
         };
         for (const child of input.children) {
-          const entry = stage(child.kind, child.name, child.payload);
+          const entry = stage(child.kind, child.name, child.payload, child.assetId);
           pins.push({ key: child.key, kind: child.kind, assetId: entry.id, revision: 1, sha256: entry.revisions[0].contentHash });
         }
         const ordered = input.constituentOrder ? input.constituentOrder.map(key => pins.find(p => p.key === key)) : pins;
         if (ordered.length !== pins.length || ordered.some(p => !p)) throw new AssetCatalogError('invalid_payload');
         const plugin = stage('plugin', input.name, { ...input.plugin, constituents: ordered });
         const assets = { ...index.assets, ...Object.fromEntries(staged.map(s => [s.entry.id, s.entry])) };
-        for (const { entry, payload } of staged) await writeRevisionFile(entry, entry.revisions[0], payload);
+        for (const { entry, payload } of staged) await writeRevisionFile(entry, entry.revisions[entry.revisions.length - 1], payload);
         await checkPinnedChildren({ ...index, assets }, 'plugin', staged[staged.length - 1].payload);
-        await commitIndex({ ...index, assets }, beforeCommit);
+        await commitIndex({ ...index, assets }, beforeCommit, precondition);
         await auditCommitted('app', 'assetCatalog.plugin.created', plugin.id);
         return plugin;
       }));
     },
 
     /** Save a new immutable revision, which becomes the latest. There's no separate publish step. */
-    saveRevision(input: { assetId: string; expectedRevision: number; payload: unknown }, precondition?: AssetCatalogWritePrecondition): Promise<CatalogEntry> {
+    saveRevision(input: { assetId: string; expectedRevision: number; payload: unknown }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<CatalogEntry> {
       return guarded({ scope: 'app', key: 'assetCatalog.revision', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
         const entry = getLiveEntry(index, input.assetId);
+        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
         if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
         if (input.expectedRevision !== entry.headRevision) {
           throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
@@ -588,7 +599,7 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
 
         const updated: CatalogEntry = { ...entry, headRevision: record.revision, revisions: [...entry.revisions, record] };
         await writeRevisionFile(entry, record, payload, precondition);
-        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, undefined, precondition);
+        await commitIndex({ ...index, assets: { ...index.assets, [entry.id]: updated } }, beforeCommit, precondition);
         noteCatalogCommit(precondition, updated);
         await auditCommitted('app', `assetCatalog.${entry.kind}.revision`, entry.id);
         return updated;
@@ -612,18 +623,18 @@ export function createAssetCatalogStore(options: AssetCatalogStoreOptions) {
     },
 
     /** Delete an asset. A revision a copy's origin names stays readable; the rest of its payloads go. */
-    deleteAsset(input: { assetId: string; expectedRevision: number }, precondition?: AssetCatalogWritePrecondition): Promise<void> {
+    deleteAsset(input: { assetId: string; expectedRevision: number }, precondition?: AssetCatalogWritePrecondition, beforeCommit?: () => Promise<void>): Promise<void> {
       return guarded({ scope: 'app', key: 'assetCatalog.delete', targetId: isAssetId(input.assetId) ? input.assetId : undefined }, () => serial(async () => {
         const index = await loadIndex();
         const entry = getLiveEntry(index, input.assetId);
+        if (entry.kind === 'plugin' && (!beforeCommit || !precondition)) throw new AssetCatalogError('invalid_payload');
         if (entry.source.kind === 'builtin') throw new AssetCatalogError('builtin_read_only', { assetId: entry.id });
         if (input.expectedRevision !== entry.headRevision) {
           throw new AssetCatalogError('stale_revision', { assetId: entry.id, expected: input.expectedRevision, current: entry.headRevision });
         }
         // A copy going can free what its origin kept for it, so tombstones are looked at again.
         const next = pruneTombstones(tombstoned(index, entry, now()));
-        if (precondition) await commitIndex(next, undefined, precondition);
-        else await commitIndex(next);
+        await commitIndex(next, beforeCommit, precondition);
         noteCatalogCommit(precondition, entry);
         await auditCommitted('app', `assetCatalog.${entry.kind}.deleted`, entry.id);
         await sweepAfterCommit(next);

@@ -1,3 +1,4 @@
+import { compatibilityReceipt } from './compatibility';
 import { installationDelivery } from '../mcp-installations/launch-plan';
 import type { DurableAgentConfig } from '../../../shared/types';
 import type { ManagedMcpProblem, ManagedSkillContent } from '../../../shared/managed-agents-types';
@@ -57,6 +58,7 @@ export async function managedActivationFor(input: {
   agent: DurableAgentConfig;
   running: boolean;
   effectiveProvider?: string;
+  projectPath?: string;
   materialized?: DeliveryRecord;
   deliveryFailed: boolean;
   mcpProblems?: ManagedMcpProblem[];
@@ -65,7 +67,7 @@ export async function managedActivationFor(input: {
 }) {
   const { agent, service, running, materialized, report } = input;
   const configured = agent.managed ? withClubhouseSetup(agent.managed) : null;
-  const desired = configured ? await resolveManagedSetup(service, configured, agent) : null;
+  const desired = configured ? await resolveManagedSetup(service, configured, { ...agent, orchestrator: input.effectiveProvider ?? agent.orchestrator }, { projectPath: input.projectPath }) : null;
   const fingerprint = desired ? setupFingerprint(agent, desired).fingerprint : null;
   const provider = input.effectiveProvider ?? agent.orchestrator;
   const partsMatch = materialized && fingerprint ? materialized.fingerprint === fingerprint && !materialized.missing && !desired?.missing.length : null;
@@ -162,10 +164,17 @@ export async function managedActivationFor(input: {
         : 'blocked';
 
   return {
+    compatibility: compatibilityReceipt({ desired: desired?.pluginProjection, materialized: materialized?.pluginProjection ? {
+      ...materialized.pluginProjection,
+      constituents: materialized.pluginProjection.constituents.map(item => {
+        const skill = desired?.skills.find(candidate => candidate.id === `${item.pluginId}:${item.constituentKey}` || candidate.contributors?.includes(`${item.pluginId}:${item.constituentKey}`));
+        return { ...item, providerLoaded: item.constituentKind === 'skill' && skill ? skillState(skill) : 'not_confirmed' };
+      }),
+    } : undefined, running, deliveryFailed: input.deliveryFailed }),
     agentId: agent.id,
     provider: provider ?? 'not_confirmed',
     status: diagnostics.length ? 'blocked' : verificationStatus === 'verified' ? 'verified' : running && matchesDesired ? 'partial' : 'pending',
-    configured: { managed: !!configured, ...(configured && { blocks: configured.blocks, skills: configured.skills, mcps: configured.mcps }) },
+    configured: { managed: !!configured, ...(configured && { blocks: configured.blocks, skills: configured.skills, mcps: configured.mcps, plugins: configured.plugins ?? [] }) },
     desired: desired ? {
       parts: partRevisions(setupFingerprint(agent, desired).parts),
       missing: desired.missing,

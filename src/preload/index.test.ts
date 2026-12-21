@@ -634,6 +634,14 @@ describe('preload IPC bridge', () => {
     });
 
     it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {
+      const request = { pluginId: 'plug-1', operation: 'rollback' as const, revision: 1 };
+      await api.managed.previewPluginImpact(request);
+      expect(invoke).toHaveBeenLastCalledWith('managed:preview-plugin-impact', request);
+      await api.managed.commitPluginImpact('plug-1', 'token', 'digest');
+      expect(invoke).toHaveBeenLastCalledWith('managed:commit-plugin-impact', 'plug-1', 'token', 'digest');
+      const target = { kind: 'template' as const, templateId: 'template-1' };
+      await api.managed.forkPlugin('plug-1', target, 'Mine');
+      expect(invoke).toHaveBeenLastCalledWith('managed:fork-plugin', 'plug-1', target, 'Mine');
       await api.managed.listPlugins();
       expect(invoke).toHaveBeenLastCalledWith('managed:list-plugins');
 
