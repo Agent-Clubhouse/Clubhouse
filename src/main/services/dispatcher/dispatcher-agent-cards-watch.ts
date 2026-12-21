@@ -1,5 +1,5 @@
 import { toCardDelivery } from '../agent-delivery-receipt';
-import { isChatAgentBusy } from '../agent-runtime/chat-busy';
+import { deliverToAgent } from '../deliver-to-agent';
 /**
  * Agent cards (#3041) wired to the app: the live services behind
  * dispatcher-agent-cards, and what makes it look again.
@@ -19,7 +19,6 @@ import { getBaseDirPath } from '../base-dir';
 import * as projectStore from '../project-store';
 import { listDurable, onAgentConfigChanged } from '../agent-config';
 import { resolveOrchestrationPolicies } from '../orchestration-policy';
-import { getAgentRuntime, isAgentStoppingError } from '../agent-runtime';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { onAppEvent } from '../app-event-bus';
 import { appLog } from '../log-service';
@@ -65,16 +64,17 @@ export function testCardRequestsDisabled(): boolean {
 /** Put the text in front of a running agent. A busy chat agent gets it queued for its next turn. */
 async function send(agentId: string, text: string, routed: RoutedMessagePart[]): Promise<CardDelivery> {
   if (testCardRequestsDisabled()) return toCardDelivery({ boundary: 'local', status: 'not_running' });
-  const runtime = getAgentRuntime(agentId);
-  if (!runtime?.isRunning()) return toCardDelivery({ boundary: 'local', status: 'not_running' });
-  const busy = runtime.kind === 'chat' && isChatAgentBusy(runtime.getState());
-  try {
-    await runtime.sendMessage(text, { source: 'mcp', routed, taskId: `card_${Date.now().toString(36)}`, ...(busy && { delivery: 'queued' }) });
-  } catch (err) {
-    if (isAgentStoppingError(err)) return toCardDelivery({ boundary: 'local', status: 'stopping' });
-    throw err;
+  const outcome = await deliverToAgent(agentId, text, {
+    asleep: 'refuse',
+    busy: 'queue',
+    options: { source: 'mcp', routed, taskId: `card_${Date.now().toString(36)}` },
+  });
+  // Cards report acceptance as delivered even when the runtime queued the request.
+  if (outcome.outcome === 'sent') return toCardDelivery({ boundary: 'local', status: 'delivered' });
+  if (outcome.outcome === 'refused' || outcome.outcome === 'stopping') {
+    return toCardDelivery({ boundary: 'local', status: outcome.outcome === 'stopping' ? 'stopping' : 'not_running' });
   }
-  return toCardDelivery({ boundary: 'local', status: 'delivered' });
+  throw new Error('Expected local card delivery receipt');
 }
 
 /** Each one reads its service when called, not when this module loads. */

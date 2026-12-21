@@ -77,7 +77,7 @@ vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: (
 vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () => true, list: async () => [], post: vi.fn() } }));
 vi.mock('../agent-runtime', () => {
   const runtime = {
-    kind: 'chat', getState: () => h.chatState,
+    kind: 'chat', isRunning: () => !!h.chatState, getState: () => h.chatState,
     get hasQueuedMessage() { return h.hasQueuedMessage; },
     getPendingSnapshot: () => {
       const questions = new Set<string>();

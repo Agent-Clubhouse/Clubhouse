@@ -40,6 +40,8 @@ vi.mock('./dispatcher-service', () => ({
 
 import { isWiredToDispatcher, liveAgentCardDeps, watchAgentCards } from './dispatcher-agent-cards-watch';
 import { getAgentRuntime } from '../agent-runtime';
+import { AgentStoppingError } from '../agent-runtime/agent-stopping';
+import type { RuntimeSendOptions } from '../../../shared/chat';
 import type { AgentCards } from './dispatcher-agent-cards';
 import { readAgentCardView, saveAgentCardEdit } from './dispatcher-agent-card-source';
 
@@ -125,6 +127,7 @@ describe('sending a request', () => {
 
   beforeEach(() => {
     runtime.sendMessage.mockClear();
+    vi.mocked(getAgentRuntime).mockClear();
     vi.mocked(getAgentRuntime).mockReturnValue(runtime as never);
   });
   afterEach(() => vi.unstubAllEnvs());
@@ -138,5 +141,45 @@ describe('sending a request', () => {
     vi.stubEnv('CLUBHOUSE_TEST_NO_CARD_REQUESTS', '1');
     expect(await liveAgentCardDeps.send('lead', '[Clubhouse] hi', [])).toBe('not_running');
     expect(runtime.sendMessage).not.toHaveBeenCalled();
+    expect(getAgentRuntime).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('card delivery characterization', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['chat', 'idle', false],
+    ['chat', 'running', true],
+    ['chat', 'starting', true],
+    ['pty', 'running', false],
+  ] as const)('accepts %s %s with queued=%s', async (kind, state, queued) => {
+    vi.stubEnv('CLUBHOUSE_TEST_NO_CARD_REQUESTS', '0');
+    vi.setSystemTime(new Date(123456));
+    const sendMessage = vi.fn(async (_text: string, _options: RuntimeSendOptions) => ({ delivery: queued ? 'queued' : 'prompt' }));
+    vi.mocked(getAgentRuntime).mockReturnValue({ kind, isRunning: () => true, getState: () => state, sendMessage } as never);
+    const routed = [{ fromClubhouse: true, text: 'hi' }];
+    expect(await liveAgentCardDeps.send('lead', 'hi', routed)).toBe('delivered');
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith('hi', {
+      source: 'mcp', routed, taskId: `card_${(123456).toString(36)}`, ...(queued && { delivery: 'queued' }),
+    });
+  });
+
+  it.each(['missing', 'asleep'])('refuses %s without sending', async (state) => {
+    vi.stubEnv('CLUBHOUSE_TEST_NO_CARD_REQUESTS', '0');
+    const sendMessage = vi.fn();
+    vi.mocked(getAgentRuntime).mockReturnValue(state === 'missing' ? undefined : { kind: 'chat', isRunning: () => false, getState: () => 'idle', sendMessage } as never);
+    expect(await liveAgentCardDeps.send('lead', 'hi', [])).toBe('not_running');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('maps stopping and rethrows ordinary errors unchanged', async () => {
+    vi.stubEnv('CLUBHOUSE_TEST_NO_CARD_REQUESTS', '0');
+    const error = new Error('send failed');
+    const sendMessage = vi.fn().mockRejectedValueOnce(new AgentStoppingError('lead')).mockRejectedValueOnce(error);
+    vi.mocked(getAgentRuntime).mockReturnValue({ kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage } as never);
+    expect(await liveAgentCardDeps.send('lead', 'hi', [])).toBe('stopping');
+    await expect(liveAgentCardDeps.send('lead', 'hi', [])).rejects.toBe(error);
   });
 });
