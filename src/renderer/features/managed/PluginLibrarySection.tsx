@@ -1,3 +1,4 @@
+import { PluginHookReviewPanel } from './PluginHookReviewPanel';
 import { useEffect, useMemo, useState } from 'react';
 import type { ManagedPluginFormat } from '../../../shared/asset-catalog-types';
 import type {
@@ -146,6 +147,7 @@ export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertMa
 
   return (
     <div data-testid="managed-plugin-detail" className="flex flex-col gap-3 px-3 pt-1 pb-3">
+      {ownerProjectPath && ownerAgentId && <PluginHookReviewPanel projectPath={ownerProjectPath} agentId={ownerAgentId} pluginId={plugin.id} disabled={governanceBusy} />}
       {detail.description && <p className="text-xs text-ctp-subtext0">{detail.description}</p>}
 
       <div className="flex flex-wrap items-center gap-1.5 text-xs">

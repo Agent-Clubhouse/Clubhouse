@@ -637,6 +637,16 @@ describe('preload IPC bridge', () => {
       expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
     });
 
+    it('invokes exact-plan human hook governance and the paired-host proxy', async () => {
+      await api.managed.listPluginHooks('/repo', 'agent');
+      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-hooks', '/repo', 'agent');
+      const request = { action: 'propose' as const, pluginId: 'plugin', constituentKey: 'hook' };
+      await api.managed.pluginHookAction('/repo', 'agent', request);
+      expect(invoke).toHaveBeenLastCalledWith('managed:plugin-hook-action', '/repo', 'agent', request);
+      await api.annexClient.managedHooks('host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-hooks', 'host', { projectId: 'project', agentId: 'agent' }, { version: 1, action: 'status' });
+    });
+
     it('invokes host-only bundled MCP governance without approval or execution values', async () => {
       await api.managed.listPluginMcpGovernance('/repo', 'agent');
       expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-mcp-governance', '/repo', 'agent');

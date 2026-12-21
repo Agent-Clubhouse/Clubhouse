@@ -1,3 +1,4 @@
+import { MANAGED_HOOK_CAPABILITIES } from '../../../shared/managed-hook-types';
 /**
  * Canonical Managed Plugin projection, 4-provider skills & always-on rules
  * delivery, Antigravity 24,000/24,001 UTF-8 byte budget guards, snapshot
@@ -564,6 +565,7 @@ describe('imported snapshot immutability & Phase 1B remote capability metadata (
       metadataRead: 'available',
       mutation: 'unavailable',
       executionReview: 'unavailable',
+      hookGovernance: MANAGED_HOOK_CAPABILITIES,
       implicitMutationFallback: false,
     });
     expect(imported.activation).toBe('skills_and_always_on_rules_only');

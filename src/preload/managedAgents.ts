@@ -1,3 +1,4 @@
+import type { ManagedHookStatus, ManagedHookRequest, ManagedHookActionResult } from '../shared/managed-hook-types';
 import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type {
@@ -127,6 +128,10 @@ const managed = {
     return () => { ipcRenderer.removeListener(IPC.MANAGED.CHANGED, handler); };
   },
   /** Host-only, redacted bundled MCP proposals. These methods cannot activate or approve an installation. */
+  listPluginHooks: (projectPath: string, agentId: string) =>
+    call<ManagedHookStatus[]>(IPC.MANAGED.LIST_PLUGIN_HOOKS, projectPath, agentId),
+  pluginHookAction: (projectPath: string, agentId: string, request: ManagedHookRequest) =>
+    call<ManagedHookActionResult>(IPC.MANAGED.PLUGIN_HOOK_ACTION, projectPath, agentId, request),
   listPluginMcpGovernance: (projectPath: string, agentId: string) =>
     call<ManagedPluginMcpGovernanceStatus[]>(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, projectPath, agentId),
   proposePluginMcp: (projectPath: string, agentId: string, pluginId: string, constituentKey: string) =>
