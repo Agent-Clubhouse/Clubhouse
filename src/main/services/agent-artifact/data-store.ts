@@ -112,7 +112,8 @@ export class AgentArtifactDataStore {
     if (operation.op === 'get') return this.get(operation.key, agentRead);
     if (operation.op === 'set') return this.set(operation.key, operation.value, current);
     if (operation.op === 'delete') return this.delete(operation.key, current);
-    return this.list(operation.prefix, operation.cursor, operation.limit);
+    if (operation.op === 'list') return this.list(operation.prefix, operation.cursor, operation.limit);
+    throw new Error('agent-artifact:envelope');
   }
   get dirty(): boolean { return this.agentGeneration !== this.generation || [...this.cells].some(([key, cell]) => cell.revision > (this.watermarks.get(key) ?? 0)); }
   diff(): AgentArtifactDiff {

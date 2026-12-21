@@ -67,7 +67,8 @@ function darwinSource(worktree: string): SourceIO {
     try {
       const opened = observePosix(fs.fstatSync(fd, { bigint: true }));
       held.set(fd, { name, identity: opened.identity });
-      if (opened.witness !== observePosix(before).witness) fail('mutation');
+      const previous = observePosix(before);
+      if (opened.identity !== previous.identity || opened.kind !== previous.kind || !directory && opened.witness !== previous.witness) fail('mutation');
       for (const parent of held.keys()) checked(parent);
       return fd;
     } catch (error) { held.delete(fd); fs.closeSync(fd); throw error; }
@@ -111,7 +112,7 @@ export function artifactWindowsSource(sys: NativeWindowsSyscalls | undefined = n
     names: fd => sys.readDirectory(fd, CAPS.files + 1), read: (fd, offset, maximum) => sys.read(fd, offset, maximum), close: fd => sys.close(fd),
   };
 }
-interface Held { fd: number; parent?: number; name: string; observation: Observation }
+interface Held { fd: number; parent?: number; name: string; observation: Observation; strictWitness: boolean }
 /** Native identity lease across every await, held from filesystem root through every ancestor. */
 class SourceLease {
   readonly held: Held[] = [];
@@ -125,7 +126,7 @@ class SourceLease {
     } catch (error) { this.close(); throw error; }
   }
   private remember(fd: number, name: string, parent: number | undefined, directory: boolean): Held {
-    const held: Held = { fd, name, parent, observation: { identity: '', witness: '', kind: 'other', links: 0, size: 0 } };
+    const held: Held = { fd, name, parent, observation: { identity: '', witness: '', kind: 'other', links: 0, size: 0 }, strictWitness: !directory || !!this.held[this.held.length - 1]?.strictWitness };
     this.held.push(held); held.observation = this.io.stat(fd);
     if (held.observation.kind !== (directory ? 'directory' : 'file') || !directory && held.observation.links !== 1) fail('not-regular');
     return held;
@@ -140,19 +141,30 @@ class SourceLease {
     const before = this.io.named(parent, name);
     if (before.kind !== (directory ? 'directory' : 'file') || !directory && before.links !== 1) fail('not-regular');
     const held = this.remember(this.io.child(parent, name, directory), name, parent, directory);
-    if (before.identity !== held.observation.identity || before.witness !== held.observation.witness) fail('mutation');
+    if (before.identity !== held.observation.identity || before.kind !== held.observation.kind || held.strictWitness && before.witness !== held.observation.witness) fail('mutation');
     this.current(); return held;
+  }
+  pinSourceRoot(): void {
+    this.held[this.held.length - 1].strictWitness = true; this.current();
   }
   current(): void {
     for (const held of this.held) {
       const now = this.io.stat(held.fd);
-      if (now.identity !== held.observation.identity || now.witness !== held.observation.witness || held.parent !== undefined && this.io.named(held.parent, held.name).identity !== held.observation.identity) fail('mutation');
+      // Ancestor metadata can change when unrelated worktrees or /tmp siblings change. Their
+      // native directory identity and no-follow membership remain mandatory; content witnesses
+      // apply to files and to directories strictly within the selected artifact subtree.
+      if (now.identity !== held.observation.identity || now.kind !== held.observation.kind || held.strictWitness && now.witness !== held.observation.witness) fail('mutation');
+      if (held.parent !== undefined) {
+        const named = this.io.named(held.parent, held.name);
+        if (named.identity !== held.observation.identity || named.kind !== held.observation.kind) fail('mutation');
+      }
     }
   }
   pop(): void { const held = this.held.pop(); if (held) { this.directoryNames.delete(held.fd); this.io.close(held.fd); } }
   close(): void { while (this.held.length) this.pop(); }
 }
 export interface AgentArtifactSourceAdmission { identity: AgentArtifactIdentity; worktree: string; current(): void }
+export interface AgentArtifactSnapshotStoreOptions { onVerifiedRead?(bytes: number): void }
 interface Sealed { directory: string; version: AgentArtifactVersion }
 /** Private verified bytes, owned by exactly one view load or transfer resource. Consumers receive
  * copies of bounded slices and cannot mutate the retained buffer. close releases its memory. */
@@ -170,7 +182,7 @@ export class AgentArtifactSnapshotStore {
   readonly root: string;
   private readonly identityByDirectory = new Map<string, string>();
   private readonly unpublished = new Map<string, AgentArtifactIdentity>();
-  constructor(baseDir: string, private readonly budget = CAPS.retainedBytes) {
+  constructor(baseDir: string, private readonly budget = CAPS.retainedBytes, private readonly options: AgentArtifactSnapshotStoreOptions = {}) {
     this.root = path.join(baseDir, 'agent-artifacts');
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
     const info = fs.lstatSync(this.root);
@@ -239,6 +251,7 @@ export class AgentArtifactSnapshotStore {
       const parts = artifactRelativeName(relative);
       if (parts[parts.length - 1] === 'index.html') parts.pop();
       for (const part of parts) lease.open(part, true);
+      lease.pinSourceRoot();
       fs.mkdirSync(directory, { mode: 0o700 });
       const owner = Buffer.from(JSON.stringify(admission.identity));
       if (this.diskBytes() + owner.length > this.budget) fail('disk-budget');
@@ -340,6 +353,7 @@ export class AgentArtifactSnapshotStore {
       if (count !== entry.bytes || fs.readSync(file, extra, 0, 1, entry.bytes)) fail('sealed-mutation');
       const after = fs.fstatSync(file, { bigint: true });
       if (body.length !== entry.bytes || digest(body) !== entry.digest || !after.isFile() || after.nlink !== BigInt(1) || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('sealed-mutation');
+      this.options.onVerifiedRead?.(entry.bytes);
       return Object.freeze({
         byteLength: entry.bytes,
         read: (offset: number, maximum: number): Buffer => {

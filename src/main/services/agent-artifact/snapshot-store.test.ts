@@ -64,18 +64,48 @@ describe.skipIf(process.platform === 'win32')('sealed snapshots on POSIX', () =>
     await expect(store.snapshot(admit(), 'site', 'Over cap')).rejects.toThrow(); expect(store.versions(identity)).toHaveLength(1);
   });
   it('verifies a multi-chunk resource once and slices immutable bytes without more filesystem reads', async () => {
+    const verifiedRead = vi.fn();
+    store = new AgentArtifactSnapshotStore(path.join(root, 'private'), undefined, { onVerifiedRead: verifiedRead });
     const body = Buffer.alloc(CAPS.chunkBytes * 3 + 7, 65);
     fs.writeFileSync(path.join(worktree, 'site/body.json'), body);
     await store.snapshot(admit(), 'site', 'Chunks');
-    const reads = vi.spyOn(fs, 'readSync');
+    expect(verifiedRead).not.toHaveBeenCalled();
+    const resource = store.openResource(identity, 1, 'body.json'), chunks: Buffer[] = [];
     try {
-      const resource = store.openResource(identity, 1, 'body.json'), verifiedReads = reads.mock.calls.length, chunks: Buffer[] = [];
-      expect(reads.mock.calls.filter(call => (call[1] as Buffer).length === body.length)).toHaveLength(1);
+      expect(verifiedRead).toHaveBeenCalledExactlyOnceWith(body.length);
       for (let offset = 0; offset < body.length; offset += CAPS.chunkBytes) chunks.push(resource.read(offset, CAPS.chunkBytes));
-      expect(Buffer.concat(chunks)).toEqual(body); expect(reads).toHaveBeenCalledTimes(verifiedReads);
+      expect(Buffer.concat(chunks)).toEqual(body); expect(verifiedRead).toHaveBeenCalledExactlyOnceWith(body.length);
       chunks[0].fill(0); expect(resource.read(0, 1)[0]).toBe(65);
-      resource.close(); expect(() => resource.read(0, 1)).toThrow('retired');
-    } finally { reads.mockRestore(); }
+    } finally { resource.close(); }
+    expect(() => resource.read(0, 1)).toThrow('retired');
+  });
+  it('ignores metadata changes outside the selected source while keeping pinned ancestry', async () => {
+    const sibling = root + '-neighbor'; let changed = false;
+    try {
+      const version = await store.snapshot(admit(), 'site', 'Unrelated writes', async () => {
+        if (changed) return; changed = true;
+        fs.mkdirSync(sibling); // Changes /tmp or its platform equivalent above the pinned worktree.
+        fs.mkdirSync(path.join(root, 'unrelated'));
+        fs.writeFileSync(path.join(worktree, 'outside-source.json'), '{}');
+      });
+      expect(version.entries.map(entry => entry.name)).toEqual(['index.html']);
+    } finally { fs.rmSync(sibling, { recursive: true, force: true }); }
+  });
+  it('still rejects selected source directory mutations across copy awaits', async () => {
+    let changed = false;
+    await expect(store.snapshot(admit(), 'site', 'Changed source', async () => {
+      if (changed) return; changed = true;
+      fs.mkdirSync(path.join(worktree, 'site/new-directory'));
+    })).rejects.toThrow('mutation');
+    expect(store.all()).toEqual([]);
+  });
+  it('rejects worktree ancestor replacement despite relaxed directory metadata checks', async () => {
+    let changed = false;
+    await expect(store.snapshot(admit(), 'site', 'Swapped worktree', async () => {
+      if (changed) return; changed = true;
+      fs.renameSync(worktree, path.join(root, 'moved-worktree')); fs.mkdirSync(worktree);
+    })).rejects.toThrow('mutation');
+    expect(store.all()).toEqual([]);
   });
   it('aborts source mutations and ancestor swaps across copy awaits', async () => {
     let changed = false;

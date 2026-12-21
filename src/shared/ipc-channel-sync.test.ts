@@ -47,10 +47,10 @@ function readAllHandlerFiles(): string {
 }
 
 /** Read all preload bridge files and concatenate their contents */
-function readAllPreloadFiles(): string {
+function readAllPreloadFiles(names?: readonly string[]): string {
   const preloadDir = path.join(ROOT, 'preload');
   const files = fs.readdirSync(preloadDir)
-    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && (!names || names.includes(f)));
   return files.map((f) => fs.readFileSync(path.join(preloadDir, f), 'utf-8')).join('\n');
 }
 
@@ -83,7 +83,7 @@ function buildChannelMap(): Map<string, string> {
 // Channels that are renderer→main (ipcRenderer.send or ipcRenderer.invoke)
 // MUST have a corresponding ipcMain.handle() or ipcMain.on().
 
-/** Proof-only isolated guest channels are handled in services/agent-artifact-sandbox.ts,
+/** Guest-only channels are handled in services/agent-artifact-sandbox.ts,
  * never app-wide main/ipc handlers. Behavior is verified in agent-artifact-sandbox.test.ts
  * and the real Electron e2e/agent-artifact-sandbox-proof.spec.ts. */
 const ISOLATED_GUEST_SANDBOX_CHANNELS = new Set([
@@ -196,9 +196,24 @@ const _BIDIRECTIONAL_CHANNELS = new Set([
 
 describe('IPC Channel Sync', () => {
   it('keeps the app preload API separate from the dedicated Agent Artifact guest bridge', () => {
-    expect(api).not.toHaveProperty('agentArtifact');
+    const guestKeys = ['DOCUMENT', 'DATA', 'DELTA'] as const;
+    expect([...ISOLATED_GUEST_SANDBOX_CHANNELS]).toEqual(guestKeys.map(key => `IPC.AGENT_ARTIFACT.${key}`));
+    expect(guestKeys.map(key => IPC.AGENT_ARTIFACT[key])).toEqual(['agent-artifact:document', 'agent-artifact:data', 'agent-artifact:delta']);
+    const trustedSource = readAllPreloadFiles(['index.ts', 'agentArtifact.ts']);
+    for (const key of guestKeys) {
+      expect(trustedSource).not.toContain(`IPC.AGENT_ARTIFACT.${key}`);
+      expect(trustedSource).not.toContain(`AGENT_ARTIFACT_IPC.${key}`);
+      expect(trustedSource).not.toContain(IPC.AGENT_ARTIFACT[key]);
+    }
+    expect(Object.keys(api.agentArtifact).sort()).toEqual([
+      'clear', 'close', 'confirm', 'consent', 'deleteSnapshots', 'list', 'observe', 'open', 'pins', 'previewChanges', 'previewComment', 'storage',
+    ]);
+    expect(Object.values(api.agentArtifact).every(method => typeof method === 'function')).toBe(true);
     expect(api).not.toHaveProperty('agentArtifacts');
-    expect([...ISOLATED_GUEST_SANDBOX_CHANNELS]).toEqual(Object.keys(IPC.AGENT_ARTIFACT).map(key => `IPC.AGENT_ARTIFACT.${key}`));
+    for (const key of ['document', 'data', 'delta']) {
+      expect(api.agentArtifact).not.toHaveProperty(key);
+      expect(api).not.toHaveProperty(key);
+    }
   });
 
   describe('typed project channel contract', () => {
