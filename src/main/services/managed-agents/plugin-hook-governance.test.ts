@@ -22,6 +22,17 @@ describe('exact-plan human hook admission', () => {
     expect(() => ledger.review(input, reviewer, 'confirmation-token', proposed.executionPlanDigest.sha256)).toThrow('stale');
     expect(approve(input)).toMatchObject({ state: 'approved', registration: 'not_registered' });
   });
+  it('keeps approval separate from successful registration and reports retirement', () => {
+    const input = hookInput();
+    expect(ledger.status(input).registration).toBe('not_registered');
+    expect(() => ledger.registered(input)).toThrow('no current admission');
+    expect(approve(input)).toMatchObject({ state: 'approved', registration: 'not_registered' });
+    ledger.registered(input);
+    expect(ledger.status(input)).toMatchObject({ state: 'approved', registration: 'registered' });
+    ledger.retireInput(input);
+    expect(ledger.status(input)).toMatchObject({ state: 'retired', registration: 'retired' });
+    expect(() => ledger.registered(input)).toThrow('no current admission');
+  });
   it('preserves only existing unrevoked same-target admission on identical canonical re-import', () => {
     const input = hookInput(), approved = approve(input), identical = planHook({ ...input, current: () => {} });
     expect(identical.digest).toEqual(input.digest);
@@ -49,6 +60,39 @@ describe('exact-plan human hook admission', () => {
       { ...input.hook, envVars: ['SAFE_NAME'] }, { ...input.hook, cwdPolicy: 'worktree' as const }, { ...input.hook, outputContract: 'observational' as const },
       { ...input.hook, matcher: { language: 'exact' as const, dialect: 'clubhouse', pattern: 'Bash' } }];
     for (const hook of changes) expect(planHook({ ...input, hook }).digest).not.toEqual(input.digest);
+  });
+  it('reviews complete final-plan changes outside this hook with old/new digest context and no host material', () => {
+    const hook = hookInput(), block = { id: 'standalone', name: 'Instructions', builtin: false, revision: 1, content: 'First instruction /Users/private/standalone-source' };
+    const first = planHook(hook, [block]), proposal = ledger.propose(first, reviewer);
+    const before = ledger.review(first, reviewer, proposal.reviewId!, first.digest.sha256);
+    const changed = planHook(hook, [{ ...block, revision: 2, content: 'Changed standalone instruction' }]), next = ledger.propose(changed, reviewer);
+    const after = ledger.review(changed, reviewer, next.reviewId!, changed.digest.sha256);
+    expect(after.files).toEqual(before.files);
+    expect(changed.digest).not.toEqual(first.digest);
+    expect(after.finalPlan.projection.instructions.sha256).not.toBe(before.finalPlan.projection.instructions.sha256);
+    expect(after.finalPlan.projection.instructions.order[0].revision).toBe(2);
+    expect(after.finalPlan.digestContext).toEqual({ previous: first.digest, proposed: changed.digest });
+    expect(before.finalPlan.digestContext.previous).toBeNull();
+    expect(after.finalPlan.target).toMatchObject(changed.target);
+    expect(after.finalPlan.provenance[0].format).toBe('clubhouse');
+    expect(after.finalPlan.selections).toEqual([{ id: hook.pluginId, enabled: true, excludedConstituents: [] }]);
+    expect(after.finalPlan.projection.handlerOrder[0].constituentKey).toBe(hook.constituentKey);
+    expect(after.finalPlan.protectedComposition.mandatoryFirst).toBe(true);
+    expect(after.finalPlan.nativeIsolation.strategy).toBe('isolate-or-refuse');
+    for (const hidden of ['/Users/private', hook.binding.runner, hook.binding.externalBindingsGeneration, 'admissionBinding', 'callbackChannel', 'sourceKey']) {
+      expect(JSON.stringify(before.finalPlan)).not.toContain(hidden);
+      expect(JSON.stringify(after.finalPlan)).not.toContain(hidden);
+    }
+  });
+  it('refuses final-plan records that contain private bindings or host paths', () => {
+    const original = hookInput();
+    const hidden = { ...original, finalPlan: { ...original.finalPlan, admissionBinding: original.binding } };
+    const proposal = ledger.propose(hidden, reviewer);
+    expect(() => ledger.review(hidden, reviewer, proposal.reviewId!, hidden.digest.sha256)).toThrow('Complete final');
+    const path = { ...original, finalPlan: { ...original.finalPlan, projection: { ...original.finalPlan.projection,
+      instructions: { ...original.finalPlan.projection.instructions, destination: '/Users/private/instructions' } } } };
+    const next = ledger.propose(path, reviewer);
+    expect(() => ledger.review(path, reviewer, next.reviewId!, path.digest.sha256)).toThrow('Complete final');
   });
   it('expires, cancels, denies and refuses an earlier reviewer or digest', () => {
     const input = hookInput(), proposal = ledger.propose(input, reviewer);

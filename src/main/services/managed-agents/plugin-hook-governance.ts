@@ -2,7 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import type { HookAssetPayload, SkillFile } from '../../../shared/asset-catalog-types';
 import type { ExecutionPlanDigest } from '../../../shared/managed-agents-types';
-import type { ManagedHookReview, ManagedHookStatus, HookReviewState, HookInvocationOutcome } from '../../../shared/managed-hook-types';
+import type { ManagedHookFinalPlan, ManagedHookReview, ManagedHookStatus, HookReviewState, HookInvocationOutcome } from '../../../shared/managed-hook-types';
+import { isHookFinalPlan, HOOK_REMOTE_LIMITS } from '../../../shared/remote-managed-hooks';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { validatePayload } from '../asset-catalog/validation';
 import { containsSecretToken, redactSecretValues } from '../../telemetry/diag-redaction';
@@ -12,6 +13,7 @@ import { hookTimeout, hookScript, HOOK_RESOURCE_LIMITS } from './plugin-hook-run
 
 export interface PluginHookInput {
   pluginId: string; constituentKey: string;
+  finalPlan: ManagedHookFinalPlan;
   digest: ExecutionPlanDigest; binding: ExecutionAdmissionBinding;
   target: { provider: string; runtime: string; platform: string };
   hook: HookAssetPayload; inventory: readonly SkillFile[];
@@ -20,7 +22,7 @@ export interface PluginHookInput {
   executionCurrent(): void;
 }
 interface Admission {
-  id: string; key: string; pluginId: string; target: string; digest: ExecutionPlanDigest; binding: string; memoryWitness: string;
+  id: string; key: string; pluginId: string; target: string; digest: ExecutionPlanDigest; previousDigest: ExecutionPlanDigest | null; binding: string; memoryWitness: string;
   state: HookReviewState; reviewer: string; expires: number;
   current: (() => void) | null; last: HookInvocationOutcome;
   enabled: boolean; excluded: boolean; registered: boolean; generation: number; inflight: Set<AbortController>;
@@ -36,10 +38,10 @@ export class PluginHookGovernance {
     return canonicalHash([input.binding.host, input.binding.project, input.binding.incarnation, input.pluginId, input.constituentKey]);
   }
   // An internal object-integrity witness, never an alternative plan/admission identity.
-  private memory(input: PluginHookInput): string { return canonicalHash({ ...input, current: null, executionCurrent: null }); }
+  private memory(input: PluginHookInput): string { return canonicalHash({ ...input, finalPlan: null, current: null, executionCurrent: null }); }
   private target(input: PluginHookInput): string { return canonicalHash([input.binding.host, input.binding.project, input.binding.incarnation]); }
   private retire(row: Admission, state: HookReviewState): void {
-    row.state = state; row.current = null; row.generation++;
+    row.state = state; row.current = null; row.registered = false; row.generation++;
     for (const control of row.inflight) control.abort();
     if (row.inflight.size) row.last = 'cancellation_pending';
   }
@@ -62,7 +64,7 @@ export class PluginHookGovernance {
   status(input: PluginHookInput): ManagedHookStatus {
     const row = this.reconcile(input), eligible = !!this.eligible(input);
     return { pluginId: input.pluginId, constituentKey: input.constituentKey, executionPlanDigest: input.digest,
-      state: row?.state ?? 'unapproved', registration: row?.state === 'approved' ? 'registered' : row && ['retired', 'revoked', 'stale'].includes(row.state) ? 'retired' : 'not_registered',
+      state: row?.state ?? 'unapproved', registration: row && ['retired', 'revoked', 'stale'].includes(row.state) ? 'retired' : row?.registered ? 'registered' : 'not_registered',
       lastInvocation: row?.last ?? 'never', capability: eligible ? 'eligible' : 'unsupported',
       reason: eligible ? 'needs_you_exact_plan' : 'provider_confinement_evidence_unavailable', reviewId: row?.id ?? null,
       expiresAt: row && ['proposed', 'reviewed'].includes(row.state) ? row.expires : null };
@@ -77,7 +79,7 @@ export class PluginHookGovernance {
     }
     if (existing) this.retire(existing, 'retired');
     this.rows.set(this.key(input), { id: randomUUID(), key: this.key(input), pluginId: input.pluginId, target: this.target(input),
-      digest: input.digest, binding: canonicalHash(input.binding), memoryWitness: this.memory(input), state: 'proposed', reviewer,
+      digest: input.digest, previousDigest: existing?.digest ?? null, binding: canonicalHash(input.binding), memoryWitness: this.memory(input), state: 'proposed', reviewer,
       expires: this.now() + 10 * 60 * 1000, current: input.current, last: 'never', enabled: input.enabled, excluded: input.excluded, registered: false, generation: 1, inflight: new Set() });
     return this.status(input);
   }
@@ -91,6 +93,9 @@ export class PluginHookGovernance {
     const row = this.pinned(input, reviewer, id, digest);
     if (row.state === 'approved') throw new Error('Hook is already approved; revoke before requesting a new review.');
     if (!validatePayload('hook', input.hook).ok) throw new Error('Hook content cannot be reviewed safely. Clean and re-import the bundle.');
+    if (!isHookFinalPlan(input.finalPlan) || input.finalPlan.digestContext.proposed.sha256 !== input.digest.sha256
+      || input.finalPlan.target.provider !== input.target.provider || input.finalPlan.target.runtime !== input.target.runtime
+      || input.finalPlan.target.platform !== input.target.platform) throw new Error('Complete final hook execution plan is unavailable. Preview again.');
     const inventory = canonicalInventory(input.inventory);
     for (const script of input.hook.files) {
       const member = inventory.find(file => file.path === script.path);
@@ -98,7 +103,7 @@ export class PluginHookGovernance {
         throw new Error('Hook supporting content differs from its complete bundle inventory.');
       }
     }
-    const visible = [JSON.stringify(input.hook), ...input.inventory.map(file => `${file.path}\n${inventoryBytes(file).toString('utf8')}`)];
+    const visible = [JSON.stringify(input.finalPlan), JSON.stringify(input.hook), ...input.inventory.map(file => `${file.path}\n${inventoryBytes(file).toString('utf8')}`)];
     if (visible.some(text => containsSecretToken(text) || redactSecretValues(text) !== text
       || /\/(?:Users|home|private|var|tmp)\/|[A-Za-z]:[\\/]|file:\/\//.test(text))) {
       throw new Error('Hook review would conceal execution-relevant content. Clean and re-import the bundle.');
@@ -106,6 +111,7 @@ export class PluginHookGovernance {
     // No truncation: a large review uses the bounded content channel and must display the complete payload.
     const hook = input.hook, tuple = this.eligible(input);
     const review: ManagedHookReview = {
+      finalPlan: { ...structuredClone(input.finalPlan), digestContext: { previous: row.previousDigest, proposed: input.digest } },
       status: this.status(input), event: hook.event, cadence: hook.event,
       matcher: hook.matcher ?? { language: 'all' },
       projectedMatcher: tuple ? translateHookMatcher(hook.matcher, hook.sourceContract, tuple.toolDialect, tuple.toolIdentityMap) : null, nativeMapping: nativeHookEvent(input.target.provider, hook.event),
@@ -117,6 +123,7 @@ export class PluginHookGovernance {
         `stdin/stdout/stderr ${HOOK_RESOURCE_LIMITS.stdinBytes} bytes each`, 'verified native process/memory/time caps required'],
       files: input.inventory.map((file, index) => ({ ...file, encoding: file.encoding ?? 'utf8', executable: file.executable === true, sha256: inventory[index].sha256 })),
     };
+    if (Buffer.byteLength(JSON.stringify(review), 'utf8') > HOOK_REMOTE_LIMITS.reviewBytes) throw new Error('Complete hook review exceeds the content limit.');
     row.state = 'reviewed'; review.status = this.status(input); return review;
   }
   approve(input: PluginHookInput, reviewer: string, id: string, digest: string): ManagedHookStatus {

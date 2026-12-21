@@ -1,6 +1,7 @@
 /** The only canonical execution-plan encoder. Host secret stores never enter this model. */
 import { createHash } from 'node:crypto';
 import type { HookAssetPayload, SkillFile } from '../../../shared/asset-catalog-types';
+import type { ManagedHookFinalPlan, ManagedHookReviewFile } from '../../../shared/managed-hook-types';
 import type { ExecutionPlanDigest } from '../../../shared/managed-agents-types';
 import { digestExecutionPlan } from '../asset-catalog/canonical-hash';
 
@@ -72,4 +73,21 @@ export function canonicalExecutionPlan(input: {
   admissionBinding: ExecutionAdmissionBinding | null;
 }): ExecutionPlanDigest {
   return Object.freeze(digestExecutionPlan({ ...input, canonicalization: 1 }));
+}
+
+/** Review identities summarize bytes without exposing instruction wildcards, MCP values or host bindings. */
+export function reviewInventory(files: readonly SkillFile[]): ManagedHookReviewFile[] {
+  return canonicalInventory(files).map(file => ({ path: file.path, sha256: file.sha256,
+    bytes: Buffer.from(file.bytes, 'base64').length, executable: file.executable, mode: file.executable ? '0500' : '0400' }));
+}
+export function reviewText(content: string): { bytes: number; sha256: string } {
+  return { bytes: Buffer.byteLength(content, 'utf8'), sha256: createHash('sha256').update(content, 'utf8').digest('hex') };
+}
+/** Explicit allowlist construction only; no canonical material or admission binding is spread into the DTO. */
+export function finalPlanReviewSnapshot(input: Omit<ManagedHookFinalPlan, 'version' | 'digestContext'>,
+  digest: ExecutionPlanDigest): ManagedHookFinalPlan {
+  const snapshot: ManagedHookFinalPlan = { version: 1, target: input.target, digestContext: { previous: null, proposed: digest },
+    provenance: input.provenance, selections: input.selections, plugins: input.plugins, projection: input.projection,
+    protectedComposition: input.protectedComposition, nativeIsolation: input.nativeIsolation };
+  return structuredClone(snapshot);
 }

@@ -1,3 +1,4 @@
+import type { ManagedHookFinalPlan } from '../../../shared/managed-hook-types';
 /**
  * Canonical Managed Plugin projection planner (#6004 Phase 1B-1).
  *
@@ -43,8 +44,9 @@ import {
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
-import { canonicalExecutionPlan, canonicalInventory, hookExecutionSemantics, type ExecutionAdmissionBinding } from './execution-plan';
-import { protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
+import { canonicalExecutionPlan, canonicalInventory, hookExecutionSemantics, finalPlanReviewSnapshot, reviewInventory, reviewText, type ExecutionAdmissionBinding } from './execution-plan';
+import { nativeHookEvent, protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { composeInstructions } from '../asset-catalog/composer';
 import {
   antigravityInstructionsTooLargeMessage,
@@ -142,6 +144,7 @@ export interface CanonicalProjectionInput {
 }
 
 export interface CanonicalProjectionPlan {
+  hookReviewPlan: ManagedHookFinalPlan;
   summary: ManagedPluginProjectionSummary;
   blocks: ProjectedBlock[];
   skills: ProjectedSkill[];
@@ -673,7 +676,56 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     })),
   };
 
+  const reviewPlugins: ManagedHookFinalPlan['plugins'] = [];
+  const provenance: ManagedHookFinalPlan['provenance'] = [];
+  const reviewMcps: ManagedHookFinalPlan['projection']['mcps'] = mcps.map(mcp => ({ id: mcp.id, revision: mcp.revision,
+    origin: 'standalone', serverKey: mcp.content.serverKey, transport: mcp.content.transport ?? 'stdio',
+    definitionSha256: canonicalHash(mcp.content), envNames: [...new Set([...Object.keys(mcp.content.env ?? {}), ...(mcp.content.envVars ?? [])])].sort(),
+    selected: true, excluded: false, route: 'ordinary' }));
+  const handlerOrder: ManagedHookFinalPlan['projection']['handlerOrder'] = [];
+  for (const selection of input.selections) {
+    const loaded = input.loadedPlugins.get(selection.id);
+    if (!loaded || 'missing' in loaded || 'corrupt' in loaded) {
+      reviewPlugins.push({ id: selection.id, revision: null, scope: null, integrity: loaded && 'corrupt' in loaded ? 'corrupt' : 'missing', constituents: [], inventory: [] });
+      continue;
+    }
+    reviewPlugins.push({ id: loaded.id, revision: loaded.revision, scope: loaded.payload.scope.kind,
+      integrity: loaded.children.some(child => 'corrupt' in child) ? 'corrupt' : 'verified',
+      constituents: loaded.payload.constituents.map(child => ({ ...child })), inventory: reviewInventory(loaded.payload.inventoryFiles) });
+    const source = loaded.payload.provenance;
+    provenance.push({ pluginId: loaded.id, format: source.format, importerVersion: source.importerVersion,
+      manifestSha256: source.manifestSha256, sourceSnapshotSha256: source.sourceSnapshotSha256,
+      repositoryUrl: source.repositoryUrl ?? null, commit: source.commit ?? null });
+    for (const constituent of loaded.payload.constituents) {
+      const child = loaded.children.find(item => item.constituent.key === constituent.key);
+      if (!child || 'corrupt' in child) continue;
+      const excluded = selection.excludedConstituents.includes(constituent.key), selected = selection.enabled && !excluded;
+      if (child.kind === 'mcp') reviewMcps.push({ id: `${loaded.id}:${constituent.key}`, revision: constituent.revision, origin: 'bundled',
+        serverKey: child.payload.serverKey, transport: child.payload.transport, definitionSha256: canonicalHash(child.payload),
+        envNames: [...new Set([...Object.keys(child.payload.env ?? {}), ...(child.payload.envVars ?? [])])].sort(),
+        selected, excluded, route: 'installation_route_disabled' });
+      if (child.kind === 'hook') handlerOrder.push({ pluginId: loaded.id, constituentKey: constituent.key, event: child.payload.event,
+        nativeMapping: nativeHookEvent(target.provider, child.payload.event), sourceContract: child.payload.sourceContract,
+        commandSha256: canonicalHash(child.payload.command ?? null), argsSha256: canonicalHash(child.payload.args ?? []),
+        contractSha256: canonicalHash(hookExecutionSemantics(child.payload)), matcher: child.payload.matcher ?? { language: 'all' },
+        timeoutSeconds: child.payload.timeoutSeconds ?? 30, asynchronous: child.payload.async === true,
+        cwd: child.payload.cwdPolicy ?? 'bundle-root', envNames: child.payload.envVars ?? [], selected, excluded });
+    }
+  }
+  const hookReviewPlan = finalPlanReviewSnapshot({ target, provenance,
+    selections: input.selections.map(selection => ({ id: selection.id, enabled: selection.enabled, excludedConstituents: [...selection.excludedConstituents] })),
+    plugins: reviewPlugins,
+    projection: { instructions: { destination: instructionsFile, ...reviewText(renderedInstructions),
+      order: blocks.map(block => ({ id: block.id, revision: block.revision, ...reviewText(block.content) })) },
+      skills: skills.map(skill => ({ id: skill.id, revision: skill.revision, destination: `${skillsRoot}/${skill.content.skillName}`, files: reviewInventory(skill.content.files) })),
+      mcps: reviewMcps, handlerOrder, blocked, reasonCodes: reasons.map(reason => reason.code) },
+    protectedComposition: protectedCompositionContract(target.provider),
+    nativeIsolation: { version: 1, strategy: 'isolate-or-refuse', reload: 'recheck-every-launch-resume-dispatch',
+      effectiveRuntime: target.runtime, hostWitness: 'required-host-only' },
+  }, digest);
+
   return {
+    hookReviewPlan,
     summary,
     blocks,
     skills,

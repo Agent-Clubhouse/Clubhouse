@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalInventory, canonicalExecutionPlan } from './execution-plan';
 import { planManagedPluginProjection, type CanonicalProjectionInput, type LoadedPluginBundle } from './projection';
 import { hookInput } from './__fixtures__/plugin-hooks';
+import { isHookFinalPlan } from '../../../shared/remote-managed-hooks';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 
 function projectionInput(): CanonicalProjectionInput {
@@ -20,6 +21,23 @@ describe('one domain-separated complete execution plan', () => {
     expect(preview.executionPlanDigest).toBe(preview.summary.executionPlanDigest);
     expect(Object.isFrozen(preview.executionPlanDigest)).toBe(true);
     expect(planManagedPluginProjection(input).executionPlanDigest).toEqual(preview.executionPlanDigest);
+  });
+  it('projects all selected plugin inventories and the final plan without host bindings', () => {
+    const input = projectionInput(), before = planManagedPluginProjection(input), first = input.loadedPlugins.get('plugin') as LoadedPluginBundle;
+    const other: LoadedPluginBundle = { ...first, id: 'other', name: 'Other', payload: { ...first.payload, inventoryFiles: [{ path: 'data.json', content: 'first' }] } };
+    const loadedPlugins = new Map(input.loadedPlugins); loadedPlugins.set('other', other);
+    const both = { ...input, loadedPlugins, selections: [...input.selections, { id: 'other', enabled: true, excludedConstituents: ['guard'] }] };
+    const planned = planManagedPluginProjection(both);
+    expect(isHookFinalPlan(planned.hookReviewPlan)).toBe(true);
+    expect(planned.hookReviewPlan.plugins.map(plugin => plugin.id)).toEqual(['plugin', 'other']);
+    expect(planned.hookReviewPlan.selections[1]).toEqual(both.selections[1]);
+    other.payload.inventoryFiles[0].content = 'changed support configuration';
+    const changed = planManagedPluginProjection(both);
+    expect(changed.executionPlanDigest).not.toEqual(planned.executionPlanDigest);
+    expect(changed.hookReviewPlan.plugins[1].inventory).not.toEqual(planned.hookReviewPlan.plugins[1].inventory);
+    expect(changed.hookReviewPlan.digestContext.proposed).toEqual(changed.executionPlanDigest);
+    expect(before.hookReviewPlan.protectedComposition).toMatchObject({ mandatoryFirst: true, callbackCredentials: 'host-only' });
+    expect(JSON.stringify(planned.hookReviewPlan)).not.toContain(input.admissionBinding!.externalBindingsGeneration);
   });
   it('includes non-executable data bytes, modes, exclusions and source IO fields', () => {
     const input = projectionInput(), original = planManagedPluginProjection(input).executionPlanDigest;

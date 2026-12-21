@@ -19,7 +19,39 @@ export interface ManagedHookStatus {
   reviewId: string | null;
   expiresAt: number | null;
 }
+/** Safe review projection of the complete canonical plan; never a host admission binding. */
+export interface ManagedHookReviewFile {
+  path: string; sha256: string; bytes: number; executable: boolean; mode: '0400' | '0500';
+}
+export interface ManagedHookFinalPlan {
+  version: 1;
+  target: { provider: string; runtime: string; platform: string; adapterVersion: number };
+  digestContext: { previous: ExecutionPlanDigest | null; proposed: ExecutionPlanDigest };
+  provenance: Array<{ pluginId: string; format: 'claude-code' | 'antigravity' | 'clubhouse'; importerVersion: number;
+    manifestSha256: string; sourceSnapshotSha256: string; repositoryUrl: string | null; commit: string | null }>;
+  selections: Array<{ id: string; enabled: boolean; excludedConstituents: string[] }>;
+  plugins: Array<{ id: string; revision: number | null; scope: 'app' | 'project' | null; integrity: 'verified' | 'missing' | 'corrupt';
+    constituents: Array<{ key: string; kind: 'skill' | 'rule' | 'mcp' | 'hook'; assetId: string; revision: number; sha256: string }>;
+    inventory: ManagedHookReviewFile[] }>;
+  projection: {
+    instructions: { destination: string; bytes: number; sha256: string; order: Array<{ id: string; revision: number; bytes: number; sha256: string }> };
+    skills: Array<{ id: string; revision: number; destination: string; files: ManagedHookReviewFile[] }>;
+    mcps: Array<{ id: string; revision: number; origin: 'standalone' | 'bundled'; serverKey: string; transport: 'stdio' | 'http' | 'sse';
+      definitionSha256: string; envNames: string[]; selected: boolean; excluded: boolean; route: 'ordinary' | 'installation_route_disabled' }>;
+    handlerOrder: Array<{ pluginId: string; constituentKey: string; event: HookAssetPayload['event']; nativeMapping: string | null;
+      sourceContract: HookAssetPayload['sourceContract']; commandSha256: string; argsSha256: string; contractSha256: string;
+      matcher: NonNullable<HookAssetPayload['matcher']>; timeoutSeconds: number; asynchronous: boolean;
+      cwd: 'bundle-root' | 'worktree'; envNames: string[]; selected: boolean; excluded: boolean }>;
+    blocked: boolean; reasonCodes: string[];
+  };
+  protectedComposition: { version: string; provider: string; mandatoryFirst: true; pluginCanReplace: false; pluginCanExclude: false;
+    pluginCanOverwriteArray: false; callbackCredentials: 'host-only'; permissionEvent: string | null; mandatoryHandlers: string[];
+    statusIsPermissionEnforcement: false; failure: 'deny'; cleanup: 'ownership-receipt-only' };
+  nativeIsolation: { version: 1; strategy: 'isolate-or-refuse'; reload: 'recheck-every-launch-resume-dispatch';
+    effectiveRuntime: string; hostWitness: 'required-host-only' };
+}
 export interface ManagedHookReview {
+  finalPlan: ManagedHookFinalPlan;
   status: ManagedHookStatus;
   event: HookAssetPayload['event'];
   cadence: string;

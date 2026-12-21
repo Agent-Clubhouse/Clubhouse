@@ -10,30 +10,18 @@ import { HOOK_RUNNER_GENERATION } from '../../orchestrators/managed-hook-contrac
 import { hookInput, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
 import type { HookInvocationOutcome } from '../../../shared/managed-hook-types';
 
-let root: string;
-let staging: PluginHookStaging;
-let backend: ConfinedHookBackend;
-let seen: Parameters<ConfinedHookBackend['execute']>[0] | undefined;
-let stdout: string;
-let stderr: string;
-beforeEach(() => {
-  root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'managed-hook-test-')); fs.chmodSync(root, 0o700);
-  staging = new PluginHookStaging(root); seen = undefined; stdout = '{"decision":"allow"}'; stderr = '';
-  backend = { generation: HOOK_RUNNER_GENERATION, interpreter: 'node', executableBinding: hookInput().binding.runner, assertCurrent: () => {},
-    async execute(input, _signal, output) { seen = input; output('stdout', Buffer.from(stdout)); output('stderr', Buffer.from(stderr)); return { exitCode: 0, terminated: true }; } };
+it.runIf(process.platform === 'win32')('refuses production Windows staging before filesystem access', () => {
+  expect(() => new PluginHookStaging('not-a-host-anchor')).toThrow('unsupported on this platform');
 });
-afterEach(() => { vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }); });
-async function run(overrides: Partial<Parameters<PluginHookRunner['dispatch']>[0]> = {}) {
-  const input = hookInput(), stage = staging.stage(input.digest, input.inventory, input.current), outcomes: HookInvocationOutcome[] = [];
-  try {
-  const result = await new PluginHookRunner(staging, backend).dispatch({ digest: input.digest, stage, hook: input.hook,
-    runnerBinding: input.binding.runner, matcher: { language: 'all' }, env: {}, event: { event: input.hook.event, toolName: 'Bash' },
-    signal: new AbortController().signal, current: input.current, outcome: value => outcomes.push(value), ...overrides });
-  return { result, outcomes };
-  } finally { staging.retire(stage); }
-}
 
-describe('private immutable staging and confined host runner', () => {
+describe.runIf(process.platform !== 'win32')('POSIX private immutable staging', () => {
+  let root: string;
+  let staging: PluginHookStaging;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'managed-hook-test-')); fs.chmodSync(root, 0o700);
+    staging = new PluginHookStaging(root);
+  });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
   it('shares the same digest object and stages all supporting data with read-only handles', () => {
     const input = hookInput(), receipt = staging.stage(input.digest, input.inventory, input.current);
     expect(receipt.executionPlanDigest).toBe(input.digest);
@@ -68,6 +56,58 @@ describe('private immutable staging and confined host runner', () => {
     fs.chmodSync(root, 0o755);
     expect(() => staging.stage(input.digest, input.inventory, input.current)).toThrow('anchor changed');
   });
+  it('keeps staged script/support bytes immutable across source pull/checkout edits', () => {
+    const input = hookInput(), receipt = staging.stage(input.digest, input.inventory, input.current);
+    input.inventory = input.inventory.map(file => ({ ...file, content: 'new repository checkout bytes' }));
+    staging.verify(receipt);
+    staging.withVerifiedSnapshot(receipt, snapshot => {
+      const support = snapshot.files.find(file => file.relative === 'support/config.json')!;
+      const bytes = Buffer.alloc(14); fs.readSync(support.fd, bytes, 0, bytes.length, 0);
+      expect(bytes.toString('utf8')).toContain('"deny":false');
+    });
+    staging.retire(receipt);
+  });
+  it('preserves mandatory checks across registration, disable, resume and in-flight revocation', async () => {
+    const backend: ConfinedHookBackend = { generation: HOOK_RUNNER_GENERATION, interpreter: 'node', executableBinding: hookInput().binding.runner,
+      assertCurrent: () => {}, async execute(_input, _signal, output) { output('stdout', Buffer.from('{"decision":"allow"}')); return { exitCode: 0, terminated: true }; } };
+    const input = hookInput(), ledger = new PluginHookGovernance(TEST_HOOK_EVIDENCE), proposal = ledger.propose(input, 'human');
+    ledger.review(input, 'human', proposal.reviewId!, input.digest.sha256); ledger.approve(input, 'human', proposal.reviewId!, input.digest.sha256);
+    const execution = new PluginHookExecution(ledger, staging, new PluginHookRunner(staging, backend));
+    execution.register(input);
+    let checks = 0, accounted = 0;
+    const mandatory = async () => { checks++; return 'allow' as const; }, account = async () => { accounted++; };
+    expect(await execution.dispatch(input, { event: input.hook.event }, {}, mandatory, account)).toBe('allow');
+    execution.retire(input);
+    expect(await execution.dispatch(input, { event: input.hook.event }, {}, mandatory, account)).toBe('deny');
+    expect(checks).toBe(2); expect(accounted).toBe(2);
+    expect(() => execution.register(input)).toThrow('no current admission');
+    expect(new PluginHookGovernance(TEST_HOOK_EVIDENCE).status(input).state).toBe('unapproved');
+  });
+});
+
+describe('platform-independent confined runner contracts', () => {
+  let backend: ConfinedHookBackend;
+  let seen: Parameters<ConfinedHookBackend['execute']>[0] | undefined;
+  let stdout: string;
+  let stderr: string;
+  beforeEach(() => {
+    seen = undefined; stdout = '{"decision":"allow"}'; stderr = '';
+    backend = { generation: HOOK_RUNNER_GENERATION, interpreter: 'node', executableBinding: hookInput().binding.runner, assertCurrent: () => {},
+      async execute(input, _signal, output) { seen = input; output('stdout', Buffer.from(stdout)); output('stderr', Buffer.from(stderr)); return { exitCode: 0, terminated: true }; } };
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  async function run(overrides: Partial<Parameters<PluginHookRunner['dispatch']>[0]> = {}) {
+    const input = hookInput(), stage = { id: 'verified-fixture', executionPlanDigest: input.digest }, outcomes: HookInvocationOutcome[] = [];
+    // The injected native snapshot contract has no filesystem or platform effects.
+    const snapshots: Pick<PluginHookStaging, 'verify' | 'withVerifiedSnapshot'> = {
+      verify(candidate) { if (candidate !== stage) throw new Error('Unexpected snapshot receipt.'); },
+      withVerifiedSnapshot(candidate, use) { this.verify(candidate); return use({ root: 'verified-fixture', files: [] }); },
+    };
+    const result = await new PluginHookRunner(snapshots, backend).dispatch({ digest: input.digest, stage, hook: input.hook,
+      runnerBinding: input.binding.runner, matcher: { language: 'all' }, env: {}, event: { event: input.hook.event, toolName: 'Bash' },
+      signal: new AbortController().signal, current: input.current, outcome: value => outcomes.push(value), ...overrides });
+    return { result, outcomes };
+  }
   it('runs only the exact pinned backend with closed stdin, scrubbed env and native caps', async () => {
     expect((await run()).result).toBe('observe');
     expect(seen).toMatchObject({ executableBinding: hookInput().binding.runner, env: {}, network: 'denied', filesystem: 'snapshot-read-only', processTree: 'bounded',
@@ -117,17 +157,6 @@ describe('private immutable staging and confined host runner', () => {
     live = false; await vi.advanceTimersByTimeAsync(HOOK_RESOURCE_LIMITS.witnessIntervalMs + 1);
     expect((await pending).result).toBe('cancelled');
   });
-  it('keeps staged script/support bytes immutable across source pull/checkout edits', () => {
-    const input = hookInput(), receipt = staging.stage(input.digest, input.inventory, input.current);
-    input.inventory = input.inventory.map(file => ({ ...file, content: 'new repository checkout bytes' }));
-    staging.verify(receipt);
-    staging.withVerifiedSnapshot(receipt, snapshot => {
-      const support = snapshot.files.find(file => file.relative === 'support/config.json')!;
-      const bytes = Buffer.alloc(14); fs.readSync(support.fd, bytes, 0, bytes.length, 0);
-      expect(bytes.toString('utf8')).toContain('"deny":false');
-    });
-    staging.retire(receipt);
-  });
   it('refuses home/external/shell scripts, worktree cwd and environment injection', () => {
     const hook = hookInput().hook;
     for (const command of ['/bin/sh', '~/node', 'node guard.js', '$(curl)', 'node;evil']) expect(() => hookScript({ ...hook, command })).toThrow();
@@ -137,18 +166,5 @@ describe('private immutable staging and confined host runner', () => {
     for (const name of ['CLUBHOUSE_API_TOKEN', 'ANNEX_AUTH', 'PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'HOME']) expect(() => hookEnvironment([name], { [name]: 'value' })).toThrow();
     expect(hookEnvironment(['LANGUAGE'], { LANGUAGE: 'en', CLUBHOUSE_CALLBACK_TOKEN: 'private' })).toEqual({ LANGUAGE: 'en' });
   });
-  it('preserves mandatory checks across registration, disable, resume and in-flight revocation', async () => {
-    const input = hookInput(), ledger = new PluginHookGovernance(TEST_HOOK_EVIDENCE), proposal = ledger.propose(input, 'human');
-    ledger.review(input, 'human', proposal.reviewId!, input.digest.sha256); ledger.approve(input, 'human', proposal.reviewId!, input.digest.sha256);
-    const execution = new PluginHookExecution(ledger, staging, new PluginHookRunner(staging, backend));
-    execution.register(input);
-    let checks = 0, accounted = 0;
-    const mandatory = async () => { checks++; return 'allow' as const; }, account = async () => { accounted++; };
-    expect(await execution.dispatch(input, { event: input.hook.event }, {}, mandatory, account)).toBe('allow');
-    execution.retire(input);
-    expect(await execution.dispatch(input, { event: input.hook.event }, {}, mandatory, account)).toBe('deny');
-    expect(checks).toBe(2); expect(accounted).toBe(2);
-    expect(() => execution.register(input)).toThrow('no current admission');
-    expect(new PluginHookGovernance(TEST_HOOK_EVIDENCE).status(input).state).toBe('unapproved');
-  });
+
 });

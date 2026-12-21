@@ -1,17 +1,25 @@
 import type { HookTupleEvidence } from '../../../orchestrators/managed-hook-contract';
-import { HOOK_COMPOSITION_GENERATION, HOOK_RUNNER_GENERATION, protectedCompositionContract } from '../../../orchestrators/managed-hook-contract';
-import { canonicalExecutionPlan, canonicalInventory, hookExecutionSemantics } from '../execution-plan';
+import { HOOK_COMPOSITION_GENERATION, HOOK_RUNNER_GENERATION } from '../../../orchestrators/managed-hook-contract';
+import { canonicalHash } from '../../asset-catalog/canonical-hash';
+import { planManagedPluginProjection, type LoadedPluginBundle, type StandaloneBlockInput } from '../projection';
 import type { PluginHookInput } from '../plugin-hook-governance';
 
 export const TEST_HOOK_EVIDENCE: HookTupleEvidence[] = [{ provider: 'claude-code', event: 'permission.request', runtime: 'terminal', platform: 'darwin',
   sourceContract: 'clubhouse', asynchronous: false, inputContract: 'closed-event-tool-name-v1', outputContract: 'decision-v1', toolDialect: 'clubhouse', toolIdentityMap: {},
   adapterGeneration: 'fixture-shim-v1', confinementGeneration: HOOK_RUNNER_GENERATION, compositionGeneration: HOOK_COMPOSITION_GENERATION,
   nativeApproval: true, mandatoryChecks: true, isolationThroughReload: true }];
-export function planHook(input: PluginHookInput): PluginHookInput {
-  return { ...input, digest: canonicalExecutionPlan({ target: input.target, selections: [{ id: input.pluginId, enabled: input.enabled, excluded: input.excluded }],
-    plugins: { id: input.pluginId, key: input.constituentKey, inventory: canonicalInventory(input.inventory), hook: hookExecutionSemantics(input.hook) },
-    standalone: {}, projection: { evidence: TEST_HOOK_EVIDENCE }, composition: protectedCompositionContract(input.target.provider),
-    nativeIsolation: input.binding.nativeIsolation, admissionBinding: input.binding }) };
+export function planHook(input: Omit<PluginHookInput, 'finalPlan'> & { finalPlan?: PluginHookInput['finalPlan'] },
+  standaloneBlocks: readonly StandaloneBlockInput[] = []): PluginHookInput {
+  const constituent = { key: input.constituentKey, kind: 'hook' as const, assetId: 'guard-child', revision: 1, sha256: canonicalHash(input.hook) };
+  const bundle: LoadedPluginBundle = { id: input.pluginId, name: 'Fixture', revision: 1, payload: {
+    schemaVersion: 1, scope: { kind: 'app' }, description: '', constituents: [constituent], inventoryFiles: [...input.inventory],
+    bundleSha256: canonicalHash(input.inventory), provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'fixture',
+      manifestSha256: canonicalHash('manifest'), sourceSnapshotSha256: canonicalHash(input.inventory) } },
+    children: [{ constituent, kind: 'hook', name: 'Guard', payload: input.hook }] };
+  const plan = planManagedPluginProjection({ standaloneBlocks, standaloneSkills: [], standaloneMcps: [],
+    selections: [{ id: input.pluginId, enabled: input.enabled, excludedConstituents: input.excluded ? [input.constituentKey] : [] }],
+    loadedPlugins: new Map([[input.pluginId, bundle]]), target: input.target, admissionBinding: input.binding });
+  return { ...input, digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan };
 }
 export function hookInput(): PluginHookInput {
   return planHook({ pluginId: 'plugin', constituentKey: 'guard', digest: { version: 1, algorithm: 'sha256', sha256: '0'.repeat(64) },

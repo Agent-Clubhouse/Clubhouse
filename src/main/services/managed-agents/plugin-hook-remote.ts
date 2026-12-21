@@ -1,6 +1,6 @@
 /** Bounded private inspection transport. Issued content proofs are single-use and original-human scoped. */
 import { randomUUID, createHash } from 'node:crypto';
-import { HOOK_REMOTE_LIMITS, isRemoteHookRequest, type RemoteHookRequest, type RemoteHookReply } from '../../../shared/remote-managed-hooks';
+import { HOOK_REMOTE_LIMITS, isHookReview, isRemoteHookRequest, type RemoteHookRequest, type RemoteHookReply } from '../../../shared/remote-managed-hooks';
 import { MANAGED_HOOK_CAPABILITIES, type ManagedHookRequest, type ManagedHookReview, type ManagedHookStatus } from '../../../shared/managed-hook-types';
 
 export interface RemoteHookHost {
@@ -55,6 +55,8 @@ export class PluginHookRemote {
     }
     const response = await host.action(action); current();
     if (request.action === 'review' && response.review) {
+      if (!isHookReview(response.review) || response.review.status.executionPlanDigest.sha256 !== request.expectedDigest
+        || response.review.status.reviewId !== request.reviewId) return answer({ error: 'invalid' });
       const bytes = Buffer.from(JSON.stringify(response.review), 'utf8');
       const total = [...this.inspections.values()].reduce((size, row) => size + row.bytes.length, 0);
       if (bytes.length > HOOK_REMOTE_LIMITS.reviewBytes || total + bytes.length > HOOK_REMOTE_LIMITS.totalBytes || this.inspections.size >= HOOK_REMOTE_LIMITS.sessions) return answer({ error: 'unavailable' });

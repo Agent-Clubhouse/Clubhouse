@@ -101,7 +101,10 @@ export function PluginHookReviewPanel({ projectPath, agentId, pluginId, remote, 
       <Button disabled={busy || disabled || !status.reviewId} onClick={() => void act(status, 'revoke')}>Revoke hook approval</Button>
       <Button disabled={busy || disabled || status.state !== 'reviewed'} onClick={() => void act(status, 'cancel')}>Cancel hook review</Button>
     </div>)}
-    {review && <div role="region" aria-label="Complete inert hook plan"><p>Complete command, scripts, inventory, restrictions and digest:</p>
+    {review && <div role="region" aria-label="Complete inert hook plan">
+      <p>Target: {review.finalPlan.target.provider} / {review.finalPlan.target.runtime} / {review.finalPlan.target.platform}</p>
+      <p className="font-mono break-all">Previous plan: {review.finalPlan.digestContext.previous?.sha256 ?? 'No prior review'} · Proposed plan: {review.finalPlan.digestContext.proposed.sha256}</p>
+      <p>Complete final plan, provenance, ordered selections/exclusions, projection, protected composition, native isolation, command, scripts and restrictions:</p>
       <pre className="whitespace-pre-wrap break-all select-text">{JSON.stringify(review, null, 2)}</pre></div>}
   </section>;
 }

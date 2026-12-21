@@ -1,18 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PluginHookRemote, type RemoteHookHost } from './plugin-hook-remote';
 import { PluginHookGovernance } from './plugin-hook-governance';
-import { hookInput, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
-import { HOOK_REMOTE_LIMITS, isRemoteHookReply, type RemoteHookRequest } from '../../../shared/remote-managed-hooks';
+import { hookInput, planHook, TEST_HOOK_EVIDENCE } from './__fixtures__/plugin-hooks';
+import { HOOK_REMOTE_LIMITS, isRemoteHookReply, isHookReview, type RemoteHookRequest } from '../../../shared/remote-managed-hooks';
 
 let clock: number;
 let remote: PluginHookRemote;
 let host: RemoteHookHost;
 let ledger: PluginHookGovernance;
 let live: boolean;
-const input = hookInput(), owner = 'paired-human', target = 'registered:agent';
+let input: ReturnType<typeof hookInput>;
+const owner = 'paired-human', target = 'registered:agent';
 const current = () => { if (!live) throw new Error('private native authority'); };
 beforeEach(() => {
-  clock = 1000; live = true; remote = new PluginHookRemote(() => clock); ledger = new PluginHookGovernance(TEST_HOOK_EVIDENCE, () => clock);
+  input = hookInput(); clock = 1000; live = true; remote = new PluginHookRemote(() => clock); ledger = new PluginHookGovernance(TEST_HOOK_EVIDENCE, () => clock);
   host = { status: async () => [ledger.status(input)], action: async request => {
     current();
     if (request.action === 'propose') return { status: ledger.propose(input, owner) };
@@ -53,6 +54,33 @@ describe('bounded target-host Annex Needs you parity', () => {
     const approve: RemoteHookRequest = { ...request, action: 'approve', inspectionId: inspection.id, contentProof: proof };
     expect((await remote.request(owner, target, approve, host, current)).status!.state).toBe('approved');
     expect((await remote.request(owner, target, approve, host, current)).error).toBe('stale');
+  });
+  it('transports the changed complete final plan when a standalone instruction changes', async () => {
+    const block = { id: 'standalone', name: 'Instructions', builtin: false, revision: 1, content: 'First instruction' };
+    input = planHook(input, [block]);
+    const first = await proposeReview();
+    const inspect = async (issued: Awaited<ReturnType<typeof proposeReview>>) => {
+      const chunks: Buffer[] = []; let offset = 0;
+      while (offset < issued.inspection.size) {
+        const reply = await remote.request(owner, target, { ...issued.request, action: 'chunk', inspectionId: issued.inspection.id, offset }, host, current);
+        expect(isRemoteHookReply(reply)).toBe(true);
+        chunks.push(Buffer.from(reply.chunk!.data, 'base64')); offset = reply.chunk!.nextOffset;
+      }
+      const review: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (!isHookReview(review)) throw new Error('Missing complete final plan.');
+      return review;
+    };
+    const before = await inspect(first), priorDigest = input.digest;
+    input = planHook(input, [{ ...block, revision: 2, content: 'Changed standalone instruction' }]);
+    const next = await proposeReview(), after = await inspect(next);
+    expect(input.digest).not.toEqual(priorDigest);
+    expect(after.finalPlan.projection.instructions.sha256).not.toBe(before.finalPlan.projection.instructions.sha256);
+    expect(after.finalPlan.projection.instructions.order[0].revision).toBe(2);
+    expect(after.finalPlan.digestContext).toEqual({ previous: priorDigest, proposed: input.digest });
+    expect(after.files).toEqual(before.files);
+    expect((await remote.request(owner, target, { ...first.request, action: 'chunk', inspectionId: first.inspection.id, offset: first.inspection.size }, host, current)).error).toBe('stale');
+    expect(JSON.stringify(next.inspection)).not.toContain('finalPlan');
+    expect(JSON.stringify(after.finalPlan)).not.toContain(input.binding.externalBindingsGeneration);
   });
   it('isolates owners/targets and checks expiry, cancellation, revocation and live authority', async () => {
     const { request, inspection } = await proposeReview();

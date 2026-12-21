@@ -1,6 +1,6 @@
 /** Host-owned semantic contracts, distinct from status-hook availability. */
 import type { HookAssetPayload } from '../../shared/asset-catalog-types';
-import { MANAGED_HOOK_EVENTS, type ManagedHookEvent } from '../../shared/managed-hook-types';
+import { MANAGED_HOOK_EVENTS, type ManagedHookEvent, type ManagedHookFinalPlan } from '../../shared/managed-hook-types';
 import { ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 
 export const HOOK_COMPOSITION_GENERATION = 'protected-composition-v1';
@@ -74,7 +74,7 @@ export function combineHookDecision(host: HostHookDecision, plugin: PluginHookDe
   if (host !== 'allow') return host;
   return plugin === 'observe' || plugin === 'allow' ? 'allow' : 'deny';
 }
-export function protectedCompositionContract(provider: string) {
+export function protectedCompositionContract(provider: string): ManagedHookFinalPlan['protectedComposition'] {
   return { version: HOOK_COMPOSITION_GENERATION, provider, mandatoryFirst: true, pluginCanReplace: false,
     pluginCanExclude: false, pluginCanOverwriteArray: false, callbackCredentials: 'host-only',
     permissionEvent: nativeHookEvent(provider, 'permission.request'),

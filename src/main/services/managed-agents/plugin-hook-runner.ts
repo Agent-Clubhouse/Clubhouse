@@ -53,7 +53,7 @@ export function hookScript(hook: HookAssetPayload): { script: string; args: stri
   return { script, args };
 }
 export class PluginHookRunner {
-  constructor(private readonly staging: PluginHookStaging, private readonly backend: ConfinedHookBackend | null) {}
+  constructor(private readonly staging: Pick<PluginHookStaging, 'verify' | 'withVerifiedSnapshot'>, private readonly backend: ConfinedHookBackend | null) {}
   async dispatch(input: {
     digest: ExecutionPlanDigest; stage: HookStageReceipt; hook: HookAssetPayload; env: Readonly<Record<string, string>>;
     runnerBinding: string; matcher: NonNullable<HookAssetPayload['matcher']>;
