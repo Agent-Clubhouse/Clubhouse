@@ -26,7 +26,7 @@ const changeOperation = operations.find(operation => operation.request)!;
 const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({ annexServer, annexSettings, annexTls });
 suiteTls.credentials = suiteCredentials;
 let service: HostAvailabilityService;
-let effect: ReturnType<typeof vi.fn>;
+let effect: ReturnType<typeof vi.fn<(type: 'prevent-app-suspension') => number>>;
 
 function input() {
   return { version: 1, expectedRevision: service.read().revision, key: 'keepAwake', value: true };
