@@ -14,6 +14,7 @@ import type { AgentSleepInfo } from '../../../shared/types';
 import {
   ActionsEngine,
   MAX_QUEUED_RUNS,
+  REMOTE_RECONNECT_GRACE_MS,
   type EngineFacts,
   type EngineHooks,
   type EngineState,
@@ -562,7 +563,7 @@ describe('stall delivery details (#5508)', () => {
     const h = deliveryHarness({ waiting: new Set(['lead']) });
     h.engine.start();
     for (const [event, delaySeconds] of [['agent.waiting', 0], ['agent.error', 1]] as const) {
-      h.engine.create({ trigger: { kind: 'event', event, source: { kind: 'agent', agentId: 'lead' }, ...(delaySeconds && { delaySeconds }) }, steps: [{ kind: 'message', agentId: 'pm', text: 'Triage' }] }, user);
+      h.engine.create({ trigger: { kind: 'event', event, source: { kind: 'agent', agentId: 'lead' }, ...(delaySeconds ? { delaySeconds } : {}) }, steps: [{ kind: 'message', agentId: 'pm', text: 'Triage' }] }, user);
     }
     h.event({ type: 'agent.waiting', agentId: 'lead', via: 'chat', reason: 'question', pendingQuestion: question });
     h.event({ type: 'agent.error', agentId: 'lead', via: 'chat', message: 'oops' });
@@ -1070,7 +1071,7 @@ describe('quick agent Action sources', () => {
     expect(rights.checkStep(owner, { kind: 'message', agentId: 'pm', text: 'Not allowed' })).toContain('agent.message');
     h.engine.start();
     const action = h.engine.create({
-      trigger: { kind: 'event', event: 'agent.quick_finished', source: { kind: 'project', projectId: 'p1' }, ...(delaySeconds && { delaySeconds }) },
+      trigger: { kind: 'event', event: 'agent.quick_finished', source: { kind: 'project', projectId: 'p1' }, ...(delaySeconds ? { delaySeconds } : {}) },
       steps: [{ kind: 'wake', agentId: 'pm' }],
     }, owner);
     h.event({ ...finish, name });
@@ -4884,5 +4885,130 @@ describe('project delayed Actions enforce per-agent read permissions (#5502)', (
     expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: 'The source permission or read access is no longer available', trigger: { agentIds: [] } }]);
     expect(h.stepCalls).toHaveLength(0);
     h.engine.stop();
+  });
+});
+
+describe('paired computer downtime pauses remote countdowns (#5507)', () => {
+  const machine = 'aa:'.repeat(15) + 'aa';
+  const target = `worker@${machine}`;
+  const device = { id: machine, name: 'Laptop', kind: 'computer' } as const;
+  const agents = { [target]: { name: 'Worker', projectId: 'p1' }, lead: { name: 'Lead', projectId: 'p1' } };
+  it.each(['agent.idle', 'agent.no_progress', 'agent.waiting', 'agent.woke', 'agent.slept', 'agent.error'] as const)('preserves the exact %s remaining time and adds grace once, while local timers continue', async (kind) => {
+    const devices = new Map<string, boolean | undefined>([[machine, true]]);
+    const h = setup({ agents, devices, running: new Set(kind === 'agent.slept' ? ['lead'] : [target, 'lead']), waiting: new Set([target]), facts: { remoteIdle: () => true, remoteSleeping: () => kind === 'agent.slept' } });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: kind, source: { kind: 'agent', agentId: target }, delayMinutes: 5 }, steps: [notify] }, user);
+    if (kind === 'agent.error') h.event({ type: 'agent.error', agentId: target, via: 'hook', message: 'error' });
+    const local = h.engine.create({ trigger: { kind: 'event', event: 'agent.no_progress', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 }, steps: [notify] }, user);
+    await h.clock.advance(2 * MIN);
+    devices.set(machine, false);
+    h.event({ type: 'device.offline', device });
+    expect(h.saved.state.waits.find((wait) => wait.actionId === action.id)).toMatchObject({ pausedAt: START + 2 * MIN, pausedRemainingMs: 3 * MIN });
+    await h.clock.advance(30 * MIN);
+    h.event({ type: 'device.offline', device });
+    expect(h.history(action.id)).toEqual([]);
+    expect(h.history(local.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.saved.state.waits.find((wait) => wait.actionId === action.id)?.pausedRemainingMs).toBe(3 * MIN);
+    devices.set(machine, true);
+    h.event({ type: 'device.online', device });
+    const due = h.clock.t + 3 * MIN + REMOTE_RECONNECT_GRACE_MS;
+    expect(h.saved.state.waits.find((wait) => wait.actionId === action.id)?.dueAt).toBe(due);
+    h.event({ type: 'device.online', device });
+    expect(h.saved.state.waits.find((wait) => wait.actionId === action.id)?.dueAt).toBe(due);
+    await h.clock.advance(3 * MIN + REMOTE_RECONNECT_GRACE_MS - 1);
+    expect(h.history(action.id)).toEqual([]);
+    await h.clock.advance(1);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+    h.engine.stop();
+  });
+  it('keeps paused waits paused over restart/unknown presence and cancels an idle state cleared by a fresh snapshot', async () => {
+    const devices = new Map<string, boolean | undefined>([[machine, true]]);
+    const h = setup({ agents, devices, running: new Set([target]), facts: { remoteIdle: () => true } });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: target }, delayMinutes: 5 }, steps: [notify] }, user);
+    await h.clock.advance(2 * MIN);
+    devices.set(machine, false);
+    h.event({ type: 'device.offline', device });
+    h.engine.stop();
+    const restored = setup({ agents, devices, actions: h.saved.actions, state: JSON.parse(JSON.stringify(h.saved.state)), start: h.clock.t + 60 * MIN, running: new Set([target]), facts: { remoteIdle: () => false } });
+    restored.engine.start();
+    expect(restored.saved.state.waits[0].pausedRemainingMs).toBe(3 * MIN);
+    devices.set(machine, undefined);
+    await restored.clock.advance(60 * MIN);
+    expect(restored.history(action.id)).toEqual([]);
+    expect(restored.saved.state.waits[0].pausedAt).toBeDefined();
+    devices.set(machine, true);
+    restored.event({ type: 'device.online', device });
+    restored.engine.handleRemoteAgentState(target, { status: 'running', detailed: 'working' });
+    await restored.clock.advance(10 * MIN);
+    expect(restored.history(action.id)).toEqual([]);
+    expect(restored.saved.state.waits).toEqual([]);
+    restored.engine.stop();
+  });
+  it('repairs a legacy unpaused remote wait while offline and restores already-online paused waits with grace', async () => {
+    const original = setup({ agents, devices: new Map([[machine, true]]), running: new Set([target]) });
+    original.engine.start();
+    const action = original.engine.create({ trigger: { kind: 'event', event: 'agent.woke', source: { kind: 'agent', agentId: target }, delayMinutes: 5 }, steps: [notify] }, user);
+    original.engine.stop();
+    const offline = setup({ agents, devices: new Map([[machine, false]]), actions: original.saved.actions, state: original.saved.state, start: START + MIN, running: new Set([target]) });
+    offline.engine.start();
+    expect(offline.saved.state.waits[0]).toMatchObject({ pausedAt: START + MIN, pausedRemainingMs: 4 * MIN });
+    offline.engine.stop();
+    const online = setup({ agents, devices: new Map([[machine, true]]), actions: offline.saved.actions, state: offline.saved.state, start: START + 60 * MIN, running: new Set([target]) });
+    online.engine.start();
+    expect(online.saved.state.waits[0].dueAt).toBe(online.clock.t + 4 * MIN + REMOTE_RECONNECT_GRACE_MS);
+    await online.clock.advance(4 * MIN + REMOTE_RECONNECT_GRACE_MS);
+    expect(online.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+    online.engine.stop();
+  });
+  it('waits for a current-connection snapshot before resuming, and never treats stale idle as fresh evidence', async () => {
+    const devices = new Map<string, boolean | undefined>([[machine, true]]);
+    let ready = true;
+    const h = setup({ agents, devices, running: new Set([target]), facts: { remoteIdle: () => true, remoteSnapshotReady: () => ready } });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: target }, delayMinutes: 5 }, steps: [notify] }, user);
+    await h.clock.advance(2 * MIN);
+    devices.set(machine, false);
+    ready = false;
+    h.event({ type: 'device.offline', device });
+    devices.set(machine, true);
+    h.event({ type: 'device.online', device });
+    await h.clock.advance(60 * MIN);
+    expect(h.history(action.id)).toEqual([]);
+    expect(h.saved.state.waits[0].pausedRemainingMs).toBe(3 * MIN);
+    ready = true;
+    h.engine.tick(); // The shared feed's accepted-snapshot callback.
+    expect(h.saved.state.waits[0].dueAt).toBe(h.clock.t + 3 * MIN + REMOTE_RECONNECT_GRACE_MS);
+    await h.clock.advance(3 * MIN + REMOTE_RECONNECT_GRACE_MS);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+    h.engine.stop();
+  });
+  it.each([0, 120])('consumes each device.offline notice once per stretch with a %s second delay, including restart', async (delaySeconds) => {
+    const devices = new Map<string, boolean | undefined>([[machine, false]]);
+    const h = setup({ devices });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'device.offline', source: { kind: 'device', deviceId: machine }, ...(delaySeconds ? { delaySeconds } : {}) }, steps: [notify] }, user);
+    h.event({ type: 'device.offline', device });
+    h.event({ type: 'device.offline', device });
+    await h.clock.advance(3 * MIN);
+    expect(h.stepCalls).toHaveLength(1);
+    h.event({ type: 'device.offline', device });
+    await h.clock.advance(3 * MIN);
+    expect(h.stepCalls).toHaveLength(1);
+    h.engine.stop();
+    const restored = setup({ devices, actions: h.saved.actions, state: JSON.parse(JSON.stringify(h.saved.state)), start: h.clock.t });
+    restored.engine.start();
+    restored.event({ type: 'device.offline', device });
+    await restored.clock.advance(3 * MIN);
+    expect(restored.stepCalls).toHaveLength(0);
+    devices.set(machine, true);
+    restored.event({ type: 'device.online', device });
+    devices.set(machine, false);
+    restored.event({ type: 'device.offline', device });
+    restored.event({ type: 'device.offline', device });
+    await restored.clock.advance(3 * MIN);
+    expect(restored.stepCalls).toHaveLength(1);
+    expect(restored.saved.state.offlineDevices?.[machine].notifiedActionIds).toEqual([action.id]);
+    restored.engine.stop();
   });
 });

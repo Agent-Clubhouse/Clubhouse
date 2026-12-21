@@ -50,7 +50,7 @@ import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { persistedBindingsRestored } from '../persisted-bindings';
 import { parseAgentAddress } from '../../../shared/agent-address';
-import { canonicalActionReference, remoteActionAgent, remoteMessageRefusal, sendRemoteActionMessage, currentRemoteReceipt } from './remote-targets';
+import { canonicalActionReference, remoteActionAgent, remoteActionState, remoteSnapshotReady, remoteActionConnected, remoteSourceRefusal, subscribeRemoteActionEvents, remoteMessageRefusal, sendRemoteActionMessage, currentRemoteReceipt } from './remote-targets';
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from '../clubhouse-mcp/orchestration-gate';
 import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
@@ -142,8 +142,11 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   remoteMessageTarget: (id) => !!remoteActionAgent(id),
   remoteDelivery: (owner, receipt) => currentRemoteReceipt(owner, getDispatcherAgentId() ?? undefined, receipt),
   // The Dispatcher counts as an agent here, so its subscriptions can message it (#3042).
-  agentExists: (id) => !!knownAgent(id) || isDispatcherAgentId(id),
-  isRunning: (id) => isAgentRunning(id),
+  agentExists: (id) => parseAgentAddress(id).machine ? !!remoteActionAgent(id) : !!knownAgent(id) || isDispatcherAgentId(id),
+  isRunning: (id) => parseAgentAddress(id).machine ? remoteActionState(id)?.status === 'running' : isAgentRunning(id),
+  remoteSnapshotReady,
+  remoteSleeping: (id) => ['sleeping', 'error'].includes(remoteActionState(id)?.status ?? ''),
+  remoteIdle: (id) => remoteActionState(id)?.status === 'running' && remoteActionState(id)?.detailed === 'idle',
   // Local queues and restart custody are in-memory. An absent runtime after app
   // relaunch is conclusive absence, so persisted waits must fail closed.
   isMessageStillQueued: (id, messageId) => {
@@ -154,6 +157,10 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   },
   sleepReason: (id) => isAgentRunning(id) ? undefined : lastSleepReason(id),
   isWaiting: (id) => {
+    if (parseAgentAddress(id).machine) {
+      const state = remoteActionState(id);
+      return state?.status === 'running' && ['needs_permission', 'waiting_input'].includes(state.detailed ?? '');
+    }
     const runtime = getAgentRuntime(id);
     // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
     // A second request can still be held open after the first was answered.
@@ -438,6 +445,7 @@ function broadcastChanged(): void {
 function createEngine(): ActionsEngine {
   const canStartAgents = (id: string) => isOrchestrationEnabled(id) || knownAgent(id)?.orchestrates === true;
   const rights = createGrantRights({
+    remoteSourceRefusal: (sender, target, event, deletionWitness) => sender && isDispatcherAgentId(sender) && !isDispatcherEnabled() ? 'The owning Dispatcher is off.' : remoteSourceRefusal(sender, target, event, deletionWitness),
     remoteMessageRefusal: (sender, target) => isDispatcherAgentId(sender) && !isDispatcherEnabled() ? 'The owning Dispatcher is off.' : remoteMessageRefusal(sender, target),
     agentName: facts.agentName,
     parentOf: facts.parentOf,
@@ -458,7 +466,7 @@ function createEngine(): ActionsEngine {
     },
     agentProjectPath: (id) => knownAgent(id)?.projectPath,
     projectPath: (id) => projectById(id)?.path,
-    isConnected: (from, to) => parseAgentAddress(to).machine ? remoteMessageRefusal(from, to) === null : bindingManager.getBindingsForAgent(from).some((b) => b.targetKind === 'agent' && b.targetId === to),
+    isConnected: (from, to) => parseAgentAddress(to).machine ? remoteActionConnected(from, to) : bindingManager.getBindingsForAgent(from).some((b) => b.targetKind === 'agent' && b.targetId === to),
     wakeOn: localConnectionWakeOn,
     // The Dispatcher's wires exist only while it is on, so an off Dispatcher reaches no one.
     dispatcherAgentId: () => getDispatcherAgentId() ?? undefined,
@@ -579,6 +587,9 @@ async function startActionsNow(): Promise<void> {
   powerMonitor.on('resume', onResume);
   unsubs.push(() => powerMonitor.removeListener('resume', onResume));
   engine.start();
+  unsubs.push(subscribeRemoteActionEvents((event, deletionWitness) => withoutGroupWriteScope(() => engine?.handleEvent(event, deletionWitness)),
+    (id, value) => withoutGroupWriteScope(() => engine?.handleRemoteAgentState(id, value)),
+    () => withoutGroupWriteScope(() => engine?.tick())));
   syncPresence();
   // A peer may have connected while persisted Actions were still loading.
   broadcastChanged();

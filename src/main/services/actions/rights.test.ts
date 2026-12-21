@@ -7,6 +7,8 @@ import { defaultGrants } from '../../../shared/default-grants';
 import { MAX_ACTIONS, createGrantRights } from './rights';
 
 let dispatcherId: string | undefined = 'disp';
+let remoteRefusal: string | null = 'Remote agent observation is unavailable.';
+let remoteConnected = false;
 let leadAccess: AccessLevel = 'full_access';
 const saved = new Map<string, AgentGrantChanges>();
 /** Connections with Wake it on, as "from>to" (#3215). */
@@ -14,9 +16,10 @@ const wakeOn = new Set<string>();
 const projectPaths: Record<string, string> = { p1: '/p1', p2: '/p2' };
 const agentProject = (id: string) => (id === 'other' ? 'p2' : 'p1');
 const rights = createGrantRights({
+  remoteSourceRefusal: () => remoteRefusal,
   agentName: (id) => ({ lead: 'release-lead', h1: 'helper-1', qa: 'qa', pm: 'pm' } as Record<string, string>)[id],
   parentOf: (id) => (id === 'h1' || id === 'quick-owned' ? 'lead' : undefined),
-  isConnected: (from, to) => (from === 'lead' && (to === 'pm' || to === 'other')) || (from === 'disp' && (to === 'lead' || to === 'pm')),
+  isConnected: (from, to) => (remoteConnected && to.includes('@')) || (from === 'lead' && (to === 'pm' || to === 'other')) || (from === 'disp' && (to === 'lead' || to === 'pm')),
   wakeOn: (from, to) => wakeOn.has(`${from}>${to}`),
   agentProjectId: agentProject,
   dispatcherAgentId: () => dispatcherId,
@@ -34,6 +37,8 @@ const rights = createGrantRights({
   projectPath: (id) => projectPaths[id],
 });
 beforeEach(() => {
+  remoteRefusal = 'Remote agent observation is unavailable.';
+  remoteConnected = false;
   leadAccess = 'full_access';
   dispatcherId = 'disp';
   saved.clear();
@@ -260,12 +265,12 @@ describe('how many actions', () => {
   });
 });
 
-it('refuses remote wake/sleep, user ownership and remote event sources explicitly', () => {
+it('refuses remote wake/sleep and fails closed without remote observation facts', () => {
   const agentId = `worker@${'aa:'.repeat(15)}aa`;
   expect(rights.checkStep(user, { kind: 'message', agentId, text: 'hi' })).toMatch(/agent or Dispatcher/);
   expect(rights.checkStep(lead, { kind: 'wake', agentId })).toMatch(/message steps/);
   expect(rights.checkStep(lead, { kind: 'sleep', agentId })).toMatch(/message steps/);
-  expect(rights.checkSource(user, watchAgent(agentId))).toMatch(/Remote event sources/);
+  expect(rights.checkSource(user, watchAgent(agentId))).toMatch(/Remote agent observation/);
 });
 
 // #3672: a member agent or a bound Dispatcher may watch its own board, as the board read tools allow.
@@ -331,5 +336,30 @@ describe('board sources for agent and Dispatcher owners (#3672)', () => {
   });
   it('steps that act as the group stay the group’s (control 11)', () => {
     expect(boardRights.checkStep(a, { kind: 'group_post', topic: 'general', text: 'x' })).toBe('Only a group project may run this step.');
+  });
+});
+
+describe('remote agent sources use host read authority and owner grants', () => {
+  const target = `worker@${'aa:'.repeat(15)}aa`;
+  it('admits human/app owners only after target verification and requires agent.read for agents and Dispatcher', () => {
+    remoteRefusal = null;
+    remoteConnected = true;
+    expect(rights.checkSource(user, watchAgent(target))).toBeNull();
+    expect(rights.checkSource({ kind: 'app' }, watchAgent(target))).toBeNull();
+    expect(rights.checkSource(lead, watchAgent(target))).toBeNull();
+    expect(rights.checkSource(dispatcher, watchAgent(target))).toBeNull();
+    for (const mode of ['off', 'ask'] as const) {
+      saved.set('lead', { changes: [{ action: 'agent.read', target: { kind: 'connected' }, mode }] });
+      expect(rights.checkSource(lead, watchAgent(target))).toContain('agent.read');
+      saved.set('disp', { changes: [{ action: 'agent.read', target: { kind: 'connected' }, mode }, { action: 'agent.read', target: { kind: 'any' }, mode }] });
+      expect(rights.checkSource(dispatcher, watchAgent(target))).toContain('agent.read');
+    }
+  });
+  it('does not let a broad grant bypass the host connection refusal', () => {
+    saved.set('lead', { changes: [{ action: 'agent.read', target: { kind: 'any' }, mode: 'allow' }] });
+    remoteRefusal = 'This Action needs an active connection from its local owner to the remote agent.';
+    expect(rights.checkSource(lead, watchAgent(target))).toContain('connection');
+    remoteRefusal = 'The target computer is unknown or no longer in the Annex Network.';
+    expect(rights.checkSource(user, watchAgent(target))).toContain('unknown');
   });
 });

@@ -101,6 +101,7 @@ describe('actions store', () => {
   it('keeps every saved engine state field across a reload', () => {
     const state: Required<EngineState> = {
       nextAt: { a: 10 }, waits: [{ actionId: 'a', agentId: 'lead', sourceAgentId: 'quick', device: { id: 'd', name: 'Mac', kind: 'computer' }, startedAt: 1, dueAt: 2, chain: ['b'], detail: 'x' }],
+      offlineDevices: { d: { since: 1, notifiedActionIds: ['a'] } },
       lastUse: 3, lastFiredDate: { a: '2026-11-09' }, throttleStarts: { a: [4] }, hourlyStarts: { a: [5] }, idleFiredAt: { a: 6 },
     };
     expect(migrations.get('actions.json')!(JSON.parse(JSON.stringify({ actions: [], state })))).toEqual({ version: 1, actions: [], state });
@@ -410,4 +411,30 @@ it('preserves bounded plain message identities and omits invalid or legacy value
   expect(result.state.waits).toHaveLength(ids.length);
   expect(result.state.waits[0]).toMatchObject({ messageId: 'message-A', agentId: 'lead' });
   for (const wait of result.state.waits.slice(1)) expect(wait).not.toHaveProperty('messageId');
+});
+
+it('round-trips paused remote waits and offline notices without changing legacy waits', () => {
+  const base = { actionId: 'a', agentId: `worker@${'aa:'.repeat(15)}aa`, startedAt: 100, dueAt: 500, chain: [], detail: 'Worker is idle' };
+  const paused = { ...base, pausedAt: 200, pausedRemainingMs: 300 };
+  const offlineDevices = { computer: { since: 200, notifiedActionIds: ['notice'] } };
+  const migrate = migrations.get('actions.json')!;
+  const state = { nextAt: {}, waits: [base, paused], offlineDevices };
+  expect(migrate(JSON.parse(JSON.stringify({ state })))).toEqual({ version: 1, actions: [], state });
+  const result = migrate({ state: { nextAt: {}, waits: [
+    { ...base, pausedAt: -1, pausedRemainingMs: Infinity },
+    { ...base, pausedAt: 200, pausedRemainingMs: -1 },
+  ], offlineDevices: { bad: { since: NaN, notifiedActionIds: [] }, computer: { since: 200, notifiedActionIds: ['notice', 42, 'notice'] } } } });
+  expect(result).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base, paused], offlineDevices } });
+});
+
+it('retains only target-bound well-formed deletion witnesses without changing legacy waits', () => {
+  const target = `worker@${'aa:'.repeat(15)}aa`;
+  const base = { actionId: 'deleted', agentId: target, startedAt: 200, dueAt: 300200, chain: [], detail: 'Worker was deleted' };
+  const witness = { target, pairing: 'ab'.repeat(32), observedAt: 100 };
+  const migrate = migrations.get('actions.json')!;
+  const state = { nextAt: {}, waits: [base, { ...base, deletionWitness: { ...witness, rawPayload: 'discard' } }] };
+  expect(migrate(JSON.parse(JSON.stringify({ state })))).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base, { ...base, deletionWitness: witness }] } });
+  for (const deletionWitness of [null, {}, { ...witness, target: 'never-seen' }, { ...witness, pairing: 'invalid' }, { ...witness, observedAt: 201 }, { ...witness, observedAt: -1 }, { ...witness, observedAt: Infinity }]) {
+    expect(migrate({ state: { nextAt: {}, waits: [{ ...base, deletionWitness }] } })).toEqual({ version: 1, actions: [], state: { nextAt: {}, waits: [base] } });
+  }
 });
