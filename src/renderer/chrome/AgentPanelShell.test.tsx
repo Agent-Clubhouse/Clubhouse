@@ -236,7 +236,7 @@ describe('agent panel shell', () => {
     expect(screen.getByRole('tab', { name: 'Terminal 1' })).toHaveAttribute('aria-selected', 'true');
   });
   it('keeps visited surface sessions mounted across close, other surfaces, and Settings', () => {
-    const unmount = vi.fn<() => void>();
+    const unmount = vi.fn<(name: string) => void>();
     function Surface({ name }: { name: string }) { useEffect(() => () => unmount(name), [name]); return <input aria-label={`${name} session`} defaultValue="session" />; }
     const renderSurface = (name: string) => <Surface name={name} />;
     const view = render(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);

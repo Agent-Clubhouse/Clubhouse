@@ -102,11 +102,11 @@ const clubhouseBareName = (t: CopilotToolEntry) => t.mcpToolName ?? t.name.repla
  * of the rest keeps everything else offered up front instead.
  *
  * `tools` is the whole catalog: what the session offers plus what it already
- * hides. Only Clubhouse tools outside the core set (isDispatcherCoreTool) are
- * hidden: first those the Dispatcher's instructions and skills never mention,
- * then the mentioned ones, each the most recently listed first. The user's own
- * MCP servers and the CLI's tools never are. At or under the ceiling nothing
- * is, and nothing is when hiding can't make it fit (`fits` false): hidden
+ * hides. Only Clubhouse tools outside the core set (isDispatcherCoreTool) and
+ * absent from the Dispatcher's instructions and skills are hidden, most recently
+ * listed first. Mentioned tools, the user's MCP servers and the CLI's tools stay.
+ * At or under the ceiling nothing is hidden, and nothing is when the protected
+ * tools alone exceed the ceiling (`fits` false): hidden
  * tools can't even be searched, so the runtime's search over everything is
  * better then. Every tool keeps its MCP path, so its approval is unchanged.
  */
@@ -118,13 +118,10 @@ export function copilotCeilingExclusions(
   const counted = tools.filter((t) => t.name !== 'tool_search_tool');
   const over = counted.length - ceiling;
   if (over <= 0) return { total: counted.length, exclude: [], fits: true };
-  const spare = counted.filter((t) => t.mcpServerName === CLUBHOUSE_MCP_SERVER && !isDispatcherCoreTool(clubhouseBareName(t))).reverse();
+  const spare = counted.filter((t) => t.mcpServerName === CLUBHOUSE_MCP_SERVER
+    && !isDispatcherCoreTool(clubhouseBareName(t)) && !DISPATCHER_MENTIONED_TOOLS.has(clubhouseBareName(t))).reverse();
   if (spare.length < over) return { total: counted.length, exclude: [], fits: false };
-  const ranked = [
-    ...spare.filter((t) => !DISPATCHER_MENTIONED_TOOLS.has(clubhouseBareName(t))),
-    ...spare.filter((t) => DISPATCHER_MENTIONED_TOOLS.has(clubhouseBareName(t))),
-  ];
-  return { total: counted.length, exclude: ranked.slice(0, over).map((t) => t.name), fits: true };
+  return { total: counted.length, exclude: spare.slice(0, over).map((t) => t.name), fits: true };
 }
 
 /** How long a start, or a message, waits for the session's tools to fit before going ahead anyway. */

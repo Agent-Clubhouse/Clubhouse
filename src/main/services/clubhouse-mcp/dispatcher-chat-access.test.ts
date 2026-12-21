@@ -256,9 +256,15 @@ describe('the Dispatcher', () => {
     const catalog = [...own, ...offered.map((tool) => ({ name: `clubhouse-${tool}`, mcpServerName: 'clubhouse', mcpToolName: tool }))];
     const { total, exclude, fits } = copilotCeilingExclusions(catalog);
     expect(total).toBeGreaterThan(COPILOT_EAGER_TOOL_CEILING);
-    expect(fits).toBe(true);
+    const protectedTools = offered.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool) || isDispatcherCoreTool(tool));
+    expect(fits).toBe(own.length + protectedTools.length <= COPILOT_EAGER_TOOL_CEILING);
+    if (!fits) expect(exclude).toEqual([]); // Required tools alone overflow: retain the whole catalog for search.
     const hidden = exclude.map((name) => name.replace(/^clubhouse-/, ''));
     expect(hidden.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool) || isDispatcherCoreTool(tool))).toEqual([]);
+    for (const tool of ['present_to_dispatcher', 'update_scribe']) {
+      expect(protectedTools).toContain(tool);
+      expect(hidden).not.toContain(tool);
+    }
     // What the text names is a real part of the list, not an accident of matching.
     expect(offered.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool)).length).toBeGreaterThan(20);
   });
@@ -339,8 +345,15 @@ describe('own-panel authority for Dispatcher Chat, controller, scribes and helpe
     const untouched = paneState('panel-normal');
     expect((await callTool('chat', 'pane_state', {})).isError).not.toBe(true);
     for (const args of [{ surface: 'browser', url: 'https://example.com' }, { surface: 'artifacts', artifactId: 'summary', version: 1 }]) {
-      expect((await callTool('chat', 'pane_open', args)).isError).not.toBe(true);
+      const result = await callTool('chat', 'pane_open', args);
+      expect(result.isError, result.content[0]?.text).not.toBe(true);
       expect(paneState('chat')).toMatchObject({ open: true, surface: args.surface });
+    }
+    for (const version of [0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+      const before = paneState('chat');
+      const result = await callTool('chat', 'pane_open', { surface: 'artifacts', artifactId: 'summary', version });
+      expect(result.isError).toBe(true);
+      expect(paneState('chat')).toEqual(before);
     }
     for (const surface of ['files', 'changes', 'terminal']) {
       const before = paneState('chat');

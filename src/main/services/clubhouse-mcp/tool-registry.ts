@@ -102,6 +102,7 @@ export function prefersCallWireTool(agentId: string): boolean {
 
 /** Check if a value matches a JSON Schema type (handles array vs object correctly). */
 function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
+  if (schemaType === 'integer') return typeof value === 'number' && Number.isInteger(value);
   if (schemaType === 'array') return Array.isArray(value);
   if (schemaType === 'object') return typeof value === 'object' && !Array.isArray(value) && value !== null;
   return typeof value === schemaType;
