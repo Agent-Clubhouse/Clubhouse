@@ -3,6 +3,8 @@
  * join/leave events to the system topic on the bulletin board.
  */
 
+import { deliverToAgent } from './deliver-to-agent';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { consumeRestoredBinding } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
@@ -40,7 +42,10 @@ function getPasteDelayMs(agentId: string): number {
 export function injectPtyMessage(agentId: string, message: string): void {
   const runtime = getAgentRuntime(agentId);
   if (runtime?.kind === 'chat') {
-    runtime.sendMessage(message, { source: 'group_project' }).catch((err) => {
+    deliverToAgent(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' } }).then((outcome) => {
+      if (outcome.outcome === 'stopping') throw new AgentStoppingError(agentId);
+      if (outcome.outcome !== 'sent') throw new Error(`Agent ${agentId} is not running`);
+    }).catch((err) => {
       appLog('core:group-project', 'warn', 'Chat injection failed', {
         meta: { agentId, error: err instanceof Error ? err.message : String(err) },
       });

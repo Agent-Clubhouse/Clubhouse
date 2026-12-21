@@ -1,3 +1,5 @@
+import { deliverToAgent } from './deliver-to-agent';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { every } from './timing';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { appLog } from './log-service';
@@ -807,7 +809,9 @@ async function notifyRecord(record: Handoff): Promise<void> {
     + (record.state === 'offered' ? 'Use get_handoff for the brief and respond_to_handoff to agree or decline.' : 'Use get_handoff for the retained history and result.');
   const runtime = getAgentRuntime(recipient.agentId);
   if (!runtime?.isRunning() || !await active.commands.claimNotice(key, record.version)) return;
-  await runtime.sendMessage(text, { source: 'mcp', clientCommandId: `handoff:${key}:${record.version}`, routed: [{ fromClubhouse: true, text }] });
+  const outcome = await deliverToAgent(runtime, text, { asleep: 'refuse', busy: 'send', options: { source: 'mcp', clientCommandId: `handoff:${key}:${record.version}`, routed: [{ fromClubhouse: true, text }] } });
+  if (outcome.outcome === 'stopping') throw new AgentStoppingError(recipient.agentId);
+  if (outcome.outcome !== 'sent') throw new Error(`Agent ${recipient.agentId} is not running`);
   await active.commands.deliveredNotice(key, record.version);
 }
 

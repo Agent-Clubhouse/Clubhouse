@@ -1,3 +1,5 @@
+import { deliverToAgent } from '../services/deliver-to-agent';
+import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
 import { humanRoleWindow } from '../services/human-role-window';
 import { humanGroupRoles } from '../services/human-group-roles';
 import { isHumanGroupRoleChange } from '../../shared/human-group-roles';
@@ -467,7 +469,9 @@ export function registerGroupProjectHandlers(): void {
           ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
         await injectPtyText(agentId as string, message as string, timing);
       } else {
-        await runtime.sendMessage(message as string, { source: 'group_project' });
+        const outcome = await deliverToAgent(runtime, message as string, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' } });
+        if (outcome.outcome === 'stopping') throw new AgentStoppingError(agentId as string);
+        if (outcome.outcome !== 'sent') throw new Error(`Agent ${agentId} is not running`);
       }
 
       return true;
