@@ -392,3 +392,10 @@ describe('Antigravity membership and family matching', () => {
     expect(antigravityGroupForModel('partner-model', [{ group: 'Partner Models' }])).toBe('Partner Models');
   });
 });
+
+it.each(['pro', 'model', 'flash', 'unknown-pro'])('rejects generic-only membership for %s', (model) => {
+  expect(antigravityGroupForModel(model, [{ group: 'Gemini Models', models: ['pro', 'model', 'flash'] }])).toBeUndefined();
+});
+it('preserves exact group matching before generic membership guards', () => {
+  expect(antigravityGroupForModel('pro', [{ group: 'pro', models: ['pro'] }])).toBe('pro');
+});

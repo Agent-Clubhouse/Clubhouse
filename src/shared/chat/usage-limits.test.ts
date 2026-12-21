@@ -30,6 +30,15 @@ describe('resolveActiveChatModel', () => {
 });
 
 describe('scopeUsageLimits (#5906)', () => {
+  it.each(['neon', 'Neon', 'hydrogen', 'carbon', 'helium', 'argon'])('scopes bare member %s using public group metadata', (model) => {
+    const scoped = scopeUsageLimits(AGY_LIMITS, { model, provider: 'antigravity-cli', groupModels: {
+      'Gemini Models': ['Gemini Neon', 'Gemini Hydrogen', 'Gemini Carbon', 'Gemini Helium', 'Gemini Argon'],
+      'Claude and GPT models': ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+    } });
+    expect(scoped.relevant.map((l) => l.window)).toEqual(['week:Gemini Models', 'Gemini Models 5h']);
+    expect(scoped.other.map((l) => l.window)).toEqual(['week:Claude and GPT models', 'Claude and GPT models 5h']);
+  });
+
   it.each([
     'gemini-4-neon-high',
     'gemini-4-neon-xhigh',
@@ -40,6 +49,8 @@ describe('scopeUsageLimits (#5906)', () => {
     'Gemini Helium (High)',
     'gemini-future-codename',
     'Orchestrator (Argon)',
+    'Orchestrator (Helium)',
+    'gemini-5-argon-high',
     'orchestrator-neon',
     'Gemini 4 Neon (High)',
   ])('scopes Antigravity limits to Gemini Models for %s', (model) => {

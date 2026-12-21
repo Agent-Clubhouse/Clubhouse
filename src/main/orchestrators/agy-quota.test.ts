@@ -126,3 +126,12 @@ it('caps membership at 32 sanitized unique names', () => {
   if (reading.kind !== 'windows') throw new Error('expected windows');
   expect(reading.windows[0].models).toHaveLength(32);
 });
+
+it('excludes private paths and prose even after the membership prefix', () => {
+  const raw = fixture([['weekly']]);
+  raw.command.data.groups[0].description = 'Models within this group: projects/private-account-123, internal customer project, Gemini Helium, Gemini/private, Claude:private, GPT@private';
+  const reading = parseAgyUsage(raw, Date.now());
+  if (reading.kind !== 'windows') throw new Error('expected windows');
+  expect(reading.windows[0].models).toEqual(['Gemini Helium']);
+  expect(JSON.stringify(reading)).not.toMatch(/private|internal customer project/);
+});

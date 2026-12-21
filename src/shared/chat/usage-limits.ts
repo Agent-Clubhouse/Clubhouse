@@ -13,6 +13,8 @@ export interface LimitScopeOptions {
   model?: string | null;
   /** Optional provider id (e.g. 'antigravity-cli', 'claude-code'). */
   provider?: string | null;
+  /** Public model membership keyed by quota group, when available. */
+  groupModels?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ScopedUsageLimits {
@@ -160,7 +162,7 @@ export function scopeUsageLimits(
     && (hasPoolEntries || scopedGroups.length > 1 || options.provider === ANTIGRAVITY_PROVIDER_ID);
 
   const matchedGroup = canMatchPoolGroup && scopedGroups.length > 0
-    ? antigravityGroupForModel(activeModel, scopedGroups.map((group) => ({ group })))
+    ? antigravityGroupForModel(activeModel, scopedGroups.map((group) => ({ group, models: options.groupModels?.[group] })))
     : undefined;
 
   // On a multi-pool provider (e.g. Antigravity), if the active model did not

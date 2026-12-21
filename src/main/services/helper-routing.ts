@@ -515,10 +515,17 @@ async function poolOptions(
 ): Promise<AutoOption[] | undefined> {
   const { provider } = base;
   const pools = quotaPools(provider, raw, now);
+  if (pools.length < 2) return undefined;
   const buckets = raw.buckets ?? [];
-  const home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
-  if (pools.length < 2 || !home || !pools.some((p) => p.id === home)) return undefined;
-  const list = await livePoolModelList(provider);
+  let home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
+  let list: Awaited<ReturnType<typeof livePoolModelList>> | undefined;
+  if (!home && homeModel) {
+    list = await livePoolModelList(provider);
+    const entry = list?.models.find((model) => model.id === homeModel);
+    home = entry?.label ? antigravityGroupForModel(entry.label, buckets) : undefined;
+  }
+  if (!home || !pools.some((p) => p.id === home)) return undefined;
+  list ??= await livePoolModelList(provider);
   const out: AutoOption[] = [];
   for (const pool of pools) {
     const isHome = pool.id === home;

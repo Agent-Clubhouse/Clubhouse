@@ -693,9 +693,10 @@ export function antigravityGroupForModel(
   const membershipMatches = groups.filter((group) => buckets.some((bucket) => bucket.group === group && bucket.models?.some((entry) => {
     const entryTokens = modelTokens(entry);
     const entryCore = coreTokens(entryTokens);
+    if (!inputCore.some((token) => !generic.test(token)) || !entryCore.some((token) => !generic.test(token))) return false;
     return normalized === entry.trim().toLowerCase().replace(/\[1m\]$/i, '')
       || (entryCore.length > 0 && entryCore.every((token) => inputTokens.includes(token)))
-      || (inputCore.some((token) => !generic.test(token)) && inputCore.every((token) => entryCore.includes(token)));
+      || inputCore.every((token) => entryCore.includes(token));
   })));
   if (membershipMatches.length > 0) return membershipMatches.length === 1 ? membershipMatches[0] : undefined;
   const tokens: string[] = [];

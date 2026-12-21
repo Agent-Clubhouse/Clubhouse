@@ -668,6 +668,8 @@ describe('Antigravity quota failures and samples (#4769)', () => {
     // Gemini Neon uses the healthy Gemini Models pool -> no false exhaustion warning.
     expect(await providerStartWarning('antigravity-cli', 'gemini-4-neon-high')).toBeUndefined();
     expect(await providerStartWarning('antigravity-cli', 'neon')).toBeUndefined();
+    expect(await providerStartWarning('antigravity-cli', 'gemini-helium-high')).toBeUndefined();
+    expect(await providerStartWarning('antigravity-cli', 'helium')).toBeUndefined();
 
     // Claude / GPT models use the exhausted Claude and GPT models pool -> warns.
     const claudeWarn = await providerStartWarning('antigravity-cli', 'claude-sonnet-4-6');
