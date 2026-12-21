@@ -13,6 +13,8 @@ import { _resetSettingsAuditForTesting, withSettingsSurface } from '../settings-
 import { createManagedStateStore, type ManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService, type ManagedAgentsDeps } from './service';
 import { discoverManagedAssets } from './discovery';
+import { planManagedPluginProjection } from './projection';
+import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
 import { prepareManagedAssetImport, type ManagedAssetImportRequest } from './imports';
 
 const conventions: OrchestratorConventions = {
@@ -236,6 +238,16 @@ describe('atomic inert managed plugin imports (#6004)', () => {
     }
     expect(await service.listParts('mcp')).toEqual([]);
     expect(await service.listParts('skill')).toEqual([]);
+    expect(JSON.stringify([imported, await createManagedStateStore(path.join(root, 'managed')).read()])).not.toContain('recordId');
+    for (const provider of BUILTIN_PROVIDER_IDS) {
+      const projected = planManagedPluginProjection({ standaloneBlocks: [], standaloneSkills: [], standaloneMcps: [],
+        loadedPlugins: new Map([[imported.id, await service.readPluginBundle(imported.id)]]),
+        selections: [{ id: imported.id, enabled: true, excludedConstituents: [] }], target: { provider }, projectId: 'project-1' });
+      expect(projected.mcps).toEqual([]);
+      expect(projected.summary.constituents.find(child => child.constituentKind === 'mcp')).toMatchObject({ compatibility: 'unsupported', approval: 'needs_review', delivery: 'not_materialized' });
+      expect(projected.reasons.some(reason => reason.code === 'bundled_mcp_disabled')).toBe(true);
+    }
+
     await expect(service.checkSetup({ blocks: [], skills: [], mcps: [payload.constituents.find(c => c.kind === 'mcp')!.assetId] })).rejects.toThrow();
   });
   it('refuses source changes between preview and final index publication without partial catalog entries', async () => {

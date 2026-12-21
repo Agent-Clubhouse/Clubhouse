@@ -620,6 +620,17 @@ describe('preload IPC bridge', () => {
       expect(invoke).toHaveBeenLastCalledWith('annex-client:gp-create-on-host', 'sat-1', REMOTE_FP, 'Squad', opts, 'rc_1');
     });
 
+    it('invokes host-only bundled MCP governance without approval or execution values', async () => {
+      await api.managed.listPluginMcpGovernance('/repo', 'agent');
+      expect(invoke).toHaveBeenLastCalledWith('managed:list-plugin-mcp-governance', '/repo', 'agent');
+      await api.managed.proposePluginMcp('/repo', 'agent', 'plugin', 'child');
+      expect(invoke).toHaveBeenLastCalledWith('managed:propose-plugin-mcp', '/repo', 'agent', 'plugin', 'child');
+      await api.managed.reviewPluginMcp('/repo', 'agent', 'plugin', 'child', 'record', 'digest');
+      expect(invoke).toHaveBeenLastCalledWith('managed:review-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record', 'digest');
+      await api.managed.revokePluginMcp('/repo', 'agent', 'plugin', 'child', 'record');
+      expect(invoke).toHaveBeenLastCalledWith('managed:revoke-plugin-mcp', '/repo', 'agent', 'plugin', 'child', 'record');
+    });
+
     it('invokes the managed plugin and live setup preview IPC channels (#6004)', async () => {
       const request = { pluginId: 'plug-1', operation: 'rollback' as const, revision: 1 };
       await api.managed.previewPluginImpact(request);

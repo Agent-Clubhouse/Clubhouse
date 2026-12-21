@@ -550,9 +550,9 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
         continue;
       }
 
-      // child.kind === 'mcp': Bundled MCPs stay strictly INERT in Phase 1B. ZERO registration or launch.
+      // Bundled MCP governance never supplies an ordinary MCP delivery entry.
       const reasonCode: ManagedPluginProjectionReasonCode = 'bundled_mcp_disabled';
-      const message = `Plugin "${loaded.name}" bundled MCP "${constituent.key}" (${child.payload.serverKey}) is strictly inert in Phase 1B (installation routes are disabled). Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
+      const message = `Plugin "${loaded.name}" bundled MCP "${constituent.key}" (${child.payload.serverKey}) is blocked — installation route disabled. Host-only review cannot activate it. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
       const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
       inertConstituents.push({
         pluginId: loaded.id,
