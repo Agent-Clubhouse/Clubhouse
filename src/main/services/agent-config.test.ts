@@ -3117,6 +3117,134 @@ describe('backup and recovery', () => {
     vi.mocked(fsp.copyFile).mockResolvedValue(undefined);
   });
 
+  describe('#5485 state-file backup invariants', () => {
+    const primaryPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
+    const backupPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json.bak');
+    const primaryBody = JSON.stringify([BACKUP_AGENTS[0]]);
+    const backupBody = JSON.stringify(BACKUP_AGENTS);
+    const files = new Map<string, string>();
+    const unreadable = new Set<string>();
+
+    beforeEach(() => {
+      files.clear();
+      unreadable.clear();
+      vi.mocked(pathExists).mockImplementation(async file => files.has(String(file)));
+      vi.mocked(fsp.readFile).mockImplementation(async file => {
+        const name = String(file);
+        if (unreadable.has(name)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        const body = files.get(name);
+        if (body === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return body;
+      });
+      vi.mocked(fsp.writeFile).mockImplementation(async (file, body) => { files.set(String(file), String(body)); });
+      vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+        const body = files.get(String(from));
+        if (body === undefined) throw new Error('Missing staged bytes');
+        files.set(String(to), body);
+        files.delete(String(from));
+      });
+    });
+
+    it.each(['corrupt', 'unreadable', 'missing'])('reads a good backup for a %s primary without repairing it or using it for launch', async damage => {
+      if (damage !== 'missing') files.set(primaryPath, damage === 'corrupt' ? '{broken' : primaryBody);
+      if (damage === 'unreadable') unreadable.add(primaryPath);
+      files.set(backupPath, backupBody);
+      const originalPrimary = files.get(primaryPath);
+
+      expect(await listDurable(PROJECT_PATH)).toEqual(BACKUP_AGENTS);
+      expect(await getBackupInfo(PROJECT_PATH)).toEqual({ backupAgents: BACKUP_AGENTS, currentCount: 0, recoveryRequired: true });
+      vi.mocked(fsp.readFile).mockClear();
+      await expect(getDurableConfig(PROJECT_PATH, 'durable_1', { forLaunch: true })).rejects.toThrow('Cannot verify the saved execution policy.');
+
+      expect(vi.mocked(fsp.readFile).mock.calls.some(([file]) => String(file) === backupPath)).toBe(false);
+      expect(files.get(primaryPath)).toBe(originalPrimary);
+      expect(files.get(backupPath)).toBe(backupBody);
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.rename).not.toHaveBeenCalled();
+    });
+
+    it.each(['corrupt', 'unreadable'])('keeps empty/error behavior when both files are %s', async damage => {
+      files.set(primaryPath, '{broken');
+      files.set(backupPath, '{broken');
+      if (damage === 'unreadable') { unreadable.add(primaryPath); unreadable.add(backupPath); }
+
+      expect(await listDurable(PROJECT_PATH)).toEqual([]);
+      expect(await getBackupInfo(PROJECT_PATH)).toEqual({ backupAgents: [], currentCount: 0, recoveryRequired: true });
+      await expect(restoreFromBackup(PROJECT_PATH)).rejects.toThrow('No valid backup is available.');
+      expect(files.get(backupPath)).toBe('{broken');
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('reads and writes normally with a missing backup and reports no restore', async () => {
+      files.set(primaryPath, primaryBody);
+      expect(await listDurable(PROJECT_PATH)).toEqual([BACKUP_AGENTS[0]]);
+      expect(await getBackupInfo(PROJECT_PATH)).toBeNull();
+      expect(await restoreFromBackup(PROJECT_PATH)).toEqual({ restoredCount: 0, agents: [BACKUP_AGENTS[0]] });
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+
+      await updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'ask' });
+      expect(JSON.parse(files.get(primaryPath)!)[0].access).toBe('ask');
+      expect(files.get(backupPath)).toBe(primaryBody);
+    });
+
+    it('keeps both missing files empty without offering recovery', async () => {
+      expect(await listDurable(PROJECT_PATH)).toEqual([]);
+      expect(await getBackupInfo(PROJECT_PATH)).toBeNull();
+      expect(await restoreFromBackup(PROJECT_PATH)).toEqual({ restoredCount: 0, agents: [] });
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['staging', 'publication'])('preserves the last-good backup when primary %s fails', async stage => {
+      files.set(primaryPath, primaryBody);
+      files.set(backupPath, backupBody);
+      const error = new Error('primary write failed');
+      if (stage === 'staging') vi.mocked(fsp.writeFile).mockRejectedValue(error);
+      else vi.mocked(fsp.rename).mockRejectedValue(error);
+
+      await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'ask' })).rejects.toThrow('primary write failed');
+
+      expect(files.get(primaryPath)).toBe(primaryBody);
+      expect(files.get(backupPath)).toBe(backupBody);
+      expect(vi.mocked(fsp.rename).mock.calls.every(([, to]) => String(to) === primaryPath)).toBe(true);
+      expect(vi.mocked(fsp.writeFile).mock.calls.some(([file]) => String(file).includes('.agents.json.bak.tmp-'))).toBe(false);
+    });
+
+    it('reports backup authority retirement after committing the primary and preserves the existing backup', async () => {
+      files.set(primaryPath, primaryBody);
+      files.set(backupPath, backupBody);
+      let retired = false;
+      const check = () => { if (retired) throw new Error('authority retired'); };
+      vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
+        const body = files.get(String(from));
+        if (body === undefined) throw new Error('Missing staged bytes');
+        files.set(String(to), body);
+        files.delete(String(from));
+        if (String(to) === primaryPath) retired = true;
+      });
+      const precondition = { prepare: async () => {}, check, persistence: { prepare: async () => {}, check } };
+
+      await expect(updateDurableConfig(PROJECT_PATH, 'durable_1', { access: 'ask' }, undefined, precondition))
+        .rejects.toThrow('Primary agent records were committed, but backup refresh was refused after its authority retired.');
+
+      expect(JSON.parse(files.get(primaryPath)!)[0].access).toBe('ask');
+      expect(files.get(backupPath)).toBe(backupBody);
+      expect(vi.mocked(fsp.rename).mock.calls.some(([, to]) => String(to) === backupPath)).toBe(false);
+    });
+
+    it.each(['corrupt', 'missing'])('explicitly restores a %s primary and retains the backup bytes', async damage => {
+      if (damage === 'corrupt') files.set(primaryPath, '{broken');
+      files.set(backupPath, backupBody);
+
+      const result = await restoreFromBackup(PROJECT_PATH);
+
+      expect(result).toEqual({ restoredCount: 3, agents: BACKUP_AGENTS });
+      expect(JSON.parse(files.get(primaryPath)!)).toEqual(BACKUP_AGENTS);
+      expect(files.get(backupPath)).toBe(backupBody);
+      expect(vi.mocked(fsp.rename).mock.calls.some(([, to]) => String(to) === backupPath)).toBe(false);
+      expect(await getBackupInfo(PROJECT_PATH)).toBeNull();
+    });
+  });
+
   describe('passive backup visibility for corrupt agents.json', () => {
     it('shows backup records without repairing a corrupt primary', async () => {
       const backupPath = path.join(PROJECT_PATH, '.clubhouse', 'agents.json.bak');
