@@ -423,7 +423,7 @@ import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { backoff, socketLiveness } from './timing';
 
-import { publishRemoteAgentEvent } from './remote-agent-event-feed';
+import { parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
 import { CONTROLLER_CHAT_PATH, CONTROLLER_CHAT_MAX_BYTES, type ControllerChatQuery, type ControllerChatPage, type ControllerChatSessions, type ControllerReadResult } from '../../shared/controller-chat';
@@ -584,6 +584,8 @@ export interface SatelliteConnection {
 }
 
 export interface SatelliteSnapshot {
+  /** Additive complete state-change contract; absent on older peers. Untrusted until parsed. */
+  agentObservation?: { version: number; lastSeq?: number; states: Record<string, unknown> };
   sessionPaused?: boolean;
   grantRequests?: import('../../shared/mobile-control').MobileGrantRequest[];
   pendingGrantRequests?: import('../../shared/grant-requests').DesktopPendingGrantRequest[];
@@ -1967,6 +1969,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
 
     case 'session:paused': {
       sat.snapshotReceipt = undefined;
+      publishRemoteAgentEvent(sat.fingerprint, 'connection');
       broadcastSatelliteEvent(sat.id, type, msg.payload);
       break;
     }
@@ -1996,6 +1999,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       if ((msg.payload as { message?: unknown } | undefined)?.message === 'snapshot_failed') {
         sat.snapshotUnavailable = true;
         sat.snapshotReceipt = undefined;
+        publishRemoteAgentEvent(sat.fingerprint, 'connection');
         connectFailed(sat.fingerprint, 'unknown');
         broadcastSatellitesChanged();
       }
@@ -2054,6 +2058,38 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       const ended = msg.payload as { agentId?: unknown; sessionId?: unknown } | undefined;
       const id = type === 'pty:exit' ? ended?.agentId : ended?.sessionId;
       if (typeof id === 'string') disposeEndedMirror(sat.id, id);
+      break;
+    }
+
+    case 'agent:observation': {
+      const snapshot = sat.snapshot, observation = snapshot?.agentObservation;
+      // Only a new accepted snapshot on this exact authorized stream grants observation.
+      if (snapshotAdmissionCurrent(sat) && snapshot && observation?.version === REMOTE_AGENT_OBSERVATION_VERSION) {
+        // Initial snapshots already include state sampled after their legacy
+        // held-frame cursor. Do not replay an older observation over that baseline.
+        if (typeof msg.seq === 'number' && typeof observation.lastSeq === 'number' && msg.seq <= observation.lastSeq) break;
+        const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload as Record<string, unknown> : null;
+        const agentId = payload?.agentId, state = parseRemoteAgentState(payload?.state);
+        if (typeof agentId === 'string' && state) {
+          let known = false;
+          const agents = Object.fromEntries(Object.entries(snapshot.agents ?? {}).map(([project, rows]) => [project, Array.isArray(rows) ? rows.map(row => {
+            if (!row || typeof row !== 'object' || (row as { id?: unknown }).id !== agentId) return row;
+            known = true;
+            return { ...row, status: state.running ? 'running' : 'sleeping' };
+          }) : rows]));
+          // Retain the latest accepted state for a later observer and for fallback
+          // after malformed coverage, without admitting a new catalog identity.
+          if (known) sat.snapshot = { ...snapshot, agents,
+            lastSeq: typeof msg.seq === 'number' && Number.isSafeInteger(msg.seq) ? Math.max(snapshot.lastSeq, msg.seq) : snapshot.lastSeq,
+            agentObservation: {
+              version: REMOTE_AGENT_OBSERVATION_VERSION,
+              ...(typeof msg.seq === 'number' && Number.isSafeInteger(msg.seq) ? { lastSeq: msg.seq } : {}),
+              states: { ...observation.states, [agentId]: state },
+            },
+          };
+        }
+        publishRemoteAgentEvent(sat.fingerprint, 'agent:observation', msg.payload);
+      }
       break;
     }
 
@@ -3920,6 +3956,7 @@ export async function requestAgentSettings(machine: string, agentId: string): Pr
 function invalidateSnapshotAdmission(sat: SatelliteConnectionInternal, admitted: string | undefined): void {
   if (!sat.snapshotReceipt || sat.snapshotReceipt !== admitted) return;
   sat.snapshotReceipt = undefined;
+  publishRemoteAgentEvent(sat.fingerprint, 'connection');
   broadcastSatellitesChanged();
 }
 

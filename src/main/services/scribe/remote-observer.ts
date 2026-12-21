@@ -23,7 +23,7 @@ import {
 } from '../agent-runtime/pending-interaction-summary';
 import { forwardAgentCall, forwardDispatcherRead } from '../annex-agent-calls';
 import { getSatellite, getSatellites, onSatelliteSnapshot, type SatelliteConnection } from '../annex-client';
-import { subscribe, type RemoteAgentFeedEvent } from '../remote-agent-event-feed';
+import { subscribe, parseRemoteAgentState, REMOTE_AGENT_OBSERVATION_VERSION, type RemoteAgentFeedEvent } from '../remote-agent-event-feed';
 import { appLog } from '../log-service';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { remoteFederationController } from '../dispatcher-federation';
@@ -42,6 +42,8 @@ const MAX_STRING_CHARS = 500;
 const MAX_ID_CHARS = 200;
 
 export interface RemoteParsedStatus {
+  sleepReason?: AgentSleepInfo['reason'] | null;
+  exitCode?: number | null;
   running: boolean;
   runtime: 'chat' | 'pty' | 'headless' | null;
   turnState: 'idle' | 'running' | 'starting' | 'waiting_permission' | 'waiting_input' | 'error' | 'unknown';
@@ -339,6 +341,8 @@ export class ScribeRemoteObserver {
   private polling = false;
   private pollCursor = 0;
 
+  private readonly awaitingSnapshot = new Set<string>();
+  private readonly pushMachines = new Map<string, string>();
   private readonly baselinedMachines = new Set<string>();
   private readonly tracked = new Map<string, TrackedRemoteAgent>();
 
@@ -401,12 +405,35 @@ export class ScribeRemoteObserver {
       }
     });
     this.stopFeedListener = this.deps.onRemoteAgentEvent?.((event) => {
+      if (event.kind === 'connection') {
+        const wasPush = this.pushMachines.has(event.machineId) || this.awaitingSnapshot.has(event.machineId);
+        this.pushMachines.delete(event.machineId);
+        if (wasPush) {
+          this.awaitingSnapshot.add(event.machineId);
+          this.baselinedMachines.delete(event.machineId);
+          for (const [key, tracked] of this.tracked) if (tracked.machineId === event.machineId) this.tracked.delete(key);
+        }
+        this.updatePollTimer();
+        return;
+      }
       const sat = this.deps.getSatellite(event.machineId);
       if (!sat || sat.state !== 'connected' || !sat.snapshot) return;
       // Snapshots remain the catalog/lifecycle authority. Legacy frames omit
       // runtime and pending summaries, so agent events invalidate the read cache
       // rather than manufacturing incomplete Scribe events from their payloads.
       if (event.kind === 'snapshot') return;
+      if (this.hasPushState(sat)) {
+        if (event.kind !== 'agent:observation') return;
+        const row = extractSnapshotRows(sat).find(row => row.agentId === event.agentId);
+        if (!row) return; // Never admit quick/unknown agents from a pushed frame.
+        if (event.state) {
+          this.applyPushedStatus(sat, row, event.state);
+          return;
+        }
+        // A producer violating its advertised schema loses poll suppression immediately.
+        this.pushMachines.delete(event.machineId);
+        this.updatePollTimer();
+      }
       if (!event.agentId || !extractSnapshotRows(sat).some(row => row.agentId === event.agentId && row.status === 'running' && this.matchRemote({
         machineId: event.machineId, agentId: row.agentId, parentAgentId: row.parentAgentId,
         projectId: row.projectId, includeParentMatch: false,
@@ -421,10 +448,23 @@ export class ScribeRemoteObserver {
       }, 250);
       this.feedTimer.unref?.();
     }) ?? null;
-    this.pollTimer = setInterval(() => {
-      void this.pollNow();
-    }, this.pollIntervalMs);
-    this.pollTimer.unref?.();
+    this.updatePollTimer();
+  }
+
+  private hasPushState(sat: SatelliteConnection): boolean {
+    return !!sat.snapshotReceipt && this.pushMachines.get(sat.fingerprint.toLowerCase()) === sat.snapshotReceipt
+      && sat.state === 'connected' && !sat.needsPairing && !sat.snapshotUnavailable && !sat.snapshot?.sessionPaused;
+  }
+
+  private updatePollTimer(): void {
+    const legacy = this.deps.getSatellites().some(sat => !this.hasPushState(sat));
+    if (legacy && !this.pollTimer) {
+      this.pollTimer = setInterval(() => { void this.pollNow(); }, this.pollIntervalMs);
+      this.pollTimer.unref?.();
+    } else if (!legacy && this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
   }
 
   private stop(): void {
@@ -438,6 +478,8 @@ export class ScribeRemoteObserver {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.awaitingSnapshot.clear();
+    this.pushMachines.clear();
     this.baselinedMachines.clear();
     this.tracked.clear();
     this.pollCursor = 0;
@@ -490,9 +532,15 @@ export class ScribeRemoteObserver {
     const local = this.deps.localMachineId().toLowerCase();
     if (!machineId || machineId === local) return;
 
+    this.awaitingSnapshot.delete(machineId);
     const alreadyBaselined = this.baselinedMachines.has(machineId);
     const shouldEmit = emitDiffs && alreadyBaselined;
     const rows = extractSnapshotRows(sat);
+    const observation = sat.snapshot?.agentObservation;
+    const complete = !!this.deps.onRemoteAgentEvent && !!sat.snapshotReceipt && observation?.version === REMOTE_AGENT_OBSERVATION_VERSION
+      && rows.every(row => parseRemoteAgentState(observation.states?.[row.agentId]));
+    if (complete) this.pushMachines.set(machineId, sat.snapshotReceipt!);
+    else this.pushMachines.delete(machineId);
     const seenKeys = new Set<string>();
     const ts = this.deps.now();
 
@@ -622,6 +670,32 @@ export class ScribeRemoteObserver {
     }
 
     this.baselinedMachines.add(machineId);
+    if (complete) {
+      for (const row of rows) {
+        const state = parseRemoteAgentState(observation?.states?.[row.agentId]);
+        if (state) this.applyPushedStatus(sat, row, state);
+      }
+    }
+    if (this.isActive()) this.updatePollTimer();
+  }
+
+  private applyPushedStatus(sat: SatelliteConnection, row: SnapshotAgentRow, status: RemoteParsedStatus): void {
+    if (!this.hasPushState(sat)) return;
+    const machineId = sat.fingerprint.toLowerCase();
+    const matched = this.matchRemote({ machineId, agentId: row.agentId, parentAgentId: row.parentAgentId,
+      projectId: row.projectId, includeParentMatch: false });
+    if (!matched.length) return;
+    const prev = this.tracked.get(`${machineId}\u0000${row.agentId}`);
+    if (!prev) return;
+    const next = status.running ? 'running' : 'sleeping';
+    if ((prev.status === 'running') !== status.running) {
+      prev.status = next;
+      this.onEvent({ ts: this.deps.now(), type: status.running ? 'agent.awake' : 'agent.asleep', agentId: row.agentId,
+        parentAgentId: row.parentAgentId, projectId: row.projectId, machineId, metadata: row.metadata,
+        matchedRegistrationIds: matched, ...(!status.running ? { sleepReason: status.sleepReason ?? row.sleepReason, exitCode: status.exitCode ?? row.exitCode } : {}) });
+    }
+    if (status.running) this.applyStatus(machineId, row, matched, status);
+    else { prev.turnState = null; prev.waitingFingerprint = null; }
   }
 
   /**
@@ -636,9 +710,9 @@ export class ScribeRemoteObserver {
       const local = this.deps.localMachineId().toLowerCase();
 
       for (const sat of this.deps.getSatellites()) {
-        if (sat.state !== 'connected' || !sat.snapshot) continue;
+        if (sat.state !== 'connected' || !sat.snapshot || this.hasPushState(sat)) continue;
         const machineId = sat.fingerprint.toLowerCase();
-        if (!machineId || machineId === local) continue;
+        if (!machineId || machineId === local || this.awaitingSnapshot.has(machineId)) continue;
         if (!this.baselinedMachines.has(machineId)) {
           this.processSatelliteSnapshot(sat, false);
         }
@@ -676,6 +750,13 @@ export class ScribeRemoteObserver {
       : await this.deps.readRemoteStatus(machineId, row.agentId, row.name ?? row.agentId);
     if (!result.ok) return;
 
+    // A snapshot/cutover while the read was pending makes its result obsolete.
+    const sat = this.deps.getSatellite(machineId);
+    if (!this.isActive() || this.awaitingSnapshot.has(machineId) || sat && (sat.state !== 'connected' || this.hasPushState(sat))) return;
+    this.applyStatus(machineId, row, matched, result.status);
+  }
+
+  private applyStatus(machineId: string, row: SnapshotAgentRow, matched: string[], status: RemoteParsedStatus): void {
     const key = `${machineId}\u0000${row.agentId}`;
     let prev = this.tracked.get(key);
     if (!prev) {
@@ -685,9 +766,9 @@ export class ScribeRemoteObserver {
         projectId: row.projectId,
         machineId,
         name: row.name,
-        status: result.status.running ? 'running' : 'sleeping',
+        status: status.running ? 'running' : 'sleeping',
         turnState: null,
-        runtime: result.status.runtime,
+        runtime: status.runtime,
         waitingFingerprint: null,
         errorMessage: null,
         metadata: row.metadata,
@@ -696,16 +777,16 @@ export class ScribeRemoteObserver {
     }
 
     const ts = this.deps.now();
-    const via: 'chat' | 'hook' | 'headless' = result.status.runtime === 'pty'
+    const via: 'chat' | 'hook' | 'headless' = status.runtime === 'pty'
       ? 'hook'
-      : result.status.runtime === 'headless'
+      : status.runtime === 'headless'
         ? 'headless'
         : 'chat';
-    prev.runtime = result.status.runtime ?? prev.runtime;
+    prev.runtime = status.runtime ?? prev.runtime;
     prev.metadata = row.metadata;
 
     const prevTurn = prev.turnState;
-    const nextTurn = result.status.turnState;
+    const nextTurn = status.turnState;
     prev.turnState = nextTurn;
 
     if (prevTurn !== 'running' && nextTurn === 'running') {
@@ -738,8 +819,8 @@ export class ScribeRemoteObserver {
     }
 
     if (nextTurn === 'waiting_input') {
-      const pendingQuestion = result.status.pendingQuestions[0]
-        ? scrubPendingQuestion(result.status.pendingQuestions[0])
+      const pendingQuestion = status.pendingQuestions[0]
+        ? scrubPendingQuestion(status.pendingQuestions[0])
         : null;
       const fp = JSON.stringify(['question', pendingQuestion]);
       if (prev.waitingFingerprint !== fp) {
@@ -760,8 +841,8 @@ export class ScribeRemoteObserver {
         });
       }
     } else if (nextTurn === 'waiting_permission') {
-      const pendingPermission = result.status.pendingPermissions[0]
-        ? scrubPendingPermission(result.status.pendingPermissions[0])
+      const pendingPermission = status.pendingPermissions[0]
+        ? scrubPendingPermission(status.pendingPermissions[0])
         : null;
       const fp = JSON.stringify(['permission', pendingPermission]);
       if (prev.waitingFingerprint !== fp) {

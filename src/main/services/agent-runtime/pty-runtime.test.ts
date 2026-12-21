@@ -11,12 +11,15 @@ const timing = { initialDelayMs: 1200, retryDelayMs: 400, finalCheckDelayMs: 300
 vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing, getExitCommand: () => '/quit\r' }) }));
 const registry = vi.hoisted(() => ({ markConversationStart: vi.fn(), provider: 'copilot-cli' }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: () => ({ orchestrator: registry.provider, runtime: 'pty', projectPath: '/p' }), markConversationStart: registry.markConversationStart } }));
-const queue = vi.hoisted(() => ({ resolvePermissionDetailed: vi.fn(() => ({ status: 'resolved' })), listPendingForAgent: vi.fn((): unknown[] => []) }));
+const queueListeners = vi.hoisted(() => new Set<() => void>());
+const exits = vi.hoisted(() => new Set<(id: string) => void>());
+vi.mock('../agent-exit-broadcast', () => ({ onAgentExit: (listener: (id: string) => void) => { exits.add(listener); return () => { exits.delete(listener); }; } }));
+const queue = vi.hoisted(() => ({ onChange: (listener: () => void) => { queueListeners.add(listener); return () => { queueListeners.delete(listener); }; }, resolvePermissionDetailed: vi.fn(() => ({ status: 'resolved' })), listPendingForAgent: vi.fn((): unknown[] => []) }));
 vi.mock('../annex-permission-queue', () => queue);
 
 import { PtyAgentRuntime, contentToText } from './pty-runtime';
 import { runAgentWork } from '../launch-gate';
-import { publishFromHookEvent, resetAppEventBus } from '../app-event-bus';
+import { publishFromHookEvent, resetAppEventBus, HOOK_TURN_STALE_MS } from '../app-event-bus';
 
 beforeEach(() => { vi.clearAllMocks(); registry.provider = 'copilot-cli'; });
 
@@ -46,6 +49,40 @@ describe('PtyAgentRuntime', () => {
       pty.isRunning.mockReturnValueOnce(false);
       expect(rt.getTurnState()).toBe('sleeping');
     } finally { resetAppEventBus(); }
+  });
+
+  it('publishes all turn-state sources, prioritizes input/permission waits and unsubscribes cleanly', async () => {
+    vi.useFakeTimers(); resetAppEventBus();
+    const states: string[] = [];
+    const stop = rt.onStateChange(state => { states.push(state); });
+    try {
+      publishFromHookEvent('other', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      expect(states).toEqual([]);
+      publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      queue.listPendingForAgent.mockReturnValue([{}]);
+      for (const listener of queueListeners) listener();
+      terminalPromptState.hookTimedOut('a1');
+      terminalPromptState.clear('a1');
+      queue.listPendingForAgent.mockReturnValue([]);
+      for (const listener of queueListeners) listener();
+      publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' });
+      expect(states).toEqual(['running', 'waiting_permission', 'waiting_input', 'waiting_permission', 'running', 'idle']);
+      publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' });
+      await vi.advanceTimersByTimeAsync(HOOK_TURN_STALE_MS);
+      expect(rt.getTurnState()).toBe('unknown');
+      expect(states[states.length - 1]).toBe('idle'); // AgentRuntime's coarse callback has no unknown.
+      pty.isRunning.mockReturnValue(false);
+      for (const listener of exits) listener('a1');
+      expect(states[states.length - 1]).toBe('sleeping');
+      stop();
+      const count = states.length;
+      terminalPromptState.hookTimedOut('a1');
+      expect(states).toHaveLength(count);
+      expect(queueListeners.size).toBe(0); expect(exits.size).toBe(0);
+    } finally {
+      stop(); terminalPromptState.clear('a1'); queue.listPendingForAgent.mockReturnValue([]);
+      pty.isRunning.mockReturnValue(true); resetAppEventBus(); vi.useRealTimers();
+    }
   });
 
   it('types a single line and submits with provider timing', async () => {

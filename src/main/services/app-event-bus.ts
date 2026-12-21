@@ -8,6 +8,7 @@
  * terminal hooks, the git watcher). The bus imports none of its consumers.
  */
 
+import { appLog } from './log-service';
 import type { HookEventKind, QuickAgentOwner, TurnOutcome } from '../../shared/types';
 import type { QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { ChatEvent, TurnStopReason } from '../../shared/chat';
@@ -317,7 +318,23 @@ export function clearHookWait(agentId: string): void {
  * - tool failures are not "hits an error" (a failed grep is routine), and
  *   session start and notification hooks publish nothing.
  */
+const hookStateListeners = new Set<(agentId: string) => void>();
+export function onHookTurnChange(listener: (agentId: string) => void): () => void {
+  hookStateListeners.add(listener);
+  return () => { hookStateListeners.delete(listener); };
+}
+const hookStateChanged = (agentId: string): void => {
+  for (const listener of hookStateListeners) {
+    try { listener(agentId); }
+    catch { appLog('core:annex', 'warn', 'Hook state subscriber failed'); }
+  }
+};
+
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {
+  try { publishHookFacts(agentId, facts, now); }
+  finally { hookStateChanged(agentId); }
+}
+function publishHookFacts(agentId: string, facts: HookFacts, now: number): void {
   const { kind, rawName, toolName, turnId } = facts;
   noteHookWait(agentId, facts, now);
   const headless = headlessTurns.get(agentId);
@@ -394,6 +411,7 @@ export function forgetHookTurn(agentId: string): void {
   headlessTurns.delete(agentId);
   hookWaits.delete(agentId);
   movedOnAt.delete(agentId);
+  hookStateChanged(agentId);
 }
 
 /** For tests. */

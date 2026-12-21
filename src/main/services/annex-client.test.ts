@@ -1,3 +1,4 @@
+import { subscribe as subscribeRemoteAgentEvents, type RemoteAgentFeedEvent } from './remote-agent-event-feed';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { createHash } from 'node:crypto';
 import { DESKTOP_HUMAN_ANSWER_COMMANDS, DESKTOP_REVIEWED_MUTATION_COMMANDS } from '../../shared/desktop-mobile-commands';
@@ -5209,6 +5210,43 @@ describe('annex-client', () => {
         }) as never);
         return () => finish();
       }
+
+      it('admits complete push state only after the current stream snapshot advertises it, including after reconnect and revocation', async () => {
+        const events: RemoteAgentFeedEvent[] = [];
+        const stop = subscribeRemoteAgentEvents(event => { events.push(event); });
+        const state = { running: true, runtime: 'chat', turnState: 'running', pendingQuestions: [], pendingPermissions: [] };
+        const observation = () => send(0, 'agent:observation', { agentId: 'durable', state, toolInput: { token: 'PRIVATE' } });
+        try {
+          await discover(); sockets[0].handlers.open();
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(0);
+          send(0, 'snapshot', payload()); // Synthetic older peer, same snapshot protocol v2.
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(0);
+          send(0, 'snapshot', { ...payload(2), agents: { project: [{ id: 'durable', status: 'sleeping' }] }, agentObservation: { version: 1, states: { durable: state } } });
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toEqual([{ machineId: FP, kind: 'agent:observation', agentId: 'durable', state }]);
+          expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);
+          expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
+          annexClient._receiveSatelliteMessageForTesting(FP, { type: 'agent:observation', seq: 8, payload: { agentId: 'durable', state } });
+          send(0, 'snapshot', { ...payload(3), agents: { project: [{ id: 'durable', status: 'sleeping' }] } });
+          expect(current().snapshot?.lastSeq).toBe(8);
+          expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);
+          annexClient._receiveSatelliteMessageForTesting(FP, { type: 'agent:observation', seq: 7, payload: { agentId: 'durable', state: { ...state, turnState: 'idle' } } });
+          expect(current().snapshot?.agentObservation?.states.durable).toEqual(state);
+          send(0, 'session:paused', {});
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(2);
+          expect(events[events.length - 1].kind).toBe('connection');
+          send(0, 'snapshot', { ...payload(9), agentObservation: { version: 1, states: { durable: state } } });
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(3);
+          annexClient._receiveSatelliteDisconnectForTesting(FP);
+          observation();
+          expect(events.filter(event => event.kind === 'agent:observation')).toHaveLength(3);
+          expect(JSON.stringify(events)).not.toMatch(/PRIVATE|toolInput/);
+        } finally { stop(); }
+      });
 
       it.each(['agent', 'role'] as const)('invalidates only positive snapshot admission on %s denial, not retained cache or repeated-denial loops', async (kind) => {
         await discover(); sockets[0].handlers.open(); send(0, 'snapshot', payload());
