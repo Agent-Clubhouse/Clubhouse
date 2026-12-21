@@ -49,12 +49,13 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
   const setupDigest = (setup: ManagedTemplate['setup']) => canonicalHash({ ...setup, mcps: withClubhousePart(setup.mcps), plugins: managedPluginSelections(setup.plugins) });
   const stale = () => new ManagedError('stale', 'Plugin source, plan, consumer or confirmation changed. Preview again.');
 
-  function validateConsumerSetup(value: unknown): void {
+  function validateConsumerSetup(value: unknown, requireVersion: boolean): void {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw unavailable();
     const setup = value as Record<string, unknown>;
     const fields = ['version', 'plugins', 'blocks', 'skills', 'mcps', 'templateId', 'helperChanges', 'updatedBy', 'updatedAt'];
     const ids = (list: unknown, identifier = isAssetId) => Array.isArray(list) && list.every(identifier) && new Set(list).size === list.length;
-    if (!supportedManagedSetupVersion(setup.version) || Object.keys(setup).some(key => !fields.includes(key))
+    const supportedVersion = requireVersion ? setup.version === 1 || setup.version === 2 : supportedManagedSetupVersion(setup.version);
+    if (!supportedVersion || Object.keys(setup).some(key => !fields.includes(key))
       || !ids(setup.blocks) || !ids(setup.skills) || !ids(setup.mcps)
       || setup.templateId !== undefined && !isCatalogId(setup.templateId)
       || setup.updatedBy !== undefined && typeof setup.updatedBy !== 'string'
@@ -73,7 +74,7 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
     if (!projects.readable) throw unavailable();
     const templates = await host.templates();
     // Validate the entire schema before classifying even unrelated consumers as non-users.
-    for (const template of templates) validateConsumerSetup(template.setup);
+    for (const template of templates) validateConsumerSetup(template.setup, false);
     const references = new Set(templates.filter(t => t.setup.plugins?.some(p => p.id === pluginId)).map(t => t.id));
     const consumers: Consumer[] = templates.filter(t => references.has(t.id)).map(template => ({
       kind: 'template', id: template.id, name: template.name, template,
@@ -86,7 +87,7 @@ export function createPluginLifecycle(host: PluginLifecycleDependencies) {
       evidence.push({ project, agents: read.agents });
       for (const agent of read.agents) {
         if (agent.disposedAt || agent.managed === undefined) continue;
-        validateConsumerSetup(agent.managed);
+        validateConsumerSetup(agent.managed, true);
         const selections = managedPluginSelections(agent.managed.plugins);
         const direct = selections.some(p => p.id === pluginId);
         const viaTemplate = !!agent.managed.templateId && references.has(agent.managed.templateId);

@@ -91,13 +91,15 @@ async function previewUpdate(content?: string) {
 }
 
 describe('shared managed plugin lifecycle', () => {
-  it('visits direct setups, templates and template agents once and keeps instruction order deterministic', async () => {
-    const setup: ManagedAgentSetup = { version: 2, blocks: [], skills: [], mcps: [], plugins: [{ id: pluginId, enabled: true, excludedConstituents: [] }] };
+  it('supports omitted-version templates and visits composite consumers once with deterministic order', async () => {
+    const setup: Omit<ManagedAgentSetup, 'version' | 'templateId'> = { blocks: [], skills: [], mcps: [], plugins: [{ id: pluginId, enabled: true, excludedConstituents: [] }] };
     await state.update(saved => { saved.version = 2; saved.templates.team = { id: 'team', name: 'Team', description: '', builtin: false, setup, settings: {}, updatedAt: '' }; });
     addAgent('direct'); addAgent('both', BUILTIN_PROVIDER_IDS[0], 'team');
     const templateOnly = addAgent('template-only', BUILTIN_PROVIDER_IDS[0], 'team'); templateOnly.managed!.plugins = [];
     const preview = await previewUpdate();
+    expect((await state.read()).templates.team.setup).not.toHaveProperty('version');
     expect(preview.unknownImpact).toBe(false); expect(preview.blocked).toBe(false);
+    expect(preview.confirmationToken).toBeDefined();
     expect(preview.consumers).toHaveLength(4);
     expect(preview.consumers.find(c => c.id === 'both')?.paths).toEqual(['direct', 'template']);
     expect(preview.consumers.find(c => c.id === 'template-only')?.after[0].constituents).toHaveLength(0);
@@ -159,6 +161,19 @@ describe('shared managed plugin lifecycle', () => {
     expect(preview).toMatchObject({ unknownImpact: true, blocked: true });
     expect(preview.confirmationToken).toBeUndefined();
     await expect(commit(preview)).rejects.toMatchObject({ code: 'stale' });
+  });
+
+  it.each([true, false])('refuses missing durable-agent setup versions before classifying non-use (references plugin: %s)', async referencesPlugin => {
+    addAgent('affected');
+    const agent = addAgent('unversioned');
+    if (!referencesPlugin) agent.managed!.plugins = [];
+    const malformed: Partial<ManagedAgentSetup> = agent.managed!;
+    delete malformed.version;
+    expect(agent.managed).not.toHaveProperty('version');
+    const preview = await previewUpdate();
+    expect(preview).toMatchObject({ unknownImpact: true, blocked: true });
+    expect(preview.confirmationToken).toBeUndefined();
+    expect((await catalog.read()).assets[pluginId].headRevision).toBe(1);
   });
 
   it.each([

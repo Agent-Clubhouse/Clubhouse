@@ -442,7 +442,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"226497ca4b3bdf94cd5e51c0ca5ce55d9455b2b4bdb2fca0ef6753b7050c53e7"},
     {"file":"src/main/services/managed-agents/compatibility.ts","sha256":"195265b4b9df3e598e0f1fb0c06aec66fd86e65da26e6fb1d83fe14ec8c0f149"},
     {"file":"src/main/services/managed-agents/plugin-consumer-fence.ts","sha256":"b1dec1f1c4a9a1e1cf24ab1dcc536cf910cccabfba1b66eb948689174b806639"},
-    {"file":"src/main/services/managed-agents/plugin-lifecycle.ts","sha256":"2aa39cce7086a79a19e09d86fdc8b1c113250d1bc1bfad64d788f59e1355508c"},
+    {"file":"src/main/services/managed-agents/plugin-lifecycle.ts","sha256":"05d94690a1079f79aa743d439764e87a611c3394cd68b07b7647caf5761ac4c8"},
     {"file":"src/shared/managed-compatibility-evidence.ts","sha256":"4089d875d2fd51fa95d490720279912759eeb98f86f3f5a24421827ff8216226"}
   ],
   "deferred": [
