@@ -5,7 +5,7 @@ import * as os from 'os';
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
-  return { ...actual, chmodSync: vi.fn(actual.chmodSync), renameSync: vi.fn(actual.renameSync) };
+  return { ...actual, chmodSync: vi.fn(actual.chmodSync), renameSync: vi.fn(actual.renameSync), fsyncSync: vi.fn(actual.fsyncSync) };
 });
 
 // Mock electron before importing module
@@ -199,18 +199,23 @@ describe('annex-identity', () => {
 
     it('recovers the committed backup after interruption between backup and primary publication', () => {
       const file = path.join(tmpDir, 'annex-identity.json');
-      const rename = fs.renameSync;
-      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      const rename = vi.mocked(fs.renameSync);
+      const originalRename = rename.getMockImplementation()!;
+      rename.mockImplementation((from, to) => {
         if (to === file) throw new Error('primary interrupted');
-        rename(from, to);
+        originalRename(from, to);
       });
-      expect(() => getOrCreateIdentity()).toThrow('primary interrupted');
-      expect(peekStatusFingerprint()).toBeNull();
-      expect(fs.existsSync(file)).toBe(false);
-      const backup = JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'));
-      expect(fs.readdirSync(tmpDir)).toEqual(['annex-identity.json.bak']);
-      vi.restoreAllMocks();
-      expect(getOrCreateIdentity()).toEqual(backup);
+      try {
+        expect(() => getOrCreateIdentity()).toThrow('primary interrupted');
+        expect(peekStatusFingerprint()).toBeNull();
+        expect(fs.existsSync(file)).toBe(false);
+        const backup = JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'));
+        expect(fs.readdirSync(tmpDir)).toEqual(['annex-identity.json.bak']);
+        rename.mockImplementation(originalRename);
+        expect(getOrCreateIdentity()).toEqual(backup);
+      } finally {
+        rename.mockImplementation(originalRename);
+      }
     });
 
     it('regenerates when both saved copies are corrupt', () => {
@@ -237,6 +242,51 @@ describe('annex-identity', () => {
         expect(peekStatusFingerprint()).toBeNull();
       } finally {
         rename.mockReset();
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')('preserves exact private modes under a restrictive umask', async () => {
+      const actual = await vi.importActual<typeof import('fs')>('fs');
+      const chmod = vi.mocked(fs.chmodSync);
+      const originalChmod = chmod.getMockImplementation()!;
+      chmod.mockImplementation(actual.chmodSync);
+      const previousUmask = process.umask(0o277);
+      try {
+        getOrCreateIdentity();
+        const file = path.join(tmpDir, 'annex-identity.json');
+        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
+      } finally {
+        process.umask(previousUmask);
+        chmod.mockImplementation(originalChmod);
+      }
+    });
+
+    it.skipIf(process.platform === 'win32').each(['EINVAL', 'EIO'])('reports backup directory sync %s with the original blocking policy', (code) => {
+      const sync = vi.mocked(fs.fsyncSync);
+      const originalSync = sync.getMockImplementation()!;
+      const error = Object.assign(new Error('directory sync failed'), { code });
+      sync.mockImplementation((fd) => {
+        if (fs.fstatSync(fd).isDirectory()) throw error;
+        originalSync(fd);
+      });
+      try {
+        const file = path.join(tmpDir, 'annex-identity.json');
+        if (code === 'EIO') {
+          expect(() => getOrCreateIdentity()).toThrow(error);
+          expect(fs.existsSync(file)).toBe(false);
+          expect(peekStatusFingerprint()).toBeNull();
+        } else {
+          expect(getOrCreateIdentity().publicKey).toBeTruthy();
+        }
+        expect(fs.existsSync(`${file}.bak`)).toBe(true);
+        if (code === 'EINVAL') {
+          expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', 'Failed to sync Annex configuration directory', {
+            meta: { filePath: `${file}.bak`, error: String(error) },
+          });
+        }
+      } finally {
+        sync.mockImplementation(originalSync);
       }
     });
 

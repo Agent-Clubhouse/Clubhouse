@@ -168,14 +168,22 @@ function saveIdentity(identity: AnnexIdentity): void {
   // Never replace a valid backup with corrupt primary bytes or a fresh identity.
   const preserve = !prior && readAnnexConfig(backupPath, isValidAnnexIdentity);
   const mode = (file: string): number => fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
+  const primaryMode = mode(filePath);
+  const backupMode = mode(backupPath);
+  const published = (file: string, permissions: number, requireDirectorySync: boolean): void => {
+    // The shared writer creates private files without chmod; restore exact bits
+    // when a restrictive umask removed owner permissions at creation.
+    if (process.platform !== 'win32') fs.chmodSync(file, permissions);
+    syncAnnexDirectory(file, requireDirectorySync);
+  };
   writeStateFileWithBackupSync(filePath, JSON.stringify(identity, null, 2), {
     backupPath,
     backup: preserve ? { kind: 'preserve' } : { kind: 'body', body: JSON.stringify(prior ?? identity, null, 2) },
-    mode: mode(filePath),
-    backupMode: mode(backupPath),
-    backupOptions: { syncDirectory: true },
+    mode: primaryMode,
+    backupMode,
+    backupOptions: { onRenamed: () => published(backupPath, backupMode, true) },
     // Primary publication remains successful even when directory fsync fails.
-    options: { onRenamed: () => syncAnnexDirectory(filePath, false) },
+    options: { onRenamed: () => published(filePath, primaryMode, false) },
   });
   recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
 }
