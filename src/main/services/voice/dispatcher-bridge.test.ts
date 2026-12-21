@@ -1,3 +1,4 @@
+import { AgentStoppingError } from '../agent-runtime/agent-stopping';
 /**
  * The voice bridge over the real Dispatcher port, with a fake chat runtime
  * and a voice backend that is not GPT-Live (the test voice backend): the
@@ -135,6 +136,9 @@ function deliverQueued(): string {
 function fakeRuntime() {
   return {
     kind: 'chat' as const,
+    agentId: 'dispatcher',
+    isRunning: vi.fn(() => true),
+    getState: () => 'idle',
     pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[], hasActiveTurn: false },
     sendMessage: vi.fn(simSend),
     removeQueued: vi.fn(async (_ids: string[]) => [] as string[]),
@@ -1404,6 +1408,21 @@ describe('the port voice holds', () => {
 
 
 describe('app-generated call context delivery', () => {
+  it('propagates stopping instead of reporting unavailable', async () => {
+    const error = new AgentStoppingError('dispatcher');
+    coordinator.sendMessage.mockRejectedValueOnce(error);
+    await expect(createDispatcherPort().sendCallContextRequest('context').sent).rejects.toMatchObject({ name: error.name, code: error.code, message: error.message, agentId: 'dispatcher' });
+  });
+  it('refuses a stopped session with the runtime error', async () => {
+    coordinator.isRunning.mockReturnValueOnce(false);
+    await expect(createDispatcherPort().sendCallContextRequest('context').sent).rejects.toThrow('Chat session for dispatcher is not running');
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
+  });
+  it('propagates ordinary send errors by identity', async () => {
+    const error = new Error('context failed');
+    coordinator.sendMessage.mockRejectedValueOnce(error);
+    await expect(createDispatcherPort().sendCallContextRequest('context').sent).rejects.toBe(error);
+  });
   it('sends call-start context to the controller and sends zero messages to Dispatcher Chat', async () => {
     // An idle runtime dispatches a removable client-queued system request as an immediate prompt.
     coordinator.sendMessage.mockResolvedValueOnce({ messageId: 'vm1', delivery: 'prompt' });

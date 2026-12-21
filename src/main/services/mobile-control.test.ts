@@ -1,3 +1,5 @@
+import type { MobileCommand } from '../../shared/mobile-control';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { PendingChatRequestError } from '../../shared/chat';
 import permissionFixture from '../../../test/fixtures/annex-mobile/commands/chat.permission.json';
@@ -977,5 +979,42 @@ describe('Dispatcher Chat mid-call voice lock on Annex chat.send (#5929)', () =>
     );
     expect(resumedReceipt.statusCode).toBe(200);
     expect(dispatcherRt.sendMessage).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('mobile local delivery outcomes', () => {
+  const command: Extract<MobileCommand, { type: 'chat.send' }> = {
+    version: 1, commandId: 'delivery-command', epoch: 'epoch', type: 'chat.send', agentId: 'agent-1', sessionId: 'session-1', text: 'hello', delivery: 'steer',
+  };
+  it('returns the exact result and preserves the acceptance fence', async () => {
+    const rt = runtime();
+    const result = { delivery: 'queued' as const, messageId: 'accepted' };
+    vi.mocked(rt.sendMessage).mockResolvedValueOnce(result);
+    const stillAllowed = vi.fn();
+    expect(await executeChatCommand(command, rt, async () => true, () => {}, undefined, undefined, stillAllowed)).toBe(result);
+    expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], { source: 'annex', delivery: 'steer', clientCommandId: 'delivery-command', stillAllowed });
+  });
+  it('preserves stopping errors', async () => {
+    const rt = runtime();
+    const error = new AgentStoppingError(rt.agentId);
+    vi.mocked(rt.sendMessage).mockRejectedValueOnce(error);
+    await expect(executeChatCommand(command, rt, async () => true)).rejects.toMatchObject({ name: error.name, code: error.code, message: error.message, agentId: rt.agentId });
+  });
+  it('keeps the initial not_chat boundary', async () => {
+    const rt = runtime();
+    rt.isRunning = () => false;
+    await expect(executeChatCommand(command, rt, async () => true)).rejects.toMatchObject({ code: 'not_chat' });
+  });
+  it('preserves session error after a stop during the revert check', async () => {
+    const rt = runtime();
+    await expect(executeChatCommand(command, rt, async () => { rt.isRunning = () => false; return true; })).rejects.toThrow('Chat session for agent-1 is not running');
+    expect(rt.sendMessage).not.toHaveBeenCalled();
+  });
+  it('propagates ordinary errors by identity', async () => {
+    const rt = runtime();
+    const error = new Error('send failed');
+    vi.mocked(rt.sendMessage).mockRejectedValueOnce(error);
+    await expect(executeChatCommand(command, rt, async () => true)).rejects.toBe(error);
   });
 });

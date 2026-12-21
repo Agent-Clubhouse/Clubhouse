@@ -1,3 +1,5 @@
+import { deliverToAgent } from './deliver-to-agent';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { isMobileGroupCreateInput } from '../../shared/mobile-group-create';
 import { editedPlanInput, PERMISSION_PLAN_MAX_CHARS, PERMISSION_MESSAGE_MAX_CHARS } from '../../shared/chat/permission-input';
 import type { PermissionResponseExtras } from '../../shared/chat';
@@ -387,7 +389,12 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
       assertNotVoiceLocked();
       if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
     }
-    return runtime.sendMessage(blocks, { source: 'annex', delivery: command.delivery ?? 'auto', clientCommandId: command.commandId, ...(stillAllowed && { stillAllowed }) });
+    const outcome = await deliverToAgent(runtime, blocks, {
+      asleep: 'refuse', busy: 'send', options: { source: 'annex', delivery: command.delivery ?? 'auto', clientCommandId: command.commandId, ...(stillAllowed && { stillAllowed }) },
+    });
+    if (outcome.outcome === 'stopping') throw new AgentStoppingError(runtime.agentId);
+    if (outcome.outcome !== 'sent') throw new Error(`Chat session for ${runtime.agentId} is not running`);
+    return outcome.result;
   }
   if (command.type === 'chat.interrupt') { await runtime.interrupt(); return { interrupted: true }; }
   if (command.type === 'chat.queue.remove') {

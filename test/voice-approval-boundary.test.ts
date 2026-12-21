@@ -52,6 +52,9 @@ const ALLOWED_APP_IMPORTS = new Set([
   // The JSON file store under userData, for the day's voice usage counts and the disclosure answer (caps.ts, disclosure.ts).
   'src/main/services/settings-store',
   // The Dispatcher, reached only through dispatcher-port.ts (checked below).
+  // Message delivery and stopping errors only; neither answers a pending approval.
+  'src/main/services/deliver-to-agent',
+  'src/main/services/agent-runtime/agent-stopping',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-channel',
@@ -69,6 +72,9 @@ const PORT_ONLY = new Set([
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
   'src/main/services/person-asks',
+  // Message delivery and stopping errors only; neither answers a pending approval.
+  'src/main/services/deliver-to-agent',
+  'src/main/services/agent-runtime/agent-stopping',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',

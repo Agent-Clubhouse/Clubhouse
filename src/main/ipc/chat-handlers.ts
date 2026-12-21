@@ -1,3 +1,5 @@
+import { deliverToAgent } from '../services/deliver-to-agent';
+import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
 import { addressFromNamespacedId } from '../../shared/agent-address';
 /**
  * IPC for the chat runtime. Every action resolves the agent's runtime through
@@ -218,7 +220,12 @@ export function registerChatHandlers(): void {
       if (isDispatcherChatLockedByVoice(agentId)) throw new Error(VOICE_CALL_ACTIVE_MESSAGE);
       const content: ContentBlock[] = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...attached];
       if (!content.length) throw new Error('Nothing to send');
-      return runtime.sendMessage(content, { source: 'user', delivery: requested });
+      const outcome = await deliverToAgent(runtime, content, {
+        asleep: 'refuse', busy: 'send', options: { source: 'user', delivery: requested },
+      });
+      if (outcome.outcome === 'stopping') throw new AgentStoppingError(runtime.agentId);
+      if (outcome.outcome !== 'sent') throw new Error(`Chat session for ${runtime.agentId} is not running`);
+      return outcome.result;
     }, IPC.CHAT.SEND_MESSAGE,
   ));
 

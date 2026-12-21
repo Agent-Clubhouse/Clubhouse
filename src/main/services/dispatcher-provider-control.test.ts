@@ -6,7 +6,7 @@ vi.mock('./agent-provider-control', () => ({
 }));
 vi.mock('./agent-runtime/chat-transcript', () => ({ chatTranscriptHead: async () => ({ sessionId: 'sess-prev', lastSeq: 4 }) }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => ({ projectPath: '/dispatcher' }) } }));
-vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => w.enabled }));
+vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => w.enabled, setDispatcherIdLookup: vi.fn() }));
 vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ mcpCallAccess: () => w.access }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getVersion: () => w.version, getBindingsForAgent: () => [{ targetId: 'target', targetKind: 'agent', disabledTools: w.disabled }] } }));
 vi.mock('./persisted-bindings', () => ({ isBindingRemovedByUser: () => w.removed }));
