@@ -1,5 +1,7 @@
 import { useControllerAskStore } from './features/dispatcher/controllerAsks';
 import { useFilePreviewStore } from './stores/filePreviewStore';
+import { useChromeFlagStore } from './chrome/chromeFlag';
+import { panelScopeKey, useAgentPanelStore } from './chrome/agentPanelStore';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 type StoreSubscriber = (...args: unknown[]) => void;
@@ -335,6 +337,11 @@ import { useDispatcherStore } from './features/dispatcher/dispatcherStore';
 import { useDispatcherHelpersStore } from './features/dispatcher/dispatcherHelpers';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../shared/dispatcher-types';
 
+// Use an ES2020-compatible last-call read for the event listener fixtures.
+function lastCall<T>(calls: readonly T[]): T {
+  return calls[calls.length - 1];
+}
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe('initAppEventBridge', () => {
@@ -362,7 +369,7 @@ describe('initAppEventBridge', () => {
     chat.sessionId = 'original-session';
     chat.pendingQuestions = [{ requestId: 'A', ts: 10, questions: [] }, { requestId: 'B', ts: 20, questions: [] }];
     useControllerAskStore.setState({ agentId: 'controller', snapshot: { runId: 'fixture-run', sessionId: chat.sessionId, permissions: [], questions: chat.pendingQuestions } });
-    const clicked = vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls.at(-1)![0];
+    const clicked = lastCall(vi.mocked(window.clubhouse.app.onNotificationClicked).mock.calls)[0];
     try {
       const tokenB = JSON.stringify(['fixture-run', 'original-session', 'question', 'B']);
       clicked('controller', DISPATCHER_PROJECT_ID, tokenB);
@@ -397,7 +404,7 @@ describe('initAppEventBridge', () => {
 
   it('clears the deleted project from live canvases and read state', () => {
     const clear = vi.spyOn(useBulletinReadStore.getState(), 'clearLastRead');
-    const handler = vi.mocked(window.clubhouse.groupProject.onDeleted).mock.calls.at(-1)![0];
+    const handler = lastCall(vi.mocked(window.clubhouse.groupProject.onDeleted).mock.calls)[0];
     handler('gp-gone');
     expect(mockRemoveDeletedGroup).toHaveBeenCalledWith('gp-gone');
     expect(clear).toHaveBeenCalledWith('gp-gone');
@@ -410,14 +417,14 @@ describe('initAppEventBridge', () => {
     vi.mocked(getKnownProjectIds).mockReturnValueOnce(['broken', 'healthy']);
     vi.mocked(getProjectCanvasStore).mockImplementationOnce(() => { throw new Error('broken'); })
       .mockImplementationOnce(() => ({ getState: () => ({ removeDeletedGroupProject: later }) }) as never);
-    const handler = vi.mocked(window.clubhouse.groupProject.onDeleted).mock.calls.at(-1)![0];
+    const handler = lastCall(vi.mocked(window.clubhouse.groupProject.onDeleted).mock.calls)[0];
     handler('gp-gone');
     expect(later).toHaveBeenCalledWith('gp-gone');
     error.mockRestore();
   });
 
   it('opens Settings at Annex Network when asked for that page (#3068), and toggles Settings otherwise', () => {
-    const handler = vi.mocked(window.clubhouse.app.onOpenSettings).mock.calls.at(-1)![0] as (page?: string) => void;
+    const handler = lastCall(vi.mocked(window.clubhouse.app.onOpenSettings).mock.calls)[0] as (page?: string) => void;
     const ui = { explorerTab: 'agents', setSettingsContext: vi.fn(), setSettingsSubPage: vi.fn(), toggleSettings: vi.fn() };
     vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
     handler('annex');
@@ -434,7 +441,7 @@ describe('initAppEventBridge', () => {
   });
 
   it('opens the group project directory from a main-window request', () => {
-    const handler = vi.mocked(window.clubhouse.app.onOpenSettings).mock.calls.at(-1)![0] as (page?: string) => void;
+    const handler = lastCall(vi.mocked(window.clubhouse.app.onOpenSettings).mock.calls)[0] as (page?: string) => void;
     const ui = { explorerTab: 'agents', setSettingsContext: vi.fn(), setSettingsSubPage: vi.fn(), setActiveHost: vi.fn(), setDispatcherOpen: vi.fn(), toggleSettings: vi.fn() };
     vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
     handler('group-projects');
@@ -457,11 +464,11 @@ describe('initAppEventBridge', () => {
   });
 
   it('shows catalog changes once in the main window with a Smart routing action', () => {
-    const handler = vi.mocked(window.clubhouse.app.onModelCatalogNotice).mock.calls.at(-1)![0];
+    const handler = lastCall(vi.mocked(window.clubhouse.app.onModelCatalogNotice).mock.calls)[0];
     const ui = { explorerTab: 'agents', setSettingsContext: vi.fn(), setSettingsSubPage: vi.fn(), toggleSettings: vi.fn(), setDispatcherOpen: vi.fn() };
     vi.mocked(useUIStore.getState).mockReturnValue(ui as never);
     handler('New models for Codex: New. Review Smart routing');
-    const action = vi.mocked(useToastStore.getState().addToast).mock.calls.at(-1)![2];
+    const action = lastCall(vi.mocked(useToastStore.getState().addToast).mock.calls)[2];
     expect(action?.label).toBe('Review Smart routing');
     action?.onClick();
     expect(ui.setSettingsContext).toHaveBeenCalledWith('app');
@@ -492,7 +499,7 @@ describe('initAppEventBridge', () => {
       ...useUIStore.getState(), setExplorerTab, setDispatcherOpen: vi.fn(),
     });
     useAgentDetailsStore.setState({ open: false, focus: null });
-    const navigate = vi.mocked(window.clubhouse.window.onNavigateToAgent).mock.calls.at(-1)![0];
+    const navigate = lastCall(vi.mocked(window.clubhouse.window.onNavigateToAgent).mock.calls)[0];
     navigate('a1', 'connections');
     expect(setActiveAgent).toHaveBeenCalledWith('a1', 'p1');
     expect(setExplorerTab).toHaveBeenCalledWith('agents', 'p1');
@@ -532,7 +539,7 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-    } as any);
+    } as never);
 
     const awokeCallback = vi.mocked(window.clubhouse.agent.onAgentAwoke).mock.calls[0][0];
     awokeCallback('agent-7');
@@ -615,9 +622,9 @@ describe('initAppEventBridge', () => {
         clearStaleStatuses: vi.fn(),
         setActiveAgent: vi.fn(),
         restoreProjectAgent: vi.fn(),
-      } as any);
-      vi.mocked(useQuickAgentStore.getState).mockReturnValue({ addCompleted, selectCompleted } as any);
-      vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(transcript as any);
+      } as never);
+      vi.mocked(useQuickAgentStore.getState).mockReturnValue({ addCompleted, selectCompleted } as never);
+      vi.mocked(window.clubhouse.agent.readTranscript).mockResolvedValue(transcript as never);
 
       const onExit = vi.mocked(window.clubhouse.pty.onExit).mock.calls[0][0];
       await onExit('q1', exitCode, lastOutput);
@@ -844,7 +851,7 @@ describe('initAppEventBridge', () => {
     });
 
     it('does not treat PTY output as stderr for non-headless quick agents', async () => {
-      vi.mocked(window.clubhouse.agent.readQuickSummary).mockResolvedValue({ summary: 'done', filesModified: ['x.ts'] } as any);
+      vi.mocked(window.clubhouse.agent.readQuickSummary).mockResolvedValue({ summary: 'done', filesModified: ['x.ts'] } as never);
       const record = await exitQuickAgent({ ...headlessAgent, headless: undefined }, null, 0, 'terminal noise');
       expect(record).toMatchObject({ summary: 'done', filesModified: ['x.ts'], cwd: '/repo/wt', startedAt: 1_000 });
       expect(record.stderrTail).toBeUndefined();
@@ -884,7 +891,7 @@ describe('initAppEventBridge', () => {
   it('patches a durable agent a phone changed into the agent list (#2452)', () => {
     const onAgentUpdated = vi.mocked(window.clubhouse.annex.onAgentUpdated).mock.calls[0][0];
     onAgentUpdated({ agentId: 'd1', name: 'calm-otter', color: 'rose', emoji: '🦦', model: null, orchestrator: 'codex-cli', freeAgentMode: true });
-    const patch = vi.mocked(useAgentStore.setState).mock.calls.at(-1)![0] as (s: unknown) => { agents: Record<string, unknown> };
+    const patch = lastCall(vi.mocked(useAgentStore.setState).mock.calls)[0] as (s: unknown) => { agents: Record<string, unknown> };
     const before = { agents: { d1: { id: 'd1', name: 'brave-otter', color: 'indigo', icon: 'd1.png', model: 'opus', status: 'sleeping' } } };
     expect(patch(before).agents.d1).toEqual({ id: 'd1', name: 'calm-otter', color: 'rose', emoji: '🦦', icon: undefined, model: undefined, orchestrator: 'codex-cli', freeAgentMode: true, status: 'sleeping' });
     // An agent this window doesn't know is left alone.
@@ -1075,14 +1082,14 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-    } as any);
+    } as never);
 
     const mockAddToast = vi.fn();
     vi.mocked(useToastStore.getState).mockReturnValue({
       addToast: mockAddToast,
       removeToast: vi.fn(),
       toasts: [],
-    } as any);
+    } as never);
 
     const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
     hookCallback('a1', {
@@ -1113,7 +1120,7 @@ describe('initAppEventBridge', () => {
       vi.mocked(useAgentStore.getState).mockReturnValue({
         agents: { q1: agent }, activeAgentId: null, agentDetailedStatus: {}, agentIcons: {},
         handleHookEvent: vi.fn(),
-      } as any);
+      } as never);
       vi.mocked(useProjectStore.getState).mockReturnValue({ projects: [{ id: 'proj-1', path: '/p' }] } as never);
       const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
       hookCallback('q1', { kind: 'stop', timestamp: Date.now() });
@@ -1147,7 +1154,7 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-    } as any);
+    } as never);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];
     attentionCallback('a1', { message: 'Need a decision', title: 'Blocked' });
@@ -1174,7 +1181,7 @@ describe('initAppEventBridge', () => {
       clearStaleStatuses: vi.fn(),
       setActiveAgent: vi.fn(),
       restoreProjectAgent: vi.fn(),
-    } as any);
+    } as never);
 
     const attentionCallback = vi.mocked(window.clubhouse.app.onAgentAttention).mock.calls[0][0];
     attentionCallback('ghost', { message: 'hello' });
@@ -1199,7 +1206,7 @@ describe('initAppEventBridge', () => {
       },
       deleteDialogAgent: null,
       openDeleteDialog,
-    } as any);
+    } as never);
 
     const callback = vi.mocked(window.clubhouse.agent.onHelperDisposeRequest).mock.calls[0][0];
     const request = {
@@ -1233,7 +1240,7 @@ describe('initAppEventBridge', () => {
 
   it('ignores a delete request for a helper this window does not have', () => {
     useHelperDisposeRequestStore.setState({ requests: {} });
-    vi.mocked(useAgentStore.getState).mockReturnValue({ agents: {}, deleteDialogAgent: null, openDeleteDialog: vi.fn() } as any);
+    vi.mocked(useAgentStore.getState).mockReturnValue({ agents: {}, deleteDialogAgent: null, openDeleteDialog: vi.fn() } as never);
     const callback = vi.mocked(window.clubhouse.agent.onHelperDisposeRequest).mock.calls[0][0];
     callback({
       projectPath: '/p', orchestratorId: 'orch', helperId: 'ghost', helperName: 'Ghost',
@@ -1352,8 +1359,18 @@ describe('initAppEventBridge', () => {
 });
 
 describe('handleProtocolAction', () => {
+  let previousChrome: boolean;
   beforeEach(() => {
     vi.clearAllMocks();
+    previousChrome = useChromeFlagStore.getState().enabled;
+    useChromeFlagStore.setState({ enabled: false });
+    useAgentPanelStore.setState({ panels: {}, activeScope: null });
+    useFilePreviewStore.getState().close();
+  });
+  afterEach(() => {
+    useChromeFlagStore.setState({ enabled: previousChrome });
+    useAgentPanelStore.setState({ panels: {}, activeScope: null });
+    useFilePreviewStore.getState().close();
   });
 
   it('open-file activates the project, switches to the files tab, and opens the file', () => {
@@ -1406,6 +1423,67 @@ describe('handleProtocolAction', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(setExplorerTab).toHaveBeenCalledWith('plugin:files', 'p2');
+  });
+
+  it('in Chrome, opens the active agent Files panel at the requested path and location', () => {
+    useChromeFlagStore.setState({ enabled: true });
+    const scope = { hostId: 'local', projectId: 'p1', agentId: 'a1' };
+    const setExplorerTab = vi.fn();
+    const setActiveProject = vi.fn();
+    vi.mocked(useProjectStore.getState).mockReturnValue({
+      activeProjectId: 'p1', projects: [{ id: 'p1', path: '/tmp/alpha' }], setActiveProject,
+    } as never);
+    vi.mocked(useAgentStore.getState).mockReturnValue({
+      activeAgentId: 'a1', agents: { a1: { ...createAgent('a1', 'p1'), worktreePath: '/tmp/alpha/agent' } },
+    } as never);
+    vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
+    useAgentPanelStore.setState({ activeScope: scope });
+
+    handleProtocolAction({ kind: 'open-file', projectId: 'p1', relativePath: 'agent/src/a.ts', line: 12, column: 5 });
+
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({
+      open: true, surface: 'files', innerTabs: { files: { activeTab: 'src/a.ts', tabs: [
+        expect.objectContaining({ id: 'src/a.ts', location: { line: 12, column: 5 } }),
+      ] } },
+    });
+    expect(useFilePreviewStore.getState().target).toBeNull();
+    expect(setActiveProject).not.toHaveBeenCalled();
+    expect(setExplorerTab).not.toHaveBeenCalled();
+    expect(fileState.openTab).not.toHaveBeenCalled();
+    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
+  });
+
+  it('in Chrome, previews the resolved file when no agent panel is active', () => {
+    useChromeFlagStore.setState({ enabled: true });
+    const setExplorerTab = vi.fn();
+    vi.mocked(useProjectStore.getState).mockReturnValue({ projects: [{ id: 'p1', path: '/tmp/alpha' }] } as never);
+    vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
+
+    handleProtocolAction({ kind: 'open-file', projectId: 'p1', relativePath: 'src/a.ts', line: 12, column: 5 });
+
+    expect(useFilePreviewStore.getState().target).toEqual({ path: '/tmp/alpha/src/a.ts', line: 12, col: 5 });
+    expect(useAgentPanelStore.getState().panels).toEqual({});
+    expect(setExplorerTab).not.toHaveBeenCalled();
+    expect(fileState.openTab).not.toHaveBeenCalled();
+    expect(fileState.navigateToMatch).not.toHaveBeenCalled();
+  });
+
+  it('in Chrome, adds a folder and opens its agent view', async () => {
+    useChromeFlagStore.setState({ enabled: true });
+    const project = { id: 'p2', name: 'beta', path: '/tmp/beta' };
+    const addProject = vi.fn().mockResolvedValue(project);
+    const setExplorerTab = vi.fn();
+    vi.mocked(useProjectStore.getState).mockReturnValue({ addProject } as never);
+    vi.mocked(useUIStore.getState).mockReturnValue({ setExplorerTab } as never);
+
+    handleProtocolAction({ kind: 'open-folder', folderPath: '/tmp/beta' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(addProject).toHaveBeenCalledWith('/tmp/beta');
+    expect(setExplorerTab).toHaveBeenCalledExactlyOnceWith('agents', 'p2');
+    expect(useFilePreviewStore.getState().target).toBeNull();
+    expect(useAgentPanelStore.getState().panels).toEqual({});
   });
 
   it('open-folder shows an error toast when adding the project fails', async () => {

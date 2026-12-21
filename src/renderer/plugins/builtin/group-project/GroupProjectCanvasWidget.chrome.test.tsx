@@ -328,7 +328,7 @@ describe('group project card (expanded)', () => {
 describe('Open group project from the canvas card (#3545)', () => {
   beforeEach(() => {
     useGroupProjectsNavStore.setState({ route: null });
-    useUIStore.setState({ explorerTab: 'plugin:canvas', dispatcherOpen: false });
+    useUIStore.setState({ explorerTab: 'plugin:canvas', canvasNavigation: true, dispatcherOpen: false });
   });
 
   it.each([300, 900])('opens the workspace on its Board and names the canvas as the way back, at %ipx', async (width) => {

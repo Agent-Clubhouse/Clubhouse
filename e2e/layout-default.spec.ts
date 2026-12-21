@@ -6,7 +6,7 @@ import * as path from 'path';
 import { createDisposableProfile, seedProfile, type DisposableProfile } from './app-profile';
 import { installFakeClis, type FakeClis } from './chat-fake-cli';
 import { launchApp, type ElectronApp, type LaunchedApp, type LaunchOptions } from './launch';
-import { addProject } from './smoke-helpers';
+import { clickExplorerTab, addProject } from './smoke-helpers';
 import { BETA_FLAGS, betaFiles } from './stable-state-seeds.mjs';
 
 /**
@@ -264,15 +264,8 @@ test.describe.serial('default path smoke', () => {
   const newAgentPage = () => w.locator('[data-testid="new-agent-page"]');
   const palette = () => w.locator('[data-testid="command-palette-overlay"]');
 
-  /** A tab is in the title bar or, when they don't all fit, in its More menu. */
   async function selectTab(id: string): Promise<void> {
-    const tab = w.locator(`[data-testid="explorer-tab-${id}"]`);
-    await expect(async () => {
-      const more = w.locator('[data-testid="title-more"]');
-      if (!(await tab.isVisible()) && await more.isVisible()) await more.click();
-      await expect(tab).toBeVisible({ timeout: 1_000 });
-    }).toPass({ timeout: 20_000 });
-    await tab.click();
+    await clickExplorerTab(smokeApp, w, `explorer-tab-${id}`);
   }
 
   async function runPaletteCommand(label: string): Promise<void> {
@@ -319,9 +312,11 @@ test.describe.serial('default path smoke', () => {
     await w.locator(`[data-testid="agent-item-${SEEDED_AGENT_ID}"]`).click();
     await expect(w.locator('[data-testid="wake-button"]')).toBeVisible({ timeout: 10_000 });
 
-    // A tab's own list takes over the sidebar, and Agents brings the tree back.
+    // Files opens beside chat while the project tree stays visible.
     await selectTab('plugin:files');
-    await expect(w.locator('[data-testid="project-tree"]')).toBeHidden({ timeout: 10_000 });
+    await expect(w.locator('[data-testid="project-tree"]')).toBeVisible({ timeout: 10_000 });
+    await expect(w.getByTestId('agent-panel-surface-files')).toBeVisible();
+    await expect(w.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
     await selectTab('agents');
     await expect(w.locator('[data-testid="project-tree"]')).toBeVisible({ timeout: 10_000 });
     await expect(w.locator('[data-testid="wake-button"]')).toBeVisible({ timeout: 10_000 });

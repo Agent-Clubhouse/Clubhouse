@@ -58,25 +58,30 @@ export async function addProject(electronApp: ElectronApp, window: Page, dirPath
   });
 }
 
-/**
- * Click a project tab. On classic, first leave the rail's hover flyout. On the
- * new layout a tab is in the title bar or, when they don't all fit, in its
- * More menu.
- */
+/** Classic explorer navigation, with Chrome destinations for shared journeys. */
 export async function clickExplorerTab(electronApp: ElectronApp, window: Page, testId: string) {
   try {
     if (await isNewLayout(window)) {
-      await clickTitleTab(window, testId);
-      return;
+      if (testId === 'explorer-tab-plugin:canvas') return openProjectCanvas(window);
+      if (testId === 'explorer-tab-agents') {
+        await returnToAgentChat(window);
+        const close = window.getByRole('button', { name: 'Close panel', exact: true });
+        if (await close.isVisible()) await close.click();
+        return;
+      }
+      const surfaces: Record<string, PanelSurfaceName> = {
+        'explorer-tab-plugin:files': 'Files', 'explorer-tab-plugin:git': 'Changes',
+        'explorer-tab-plugin:terminal': 'Terminal', 'explorer-tab-plugin:browser': 'Browser',
+      };
+      const surface = surfaces[testId];
+      if (!surface) throw new Error(`No Chrome destination for ${testId}`);
+      return openAgentPanelSurface(window, surface);
     }
     if (await window.locator('[data-testid="rail-container"]').count()) {
-      // The flyout can be wider than the rail's collapsed layout box, including
-      // while it animates. The viewport's far edge leaves the whole hover region.
       const point = await window.evaluate(() => ({ x: globalThis.innerWidth - 1, y: globalThis.innerHeight / 2 }));
       await window.mouse.move(point.x, point.y);
     }
-    // Normal actionability waits for the real close transition; never bypass
-    // the overlay with a forced or programmatic click.
+    // Preserve Classic's real hover-flyout transition and ordinary actionability.
     await window.getByTestId(testId).click();
   } catch (cause) {
     await reportActionFailure(electronApp, window, testId, cause);
@@ -84,21 +89,113 @@ export async function clickExplorerTab(electronApp: ElectronApp, window: Page, t
   }
 }
 
-/**
- * New layout: click a title bar tab, opening the More menu when it's in there.
- * Finding and clicking retry together, because tabs that finish loading later
- * can push this one into More between the two.
- */
-async function clickTitleTab(window: Page, testId: string) {
-  const tab = window.getByTestId(testId);
-  const more = window.getByTestId('title-more');
-  await expect(async () => {
-    if (!(await tab.isVisible()) && await more.isVisible()) await more.click({ timeout: 2_000 });
-    await tab.click({ timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
-  // If the tab moved back into the row while More was open, the menu is still
-  // open over the pane; close it.
-  if (await more.isVisible() && (await more.getAttribute('aria-expanded')) === 'true') await more.click({ timeout: 2_000 });
+async function returnToAgentChat(window: Page): Promise<void> {
+  await showProjectTree(window);
+  const tree = window.getByTestId('project-tree');
+  const agent = tree.locator('[data-testid^="agent-item-"][data-active="true"]').first();
+  if (await agent.isVisible()) await agent.click();
+  else await tree.locator('button[data-testid^="project-"][data-active="true"]').first().click();
+}
+
+type PanelSurfaceName = 'Files' | 'Changes' | 'Terminal' | 'Browser' | 'Artifacts';
+
+/** Select a real sleeping durable agent without starting a CLI. New fixtures use the project root. */
+export async function ensurePanelAgent(page: Page): Promise<void> {
+  await showProjectTree(page);
+  if (await page.getByTestId('agent-panel-rail').isVisible()) return;
+  const selected = page.getByTestId('project-tree').locator('[data-testid^="agent-item-"][data-active="true"]').first();
+  if (await selected.isVisible()) {
+    await selected.click();
+    if (await page.getByTestId('agent-panel-rail').isVisible()) return;
+  }
+  const projects = await page.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; path: string }>);
+  let project = projects[0];
+  for (const candidate of projects) {
+    if (await page.getByTestId(`project-${candidate.id}`).getAttribute('data-active') === 'true') project = candidate;
+  }
+  if (!project) throw new Error('Panel navigation needs an open project');
+  const fixture = await page.evaluate(async ({ path: projectPath }) => {
+    const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<{ id: string; name: string; disposedAt?: string }>;
+    const existing = agents.find(agent => agent.name === 'panel-tools' && !agent.disposedAt);
+    if (existing) return { id: existing.id, created: false };
+    // Use the normal creation service without a worktree or a running CLI.
+    const created = await window.clubhouse.agent.createDurable(projectPath, 'panel-tools', 'blue', undefined, false) as { id: string };
+    return { id: created.id, created: true };
+  }, project);
+  if (fixture.created) {
+    await expect.poll(async () => page.evaluate(async ({ path: projectPath, id }) => {
+      const agents = await window.clubhouse.agent.listDurable(projectPath) as Array<{ id: string }>;
+      return agents.some(agent => agent.id === id);
+    }, { path: project.path, id: fixture.id }), { timeout: 15_000 }).toBe(true);
+    // Reload after persistence so renderer hydration, not a filesystem-watcher race, supplies the row.
+    await page.reload();
+  }
+  await showProjectTree(page);
+  await page.getByTestId(`project-${project.id}`).click();
+  const row = page.getByTestId(`agent-item-${fixture.id}`);
+  if (!await row.isVisible()) {
+    const fold = page.getByTestId(`sleeping-fold-${project.id}`);
+    await expect(fold).toBeVisible({ timeout: 10_000 });
+    if (await fold.getAttribute('aria-expanded') !== 'true') await fold.click();
+    await fold.hover();
+  }
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.click();
+  await expect(page.getByTestId('agent-panel-rail')).toBeVisible({ timeout: 15_000 });
+}
+
+export async function openAgentPanelSurface(window: Page, surface: PanelSurfaceName): Promise<void> {
+  await ensurePanelAgent(window);
+  const button = window.getByTestId('agent-panel-rail').getByRole('button', { name: surface, exact: true });
+  if (await button.getAttribute('aria-pressed') !== 'true') await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(window.getByTestId(`agent-panel-surface-${surface.toLowerCase()}`)).toBeVisible();
+  if (surface === 'Terminal' && await window.getByRole('tablist', { name: 'Terminal tabs' }).getByRole('tab').count() === 0) {
+    await window.getByRole('button', { name: 'New terminal tab', exact: true }).click();
+  }
+}
+
+/** Chrome Canvas always opens through its left-nav hub, including project canvases. */
+export async function openProjectCanvas(page: Page): Promise<void> {
+  await showProjectTree(page);
+  const active = page.getByTestId('project-tree').locator('button[data-testid^="project-"][data-active="true"]').first();
+  const projectId = (await active.getAttribute('data-testid'))?.slice('project-'.length);
+  const projects = await page.evaluate(async () => await window.clubhouse.project.list() as Array<{ id: string; name: string; displayName?: string }>);
+  const project = projects.find(candidate => candidate.id === projectId);
+  if (!project) throw new Error('Canvas navigation needs an active project');
+  await page.getByTestId('app-row-canvas').click();
+  const section = page.getByTestId('canvas-hub').getByRole('region', { name: project.displayName || project.name, exact: true });
+  await expect(section).toHaveAttribute('aria-busy', 'false');
+  const board = section.getByRole('list').getByRole('button').first();
+  if (await board.count()) await board.click();
+  else await section.getByRole('button', { name: /^Open canvas/ }).click();
+  await expect(page.getByTestId('canvas-panel')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('agent-panel-rail')).toHaveCount(0);
+}
+
+/** Preview-capable Files remains available as a Canvas widget. */
+export async function openCanvasFilePreview(window: Page): Promise<void> {
+  await openProjectCanvas(window);
+  const workspace = window.getByTestId('canvas-workspace');
+  await workspace.click({ button: 'right', position: { x: 250, y: 150 } });
+  await window.getByTestId('canvas-context-menu-plugin:files:file-viewer').click();
+}
+
+/** Assert navigation using the control that belongs to this layout. */
+export async function expectProjectSurfaceActive(window: Page, id: string): Promise<void> {
+  if (!(await isNewLayout(window))) {
+    await expect(window.getByTestId(`explorer-tab-${id}`)).toHaveAttribute('data-active', 'true');
+    return;
+  }
+  await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+  if (id === 'plugin:canvas') { await expect(window.getByTestId('canvas-panel')).toBeVisible(); return; }
+  if (id === 'agents') {
+    await expect(window.getByTestId('project-tree')).toBeVisible();
+    await expect(window.getByTestId('agent-panel')).toBeHidden();
+    return;
+  }
+  const labels: Record<string, PanelSurfaceName> = { 'plugin:files': 'Files', 'plugin:terminal': 'Terminal', 'plugin:git': 'Changes', 'plugin:browser': 'Browser' };
+  await expect(window.getByTestId('agent-panel-rail').getByRole('button', { name: labels[id], exact: true })).toHaveAttribute('aria-pressed', 'true');
 }
 
 // ---------------------------------------------------------------------------
@@ -145,21 +242,12 @@ export async function projectButton(window: Page, name: string) {
     : window.locator(`[title="${name}"]`).first();
 }
 
-/**
- * New layout: bring back the project tree, which Settings, Help and a tab's
- * own list each take the sidebar from.
- */
+/** Settings and Help replace the tree; panel tools and Canvas keep it visible. */
 export async function showProjectTree(window: Page) {
   const tree = window.getByTestId('project-tree');
   await expect(async () => {
     if (await window.getByTestId('settings-nav').isVisible()) await window.getByTestId('nav-settings').click();
     else if (await window.getByTestId('help-nav').isVisible()) await window.getByTestId('nav-help').click();
-    else if (!(await tree.isVisible())) {
-      const agents = window.getByTestId('explorer-tab-agents');
-      const more = window.getByTestId('title-more');
-      if (!(await agents.isVisible()) && await more.isVisible()) await more.click();
-      if (await agents.isVisible()) await agents.click();
-    }
     await expect(tree).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
 }

@@ -261,7 +261,11 @@ describe('help-content in the new shell', () => {
 
   it('documents the new shortcut set', () => {
     const shortcuts = topics().find((t) => t.id === 'keyboard-shortcuts')!.content;
-    expect(shortcuts).toContain('`⌘2` to `⌘9`');
+    for (const [slot, label] of ['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts'].entries()) {
+      expect(shortcuts).toContain(`| \`⌘${slot + 1}\` | ${label} panel |`);
+    }
+    expect(shortcuts).toContain('`⌘\\`');
+    expect(shortcuts).not.toContain('title-bar tabs, in order');
     expect(shortcuts).toContain('`⌥⌘1` to `⌥⌘9`');
     expect(shortcuts).not.toMatch(/Toggle Accessory|Switch to Project/);
   });

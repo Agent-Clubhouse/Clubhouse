@@ -1,4 +1,4 @@
-import { isNewChromeEnabled } from './chromeFlag';
+import { isNewChromeEnabled } from '../chrome/chromeFlag';
 import { ReactNode, useCallback, useMemo, useState } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore, isRemoteProjectId, parseNamespacedId, type PluginMatchResult } from '../stores/remoteProjectStore';
@@ -6,13 +6,12 @@ import { usePluginStore } from '../plugins/plugin-store';
 import { useBadgeStore, aggregateBadges } from '../stores/badgeStore';
 import { useBadgeSettingsStore } from '../stores/badgeSettingsStore';
 import { sanitizeSvg } from '../utils/sanitize-svg';
-import { reportChromeActionFailed } from './telemetry';
+import { reportChromeActionFailed } from '../chrome/telemetry';
 
 /**
  * The per-project tab list: the core Agents tab plus every enabled project or
- * dual-scope plugin that contributes a `tab`. Shared by the legacy explorer
- * column and the new chrome's title bar so both show the same tabs, badges and
- * saved order.
+ * dual-scope plugin that contributes a `tab`. Classic's explorer column keeps
+ * its tabs, badges and saved order independently of Chrome's agent panel.
  */
 
 const EMPTY_STRING_ARRAY: string[] = [];

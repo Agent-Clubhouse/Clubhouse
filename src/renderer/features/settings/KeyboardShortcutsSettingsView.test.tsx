@@ -1,10 +1,10 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { KeyboardShortcutsSettingsView } from './KeyboardShortcutsSettingsView';
-import { useKeyboardShortcutsStore } from '../../stores/keyboardShortcutsStore';
+import { buildShortcuts, CHROME_SHORTCUTS, useKeyboardShortcutsStore } from '../../stores/keyboardShortcutsStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useClipboardSettingsStore } from '../../stores/clipboardSettingsStore';
 
-const EMPTY_PLUGIN_SHORTCUTS: any[] = [];
+const EMPTY_PLUGIN_SHORTCUTS: import('../../plugins/plugin-hotkeys').PluginShortcut[] = [];
 
 vi.mock('../../plugins/plugin-hotkeys', () => ({
   pluginHotkeyRegistry: {
@@ -93,6 +93,14 @@ describe('KeyboardShortcutsSettingsView', () => {
     expect(screen.getByText('Focus Chat')).toBeInTheDocument();
   });
 
+  it('lists the five Chrome panel slots and toggle without retired tab rows', () => {
+    useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, { 'tab-1': 'Meta+P' }) });
+    render(<KeyboardShortcutsSettingsView />);
+    for (let index = 1; index <= 5; index++) expect(screen.getByTestId(`shortcut-row-panel-surface-${index}`)).toBeInTheDocument();
+    expect(screen.getByTestId('shortcut-row-toggle-agent-panel')).toBeInTheDocument();
+    expect(screen.queryAllByTestId(/^shortcut-row-tab-/)).toHaveLength(0);
+  });
+
   it('shows clipboard compatibility toggle', () => {
     render(<KeyboardShortcutsSettingsView />);
     expect(screen.getByText('Clipboard compatibility')).toBeInTheDocument();
@@ -147,12 +155,12 @@ describe('KeyboardShortcutsSettingsView', () => {
     useKeyboardShortcutsStore.setState((st) => ({
       shortcuts: {
         ...st.shortcuts,
-        'tab-1': { id: 'tab-1', label: 'Agents Tab', category: 'Tabs', defaultBinding: 'Meta+1', currentBinding: '', conflictWith: 'toggle-help' },
+        'panel-surface-1': { id: 'panel-surface-1', label: 'Files Panel', category: 'Panel', defaultBinding: 'Meta+1', currentBinding: '', conflictWith: 'toggle-help' },
         'toggle-help': { id: 'toggle-help', label: 'Toggle Help', category: 'General', defaultBinding: 'Meta+Shift+/', currentBinding: 'Meta+1' },
       },
     }));
     render(<KeyboardShortcutsSettingsView />);
-    const row = screen.getByTestId('shortcut-row-tab-1');
+    const row = screen.getByTestId('shortcut-row-panel-surface-1');
     expect(row.textContent).toContain('Unbound');
     expect(row.textContent).toContain('Toggle Help');
     expect(row.querySelector('[title="Reset to default"]')).toBeNull();

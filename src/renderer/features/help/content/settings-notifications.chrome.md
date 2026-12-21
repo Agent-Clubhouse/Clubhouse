@@ -19,12 +19,12 @@ Inside Clubhouse, agents waiting on you are always listed under **Needs you** at
 
 ## Badges
 
-Badges are the counts on title-bar tabs and the Dock icon.
+The Dock icon can show badge counts. Agent panel rail icons show dots for activity on hidden surfaces.
 
 | Setting | Controls |
 |---------|----------|
 | **Show badges** | All badges |
-| **Plugin badges** | Counts that plugins add to their tabs |
+| **Plugin badges** | Plugin badge counts, including Classic tabs |
 | **Clear all badges** | Its **Clear** button removes every badge now |
 
 Each project can override these. Open the project's settings and pick **Notifications & alerts**. Each badge setting there can be **Global**, which follows the app setting, or **On** or **Off** for that project.

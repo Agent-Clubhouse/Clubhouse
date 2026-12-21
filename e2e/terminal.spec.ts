@@ -1,11 +1,4 @@
-/**
- * E2E: the project Terminal tab.
- *
- * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). On the new layout the Terminal tab is in the title bar (or its More
- * menu) and has no list of its own: the sidebar keeps the project tree, and
- * the selection there is the terminal's target (listTabs.ts, scope.ts).
- */
+/** Terminal shell proof in Classic's project tab and Chrome's per-agent panel. */
 import { test, expect, _electron as electron, Locator, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
@@ -14,6 +7,8 @@ import {
   assertActiveProject,
   assertRunLayout,
   clickExplorerTab,
+  ensurePanelAgent,
+  openAgentPanelSurface,
   getTitleBarText,
   projectIdFor,
   selectProject,
@@ -63,49 +58,23 @@ async function dismissNotifications() {
   }
 }
 
-/**
- * Wait until the built-in Terminal plugin tab is registered and reachable.
- * Classic: visible directly in the explorer rail.
- * New layout: visible in the title bar, or in its More menu when tabs overflow.
- */
+/** Classic waits for its plugin tab; Chrome selects a durable agent for the rail. */
 async function waitForTerminalTabReady(timeout = 15_000) {
-  const terminalTab = window.getByTestId(TERMINAL_TAB);
-  if (!(await isNewLayout(window))) {
-    await expect(terminalTab).toBeVisible({ timeout });
+  if (await isNewLayout(window)) {
+    await ensurePanelAgent(window);
+    await expect(window.getByTestId('agent-panel-rail').getByRole('button', { name: 'Terminal', exact: true })).toBeVisible({ timeout });
     return;
   }
-  // New layout: in the title bar, or in its More menu when the tabs don't
-  // all fit. An overflowed tab only has its test id while More is open.
-  const more = window.getByTestId('title-more');
-  try {
-    await expect(async () => {
-      if (
-        !(await terminalTab.isVisible()) &&
-        (await more.isVisible()) &&
-        (await more.getAttribute('aria-expanded')) !== 'true'
-      ) {
-        await more.click();
-      }
-      await expect(terminalTab).toBeVisible({ timeout: 1_000 });
-    }).toPass({ timeout });
-  } finally {
-    if ((await more.isVisible()) && (await more.getAttribute('aria-expanded')) === 'true') {
-      await more.click();
-      await expect(window.getByRole('menu', { name: 'More tabs' })).toBeHidden({ timeout: 5_000 });
-    }
-  }
+  await expect(window.getByTestId(TERMINAL_TAB)).toBeVisible({ timeout });
 }
 
-/** Navigate to the terminal tab and verify it's active. */
 async function navigateToTerminal() {
+  if (await isNewLayout(window)) {
+    await openAgentPanelSurface(window, 'Terminal');
+    return;
+  }
   await clickExplorerTab(electronApp, window, TERMINAL_TAB);
-
-  // Verify tab activation via title bar. The new layout's breadcrumb shows the
-  // tab's title in every window width.
-  await expect(window.locator('[data-testid="title-bar"]')).toContainText(
-    'Terminal',
-    { timeout: 10_000 },
-  );
+  await expect(window.getByTestId('title-bar')).toContainText('Terminal', { timeout: 10_000 });
 }
 
 /**
@@ -118,7 +87,7 @@ async function waitForTerminalReady() {
   const xterm = shellTerminal.locator('.xterm');
   const xtermRows = shellTerminal.locator('.xterm-rows');
 
-  await expect(status).toContainText('Running', { timeout: 15_000 });
+  if (!(await isNewLayout(window))) await expect(status).toContainText('Running', { timeout: 15_000 });
   await expect(shellTerminal).toBeVisible({ timeout: 10_000 });
   await expect(xterm).toBeVisible({ timeout: 10_000 });
   await expect(xtermRows).toContainText(/\S/, { timeout: 15_000 });
@@ -156,9 +125,10 @@ function buildOutputCheckCommand(tag: string): {
   const prefix = 'TERM_OUT_';
   const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
   const expectedOutput = `${prefix}${typedSuffix}`;
+  // Quotes keep the operands separated in DOM text even when xterm soft-wraps away their intervening space.
   const command = process.platform === 'win32'
     ? `echo ${prefix}^${typedSuffix}`
-    : `printf '%s%s\\n' ${prefix} ${typedSuffix}`;
+    : `printf '%s%s\\n' '${prefix}' '${typedSuffix}'`;
   return { command, typedSuffix, expectedOutput };
 }
 
@@ -520,6 +490,9 @@ test.afterAll(async () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Plugin Tab', () => {
+  test.beforeEach(async () => {
+    test.skip(await isNewLayout(window), 'Classic project-terminal controls; Chrome panel journeys are covered below.');
+  });
   test('terminal tab is visible in explorer rail', async () => {
     await waitForTerminalTabReady(10_000);
   });
@@ -529,12 +502,9 @@ test.describe('Terminal Plugin Tab', () => {
     const title = await getTitleBarText(window);
     expect(title).toContain('Terminal');
     const terminalTab = window.getByTestId(TERMINAL_TAB);
-    // Both layouts mark the active tab with data-active="true"; on the new
+    // Classic marks the active tab with data-active="true"; on the new
     // layout the active tab always stays in the title bar's row, never in More.
     await expect(terminalTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    if (await isNewLayout(window)) {
-      await expect(terminalTab).toHaveAttribute('aria-selected', 'true');
-    }
   });
 });
 
@@ -543,6 +513,9 @@ test.describe('Terminal Plugin Tab', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Widget Rendering', () => {
+  test.beforeEach(async () => {
+    test.skip(await isNewLayout(window), 'Classic project-terminal controls; Chrome panel journeys are covered below.');
+  });
   test('terminal main panel and sidebar render after tab click', async () => {
     await navigateToTerminal();
 
@@ -550,39 +523,17 @@ test.describe('Terminal Widget Rendering', () => {
     await expect(mainPanel).toBeVisible({ timeout: 15_000 });
 
     const sidebar = window.locator('[data-testid="terminal-sidebar-panel"]');
-    if (await isNewLayout(window)) {
-      // No targets list here: the sidebar keeps the project tree.
-      await expect(window.getByTestId('project-tree')).toBeVisible({ timeout: 5_000 });
-      await expect(sidebar).toHaveCount(0);
-      return;
-    }
     await expect(sidebar).toBeVisible({ timeout: 5_000 });
   });
 
   test('terminal sidebar shows Targets header and Project target', async () => {
-    test.skip(await isNewLayout(window), 'The new layout has no targets list: the sidebar selection is the target (listTabs.ts SCOPE_REPLACES_LIST), covered by the next test.');
+    test.skip(await isNewLayout(window), 'Classic has a project targets list; Chrome has per-agent panel sessions.');
     await navigateToTerminal();
 
     const sidebar = window.locator('[data-testid="terminal-sidebar-panel"]');
     await expect(sidebar).toBeVisible({ timeout: 10_000 });
     await expect(sidebar.locator('text=Targets')).toBeVisible({ timeout: 5_000 });
     await expect(sidebar.locator('text=Project')).toBeVisible({ timeout: 5_000 });
-  });
-
-  test('new layout: the selected project header is the target, at the project root', async () => {
-    test.skip(!(await isNewLayout(window)), 'The new layout\'s scope target; classic picks targets from the terminal\'s own list, covered by the previous test.');
-    await navigateToTerminal();
-
-    // Select project-a's header in the tree, which stays beside the Terminal
-    // tab, so the scope (and the terminal's target) is that project.
-    await selectProject(window, 'project-a');
-    await assertActiveProject(window, 'project-a');
-    await expect(
-      window.locator('[data-testid="project-tree"] [role="treeitem"][aria-label="project-a"]'),
-    ).toHaveAttribute('aria-selected', 'true');
-    await expect(window.getByTestId('explorer-tab-plugin:terminal')).toHaveAttribute('aria-selected', 'true');
-    await expect(window.getByTestId('terminal-root-note')).toHaveText('project root', { timeout: 10_000 });
-    await expect(window.getByTestId('terminal-cwd')).toHaveAttribute('title', FIXTURE_A);
   });
 
   test('terminal spawns and shows Running status', async () => {
@@ -628,6 +579,9 @@ test.describe('Terminal Command Execution', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Resize', () => {
+  test.beforeEach(async () => {
+    test.skip(await isNewLayout(window), 'Classic project-terminal controls; Chrome panel journeys are covered below.');
+  });
   test('terminal survives Electron BrowserWindow resize and restore', async () => {
     await navigateToTerminal();
     const { status, shellTerminal, xterm: xtermElement } = await waitForTerminalReady();
@@ -779,6 +733,9 @@ test.describe('Terminal Resize', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Restart and Cleanup', () => {
+  test.beforeEach(async () => {
+    test.skip(await isNewLayout(window), 'Classic project-terminal controls; Chrome panel journeys are covered below.');
+  });
   test('restart button restarts the terminal session', async () => {
     await navigateToTerminal();
     const { shellTerminal } = await waitForTerminalReady();
@@ -873,14 +830,7 @@ test.describe('Terminal Restart and Cleanup', () => {
       await previousPanelHandle.dispose();
     }
 
-    if (await isNewLayout(window)) {
-      // An inactive tab may move into the More menu, where it has no test id
-      // until the menu opens, so check Agents took over and Terminal is not selected.
-      await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 });
-      await expect(window.locator(`[data-testid="${TERMINAL_TAB}"][aria-selected="true"]`)).toHaveCount(0);
-    } else {
-      await expect(window.getByTestId(TERMINAL_TAB)).toHaveAttribute('data-active', 'false', { timeout: 5_000 });
-    }
+    await expect(window.getByTestId(TERMINAL_TAB)).toHaveAttribute('data-active', 'false', { timeout: 5_000 });
   });
 });
 
@@ -889,6 +839,9 @@ test.describe('Terminal Restart and Cleanup', () => {
 // ---------------------------------------------------------------------------
 
 test.describe('Terminal Exit Handling', () => {
+  test.beforeEach(async () => {
+    test.skip(await isNewLayout(window), 'Classic project-terminal controls; Chrome panel journeys are covered below.');
+  });
   test('terminal shows exited status when shell process exits', async () => {
     await navigateToTerminal();
     lastExitedMarker = await exitRunningShell();
@@ -914,5 +867,102 @@ test.describe('Terminal Exit Handling', () => {
 
     // Verify terminal executes commands and produces real output after restart
     await runTerminalCommand(shellTerminal, 'EXIT_RESTART');
+  });
+});
+
+
+test.describe('Chrome agent Terminal panel', () => {
+  test.beforeEach(async () => {
+    test.skip(!(await isNewLayout(window)), 'Chrome rail and per-agent terminal tabs.');
+    await navigateToTerminal();
+  });
+
+  test('opens from the rail with no title tabs and keeps chat mounted', async () => {
+    await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+    await expect(window.getByTestId('project-tree')).toBeVisible();
+    await expect(window.getByTestId('agent-panel-surface-terminal')).toBeVisible();
+    const { shellTerminal } = await waitForTerminalReady();
+    await runTerminalCommand(shellTerminal, 'PANEL_COMMAND');
+  });
+
+  test('closing and reopening the panel keeps its shell session and output', async () => {
+    const { shellTerminal } = await waitForTerminalReady();
+    const marker = await runTerminalCommand(shellTerminal, 'PANEL_RETAIN');
+    const handle = await shellTerminal.elementHandle();
+    if (!handle) throw new Error('Expected mounted panel shell');
+    try {
+      const terminal = window.getByTestId('agent-panel-rail').getByRole('button', { name: 'Terminal', exact: true });
+      await terminal.click();
+      await expect(window.getByTestId('agent-panel')).toBeHidden();
+      await expect(window.getByTestId('agent-panel-rail')).toBeVisible();
+      expect(await handle.evaluate(element => element.isConnected)).toBe(true);
+      await window.keyboard.press('Meta+3');
+      await expect(shellTerminal).toBeVisible();
+      await expect(shellTerminal.locator('.xterm-rows')).toContainText(marker);
+      await window.keyboard.press('Meta+\\');
+      await expect(window.getByTestId('agent-panel')).toBeHidden();
+      await window.keyboard.press('Meta+\\');
+      await expect(shellTerminal).toBeVisible();
+    } finally { await handle.dispose(); }
+  });
+
+  test('keeps separate shell sessions in inner tabs', async () => {
+    const { shellTerminal } = await waitForTerminalReady();
+    const marker = await runTerminalCommand(shellTerminal, 'PANEL_FIRST');
+    const tabs = window.getByRole('tablist', { name: 'Terminal tabs' });
+    const firstId = await tabs.getByRole('tab', { selected: true }).getAttribute('id');
+    if (!firstId) throw new Error('Expected first terminal tab id');
+    const firstTab = window.locator(`[id="${firstId}"]`);
+    const first = window.getByTestId('shell-terminal').filter({ hasText: marker });
+    await window.getByRole('button', { name: 'New terminal tab', exact: true }).click();
+    await expect(tabs.getByRole('tab')).toHaveCount(2);
+    const secondTab = tabs.getByRole('tab', { name: 'Terminal 2', exact: true });
+    await expect(secondTab).toHaveAttribute('aria-selected', 'true');
+    await expect(firstTab).toHaveAttribute('aria-selected', 'false');
+    await expect(first).toBeHidden();
+    const second = window.getByTestId('shell-terminal').filter({ visible: true });
+    await expect(second).toHaveCount(1);
+    await expect(second.locator('.xterm')).toBeVisible();
+    await expect(second.locator('.xterm-rows')).toContainText(/\S/, { timeout: 15_000 });
+    await expect(second.locator('.xterm-rows')).not.toContainText(marker);
+    await waitForTerminalFitted(second);
+    const secondMarker = await runTerminalCommand(second, 'PANEL_SECOND');
+    const secondSession = window.getByTestId('shell-terminal').filter({ hasText: secondMarker });
+    await expect(secondSession).toBeVisible();
+    await firstTab.click();
+    await expect(firstTab).toHaveAttribute('aria-selected', 'true');
+    await expect(secondTab).toHaveAttribute('aria-selected', 'false');
+    await expect(first).toBeVisible();
+    await expect(secondSession).toBeHidden();
+    await expect(first.locator('.xterm-rows')).toContainText(marker);
+    await expect(first.locator('.xterm-rows')).not.toContainText(secondMarker);
+    await window.getByRole('button', { name: 'Close Terminal 2', exact: true }).click();
+    await expect(tabs.getByRole('tab')).toHaveCount(1);
+  });
+
+  test('fits the panel terminal after a real window resize', async () => {
+    const { shellTerminal } = await waitForTerminalReady();
+    await waitForTerminalFitted(shellTerminal);
+    const original = await electronApp.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(candidate => !candidate.webContents.getURL().startsWith('devtools://'));
+      if (!win) throw new Error('Main window unavailable');
+      const size = win.getSize(); win.setSize(1000, 750); return size;
+    });
+    try {
+      await waitForTerminalFitted(shellTerminal);
+      await runTerminalCommand(shellTerminal, 'PANEL_RESIZE');
+    } finally {
+      await electronApp.evaluate(({ BrowserWindow }, size) => {
+        BrowserWindow.getAllWindows().find(candidate => !candidate.webContents.getURL().startsWith('devtools://'))?.setSize(size[0], size[1]);
+      }, original);
+    }
+  });
+
+  test('selecting the project root hides the rail and makes panel shortcuts no-ops', async () => {
+    await selectProject(window, 'project-a');
+    await expect(window.getByTestId('agent-panel-rail')).toHaveCount(0);
+    for (const key of ['1', '2', '3', '4', '5', '\\']) await window.keyboard.press(`Meta+${key}`);
+    await expect(window.getByTestId('agent-panel-rail')).toHaveCount(0);
+    await expect(window.getByTestId('agent-panel')).toBeHidden();
   });
 });

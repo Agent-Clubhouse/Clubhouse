@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { openAppView } from './openAppView';
 import { CanvasHubView, CanvasSwitcher } from './CanvasHubView';
 import { useProjectStore } from '../stores/projectStore';
@@ -61,4 +61,21 @@ it('uses the app canvas and creates in app scope despite a retained active proje
   act(() => { applyCanvasSelection(useAppCanvasStore.getState()); });
   expect(useAppCanvasStore.getState().canvases).toHaveLength(before + 1);
   expect(getProjectCanvasStore).not.toHaveBeenCalled();
+});
+
+it('opens the hydrated default canvas from an empty saved inventory without adding a tab', async () => {
+  useUIStore.setState({ explorerTab: 'canvas-hub' });
+  useAppCanvasStore.setState({ loaded: false });
+  const before = useAppCanvasStore.getState().canvases;
+  await act(async () => { render(<CanvasHubView />); });
+  const section = screen.getByRole('region', { name: 'App canvases' });
+  await waitFor(() => expect(section).toHaveAttribute('aria-busy', 'false'));
+  fireEvent.click(await within(section).findByRole('button', { name: 'Open canvas in App canvases' }));
+  expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
+  act(() => {
+    useAppCanvasStore.setState({ loaded: true });
+    applyCanvasSelection(useAppCanvasStore.getState());
+  });
+  expect(useAppCanvasStore.getState().canvases).toBe(before);
+  expect(useAppCanvasStore.getState().activeCanvasId).toBe(before[0].id);
 });

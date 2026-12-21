@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
+import type { CommandItem } from './command-registry';
+import type { PluginRegistryEntry } from '../../../shared/plugin-types';
+import { useChromeFlagStore } from '../../chrome/chromeFlag';
 
 // Mock stores before importing hook
 const mockSetActiveProject = vi.fn();
@@ -29,17 +32,18 @@ const projectStoreState = {
 
 vi.mock('../../stores/projectStore', () => ({
   useProjectStore: Object.assign(
-    (selector: any) => selector(projectStoreState),
+    <T,>(selector: (state: typeof projectStoreState) => T) => selector(projectStoreState),
     { getState: () => ({ pickAndAddProject: mockPickAndAddProject }) },
   ),
 }));
 
+const agentStoreState = {
+  agents: { a1: { id: 'a1', projectId: 'p1', kind: 'durable', name: 'TestAgent', status: 'sleeping' } },
+  agentDetailedStatus: {},
+  setActiveAgent: mockSetActiveAgent,
+};
 vi.mock('../../stores/agentStore', () => ({
-  useAgentStore: (selector: any) => selector({
-    agents: { 'a1': { id: 'a1', projectId: 'p1', kind: 'durable', name: 'TestAgent', status: 'sleeping' } },
-    agentDetailedStatus: {},
-    setActiveAgent: mockSetActiveAgent,
-  }),
+  useAgentStore: <T,>(selector: (state: typeof agentStoreState) => T) => selector(agentStoreState),
 }));
 
 const uiStoreState = {
@@ -68,30 +72,31 @@ vi.mock('../../panels/AccessoryPanel', () => ({
 
 vi.mock('../../stores/uiStore', () => ({
   useUIStore: Object.assign(
-    (selector: any) => selector(uiStoreState),
+    <T,>(selector: (state: typeof uiStoreState) => T) => selector(uiStoreState),
     { getState: () => uiStoreState },
   ),
 }));
 
+const panelStoreState = {
+  toggleExplorerCollapse: mockToggleExplorerCollapse,
+  toggleAccessoryCollapse: mockToggleAccessoryCollapse,
+};
 vi.mock('../../stores/panelStore', () => ({
-  usePanelStore: (selector: any) => selector({
-    toggleExplorerCollapse: mockToggleExplorerCollapse,
-    toggleAccessoryCollapse: mockToggleAccessoryCollapse,
-  }),
+  usePanelStore: <T,>(selector: (state: typeof panelStoreState) => T) => selector(panelStoreState),
 }));
 
 const pluginStoreState = {
-  plugins: {} as Record<string, any>,
+  plugins: {} as Record<string, PluginRegistryEntry>,
   projectEnabled: {} as Record<string, string[]>,
   appEnabled: ['canvas'] as string[],
 };
 
 vi.mock('../../plugins/plugin-store', () => ({
-  usePluginStore: (selector: any) => selector(pluginStoreState),
+  usePluginStore: <T,>(selector: (state: typeof pluginStoreState) => T) => selector(pluginStoreState),
 }));
 
 vi.mock('../../stores/keyboardShortcutsStore', () => ({
-  useKeyboardShortcutsStore: (selector: any) => selector({ shortcuts: {} }),
+  useKeyboardShortcutsStore: <T,>(selector: (state: { shortcuts: Record<string, { currentBinding: string }> }) => T) => selector({ shortcuts: {} }),
   formatBinding: (b: string) => b,
 }));
 
@@ -103,16 +108,16 @@ const annexState = {
 
 vi.mock('../../stores/annexStore', () => ({
   useAnnexStore: Object.assign(
-    (selector: any) => selector(annexState),
+    <T,>(selector: (state: typeof annexState) => T) => selector(annexState),
     { getState: () => annexState },
   ),
 }));
 
 vi.mock('zustand', async () => {
-  const actual = await vi.importActual('zustand');
+  const actual = await vi.importActual<typeof import('zustand')>('zustand');
   return {
-    ...(actual as any),
-    useStore: (store: any, selector: any) => selector(store.getState()),
+    ...actual,
+    useStore: <S, T>(store: { getState(): S }, selector: (state: S) => T) => selector(store.getState()),
   };
 });
 
@@ -120,19 +125,19 @@ const mockSetProjectActiveCanvas = vi.fn();
 const mockSetAppActiveCanvas = vi.fn();
 
 const projectCanvasState = {
-  canvases: [{ id: 'pc1', name: 'ProjectCanvas1' }] as any[],
+  canvases: [{ id: 'pc1', name: 'ProjectCanvas1' }],
   activeCanvasId: 'pc1',
   setActiveCanvas: mockSetProjectActiveCanvas,
 };
 
 const appCanvasState = {
-  canvases: [{ id: 'ac1', name: 'AppCanvas1' }] as any[],
+  canvases: [{ id: 'ac1', name: 'AppCanvas1' }],
   activeCanvasId: 'ac1',
   setActiveCanvas: mockSetAppActiveCanvas,
 };
 
 const mockProjectCanvasStore = Object.assign(
-  (selector: any) => selector(projectCanvasState),
+  <T,>(selector: (state: typeof projectCanvasState) => T) => selector(projectCanvasState),
   { getState: () => projectCanvasState, subscribe: () => () => {}, destroy: () => {} },
 );
 
@@ -140,7 +145,7 @@ vi.mock('../../plugins/builtin/canvas/main', () => ({
   getProjectCanvasStore: () => mockProjectCanvasStore,
   getKnownProjectIds: () => [] as string[],
   useAppCanvasStore: Object.assign(
-    (selector: any) => selector(appCanvasState),
+    <T,>(selector: (state: typeof appCanvasState) => T) => selector(appCanvasState),
     { getState: () => appCanvasState },
   ),
 }));
@@ -154,30 +159,23 @@ vi.mock('../../plugins/plugin-commands', () => ({
 }));
 
 // Mock window.clubhouse.plugin and app for cross-project canvas storage + preview eligibility
-const mockStorageRead = vi.fn();
+const mockStorageRead = vi.fn<(request: Parameters<typeof window.clubhouse.plugin.storageRead>[0]) => Promise<unknown>>();
 const mockStorageWrite = vi.fn();
 const mockIsPreviewEligible = vi.fn().mockResolvedValue(true);
 const mockGetExperimentalSettings = vi.fn().mockResolvedValue({} as Record<string, boolean>);
 // Installed per test: the renderer setup replaces the bridge before each one.
 beforeEach(() => {
-  (window as any).clubhouse = {
-    ...(window as any).clubhouse,
-    plugin: {
-      storageRead: mockStorageRead,
-      storageWrite: mockStorageWrite,
-    },
-    app: {
-      ...(window as any).clubhouse?.app,
-      isPreviewEligible: mockIsPreviewEligible,
-      getExperimentalSettings: mockGetExperimentalSettings,
-    },
-  };
+  window.clubhouse.plugin.storageRead = mockStorageRead;
+  window.clubhouse.plugin.storageWrite = mockStorageWrite;
+  window.clubhouse.app.isPreviewEligible = mockIsPreviewEligible;
+  window.clubhouse.app.getExperimentalSettings = mockGetExperimentalSettings;
+  useChromeFlagStore.setState({ enabled: false });
 });
 
 import { useCommandSource } from './use-command-source';
 
-function findItem(items: any[], id: string) {
-  return items.find((i) => i.id === id);
+function findItem(items: CommandItem[], id: string): CommandItem {
+  return items.find((i) => i.id === id)!;
 }
 
 // Async act lets the mount effect's canvas load finish before the test reads the list.
@@ -309,7 +307,7 @@ describe('useCommandSource', () => {
 
   it('all canvas items have the canvas icon and Canvases category', () => {
     const { result } = renderHook(() => useCommandSource());
-    const spaceItems = result.current.filter((i: any) => i.category === 'Canvases');
+    const spaceItems = result.current.filter((i) => i.category === 'Canvases');
     expect(spaceItems.length).toBeGreaterThan(0);
     for (const item of spaceItems) {
       expect(item.icon).toBe('canvas');
@@ -317,7 +315,7 @@ describe('useCommandSource', () => {
   });
 
   it('skips active project when loading cross-project canvases', async () => {
-    mockStorageRead.mockImplementation(async (req: any) => {
+    mockStorageRead.mockImplementation(async (req) => {
       if (req.projectPath === '/other' && req.key === 'canvas-instances') {
         return [{ id: 'oc1', name: 'OtherCanvas1' }];
       }
@@ -332,7 +330,7 @@ describe('useCommandSource', () => {
 
     // Should NOT have read storage for the active project
     const activeCalls = mockStorageRead.mock.calls.filter(
-      (c: any) => c[0].projectPath === '/test',
+      (c) => c[0].projectPath === '/test',
     );
     expect(activeCalls).toHaveLength(0);
   });
@@ -344,7 +342,7 @@ describe('useCommandSource', () => {
       { id: 'p3', name: 'ThirdProject', path: '/third', displayName: 'Third' },
     ];
     try {
-      mockStorageRead.mockImplementation(async (req: any) => {
+      mockStorageRead.mockImplementation(async (req) => {
         if (req.projectPath === '/other') throw new Error('read failed');
         if (req.projectPath === '/third' && req.key === 'canvas-instances') {
           return [{ id: 'tc1', name: 'ThirdCanvas1' }];
@@ -399,7 +397,7 @@ describe('useCommandSource', () => {
     const projectCanvas = findItem(result.current, 'canvas:project:pc1');
     projectCanvas.execute();
     expect(mockSetActiveProject).toHaveBeenCalledWith('p1');
-    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', 'p1');
+    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', 'p1', { canvasNavigation: true });
     expect(mockSetProjectActiveCanvas).toHaveBeenCalledWith('pc1');
   });
 
@@ -408,12 +406,12 @@ describe('useCommandSource', () => {
     const appCanvas = findItem(result.current, 'canvas:app:ac1');
     appCanvas.execute();
     expect(mockSetActiveProject).toHaveBeenCalledWith(null);
-    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas');
+    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', undefined, { canvasNavigation: true });
     expect(mockSetAppActiveCanvas).toHaveBeenCalledWith('ac1');
   });
 
   it('loads canvases from non-active projects via storage', async () => {
-    mockStorageRead.mockImplementation(async (req: any) => {
+    mockStorageRead.mockImplementation(async (req) => {
       if (req.projectPath === '/other' && req.key === 'canvas-instances') {
         return [{ id: 'oc1', name: 'OtherCanvas1' }];
       }
@@ -435,7 +433,7 @@ describe('useCommandSource', () => {
   });
 
   it('cross-project canvas execution pre-writes active canvas to storage then switches', async () => {
-    mockStorageRead.mockImplementation(async (req: any) => {
+    mockStorageRead.mockImplementation(async (req) => {
       if (req.projectPath === '/other' && req.key === 'canvas-instances') {
         return [{ id: 'oc1', name: 'OtherCanvas1' }];
       }
@@ -461,13 +459,13 @@ describe('useCommandSource', () => {
       projectPath: '/other',
     });
     expect(mockSetActiveProject).toHaveBeenCalledWith('p2');
-    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', 'p2');
+    expect(mockSetExplorerTab).toHaveBeenCalledWith('plugin:canvas', 'p2', { canvasNavigation: true });
   });
 
   it('never lists Hub items, and canvas items sit in the Canvases group', () => {
     const { result } = renderHook(() => useCommandSource());
-    expect(result.current.filter((i: any) => i.id.startsWith('hub:'))).toHaveLength(0);
-    const canvasItems = result.current.filter((i: any) => i.id.startsWith('canvas:'));
+    expect(result.current.filter((i) => i.id.startsWith('hub:'))).toHaveLength(0);
+    const canvasItems = result.current.filter((i) => i.id.startsWith('canvas:'));
     expect(canvasItems.length).toBeGreaterThan(0);
     for (const canvas of canvasItems) {
       expect(canvas.category).toBe('Canvases');
@@ -522,7 +520,7 @@ describe('useCommandSource', () => {
     pluginStoreState.appEnabled = [];
     try {
       const { result } = renderHook(() => useCommandSource());
-      const canvasItems = result.current.filter((i: any) => i.id.startsWith('canvas:'));
+      const canvasItems = result.current.filter((i) => i.id.startsWith('canvas:'));
       expect(canvasItems).toHaveLength(0);
     } finally {
       pluginStoreState.appEnabled = saved;

@@ -107,11 +107,11 @@ export function jumpToCanvas(agent: Agent, hit: CanvasHit): void {
   const ui = useUIStore.getState();
   if (hit.scope === 'project' && agent.projectId) {
     useProjectStore.getState().setActiveProject(agent.projectId);
-    ui.setExplorerTab(CANVAS_TAB, agent.projectId);
+    ui.setExplorerTab(CANVAS_TAB, agent.projectId, { canvasNavigation: true });
     focusWhenLoaded(getProjectCanvasStore(agent.projectId), hit);
   } else {
     useProjectStore.getState().setActiveProject(null);
-    ui.setExplorerTab(CANVAS_TAB);
+    ui.setExplorerTab(CANVAS_TAB, undefined, { canvasNavigation: true });
     focusWhenLoaded(useAppCanvasStore, hit);
   }
 }
@@ -152,7 +152,7 @@ function jumpToRemoteCanvas(agent: Agent, hit: CanvasHit): void {
   ui.setActiveHost(address.satelliteId);
   const projectId = hit.scope === 'project' ? agent.projectId! : null;
   useProjectStore.getState().setActiveProject(projectId);
-  ui.setExplorerTab(CANVAS_TAB, projectId ?? undefined);
+  ui.setExplorerTab(CANVAS_TAB, projectId ?? undefined, { canvasNavigation: true });
   const store = projectId ? getProjectCanvasStore(projectId) : useAppCanvasStore;
   const apply = (beforeFocus?: () => void): boolean => {
     const current = useUIStore.getState();

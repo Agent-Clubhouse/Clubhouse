@@ -151,9 +151,6 @@ export interface ChromeState {
    */
   projectScopeId: string | null;
   setProjectScope: (projectId: string | null) => void;
-  /** The title bar's tabs for the active project, in order, for ⌘1–9 (spec §5.3). Not persisted. */
-  titleTabs: Array<{ id: string; disabled?: boolean }>;
-  setTitleTabs: (tabs: Array<{ id: string; disabled?: boolean }>) => void;
   /** The New agent page in the pane, while it is open. Not persisted. */
   newAgent: NewAgentRequest | null;
   /** The page is creating an agent or adding a project. */
@@ -413,13 +410,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       () => { if (get().projectScopeId !== projectId) set({ projectScopeId: projectId }); },
       () => get().projectScopeId === projectId,
     ),
-
-    titleTabs: [],
-    setTitleTabs: (tabs) => {
-      const current = get().titleTabs;
-      const same = current.length === tabs.length && current.every((t, i) => t.id === tabs[i].id && !!t.disabled === !!tabs[i].disabled);
-      if (!same) set({ titleTabs: tabs });
-    },
 
     newAgent: null,
     newAgentBusy: false,

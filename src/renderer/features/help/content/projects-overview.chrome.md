@@ -8,7 +8,7 @@ A project is a folder on your machine, usually a Git repo, where your agents wor
 2. Pick a folder.
 3. Clubhouse names the project after the folder and picks up its Git setup.
 
-Each project is independent: its own agents, tabs, plugins and settings.
+Each project is independent: its own agents, canvases, plugins and settings.
 
 ## Projects in the sidebar
 
