@@ -56,7 +56,7 @@ describe('tool grant declarations (#2967)', () => {
   it('every declaration names known actions and a known target', () => {
     for (const tool of registerAll()) {
       if (isToolGrantPassThrough(tool.grant)) continue;
-      if (tool.kind === 'global' && ['pane_state', 'pane_open', 'pane_close'].includes(tool.name)) {
+      if (tool.kind === 'global' && ['pane_state', 'pane_open', 'pane_close', 'artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set'].includes(tool.name)) {
         expect(tool.grant).toEqual([]);
         continue;
       }
@@ -198,6 +198,11 @@ describe('tool grant declarations (#2967)', () => {
       pane_state:
       pane_open:
       pane_close:
+      artifact_show:
+      artifact_list:
+      artifact_data_list:
+      artifact_data_get:
+      artifact_data_set:
       list_group_projects: settings.app.read on app
       open_group_project_directory: settings.app.read on app
       notify_user: user.notify on app

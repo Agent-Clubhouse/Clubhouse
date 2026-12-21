@@ -293,7 +293,7 @@ describe('a relayed merge or release go-ahead (#3578)', () => {
 
 describe('own-panel tools require a caller with an agent panel', () => {
   it('excludes scribes and Dispatcher chat from listings and stale calls while retaining zero-grant normal access', async () => {
-    const paneTools = ['pane_state', 'pane_open', 'pane_close'];
+    const paneTools = ['pane_state', 'pane_open', 'pane_close', 'artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set'];
     setMcpCaller('panel-scribe', PROJECT, { scribe: true });
     setMcpCaller('panel-normal', PROJECT, {});
     for (const id of ['panel-scribe', 'panel-normal']) {
@@ -310,6 +310,7 @@ describe('own-panel tools require a caller with an agent panel', () => {
           expect(result.isError).toBe(true);
           expect(result.content[0].text).toContain('This caller does not have an agent panel.');
         }
+        if (name.startsWith('artifact_')) continue; // Full authenticated operation coverage lives in artifact-tools.test.ts.
         const result = await callTool('panel-normal', name, name === 'pane_open' ? { surface: 'terminal' } : {});
         expect(result.isError).not.toBe(true);
       }

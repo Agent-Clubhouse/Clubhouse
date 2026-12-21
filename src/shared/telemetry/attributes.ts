@@ -567,6 +567,7 @@ export const ATTR = {
     'subscribe_topic', 'clear_topic', 'delete_messages',
     // global
     'notify_user',
+    'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show',
     'pane_close', 'pane_open', 'pane_state',
     // orchestration: hand off and dispose (#2229)
     'hand_off', 'dispose_helper',

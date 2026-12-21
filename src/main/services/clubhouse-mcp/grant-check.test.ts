@@ -178,6 +178,14 @@ function allArgs(grant: ToolGrant | undefined): Record<string, unknown> {
 
 describe('grant check parity (#2968)', () => {
   beforeEach(setupCallers);
+  it('keeps all five own-agent artifact tools zero-grant', () => {
+    const tools = registerAll();
+    for (const name of ['artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set']) {
+      const tool = tools.find(item => item.kind === 'global' && item.name === name)!;
+      expect(tool.grant).toEqual([]);
+      expect(checkToolGrant('plain', tool.grant, {}).ok).toBe(true);
+    }
+  });
 
   it('agent wire tools: only a helper reading or resetting its parent, and resetting the Dispatcher, change', () => {
     const tools = registerAll().filter((t) => t.kind === 'agent');

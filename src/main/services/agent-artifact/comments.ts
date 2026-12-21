@@ -85,7 +85,8 @@ export class AgentArtifactComments {
     this.commit([...this.pins, { id: randomUUID(), version, anchor: artifactAnchor(anchor), detached: false, comment }]);
   }
   reanchor(version: number, candidates: readonly AgentArtifactAnchor[]): AgentArtifactPin[] {
-    const next = this.pins.map(pin => ({ ...pin, ...reanchorArtifact(pin.anchor, candidates), version }));
+    if (!Number.isSafeInteger(version) || version < 1) throw new Error('agent-artifact:anchor');
+    const next = this.pins.map(pin => ({ ...pin, ...reanchorArtifact(pin.anchor, candidates), version: pin.version }));
     if (JSON.stringify(next) !== JSON.stringify(this.pins)) this.commit(next);
     return JSON.parse(JSON.stringify(this.pins)) as AgentArtifactPin[];
   }

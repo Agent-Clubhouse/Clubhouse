@@ -324,6 +324,11 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     set_project_info: INTERNAL_WRITE,
   },
   global: {
+    artifact_data_get: INTERNAL_READ,
+    artifact_data_list: INTERNAL_READ,
+    artifact_data_set: INTERNAL_WRITE,
+    artifact_list: INTERNAL_READ,
+    artifact_show: INTERNAL_WRITE,
     pane_state: INTERNAL_READ,
     pane_open: OPEN_WRITE,
     pane_close: INTERNAL_WRITE,
@@ -1173,7 +1178,10 @@ export async function callTool(
     if (toolName === 'close_project' && (granted.ok === true || granted.reason === 'ask_first')) {
       const closeTools = await import('./tools/project-close-tools');
       try { closePreview = await closeTools.previewCloseProject(String(args.projectId)); }
-      catch { return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.'); }
+      catch {
+        // telemetry-exempt: the authenticated caller receives a bounded refusal without private project details.
+        return refuse('invalid_args', 'Could not inspect the registered project. Nothing was closed.');
+      }
       const closeRefusal = closeTools.closeRefusesAwake(closePreview.agents) ? 'agents_awake'
         : closeTools.closeRefusesRisk(closePreview.worktrees.some(w => !!(w.uncommittedFiles || w.unpushedCommits || w.inspectionError)), args.force === true) ? 'work_at_risk' : undefined;
       if (closeRefusal) return { content: [{ type: 'text', text: JSON.stringify(closeRefusal === 'agents_awake' ? closeTools.awakeCloseRefusal(closePreview) : { status: 'refused', reason: closeRefusal, preview: closePreview }) }], isError: true };

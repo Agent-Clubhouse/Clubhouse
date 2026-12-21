@@ -53,7 +53,7 @@ describe('bounded isolated-world observations', () => {
   it('persists bounded pins and detached state across immutable versions', () => {
     const persist = vi.fn(), store = new AgentArtifactComments(persist);
     store.add(1, anchor, 'Reviewed comment');
-    const detached = store.reanchor(2, []); expect(detached[0].detached).toBe(true); expect(detached[0].version).toBe(2);
+    const detached = store.reanchor(2, []); expect(detached[0].detached).toBe(true); expect(detached[0].version).toBe(1);
     const restored = new AgentArtifactComments(undefined, detached);
     expect(restored.reanchor(3, [anchor])[0].detached).toBe(false);
     store.clear(); expect(store.reanchor(3, [])).toEqual([]); expect(persist).toHaveBeenCalled();

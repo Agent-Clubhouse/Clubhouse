@@ -1,6 +1,7 @@
 import { HookCallbackChannelGeneration } from './managed-agents/plugin-hook-channel';
 import { terminalPromptState } from './terminal-prompt-state';
-import * as http from 'http';
+import type * as http from 'http';
+import { createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
 import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { getAgentProjectPath, getAgentOrchestrator, getAgentNonce, resolveOrchestrator, agentRegistry } from './agent-registry';
@@ -29,12 +30,9 @@ const MAX_BODY_SIZE = 1024 * 1024; // 1MB
 const STUCK_PERMISSION_SCAN_INTERVAL_MS = 30_000;
 const STUCK_PERMISSION_AGE_MS = 30_000;
 
-let server: any = null;
-let serverPort = 0;
 const managedHookChannels = new HookCallbackChannelGeneration(getAgentNonce);
 /** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
 export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
-let readyPromise: Promise<number> | null = null;
 let stuckScanTimer: ReturnType<typeof setInterval> | null = null;
 let enabled = true;
 let unsubscribeAuth: (() => void) | null = null;
@@ -133,7 +131,7 @@ export function isEnabled(): boolean {
 }
 
 export function getPort(): number {
-  return serverPort;
+  return loopbackServer.getPort();
 }
 
 /** Wait for the server to be ready and return the port */
@@ -153,9 +151,7 @@ export function portEnv(): Record<string, string> {
 }
 
 export function waitReady(): Promise<number> {
-  if (serverPort > 0) return Promise.resolve(serverPort);
-  if (readyPromise) return readyPromise;
-  return Promise.reject(new Error('Hook server not started'));
+  return loopbackServer.waitReady();
 }
 
 /** Parse URL path into agentId and optional event hint */
@@ -166,34 +162,6 @@ function parseRoute(url: string): { agentId: string; eventHint?: string } | null
   const agentId = slashIdx === -1 ? urlPath : urlPath.slice(0, slashIdx);
   const eventHint = slashIdx === -1 ? undefined : urlPath.slice(slashIdx + 1);
   return agentId ? { agentId, eventHint } : null;
-}
-
-/** Read request body with size limit enforcement. Returns null if limit exceeded. */
-function readBody(req: http.IncomingMessage, res: http.ServerResponse): Promise<string | null> {
-  return new Promise((resolve) => {
-    // Collect raw Buffers and decode once at the end — `body += chunk` would
-    // decode each chunk separately and corrupt multi-byte UTF-8 characters
-    // split across chunk boundaries.
-    const chunks: Buffer[] = [];
-    let bodySize = 0;
-    let limitExceeded = false;
-    req.on('data', (chunk: Buffer) => {
-      if (limitExceeded) return;
-      bodySize += chunk.length;
-      if (bodySize > MAX_BODY_SIZE) {
-        limitExceeded = true;
-        res.writeHead(413);
-        res.end();
-        req.destroy();
-        resolve(null);
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (!limitExceeded) resolve(Buffer.concat(chunks).toString('utf8'));
-    });
-  });
 }
 
 /** Validate nonce header against expected value for the agent */
@@ -385,8 +353,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return;
   }
 
-  const body = await readBody(req, res);
-  if (body === null) return; // size limit exceeded, response already sent
+  const body = await readLoopbackBody(req, res, MAX_BODY_SIZE);
+  if (body === null) return; // oversized or disconnected request
 
   const { agentId, eventHint } = route;
   const bodyBytes = Buffer.byteLength(body);
@@ -547,42 +515,37 @@ export function scanForStuckPermissions(): void {
   }
 }
 
+const loopbackServer = createLoopbackHttpServer({
+  name: 'Hook server',
+  addressError: 'Failed to get hook server address',
+  handleRequest,
+  onError: (err) => {
+    appLog('core:hook-server', 'error', 'Unexpected hook request failure', {
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+  },
+  onListening: (port) => {
+    appLog('core:hook-server', 'info', `Hook server listening on 127.0.0.1:${port}`, {
+      meta: { port },
+    });
+    if (!stuckScanTimer) {
+      stuckScanTimer = setInterval(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
+      if (typeof stuckScanTimer.unref === 'function') stuckScanTimer.unref();
+    }
+  },
+  onAddressError: (err) => { appLog('core:hook-server', 'error', err.message); },
+  onServerError: (err) => {
+    appLog('core:hook-server', 'error', 'Hook server error', {
+      meta: { error: err.message, stack: err.stack },
+    });
+  },
+});
+
 export function start(): Promise<number> {
   managedHookChannels.advance();
   // A run ends when the agent is untracked or respawned with a new nonce.
   if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
-  readyPromise = new Promise((resolve, reject) => {
-    server = http.createServer(handleRequest);
-
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server?.address();
-      if (addr && typeof addr === 'object') {
-        serverPort = addr.port;
-        appLog('core:hook-server', 'info', `Hook server listening on 127.0.0.1:${serverPort}`, {
-          meta: { port: serverPort },
-        });
-        if (!stuckScanTimer) {
-          stuckScanTimer = setInterval(scanForStuckPermissions, STUCK_PERMISSION_SCAN_INTERVAL_MS);
-          // Don't keep the event loop alive on the scan timer alone
-          if (typeof stuckScanTimer.unref === 'function') stuckScanTimer.unref();
-        }
-        resolve(serverPort);
-      } else {
-        const err = new Error('Failed to get hook server address');
-        appLog('core:hook-server', 'error', err.message);
-        reject(err);
-      }
-    });
-
-    server.on('error', (err: Error) => {
-      appLog('core:hook-server', 'error', 'Hook server error', {
-        meta: { error: err.message, stack: err.stack },
-      });
-      reject(err);
-    });
-  });
-
-  return readyPromise;
+  return loopbackServer.start();
 }
 
 export function stop(): void {
@@ -597,10 +560,5 @@ export function stop(): void {
     unsubscribeAuth = null;
   }
   for (const agentId of [...summaries.keys()]) flushSummary(agentId, 'server-stopped');
-  if (server) {
-    server.close();
-    server = null;
-    serverPort = 0;
-    readyPromise = null;
-  }
+  loopbackServer.stop();
 }

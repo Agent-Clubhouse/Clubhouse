@@ -17,6 +17,10 @@ vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => {
   useEffect(() => { lifecycle.mount('browser'); return () => lifecycle.unmount('browser'); }, []);
   return <div data-testid="persistent-browser" />;
 } }));
+vi.mock('./AgentPanelArtifactsSurface', () => ({ AgentPanelArtifactsSurface: () => {
+  useEffect(() => { lifecycle.mount('artifacts'); return () => lifecycle.unmount('artifacts'); }, []);
+  return <div data-testid="persistent-artifacts" />;
+} }));
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 let available = 1000;
 beforeEach(() => {
@@ -196,26 +200,29 @@ describe('agent panel shell', () => {
     act(() => screen.getByRole('button', { name: /^Browser$/ }).focus());
     expect(screen.getByRole('tooltip')).toHaveTextContent('P');
   });
-  it.each(['Terminal', 'Browser'])('preserves terminal and browser mounts across %s to legacy plugin switches', surface => {
+  it.each(['Terminal', 'Browser', 'Artifacts'])('preserves native surface mounts across %s to legacy plugin switches', surface => {
     vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'notes', label: 'Notes', mode: 'project', layout: 'sidebar-content' }]);
     render(shell());
     fireEvent.click(screen.getByRole('button', { name: surface }));
     const terminal = screen.getByTestId('persistent-terminal');
     const browser = screen.getByTestId('persistent-browser');
+    const artifacts = screen.getByTestId('persistent-artifacts');
     expect(screen.getByTestId(`persistent-${surface.toLowerCase()}`)).toBeVisible();
     for (let index = 0; index < 2; index++) {
       fireEvent.click(screen.getByRole('button', { name: 'Notes' }));
       expect(screen.getByTestId('legacy-plugin-surface-notes')).toBeVisible();
       expect(terminal).not.toBeVisible();
       expect(browser).not.toBeVisible();
+      expect(artifacts).not.toBeVisible();
       expect(lifecycle.unmount).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: surface }));
       expect(screen.queryByTestId('legacy-plugin-surface-notes')).toBeNull();
       expect(screen.getByTestId('persistent-terminal')).toBe(terminal);
       expect(screen.getByTestId('persistent-browser')).toBe(browser);
+      expect(screen.getByTestId('persistent-artifacts')).toBe(artifacts);
       expect(screen.getByTestId(`persistent-${surface.toLowerCase()}`)).toBeVisible();
     }
-    expect(lifecycle.mount.mock.calls).toEqual([['terminal'], ['browser']]);
+    expect(lifecycle.mount.mock.calls).toEqual([['artifacts'], ['terminal'], ['browser']]);
     expect(lifecycle.unmount).not.toHaveBeenCalled();
   });
   it('computes split bounds after the sidebar, not from the window', () => {

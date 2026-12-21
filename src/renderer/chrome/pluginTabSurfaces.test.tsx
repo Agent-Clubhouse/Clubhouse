@@ -23,6 +23,7 @@ vi.mock('../plugins/plugin-api-factory', () => ({ createPluginAPI: () => ({}) })
 vi.mock('./AgentPanelFilesSurface', () => ({ AgentPanelFilesSurface: () => <div>Native files</div> }));
 vi.mock('./AgentPanelChangesSurface', () => ({ AgentPanelChangesSurface: () => null }));
 vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => null }));
+vi.mock('./AgentPanelArtifactsSurface', () => ({ AgentPanelArtifactsSurface: () => null }));
 vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => null }));
 vi.mock('./agentPanelChatBridge', () => ({ useAgentPanelEditBridge: () => undefined, usePanelTarget: () => null }));
 const scope = { hostId: 'local', projectId: 'p', agentId: 'a' };
