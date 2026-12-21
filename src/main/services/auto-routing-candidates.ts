@@ -23,6 +23,7 @@ export async function probeAutoAvailability(
     if (!instance) return false;
     return (await instance.checkAvailability()).available;
   } catch (error) {
+    // telemetry-exempt: lookup/probe failures are optionally reported by onError and intentionally fall back to unavailable.
     onError?.(error);
     return false;
   }
