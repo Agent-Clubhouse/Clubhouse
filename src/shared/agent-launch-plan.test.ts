@@ -211,8 +211,9 @@ describe('runtime', () => {
     { name: 'provider set to terminal', rest: { providerRuntime: { 'claude-code': { mode: 'terminal' } } }, expected: { mode: 'terminal', process: 'pty', source: 'provider_setting' } },
     { name: 'agent override wins', record: { runtimeMode: 'chat' }, rest: { providerRuntime: { 'claude-code': { mode: 'terminal' } } }, expected: { mode: 'chat', willUseChat: true, source: 'record' } },
     { name: 'no chat driver', facts: { chatCandidates: [] }, expected: { process: 'pty', fallbackReason: 'no_driver' } },
-    { name: 'no CLI binary', facts: { cliBinaryFound: false }, expected: { process: 'pty', fallbackReason: 'binary_missing' } },
-    { name: 'no CLI binary, explicit failure', record: { orchestrator: 'antigravity-cli' }, facts: { cliBinaryFound: false }, expected: { process: 'none', fallbackReason: 'binary_missing' }, refusal: 'chat_start_failed' },
+    { name: 'no CLI binary', facts: { cliBinary: 'lookup_failed' }, expected: { process: 'pty', fallbackReason: 'binary_missing' } },
+    { name: 'no binary lookup, explicit-failure CLI', record: { orchestrator: 'antigravity-cli' }, facts: { cliBinary: 'no_lookup' }, expected: { process: 'pty', fallbackReason: 'binary_missing' } },
+    { name: 'failed lookup, explicit failure', record: { orchestrator: 'antigravity-cli' }, facts: { cliBinary: 'lookup_failed' }, expected: { process: 'none', fallbackReason: 'binary_missing' }, refusal: 'chat_start_failed' },
     { name: 'CLI unavailable', facts: { cliAvailable: false }, expected: { process: 'none' }, refusal: 'cli_unavailable' },
   ];
 
@@ -264,6 +265,38 @@ describe('managed lanes', () => {
   });
 });
 
+describe('marked and guided resumes', () => {
+  const admittedCodex = admitted('codex-cli');
+
+  it.each([
+    { name: 'unchecked', resumeVerified: undefined, refusal: 'resume_unverified', runner: 'none' },
+    { name: 'not verified', resumeVerified: false, refusal: 'resume_unverified', runner: 'none' },
+    { name: 'verified', resumeVerified: true, refusal: undefined, runner: 'pty' },
+  ])('a $name marked resume', ({ resumeVerified, refusal, runner }) => {
+    const plan = resolveLaunchPlan(TRANSITION_RECORD, settings({ resume: true }), { ...admittedCodex, resumeVerified });
+    expect(plan.refusal).toBe(refusal);
+    expect(plan.runtime.process).toBe(runner);
+  });
+
+  it('refuses before managed admission is looked at', () => {
+    const plan = resolveLaunchPlan(TRANSITION_RECORD, settings({ resume: true }));
+    expect(plan.refusal).toBe('resume_unverified');
+  });
+
+  it('verifies a guided resume of an unmarked agent', () => {
+    expect(resolveLaunchPlan({}, settings({ resume: true, strictResume: true })).refusal).toBe('resume_unverified');
+    expect(resolveLaunchPlan({}, settings({ resume: true })).refusal).toBeUndefined();
+  });
+
+  it.each([
+    'managed_platform_unsupported', 'managed_parts_missing', 'plugin_projection_blocked',
+    'model_not_offered', 'effort_not_offered', 'resume_unverified',
+  ] as const)('carries the guard refusal %s', (refusal) => {
+    const plan = resolveLaunchPlan(TRANSITION_RECORD, settings(), { managedAdmission: { admitted: false, refusal } });
+    expect(plan.refusal).toBe(refusal);
+  });
+});
+
 describe('chat admission and outcomes', () => {
   const candidates = ['claude_agent_sdk', 'claude_stream_json'] as const;
 
@@ -290,6 +323,16 @@ describe('chat admission and outcomes', () => {
       { orchestrator: 'antigravity-cli' }, settings(), { chatOutcome: { started: false, reason: 'login_required' } },
     );
     expect(plan.refusal).toBe('chat_start_failed');
+  });
+
+  it('falls back with the policy kept when a probe read no version', () => {
+    const record: LaunchRecord = { orchestrator: 'codex-cli', sandbox: 'read-only' };
+    const unprobed = resolveLaunchPlan(record, settings());
+    expect(unprobed.runtime).toMatchObject({ process: 'chat', chatStart: 'unprobed' });
+    const unverified = resolveLaunchPlan(record, settings(), { chatCliVersion: null });
+    expect(unverified.refusal).toBeUndefined();
+    expect(unverified.runtime).toMatchObject({ willUseChat: false, process: 'pty', fallbackReason: 'start_failed' });
+    expect(unverified.executionPolicy.sandbox).toEqual({ value: 'read-only', source: 'record' });
   });
 
   it('refuses Copilot chat over leftover terminal hooks', () => {

@@ -45,6 +45,8 @@ export interface LaunchRequest extends ExecutionPolicy {
   /** A quick agent no one watches; it never opens a terminal. */
   headless?: boolean;
   resume?: boolean;
+  /** A guided resume, which never substitutes a fresh session. */
+  strictResume?: boolean;
   strictManagedDelivery?: boolean;
   orchestrator?: OrchestratorId;
   model?: string;
@@ -90,7 +92,18 @@ export type ManagedAdmissionRefusal =
   | 'managed_transition_stale'
   | 'managed_delivery_unsupported'
   | 'managed_workspace_unsupported'
-  | 'native_input_unisolated';
+  | 'native_input_unisolated'
+  | 'managed_platform_unsupported'
+  | 'managed_parts_missing'
+  | 'managed_instructions_unprepared'
+  | 'managed_instructions_unreadable'
+  | 'managed_transition_unsupported'
+  | 'managed_workspace_shared'
+  | 'managed_workspace_unverified'
+  | 'plugin_projection_blocked'
+  | 'model_not_offered'
+  | 'effort_not_offered'
+  | 'resume_unverified';
 
 export type ChatStartFailure =
   | 'paused' | 'handshake_failed' | 'login_required' | 'version_below_min' | 'version_known_bad'
@@ -117,6 +130,12 @@ export interface LaunchFacts {
    * run for. A managed lane without it is refused.
    */
   managedAdmission?: { admitted: true; provider: OrchestratorId } | { admitted: false; refusal: ManagedAdmissionRefusal };
+  /**
+   * For a marked or guided resume: the session is the saved one, not
+   * quarantined, made by this CLI and, when marked, still in its store. Only
+   * `true` lets such a resume start.
+   */
+  resumeVerified?: boolean;
   cliAvailable?: boolean;
   /** The folder has leftover Clubhouse terminal hooks that stop Copilot chat. */
   copilotTerminalHooks?: boolean;
@@ -124,9 +143,16 @@ export interface LaunchFacts {
   chatCandidates?: readonly ChatDriverId[];
   /** What probing and starting the candidates did. Absent: not tried yet. */
   chatOutcome?: { started: true; driver: ChatDriverId } | { started: false; reason: ChatStartFailure };
-  /** The CLI version chat reports, for the sandbox and approval gate. */
-  chatCliVersion?: string;
-  cliBinaryFound?: boolean;
+  /**
+   * The CLI version chat reports, for the sandbox and approval gate. Absent:
+   * not probed. `null`: probed, with no version that could be read.
+   */
+  chatCliVersion?: string | null;
+  /**
+   * How chat's binary lookup went. `no_lookup`: the CLI has no `getBinaryPath`.
+   * `lookup_failed`: it threw. Absent: found.
+   */
+  cliBinary?: 'found' | 'no_lookup' | 'lookup_failed';
   headlessCapable?: boolean;
   /**
    * Whether the CLI builds a headless command for this start. Absent: a
@@ -314,6 +340,12 @@ export function resolveLaunchPlan(
   const marker = saved?.providerTransition;
   const transition = !!marker;
   const strictDelivery = !transition && !!request.strictManagedDelivery && !!saved?.managed;
+  // A marked or guided resume is verified before the managed lane's checks, after the platform's.
+  const admission = facts.managedAdmission;
+  if (saved && (transition || strictDelivery) && admission?.admitted === false
+    && admission.refusal === 'managed_platform_unsupported') refuse(admission.refusal);
+  if (request.kind === 'durable' && request.resume && (request.strictResume || transition)
+    && facts.resumeVerified !== true) refuse('resume_unverified');
   if (saved && (transition || strictDelivery)) {
     if (request.systemPrompt || request.agentFile || request.agentSource || saved.agentFile || saved.agentSource) {
       refuse('managed_delivery_unsupported');
@@ -325,7 +357,6 @@ export function resolveLaunchPlan(
     if (!saved.worktreePath) refuse('managed_workspace_unsupported');
     // The read-only lane has no way to pass a context choice.
     if (marker && saved.contextWindow) refuse('managed_delivery_unsupported');
-    const admission = facts.managedAdmission;
     if (!admission) refuse('managed_admission_unverified');
     else if (admission.admitted === false) refuse(admission.refusal);
     else if (admission.provider !== provider) refuse('managed_transition_stale');
@@ -412,9 +443,11 @@ export function resolveLaunchPlan(
     if (provider === 'copilot-cli' && facts.copilotTerminalHooks) refuse('chat_hooks_conflict');
     // With no driver there is no chat to fail, so every CLI opens the terminal.
     if (facts.chatCandidates?.length === 0) fallbackReason = 'no_driver';
-    else if (facts.cliBinaryFound === false) fallBack('binary_missing');
+    // A CLI with no lookup always opens the terminal; a failed lookup is a chat failure.
+    else if (facts.cliBinary === 'no_lookup') fallbackReason = 'binary_missing';
+    else if (facts.cliBinary === 'lookup_failed') fallBack('binary_missing');
     else if ((sandbox.value || approvalPolicy.value) && facts.chatCliVersion !== undefined
-      && !supportsIndependentCodexPolicy(facts.chatCliVersion)) fallBack('start_failed');
+      && !supportsIndependentCodexPolicy(facts.chatCliVersion ?? undefined)) fallBack('start_failed');
     else if (facts.chatOutcome?.started === false) fallBack(facts.chatOutcome.reason);
     else willUseChat = true;
   }
