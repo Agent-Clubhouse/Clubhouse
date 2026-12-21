@@ -1,3 +1,4 @@
+import { settleWithin } from '../services/timing';
 /**
  * The instrumentation API feature code calls (spec §6.5). Always loaded;
  * never imports OpenTelemetry.
@@ -117,7 +118,7 @@ function bufferedSpan<T>(name: SpanName, opts: FlowOptions, fn: (s: SpanHandle) 
   const classify = (r: Awaited<T>): Classification => {
     try {
       return extras?.classify ? extras.classify(r) : 'ok';
-    } catch {
+    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
       return 'ok';
     }
   };
@@ -331,7 +332,7 @@ function toLocal(call: (sink: LocalTelemetrySink) => void): void {
   if (!local) return;
   try {
     call(local);
-  } catch {
+  } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
     // dropped: local recording is best effort
   }
 }
@@ -354,7 +355,7 @@ function notifyRuntimeChange(): void {
   for (const l of runtimeListeners) {
     try {
       l();
-    } catch {
+    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
       // A listener must never break telemetry start/stop.
     }
   }
@@ -433,7 +434,7 @@ export async function flushBeforeExit(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Pro
   for (const l of exitListeners) {
     try {
       l();
-    } catch {
+    } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
       // Never block an exit.
     }
   }
@@ -449,12 +450,12 @@ export async function flushBeforeExit(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Pro
 export function flushForOsSessionEnd(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): void {
   try {
     local?.flushSync?.();
-  } catch {
+  } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
     // Telemetry must never block or fail an exit.
   }
   try {
     runtime?.forceFlush(timeoutMs).catch(() => {});
-  } catch {
+  } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
     // As above.
   }
 }
@@ -478,17 +479,9 @@ export async function forceFlushTelemetry(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS):
   const diagSink = getDiagSink();
   const diagFlush = diagSink && (diagSink as unknown) !== sink ? diagSink.flush().catch(() => {}) : undefined;
   if (!rt && !sink && !diagFlush) return;
-  let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      Promise.all([rt?.forceFlush(timeoutMs), sink?.flush().catch(() => {}), diagFlush]),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-      }),
-    ]);
-  } catch {
+    await settleWithin(Promise.all([rt?.forceFlush(timeoutMs), sink?.flush().catch(() => {}), diagFlush]), timeoutMs);
+  } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
     // Telemetry must never block or fail an exit.
-  } finally {
-    clearTimeout(timer);
   }
 }

@@ -1,3 +1,4 @@
+import { settleWithin } from '../timing';
 /**
  * The voice call summary helper: one short controller helper turn that reads
  * a redacted call transcript (given in its mission) and replies with a few
@@ -264,9 +265,8 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
     return { ok: false, reason: 'error', ran: true };
   } finally {
     // Never dispose under a spawn still in flight: wait for it (bounded), stop what started, then dispose.
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([spawnTask, new Promise<void>((resolve) => { graceTimer = setTimeout(resolve, CALL_SUMMARY_SPAWN_SETTLE_MS); })]);
-    clearTimeout(graceTimer);
+    await settleWithin(spawnTask, CALL_SUMMARY_SPAWN_SETTLE_MS);
+
     if (spawned) {
       try {
         await agentSystem.killAgent(helperId, storePath);

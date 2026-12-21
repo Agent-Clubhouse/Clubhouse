@@ -1,3 +1,4 @@
+import { withTimeout, settleWithin } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { randomUUID } from 'crypto';
 import { carryInstallation, installationDelivery, installationOf } from '../../services/mcp-installations/launch-plan';
@@ -729,14 +730,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     if (!init.some(mcpServerNeedsStatus)) { this.mcpStatusReadFor = undefined; return; }
     if (key === this.mcpStatusReadFor) return;
     this.mcpStatusReadFor = key;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const reply = await Promise.race([
-        this.transport.mcpServerStatus(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`mcp_status timed out after ${MCP_STATUS_TIMEOUT_MS}ms`)), MCP_STATUS_TIMEOUT_MS);
-        }),
-      ]);
+      const reply = await withTimeout(this.transport.mcpServerStatus(), MCP_STATUS_TIMEOUT_MS, () => new Error(`mcp_status timed out after ${MCP_STATUS_TIMEOUT_MS}ms`));
       if (reply === undefined) { this.mcpStatusAvailable = false; return; }
       const status = claudeMcpServersFromStatus(reply);
       // A newer init with another list has its own read, if it needs one. One
@@ -752,8 +747,6 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       // Unanswered: the next init reads again, still once per init.
       if (this.mcpStatusReadFor === key) this.mcpStatusReadFor = undefined;
       this.log?.('debug', '[claude-chat] Could not read the MCP server status', { error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -763,14 +756,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     if (Date.now() - this.planUsageAt < PLAN_USAGE_MIN_INTERVAL_MS) return;
     this.planUsageInFlight = true;
     this.planUsageAt = Date.now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await Promise.race([
-        this.transport.planUsage(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`get_usage timed out after ${PLAN_USAGE_TIMEOUT_MS}ms`)), PLAN_USAGE_TIMEOUT_MS);
-        }),
-      ]);
+      const response = await withTimeout(this.transport.planUsage(), PLAN_USAGE_TIMEOUT_MS, () => new Error(`get_usage timed out after ${PLAN_USAGE_TIMEOUT_MS}ms`));
       this.planUsageFailures = 0;
       const limits = planLimitsFromWire(response);
       if (!limits) {
@@ -787,7 +774,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       if (++this.planUsageFailures >= 3) this.planUsageAvailable = false;
       this.log?.('warn', '[claude-chat] Could not read plan usage', { error: err instanceof Error ? err.message : String(err) });
     } finally {
-      clearTimeout(timer);
+
       this.planUsageInFlight = false;
     }
   }
@@ -1027,20 +1014,12 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
    */
   private async refreshApplied(): Promise<boolean> {
     let applied;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      applied = await Promise.race([
-        this.transport.appliedSettings(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`get_settings timed out after ${APPLIED_SETTINGS_TIMEOUT_MS}ms`)), APPLIED_SETTINGS_TIMEOUT_MS);
-        }),
-      ]);
+      applied = await withTimeout(this.transport.appliedSettings(), APPLIED_SETTINGS_TIMEOUT_MS, () => new Error(`get_settings timed out after ${APPLIED_SETTINGS_TIMEOUT_MS}ms`));
     } catch (err) {
       tel.exception(Object.assign(new Error('claude_applied_settings_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log?.('warn', '[claude-chat] Could not read the applied model and effort', { error: err instanceof Error ? err.message : String(err) });
       return false;
-    } finally {
-      clearTimeout(timer);
     }
     if (!applied.model && applied.effort === undefined) return false;
     this.applied = {
@@ -1111,9 +1090,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.closing = true;
     const result = await this.transport.stopForRestart?.() ?? { exitConfirmed: false };
     if (result.exitConfirmed) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try { await Promise.race([this.pump, new Promise<void>(resolve => { timer = setTimeout(resolve, CLAUDE_RESTART_DRAIN_MS); })]); }
-      finally { if (timer) clearTimeout(timer); }
+      await settleWithin(this.pump, CLAUDE_RESTART_DRAIN_MS);
     }
     return result;
   }

@@ -108,20 +108,56 @@ export function deadlineTimer(callback: () => void, options: {
   };
 }
 
+/** A relative wait, chunked without consulting the wall clock. */
+function armDuration(ms: number, onFire: () => void, unref = false): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let remaining = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  let disposed = false;
+  const arm = (): void => {
+    if (disposed) return;
+    const chunk = Math.min(MAX_TIMEOUT_MS, remaining);
+    timer = setTimeout(() => {
+      if (disposed) return;
+      timer = undefined;
+      remaining -= chunk;
+      if (remaining > 0) arm();
+      else onFire();
+    }, chunk);
+    if (unref) timer.unref?.();
+  };
+  arm();
+  return () => {
+    disposed = true;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+}
+
 /** Always cancels the deadline, including when the operation rejects. */
 export async function withTimeout<T>(operation: PromiseLike<T>, timeoutMs: number,
-  timeoutError: () => unknown = () => new Error(`Timed out after ${timeoutMs}ms`)): Promise<T> {
-  const timer = deadlineTimer(() => {
-    void Promise.resolve().then(timeoutError).then(rejectTimeout, rejectTimeout);
-  });
+  timeoutError: () => unknown = () => new Error(`Timed out after ${timeoutMs}ms`),
+  options: { unref?: boolean } = {}): Promise<T> {
   let rejectTimeout: (reason: unknown) => void = () => {};
   const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
+  const clear = armDuration(timeoutMs, () => {
+    void Promise.resolve().then(timeoutError).then(rejectTimeout, rejectTimeout);
+  }, options.unref);
   try {
-    timer.schedule(Date.now() + timeoutMs);
     return await Promise.race([operation, timeout]);
   } finally {
-    timer.dispose();
+    clear();
   }
+}
+
+/** Resolves to a fallback on timeout; operation rejections still propagate. */
+export async function settleWithin<T, F = undefined>(operation: PromiseLike<T> | T, timeoutMs: number,
+  fallback: F = undefined as F, options: { unref?: boolean } = {}): Promise<T | F> {
+  let resolveTimeout: (value: F) => void = () => {};
+  const timeout = new Promise<F>(resolve => { resolveTimeout = resolve; });
+  const clear = armDuration(timeoutMs, () => resolveTimeout(fallback), options.unref);
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally { clear(); }
 }
 
 /** Symmetric fractional jitter, clamped to [0, cap], with attempts starting at zero. */

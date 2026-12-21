@@ -3,7 +3,7 @@ import { tel } from '../telemetry/facade';
 import { APP_UPDATE_CHECK_INTERVAL_MS, PLUGIN_UPDATE_CHECK_INTERVAL_MS } from './update-check-intervals';
 
 vi.mock('../telemetry/facade', () => ({ tel: { exception: vi.fn() } }));
-import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout } from './timing';
+import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout, settleWithin } from './timing';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0);
   vi.mocked(tel.exception).mockImplementation(() => {}); });
@@ -411,4 +411,97 @@ it.each([NaN, -1, Infinity, -Infinity])('rejects invalid backoff input %s', (val
   expect(() => backoff(1, 100, value)).toThrow(RangeError);
   expect(() => backoff(1, 100)(value)).toThrow(RangeError);
   expect(() => backoff(1, 100, 1, () => value)(0)).toThrow(RangeError);
+});
+
+it('settleWithin preserves values, rejections and fallback while clearing deadlines', async () => {
+  await expect(settleWithin(Promise.resolve(42), 100, null)).resolves.toBe(42);
+  const failure = new Error('operation');
+  await expect(settleWithin(Promise.reject(failure), 100, null)).rejects.toBe(failure);
+  expect(vi.getTimerCount()).toBe(0);
+  const pending = settleWithin(new Promise<never>(() => {}), 100, null);
+  await vi.advanceTimersByTimeAsync(100);
+  await expect(pending).resolves.toBe(null);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([true, false])('timeout helpers preserve unref=%s', async (unref) => {
+  const set = vi.fn(globalThis.setTimeout);
+  vi.stubGlobal('setTimeout', set);
+  try {
+    const pending = settleWithin(new Promise<never>(() => {}), 10, undefined, { unref });
+    expect(set.mock.results[0].value.hasRef()).toBe(!unref);
+    await vi.advanceTimersByTimeAsync(10);
+    await pending;
+    const rejected = withTimeout(new Promise<never>(() => {}), 10, () => new Error('late'), { unref });
+    const assertion = expect(rejected).rejects.toThrow('late');
+    expect(set.mock.results[1].value.hasRef()).toBe(!unref);
+    await vi.advanceTimersByTimeAsync(10);
+    await assertion;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('expires both relative waits when only timeout timers are faked', async () => {
+  vi.useRealTimers();
+  const realNow = Date.now;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    expect(Date.now).toBe(realNow);
+    const rejected = withTimeout(new Promise<never>(() => {}), 100);
+    const assertion = expect(rejected).rejects.toThrow('Timed out after 100ms');
+    const fallback = settleWithin(new Promise<never>(() => {}), 100, 'expired');
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
+    await expect(fallback).resolves.toBe('expired');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('chunks long relative waits and clears a rearmed chunk on settlement', async () => {
+  let finish: () => void = () => {};
+  const operation = new Promise<void>(resolve => { finish = resolve; });
+  const fallback = settleWithin(operation, MAX_TIMEOUT_MS + 50);
+  const rejected = withTimeout(new Promise<never>(() => {}), MAX_TIMEOUT_MS + 50);
+  const assertion = expect(rejected).rejects.toThrow(`Timed out after ${MAX_TIMEOUT_MS + 50}ms`);
+  await vi.advanceTimersByTimeAsync(MAX_TIMEOUT_MS);
+  expect(vi.getTimerCount()).toBe(2);
+  finish();
+  await fallback;
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(50);
+  await assertion;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([Infinity, -Infinity, NaN, 0, -10])('normalizes duration %s to a single immediate tick', async (ms) => {
+  const rejected = withTimeout(new Promise<never>(() => {}), ms);
+  const assertion = expect(rejected).rejects.toThrow(`Timed out after ${ms}ms`);
+  const fallback = settleWithin(new Promise<never>(() => {}), ms, 'expired');
+  expect(vi.getTimerCount()).toBe(2);
+  await vi.advanceTimersByTimeAsync(0);
+  await assertion;
+  await expect(fallback).resolves.toBe('expired');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('ignores captured duration callbacks after disposal', async () => {
+  const set = vi.fn(globalThis.setTimeout);
+  vi.stubGlobal('setTimeout', set);
+  try {
+    const timeoutError = vi.fn(() => new Error('late'));
+    const fallback = settleWithin(Promise.resolve('done'), MAX_TIMEOUT_MS + 50, 'expired');
+    const rejected = withTimeout(Promise.resolve('done'), 10, timeoutError);
+    const longCallback = set.mock.calls[0][0];
+    const shortCallback = set.mock.calls[1][0];
+    await expect(fallback).resolves.toBe('done');
+    await expect(rejected).resolves.toBe('done');
+    expect(vi.getTimerCount()).toBe(0);
+    if (typeof longCallback !== 'function' || typeof shortCallback !== 'function') throw new Error('Expected timer callbacks');
+    longCallback();
+    shortCallback();
+    await Promise.resolve();
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(timeoutError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
 });

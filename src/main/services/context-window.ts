@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 /**
  * Checks the per-agent context choice (#2660) against what the CLI offers for
  * the model, when it's saved and again at launch. The check only reads a
@@ -36,10 +37,7 @@ export async function contextWindowOptionsFor(projectPath: string, orchestrator:
 export async function contextWindowOptionsFrom(provider: Pick<import('../orchestrators/types').OrchestratorProvider, 'getContextWindowOptions' | 'displayName'>, model: string | undefined, opts?: ListModelsOptions): Promise<ContextWindowOptions> {
   if (!provider.getContextWindowOptions) return unsupportedContextWindowOptions(provider.displayName);
   try {
-    return await Promise.race([
-      opts ? provider.getContextWindowOptions(model, opts) : provider.getContextWindowOptions(model),
-      new Promise<ContextWindowOptions>(resolve => { setTimeout(() => resolve(UNREADABLE), CATALOG_WAIT_MS).unref?.(); }),
-    ]);
+    return await settleWithin(opts ? provider.getContextWindowOptions(model, opts) : provider.getContextWindowOptions(model), CATALOG_WAIT_MS, UNREADABLE, { unref: true });
   } catch { // telemetry-exempt: unavailable is the caller-visible result.
     return UNREADABLE;
   }

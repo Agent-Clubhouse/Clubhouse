@@ -1,3 +1,4 @@
+import { withTimeout, settleWithin } from '../../services/timing';
 import { installationOf } from '../../services/mcp-installations/launch-plan';
 import { StringDecoder } from 'string_decoder';
 import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
@@ -154,20 +155,14 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
 
   /** `initializationResult()` under SDK_INIT_TIMEOUT_MS; on timeout, closes the query and its CLI first. */
   private async initialized(query: Query): ReturnType<Query['initializationResult']> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ClaudeStartupTimeoutError(SDK_INIT_TIMEOUT_MS)), SDK_INIT_TIMEOUT_MS);
-    });
     try {
-      return await Promise.race([query.initializationResult(), deadline]);
+      return await withTimeout(query.initializationResult(), SDK_INIT_TIMEOUT_MS, () => new ClaudeStartupTimeoutError(SDK_INIT_TIMEOUT_MS));
     } catch (err) {
       if (err instanceof ClaudeStartupTimeoutError) {
         this.log('warn', 'Claude SDK initialization timed out; closing query', { timeoutMs: SDK_INIT_TIMEOUT_MS });
         this.abandonStartup(query);
       }
       throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -307,10 +302,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     try {
       if (!this.query) return;
       this.input.finish();
-      const exited = await Promise.race([
-        this.pump?.then(() => true),
-        new Promise<false>((r) => setTimeout(() => r(false), CLOSE_GRACE_MS).unref?.()),
-      ]);
+      const exited = await settleWithin(this.pump?.then(() => true), CLOSE_GRACE_MS, false, { unref: true });
       // The stream can end while the process lives on, so ask the process too (#4412).
       const child = this.child;
       if (!exited || (child && child.exitCode === null && child.signalCode === null)) {
@@ -322,10 +314,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
           this.log('error', 'Claude is still running after a forced kill', { pid: child?.pid });
         }
         // Bounded too: a query that doesn't end on close must not hang close() (#2274).
-        await Promise.race([
-          this.pump,
-          new Promise<void>((r) => setTimeout(r, CLOSE_GRACE_MS).unref?.()),
-        ]);
+        await settleWithin(this.pump, CLOSE_GRACE_MS, undefined, { unref: true });
       }
     } finally {
       this.logRedactor.endRun();
