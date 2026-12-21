@@ -80,7 +80,10 @@ vi.mock('../services/connection-grants', async () => {
 vi.mock('../services/connection-grants-store', () => ({ listConnectionDirections: vi.fn(() => []) }));
 vi.mock('../services/handoff-host', () => ({ startHandoffs: vi.fn() }));
 vi.mock('../services/annex-actions-read', () => ({ readActionsForRemoteCaller: vi.fn() }));
-vi.mock('../services/annex-agent-calls', () => ({ startAgentCalls: vi.fn(() => () => {}) }));
+vi.mock('../services/annex-agent-calls', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/annex-agent-calls')>()),
+  startAgentCalls: vi.fn(() => () => {}),
+}));
 vi.mock('../services/dispatcher/dispatcher-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/dispatcher/dispatcher-service')>(),
   dispatcherDisplayName: (role: 'chat' | 'work' = 'chat') => dispatcherRoleDisplayName(role, dispatcherIdentity.name),
@@ -313,6 +316,7 @@ describe('mcp-binding-handlers registration', () => {
     expect(projectStore.peekProjects).not.toHaveBeenCalled();
     expect(groupReceiver?.capture).toBeTypeOf('function');
     expect(transport.supportsGroupCalls).toBeTypeOf('function');
+    expect(transport.postDirectionReplica).toBeTypeOf('function');
     expect(transport.supportsWakeGrants).toBeTypeOf('function');
     expect(wakeReceiver?.capture).toBeTypeOf('function');
     expect(nameOfLocalSender?.('ordinary')).toBeUndefined();

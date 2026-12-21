@@ -122,6 +122,7 @@ import { hydrateProjectLinks, projectLinksStore } from './project-links-store';
 import { projectLinksCapabilities, receiveProjectLinks } from './project-links-network';
 import { linkedProjectStateCapabilities, receiveLinkedProjectState } from './linked-project-state-network';
 import { captureFederationControllerReplicaCurrent, federationControllerCapabilities, receiveFederationController, validateFederationControllerCapabilities } from './dispatcher-federation-network';
+import { CONNECTION_DIRECTIONS_PAUSED, connectionDirectionsCapabilities, validateConnectionDirectionsCapabilities } from './connection-directions-network';
 import { isLinkedProject } from './linked-project-state-service';
 import { HandoffTransferBusy } from '../../shared/handoff-transfer';
 import { hasSessionCaptureFailure } from './session-capture-barrier';
@@ -9176,6 +9177,7 @@ interface NetworkReplicaRoute {
   receive(machine: string, body: unknown, current: () => boolean): Promise<Record<string, unknown>>;
   refused: string;
   logRefused: string;
+  paused?: string;
 }
 const PROJECT_LINKS_ROUTE: NetworkReplicaRoute = {
   capabilities: () => projectLinksCapabilities(), receive: (machine, body, current) => receiveProjectLinks(machine, body, current),
@@ -9192,27 +9194,45 @@ const FEDERATION_CONTROLLER_ROUTE: NetworkReplicaRoute = {
   refused: 'federation_controller_refused', logRefused: 'Federation controller request refused',
 };
 
+const CONNECTION_DIRECTIONS_ROUTE: NetworkReplicaRoute = {
+  capabilities: connectionDirectionsCapabilities, validateCapabilities: validateConnectionDirectionsCapabilities,
+  captureCurrent: (machine) => agentCalls.captureConnectionDirectionsReplicaCurrent(machine),
+  receive: (machine, body, current) => agentCalls.receiveConnectionDirectionsReplica(machine, body, current),
+  refused: 'connection_directions_refused', logRefused: 'Connection direction request refused',
+  paused: CONNECTION_DIRECTIONS_PAUSED,
+};
+
 /** Same pinned-member REST shape as delivery negotiation; no /network socket extension. */
 async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: NetworkReplicaRoute, capabilities: boolean): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const machine = agentCallPeer(ctx);
-  if (!machine || !annexSettings.networkEnabled()) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  if (!annexSettings.networkEnabled()) {
+    ctx.req.resume(); sendJson(ctx.res, 403, { error: replica.paused ?? 'not_a_computer' }); return;
+  }
   if (capabilities && !replica.validateCapabilities) { ctx.req.resume(); sendJson(ctx.res, 200, replica.capabilities()); return; }
   const replicaCurrent = replica.captureCurrent?.(machine);
   const pin = annexPeers.getPeer(machine);
   const pairing = JSON.stringify([pin?.tlsCertificateFingerprint, pin?.pairingId]);
-  const current = () => (!replicaCurrent || replicaCurrent()) && agentCallPeer(ctx) === machine && annexSettings.networkEnabled()
+  const samePeer = () => agentCallPeer(ctx) === machine
     && JSON.stringify([annexPeers.getPeer(machine)?.tlsCertificateFingerprint, annexPeers.getPeer(machine)?.pairingId]) === pairing;
+  const current = () => (!replicaCurrent || replicaCurrent()) && samePeer() && annexSettings.networkEnabled();
+  const paused = () => replica.paused && samePeer() && !annexSettings.networkEnabled() ? replica.paused : undefined;
   const body = await readAgentCallBody(ctx);
   if (body === undefined || ctx.requireMtls()) return;
-  if (!current()) { sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
+  if (!current()) { sendJson(ctx.res, 403, { error: paused() ?? 'not_a_computer' }); return; }
   try {
     if (capabilities) { replica.validateCapabilities?.(body); sendJson(ctx.res, 200, replica.capabilities()); }
-    else sendJson(ctx.res, 200, await replica.receive(machine, body, current));
+    else {
+      const result = await replica.receive(machine, body, current);
+      if (!current()) { sendJson(ctx.res, 403, { error: paused() ?? 'not_a_computer' }); return; }
+      sendJson(ctx.res, 200, result);
+    }
   }
   catch (error) { // telemetry-exempt: do not return project identifiers or storage diagnostics
     appLog('core:annex', 'warn', replica.logRefused, { meta: { error: error instanceof Error ? error.message : String(error) } });
-    sendJson(ctx.res, current() ? 400 : 403, { error: replica.refused });
+    const pausedError = paused();
+    sendJson(ctx.res, pausedError ? 403 : current() ? 400 : 403, { error: pausedError ?? replica.refused });
   }
 }
 
@@ -11552,6 +11572,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/network\/linked-project-state$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, LINKED_PROJECT_STATE_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/federation-controller-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, FEDERATION_CONTROLLER_ROUTE, true) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/federation-controller$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, FEDERATION_CONTROLLER_ROUTE, false) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/connection-directions-capabilities$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, CONNECTION_DIRECTIONS_ROUTE, true) },
+  { method: 'POST', pattern: /^\/api\/v1\/network\/connection-directions$/, handler: (ctx) => handleReplicaNetworkRoute(ctx, CONNECTION_DIRECTIONS_ROUTE, false) },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoff-capacity$/, handler: handleNetworkCapacityRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/quota-forecast$/, handler: handleNetworkQuotaForecastRoute },
   { method: 'POST', pattern: /^\/api\/v1\/network\/handoffs$/, handler: handleNetworkHandoffsRoute },

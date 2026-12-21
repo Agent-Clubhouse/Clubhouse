@@ -11,12 +11,13 @@
 import { appLog } from './log-service';
 
 export interface ReplicaChange { source?: string; recordsChanged: boolean }
+type ReplicaPage<R> = { records: R[]; next?: string };
 export interface ReplicaStore<R> {
   migrate(): Promise<unknown>;
   records(): R[];
   /** What this computer shares, when it keeps some records to itself; else every record. */
   publishable?(): R[];
-  page(after?: string): { records: R[]; next?: string };
+  page(after?: string): ReplicaPage<R> | Promise<ReplicaPage<R>>;
   merge(raw: unknown, source: string, current?: () => boolean): Promise<unknown>;
   onChange(listener: (change: ReplicaChange) => void): () => void;
 }
@@ -58,7 +59,7 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const replicaCapabilities = (spec: Pick<ReplicaSpec<unknown>, 'pageSize'>) => ({ version: 1 as const, maxRecords: spec.pageSize });
 
 /** Called only after annex-server authenticates a currently pinned member desktop. */
-export async function receiveReplica<R>(spec: ReplicaSpec<R>, store: ReplicaStore<R>, source: string, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
+export async function receiveReplica<R>(spec: ReplicaSpec<R>, store: Pick<ReplicaStore<R>, 'migrate' | 'merge' | 'page'>, source: string, raw: unknown, current: () => boolean): Promise<Record<string, unknown>> {
   const changed = `${capital(spec.noun)} pairing changed.`;
   if (!object(raw) || raw.version !== 1 || Object.keys(raw).some((k) => !['version', 'records', 'after', 'read'].includes(k))
     || raw.read !== undefined && typeof raw.read !== 'boolean'
@@ -69,7 +70,50 @@ export async function receiveReplica<R>(spec: ReplicaSpec<R>, store: ReplicaStor
   if (!current()) throw new Error(changed);
   if (records.length) await store.merge(records, source, current);
   if (!current()) throw new Error(changed);
-  return { version: 1, ...(raw.read === false ? {} : store.page(raw.after as string | undefined)) };
+  if (raw.read === false) return { version: 1 };
+  const page = await store.page(raw.after as string | undefined);
+  if (!current()) throw new Error(changed);
+  return { version: 1, ...page };
+}
+
+function* publishedPages<R>(spec: ReplicaSpec<R>, store: ReplicaStore<R>): Iterable<R[]> {
+  const records = store.publishable?.() ?? store.records();
+  for (let i = 0; i < records.length; i += spec.pageSize) {
+    let page = records.slice(i, i + spec.pageSize);
+    // A record can stop being shareable while an earlier page is awaited.
+    if (store.publishable) {
+      const still = new Set(store.publishable().map((record) => spec.keyOf(record)));
+      page = page.filter((record) => still.has(spec.keyOf(record)));
+    }
+    if (page.length) yield page;
+  }
+}
+
+/** One ordered push/pull on a negotiated transport, for hosts that already own a sync lifecycle. */
+export async function exchangeReplica<R>(
+  spec: ReplicaSpec<R>, store: Pick<ReplicaStore<R>, 'merge'>, machine: string,
+  outgoing: Iterable<R[]> | AsyncIterable<R[]>, post: (path: string, body: Record<string, unknown>) => Promise<{ status: number; body: unknown }>,
+  current: () => boolean,
+): Promise<void> {
+  const noun = capital(spec.noun);
+  for await (const records of outgoing) {
+    const response = await post(spec.syncPath, { version: 1, read: false, records });
+    if (response.status !== 200) throw new Error(`${noun} publication answered ${response.status}.`);
+  }
+
+  let after: string | undefined, pages = 0;
+  do {
+    if (++pages > Math.ceil(spec.maxRecords / spec.pageSize) + 1) throw new Error(`Too many ${spec.noun} pages.`);
+    const response = await post(spec.syncPath, { version: 1, ...(after !== undefined && { after }) });
+    const body = response.body;
+    if (response.status !== 200 || !object(body) || body.version !== 1
+      || body.next !== undefined && (typeof body.next !== 'string' || body.next.length > 2300 || after !== undefined && body.next <= after)) throw new Error(`Invalid ${spec.noun} sync response.`);
+    const rows = spec.parse(body.records, spec.pageSize);
+    // Cursors describe the original page, including records skipped for clock skew.
+    if (body.next !== undefined && (!rows.length || body.next !== spec.keyOf(rows[rows.length - 1]))) throw new Error(`Empty ${spec.noun} sync page.`);
+    await store.merge(spec.parseIncoming(rows, spec.pageSize), machine, current);
+    after = body.next as string | undefined;
+  } while (after !== undefined && current());
 }
 
 export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore<R>, options: ReplicaNetworkOptions): () => void {
@@ -108,33 +152,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
             && typeof probe.body.maxRecords === 'number' && probe.body.maxRecords >= spec.pageSize);
         }
         if (!supported.get(machine)) { setSynced(machine, false); break; }
-        // Push the durable full set, including tombstones, in bounded pages.
-        const records = store.publishable?.() ?? store.records();
-        for (let i = 0; i < records.length; i += spec.pageSize) {
-          let page = records.slice(i, i + spec.pageSize);
-          // A record can stop being shareable while an earlier page is awaited: ask again for each page.
-          if (store.publishable) {
-            const still = new Set(store.publishable().map((record) => spec.keyOf(record)));
-            page = page.filter((record) => still.has(spec.keyOf(record)));
-            if (page.length === 0) continue;
-          }
-          const response = await post(spec.syncPath, { version: 1, read: false, records: page });
-          if (response.status !== 200) throw new Error(`${Noun} publication answered ${response.status}.`);
-        }
-        // Then pull: an offline member may have newer choices this computer hasn't seen.
-        let after: string | undefined, pages = 0;
-        do {
-          if (++pages > Math.ceil(spec.maxRecords / spec.pageSize) + 1) throw new Error(`Too many ${spec.noun} pages.`);
-          const response = await post(spec.syncPath, { version: 1, ...(after !== undefined && { after }) });
-          const body = response.body;
-          if (response.status !== 200 || !object(body) || body.version !== 1
-            || body.next !== undefined && (typeof body.next !== 'string' || body.next.length > 2300 || after !== undefined && body.next <= after)) throw new Error(`Invalid ${spec.noun} sync response.`);
-          const rows = spec.parse(body.records, spec.pageSize);
-          // Cursors describe the original page, including records skipped for clock skew.
-          if (body.next !== undefined && (!rows.length || body.next !== spec.keyOf(rows[rows.length - 1]))) throw new Error(`Empty ${spec.noun} sync page.`);
-          await store.merge(spec.parseIncoming(rows, spec.pageSize), machine, current);
-          after = body.next as string | undefined;
-        } while (after !== undefined && current());
+        await exchangeReplica(spec, store, machine, publishedPages(spec, store), post, current);
         if (current()) setSynced(machine, true);
       }
     } catch (error) { // telemetry-exempt: a failed sync is retried; no project paths or records are logged

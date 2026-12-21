@@ -583,6 +583,7 @@ export function restorePersistedBindings(): Promise<void> {
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
         post: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body),
+        postDirectionReplica: (machine, urlPath, body) => annexClient.postToMachine(machine, urlPath, body, { maxResponseBytes: 1024 * 1024 }),
         readProjectCatalog: (machine, query, options) => annexClient.requestAgentProjectCatalog(machine, query, options),
         readActionsCatalog: (machine, query, options) => annexClient.requestAgentActionsCatalog(machine, query, options),
         readDispatcher: (machine, query, options) => annexClient.requestDispatcherRead(machine, query, options),
