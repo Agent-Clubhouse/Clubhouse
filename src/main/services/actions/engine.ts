@@ -567,6 +567,10 @@ export class ActionsEngine {
       for (const wait of [...this.state.waits]) {
         const action = this.actions.get(wait.actionId);
         if (!action || action.trigger.kind !== 'event' || !INACTIVITY_EVENTS.has(action.trigger.event)) continue;
+        if (!this.canReadProjectWait(action, wait)) {
+          this.settleWait(wait, false);
+          continue;
+        }
         // Re-check even waits whose deadline is still ahead: a cleared condition ends on wake.
         // Unknown device presence is not evidence of a change (the usual finishWait rule).
         if (!(wait.device && this.deps.facts.deviceOnline?.(wait.device.id) === undefined)
@@ -1683,14 +1687,25 @@ export class ActionsEngine {
     }
   }
 
+  /** Authorize before any live condition or worktree read, including legacy persisted waits. */
+  private canReadProjectWait(action: Action, wait: PersistedWait): boolean {
+    const agentId = wait.agentId ?? wait.sourceAgentId;
+    return action.trigger.kind !== 'event' || action.trigger.source.kind !== 'project'
+      || !agentId || this.canReadAgent(action.owner, agentId);
+  }
+
   private finishWait(wait: PersistedWait, atLaunch = false): void {
+    const action = this.actions.get(wait.actionId);
+    if (action && !this.canReadProjectWait(action, wait)) {
+      this.settleWait(wait, atLaunch);
+      return;
+    }
     if (wait.device && this.deps.facts.deviceOnline?.(wait.device.id) === undefined) {
       // Local sleep or reconnect is not evidence that the remote condition changed.
       wait.dueAt = this.now() + MAX_TIMER_MS;
       return;
     }
     if (this.branchChecks.has(wait)) return;
-    const action = this.actions.get(wait.actionId);
     if (action?.enabled && action.trigger.kind === 'event' && action.trigger.event === 'git.branch_switched'
       && wait.repoPath && wait.branch && this.deps.facts.currentBranch) {
       this.checkBranch(wait, wait.repoPath, wait.branch, atLaunch);
@@ -1710,7 +1725,11 @@ export class ActionsEngine {
     const token = ++this.branchCheckSeq;
     this.branchChecks.set(wait, token);
     void Promise.resolve()
-      .then(() => this.deps.facts.currentBranch?.(repoPath) ?? null)
+      .then(() => {
+        const action = this.actions.get(wait.actionId);
+        if (!this.started || !this.state.waits.includes(wait) || !action || !this.canReadProjectWait(action, wait)) return null;
+        return this.deps.facts.currentBranch?.(repoPath) ?? null;
+      })
       .catch((): string | null => {
         // telemetry-exempt: the facts port reports its own read failures; an unread branch keeps the event's answer.
         return null;
@@ -1742,8 +1761,7 @@ export class ActionsEngine {
       ...(sourceAgentId && { sourceAgentId }),
       ...(wait.device && { device: wait.device }),
     };
-    if (action.trigger.kind === 'event' && action.trigger.source.kind === 'project'
-      && wait.agentId && !this.canReadAgent(action.owner, wait.agentId)) {
+    if (!this.canReadProjectWait(action, wait)) {
       this.fire(action, trigger, wait.chain); // Records only a redacted rights refusal.
       return;
     }
@@ -1871,7 +1889,9 @@ export class ActionsEngine {
     const now = this.now();
     for (const wait of [...this.state.waits]) {
       const action = this.actions.get(wait.actionId);
-      if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
+      if (action && !this.canReadProjectWait(action, wait)) {
+        this.settleWait(wait, true);
+      } else if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
         this.dropWaitsWhere((w) => w === wait, true);
       } else if (wait.dueAt <= now) this.finishWait(wait, true);
     }

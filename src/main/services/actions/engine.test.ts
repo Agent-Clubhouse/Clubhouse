@@ -141,7 +141,7 @@ function setup(opts: Setup = {}) {
   });
   const history = (id: string) => engine.history(id);
   const event = (e: AppEventInput) => engine.handleEvent({ at: clock.t, ...e } as AppEvent);
-  return { clock, engine, saved, history, stepCalls, hooks, running, event, agents };
+  return { clock, engine, saved, history, stepCalls, hooks, running, event, agents, facts };
 }
 
 const notify: ActionStep = { kind: 'notify', text: 'hi' };
@@ -4779,6 +4779,110 @@ describe('project delayed Actions enforce per-agent read permissions (#5502)', (
     expect(h.history(turn.id)).toMatchObject([{ outcome: 'done' }]);
     expect(h.history(commit.id)).toMatchObject([{ outcome: 'done' }]);
     expect(h.stepCalls).toHaveLength(2);
+    h.engine.stop();
+  });
+
+  function spyOnLiveReads(h: ReturnType<typeof projectSetup>) {
+    h.facts.sleepReason = vi.fn(() => undefined);
+    return [
+      vi.spyOn(h.facts, 'agentExists'), vi.spyOn(h.facts, 'isMessageStillQueued'),
+      vi.spyOn(h.facts, 'isWaiting'), vi.spyOn(h.facts, 'isRunning'), vi.spyOn(h.facts, 'sleepReason'),
+    ];
+  }
+
+  const restoredQueues = [false, true].flatMap((queued) => [false, true].flatMap((overdue) =>
+    [false, true].map((legacy) => ({ queued, overdue, legacy }))));
+  it.each(restoredQueues)('refuses restored queues before live reads: %j', async ({ queued, overdue, legacy }) => {
+    const before = projectSetup();
+    before.engine.start();
+    const action = before.engine.create({ trigger: { kind: 'event', event: 'agent.message_queued', source, delaySeconds: 60 }, steps: [notify] }, owner);
+    before.emit('agent.message_queued', 'lead');
+    before.engine.stop();
+    const state: EngineState = JSON.parse(JSON.stringify(before.saved.state));
+    if (legacy) delete state.waits[0].sourceAgentId;
+    const after = projectSetup({ actions: before.saved.actions, state, start: START + (overdue ? 2 * MIN : MIN / 2),
+      facts: { isMessageStillQueued: () => queued } }, new Set(['pm']));
+    const reads = spyOnLiveReads(after);
+    after.engine.start();
+    await flush();
+    expect(after.saved.state.waits).toEqual([]);
+    expect(after.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: 'The source permission or read access is no longer available', trigger: { agentIds: [] } }]);
+    expect(after.history(action.id)[0].trigger.detail).toBeUndefined();
+    expect(after.hooks.observe).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'wait' }));
+    expect(after.stepCalls).toHaveLength(0);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    await after.clock.advance(2 * MIN);
+    expect(after.history(action.id)).toHaveLength(1);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    after.engine.stop();
+  });
+
+  const resumedStates = events.flatMap((event) => [false, true].map((holds) => ({ event, holds })));
+  it.each(resumedStates)('refuses revoked inactivity on resume before live reads: %j', async ({ event, holds }) => {
+    const waiting = new Set<string>();
+    const h = projectSetup({ waiting, facts: { isMessageStillQueued: () => holds } });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event, source, delaySeconds: 60 }, steps: [notify] }, owner);
+    h.emit(event, 'lead');
+    h.engine.suspend();
+    h.connected.delete('lead');
+    if (!holds) { h.running.clear(); waiting.clear(); }
+    const reads = spyOnLiveReads(h);
+    h.clock.t += 5 * MIN;
+    h.engine.resume();
+    await flush();
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: 'The source permission or read access is no longer available', trigger: { agentIds: [] } }]);
+    expect(h.history(action.id)[0].trigger.detail).toBeUndefined();
+    expect(h.hooks.observe).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'wait', what: 'cancelled' }));
+    expect(h.stepCalls).toHaveLength(0);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+    h.engine.stop();
+  });
+
+  it.each(['live', 'restart-current', 'restart-legacy'] as const)('refuses revoked worktree branch waits before reading git (%s)', async (mode) => {
+    const currentBranch = vi.fn(async () => 'feature');
+    const before = projectSetup({ facts: { currentBranch } });
+    before.engine.start();
+    const action = before.engine.create({ trigger: { kind: 'event', event: 'git.branch_switched', source, delaySeconds: 60 }, steps: [notify] }, owner);
+    before.event({ type: 'git.branch_switched', repoPath: '/p1/.wt/lead', branch: 'feature' });
+    expect(before.saved.state.waits).toMatchObject([{ agentId: 'lead', sourceAgentId: 'lead', repoPath: '/p1/.wt/lead' }]);
+    let h = before;
+    if (mode !== 'live') {
+      before.engine.stop();
+      const state: EngineState = JSON.parse(JSON.stringify(before.saved.state));
+      if (mode === 'restart-legacy') delete state.waits[0].sourceAgentId;
+      h = projectSetup({ actions: before.saved.actions, state, start: START + 2 * MIN, facts: { currentBranch } }, new Set(['pm']));
+      h.engine.start();
+    } else {
+      h.connected.delete('lead');
+      await h.clock.advance(MIN);
+    }
+    await flush();
+    expect(currentBranch).not.toHaveBeenCalled();
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: 'The source permission or read access is no longer available', trigger: { agentIds: [] } }]);
+    expect(h.stepCalls).toHaveLength(0);
+    h.engine.stop();
+  });
+
+  it('rechecks project agent rights after an in-flight branch read completes', async () => {
+    let resolve!: (branch: string) => void;
+    const currentBranch = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+    const h = projectSetup({ facts: { currentBranch } });
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'git.branch_switched', source, delaySeconds: 60 }, steps: [notify] }, owner);
+    h.event({ type: 'git.branch_switched', repoPath: '/p1/.wt/lead', branch: 'feature' });
+    await h.clock.advance(MIN);
+    expect(currentBranch).toHaveBeenCalledTimes(1);
+    expect(currentBranch).toHaveBeenCalledWith('/p1/.wt/lead');
+    expect(h.saved.state.waits).toHaveLength(1);
+    h.connected.delete('lead');
+    resolve('feature');
+    await flush();
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: 'The source permission or read access is no longer available', trigger: { agentIds: [] } }]);
+    expect(h.stepCalls).toHaveLength(0);
     h.engine.stop();
   });
 });
