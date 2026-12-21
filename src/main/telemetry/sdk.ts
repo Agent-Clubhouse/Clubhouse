@@ -1,3 +1,4 @@
+import { settleWithin } from '../services/timing';
 /**
  * The OpenTelemetry SDK runtime: Tracer/Meter/Logger providers wired by hand
  * (no auto-instrumentation, no resource detectors, no Azure distro).
@@ -138,16 +139,6 @@ const EVENT_SEVERITY: Record<EventSeverity, { number: SeverityNumber; text: stri
 };
 const METRIC_CARDINALITY_LIMIT = 200;
 
-function withTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  return Promise.race([
-    promise.then((): void => undefined, (): void => undefined),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return !!value && typeof (value as { then?: unknown }).then === 'function';
@@ -473,7 +464,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
         if (opts2.signal?.aborted) return { outcome: 'cancelled' };
         try {
           return extras?.classify ? extras.classify(r) : 'ok';
-        } catch {
+        } catch { /* telemetry-exempt: telemetry internals are best effort; preserve the existing fallback without recursive reporting */
           return 'ok';
         }
       };
@@ -702,9 +693,9 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
 
     async forceFlush(timeoutMs) {
       if (shutDown) return;
-      await withTimeout(
-        Promise.all([tracerProvider.forceFlush(), loggerProvider.forceFlush(), meterProvider.forceFlush()]),
-        timeoutMs,
+      await settleWithin(
+        Promise.all([tracerProvider.forceFlush(), loggerProvider.forceFlush(), meterProvider.forceFlush()]).then((): void => undefined, (): void => undefined),
+        timeoutMs, undefined, { unref: true },
       );
     },
 
@@ -714,9 +705,9 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
       replayRetired = true;
       await this.forceFlush(timeoutMs);
       shutDown = true;
-      await withTimeout(
-        Promise.all([tracerProvider.shutdown(), loggerProvider.shutdown(), meterProvider.shutdown()]),
-        timeoutMs,
+      await settleWithin(
+        Promise.all([tracerProvider.shutdown(), loggerProvider.shutdown(), meterProvider.shutdown()]).then((): void => undefined, (): void => undefined),
+        timeoutMs, undefined, { unref: true },
       );
       context.disable();
       diag.disable();

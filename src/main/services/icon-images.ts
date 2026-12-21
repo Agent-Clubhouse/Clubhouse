@@ -1,3 +1,4 @@
+import { withTimeout } from './timing';
 /**
  * Small copies of icon images. A snapshot sends every icon in one frame, so it
  * sends thumbnails, made here and kept in memory: the user's files stay as they
@@ -100,13 +101,7 @@ class ThumbnailTimeout extends Error {}
 
 async function systemThumbnail(filePath: string, box: number): Promise<NativeImage | null> {
   if (typeof nativeImage.createThumbnailFromPath !== 'function') return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ThumbnailTimeout('The system thumbnailer timed out')), SYSTEM_THUMBNAIL_TIMEOUT_MS); });
-  try {
-    return await Promise.race([nativeImage.createThumbnailFromPath(filePath, { width: box, height: box }), timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return withTimeout(nativeImage.createThumbnailFromPath(filePath, { width: box, height: box }), SYSTEM_THUMBNAIL_TIMEOUT_MS, () => new ThumbnailTimeout('The system thumbnailer timed out'));
 }
 
 /** resizeIcon, but a timeout rejects: it says nothing about the image, so a caller keeping the answer has to know. */

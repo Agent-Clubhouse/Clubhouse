@@ -3,7 +3,7 @@ import { tel } from '../telemetry/facade';
 import { APP_UPDATE_CHECK_INTERVAL_MS, PLUGIN_UPDATE_CHECK_INTERVAL_MS } from './update-check-intervals';
 
 vi.mock('../telemetry/facade', () => ({ tel: { exception: vi.fn() } }));
-import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout } from './timing';
+import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout, settleWithin } from './timing';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0);
   vi.mocked(tel.exception).mockImplementation(() => {}); });
@@ -411,4 +411,32 @@ it.each([NaN, -1, Infinity, -Infinity])('rejects invalid backoff input %s', (val
   expect(() => backoff(1, 100, value)).toThrow(RangeError);
   expect(() => backoff(1, 100)(value)).toThrow(RangeError);
   expect(() => backoff(1, 100, 1, () => value)(0)).toThrow(RangeError);
+});
+
+it('settleWithin preserves values, rejections and fallback while clearing deadlines', async () => {
+  await expect(settleWithin(Promise.resolve(42), 100, null)).resolves.toBe(42);
+  const failure = new Error('operation');
+  await expect(settleWithin(Promise.reject(failure), 100, null)).rejects.toBe(failure);
+  expect(vi.getTimerCount()).toBe(0);
+  const pending = settleWithin(new Promise<never>(() => {}), 100, null);
+  await vi.advanceTimersByTimeAsync(100);
+  await expect(pending).resolves.toBe(null);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([true, false])('timeout helpers preserve unref=%s', async (unref) => {
+  const set = vi.fn(globalThis.setTimeout);
+  vi.stubGlobal('setTimeout', set);
+  try {
+    const pending = settleWithin(new Promise<never>(() => {}), 10, undefined, { unref });
+    expect(set.mock.results[0].value.hasRef()).toBe(!unref);
+    await vi.advanceTimersByTimeAsync(10);
+    await pending;
+    const rejected = withTimeout(new Promise<never>(() => {}), 10, () => new Error('late'), { unref });
+    const assertion = expect(rejected).rejects.toThrow('late');
+    expect(set.mock.results[1].value.hasRef()).toBe(!unref);
+    await vi.advanceTimersByTimeAsync(10);
+    await assertion;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
 });

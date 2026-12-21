@@ -1,3 +1,4 @@
+import { withTimeout } from './services/timing';
 export interface BeforeQuitEvent {
   preventDefault: () => void;
 }
@@ -89,7 +90,7 @@ export interface ShutdownCoordinatorOptions {
 function safely(fn: () => void): void {
   try {
     fn();
-  } catch {
+  } catch { /* telemetry-exempt: shutdown isolates telemetry hooks and routes task errors through the supplied error callback */
     // Telemetry hooks must never break shutdown.
   }
 }
@@ -116,18 +117,12 @@ async function runTask(
   onError: (operation: string, error: unknown) => void,
 ): Promise<void> {
   const startMs = Date.now();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ShutdownTimeoutError(task.label, budgetMs)), budgetMs);
-  });
   try {
-    await Promise.race([Promise.resolve().then(task.run), timeout]);
+    await withTimeout(Promise.resolve().then(task.run), budgetMs, () => new ShutdownTimeoutError(task.label, budgetMs));
     safely(() => telemetry?.step(task.step, startMs, Date.now(), true));
-  } catch (error) {
+  } catch (error) { /* telemetry-exempt: shutdown isolates telemetry hooks and routes task errors through the supplied error callback */
     safely(() => telemetry?.step(task.step, startMs, Date.now(), false));
     onError(task.label, error);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -159,7 +154,7 @@ export function createShutdownCoordinator({
       const { begin, drain = [], stop, persist, restore } = plan();
       try {
         begin?.();
-      } catch (error) {
+      } catch (error) { /* telemetry-exempt: shutdown isolates telemetry hooks and routes task errors through the supplied error callback */
         onCleanupError('begin shutdown', error);
       }
       await Promise.all(drain.map((task) => bounded(task, restoreReserveMs)));

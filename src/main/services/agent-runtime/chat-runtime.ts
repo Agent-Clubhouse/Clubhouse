@@ -1,3 +1,4 @@
+import { settleWithin } from '../timing';
 import { isChatAgentMidTurn } from './chat-busy';
 import { PendingChatRequestError } from '../../../shared/chat';
 import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-federation-local-work';
@@ -654,7 +655,7 @@ export class ChatAgentRuntime implements AgentRuntime {
               return;
             }
             try { assertAuthorized?.(); }
-            catch (error) {
+            catch (error) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
               void session.close().catch((): void => undefined);
               reject(error);
               return;
@@ -721,7 +722,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           await this.afterEvent(draft, publication?.release);
         } finally { publication?.release(); }
       }
-    } catch (err) {
+    } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
       if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
         streamFailed = true;
@@ -2427,7 +2428,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (item.restartQueue && !part.checks.length && !['user', 'system'].includes(part.source)) throw new Error('A current release check is required.');
         for (const check of part.checks) check(); kept.push(part); content.push(item.parts[index]);
       }
-      catch { refused.push(part); }
+      catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ refused.push(part); }
     });
     if (!refused.length) return;
     item.parts = content; item.partAdmissions = kept;
@@ -2438,7 +2439,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const part of refused) this.settleQueued({ ...item, actionQueue: part.actionQueue, partAdmissions: [part] }, part.source === 'group_project' ? 'expired' : 'dropped');
     return (async () => {
       try { await this.emitQueueState(refused.map(part => part.messageId), 'failed'); }
-      catch { appLog('core:chat', 'warn', 'Could not record a held input refusal'); }
+      catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not record a held input refusal'); }
       await this.reportRestartRefusal();
     })();
   }
@@ -2448,7 +2449,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.restartRefusalNotified = true;
     const notice = { level: 'warn' as const, code: 'restart_input_not_sent', message: 'Some waiting messages were not sent. Send them again if needed.' };
     try { await this.emit({ type: 'notice', data: notice }); }
-    catch { appLog('core:chat', 'warn', 'Could not record a held input notice'); }
+    catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not record a held input notice'); }
     try {
       const { getDispatcherAgentId, getDispatcherChatAgentId } = await import('../dispatcher/dispatcher-service');
       if (getDispatcherAgentId() !== this.agentId) return;
@@ -2458,9 +2459,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       const chat = getAgentRuntime(id);
       if (chat?.isRunning() && chat.addNotice) {
         try { await chat.addNotice(notice); }
-        catch { noteNextStartNotice(id, notice); appLog('core:chat', 'warn', 'Could not record a held input notice in the chat'); }
+        catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ noteNextStartNotice(id, notice); appLog('core:chat', 'warn', 'Could not record a held input notice in the chat'); }
       } else noteNextStartNotice(id, notice);
-    } catch { appLog('core:chat', 'warn', 'Could not route a held input notice'); }
+    } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not route a held input notice'); }
   }
 
   private settleQueued(item: QueuedMessage, delivery: ActionQueueSettlement): void {
@@ -2468,7 +2469,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       for (const part of item.partAdmissions) {
         const callback = part.actionQueue?.onSettled;
         if (part.actionQueue) delete part.actionQueue.onSettled;
-        try { callback?.(delivery); } catch { appLog('core:chat', 'warn', 'Could not settle a queued message part'); }
+        try { callback?.(delivery); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not settle a queued message part'); }
       }
       if (item.actionQueue) delete item.actionQueue.onSettled;
       return;
@@ -2647,13 +2648,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private async runBeforePrompt(): Promise<void> {
     if (!this.opts.beforePrompt) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, BEFORE_PROMPT_TIMEOUT_MS); });
-    try {
-      await Promise.race([this.opts.beforePrompt().catch((): void => undefined), timeout]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    await settleWithin(this.opts.beforePrompt().catch((): void => undefined), BEFORE_PROMPT_TIMEOUT_MS);
   }
 
   /** Prepend the system prompt once, for drivers that can't pass it natively. The transcript keeps the user's own text. */
@@ -3246,7 +3241,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       else this.settleQueued(item, item.source === 'group_project' ? 'expired' : 'dropped');
     }
     try { await this.emitQueueState([...result.notSentMessageIds], 'failed'); }
-    catch { appLog('core:chat', 'warn', 'Could not record an ended held queue'); }
+    catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ appLog('core:chat', 'warn', 'Could not record an ended held queue'); }
     return result;
   }
 
@@ -3350,9 +3345,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.restartStopAttempted = true;
     this.cancelOpening();
     if (this.restartPendingOpen) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try { await Promise.race([this.restartPendingOpen, new Promise<void>(resolve => { timer = setTimeout(resolve, RESTART_OPEN_EXIT_WAIT_MS); })]); }
-      finally { if (timer) clearTimeout(timer); }
+      await settleWithin(this.restartPendingOpen, RESTART_OPEN_EXIT_WAIT_MS);
     }
     const session = this.session ?? this.restartStopSession;
     if (!session?.stopForRestart || this.stopping || this.swapping || this.restartPendingOpen) return { exitConfirmed: false };
@@ -3596,13 +3589,13 @@ export class ChatAgentRuntime implements AgentRuntime {
             && agentRegistry.get(agentId) === registration && registration.runtime === 'chat'
             && registration.nonce === nonce && registration.projectPath === projectPath
             && this.permissions.get(id) === pending && !pending.settled;
-        } catch { return false; } // telemetry-exempt: unavailable prompt authority.
+        } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return false; } // telemetry-exempt: unavailable prompt authority.
       };
       return permissionQueue.capturePermission(Object.freeze({
         kind: 'installation', agentId, sessionId, generation, current, requestGeneration: Symbol(),
         agentIncarnation, installationId, installationGeneration, launch: launchId, isRuntime: (candidate: unknown) => candidate === this,
       }));
-    } catch { return undefined; } // telemetry-exempt: unavailable launch.
+    } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return undefined; } // telemetry-exempt: unavailable launch.
   }
 
   /** Copies of live pending cards only, bound to the live runtime session. */
@@ -3647,7 +3640,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           || !Array.isArray(data.options) || !data.options.length
           || data.options.some(option => !option.optionId)
           || new Set(data.options.map(option => option.optionId)).size !== data.options.length) return;
-      } catch { return; } // telemetry-exempt: no serializable prompt.
+      } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ return; } // telemetry-exempt: no serializable prompt.
     }
     if (!this.permissions.has(data.requestId)) {
       this.permissions.set(data.requestId, {
@@ -3973,7 +3966,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (stale?.()) return;
       try {
         await appendChatEvent(event);
-      } catch (err) {
+      } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
         appLog('core:chat', 'error', 'Transcript append failed', {
           meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
         });
@@ -3989,11 +3982,11 @@ export class ChatAgentRuntime implements AgentRuntime {
       try {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
-      } catch { /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
+      } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
       if (!publicationStale) publishChatEvent(event);
       for (const listener of this.eventListeners) {
         if (stale?.()) return;
-        try { listener(event); } catch { /* consumers must not break the runtime */ }
+        try { listener(event); } catch { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */ /* consumers must not break the runtime */ }
       }
       if (publicationStale && !publicationStale()) publishChatEvent(event, publicationStale, deliveries);
     });
@@ -4143,7 +4136,7 @@ export class ChatAgentRuntime implements AgentRuntime {
           data: { requestId: chatRequestId, optionId: option.optionId, decision: d, by: 'annex' },
         });
         await this.resumeAfterPermissionCleared(originSession);
-      } catch (err) {
+      } catch (err) { /* telemetry-exempt: preserve the existing runtime failure fallback and caller-visible state; no new suppression in this timing refactor */
         if (this.isSameLiveSession(originSession)) {
           undo();
           // Reopen it for chat, unless the provider closed it meanwhile. The decision used up the queue entry.

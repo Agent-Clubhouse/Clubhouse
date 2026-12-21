@@ -1,3 +1,4 @@
+import { settleWithin } from '../timing';
 /**
  * Per-driver health for automatic Chat → Terminal fallback
  * (docs/structured-chat-research.md §7.1). Everything here lives for the
@@ -112,20 +113,11 @@ export function binaryIdentity(binaryPath: string): string | undefined {
 }
 
 async function runProbe(driver: ChatDriver, binaryPath: string, env: Record<string, string> | undefined, commandPrefix: string | undefined): Promise<ChatDriverProbe> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<ChatDriverProbe>((resolve) => {
-    timer = setTimeout(() => resolve({
-      handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES,
-      error: `probe did not finish within ${PROBE_DEADLINE_MS}ms`, errorCode: 'rpc_timeout',
-    }), PROBE_DEADLINE_MS);
-  });
   try {
     // Launched the way start() will be, through the project's command prefix.
-    return await Promise.race([driver.probe(binaryPath, env, commandPrefix ? { commandPrefix } : undefined), deadline]);
+    return await settleWithin(driver.probe(binaryPath, env, commandPrefix ? { commandPrefix } : undefined), PROBE_DEADLINE_MS, { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: `probe did not finish within ${PROBE_DEADLINE_MS}ms`, errorCode: 'rpc_timeout' } as ChatDriverProbe);
   } catch (err) { // telemetry-exempt: a throwing probe is a failed handshake, recorded by the caller and reported by chat-spawn
     return { handshakeOk: false, capabilities: MINIMAL_CHAT_CAPABILITIES, error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

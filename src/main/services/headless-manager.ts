@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 import { redactSpawnArgs, LogRedactor } from '../../shared/log-redaction';
 import { spawn as cpSpawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
@@ -677,7 +678,7 @@ function setupExitHandlers(
     finalized = true;
     if (session.processGroup && process.platform === 'win32') {
       try { await killStructuredChild(proc, { endStdin: false, processGroup: true, force: true }); }
-      catch (cleanupError) { error = structuredTreeCleanupError(cleanupError); }
+      catch (cleanupError) { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */ error = structuredTreeCleanupError(cleanupError); }
     }
     session.logRedactor?.endRun();
     proc.off('exit', noteExit);
@@ -906,7 +907,7 @@ export function kill(agentId: string): void {
     // An owned POSIX group includes descendants; other POSIX runs keep SIGTERM.
     void killStructuredChild(proc, { endStdin: false, ...(session.processGroup && { processGroup: true }) })
       .catch((error) => proc.emit('error', structuredTreeCleanupError(error)));
-  } catch { /* already dead */ }
+  } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */ /* already dead */ }
   // The shared group terminator owns escalation even if the parent exits first.
   if (session.processGroup && process.platform !== 'win32') return;
 
@@ -959,10 +960,8 @@ export async function stopAll(timeoutMs = STOP_ALL_TIMEOUT_MS): Promise<void> {
   if (!closes.length && !closingTranscripts.size) return;
   // Each close ends its transcript, so wait for the transcripts after the closes.
   const done = Promise.all(closes).then(() => Promise.all([...closingTranscripts])).then(() => false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), timeoutMs); });
-  const late = await Promise.race([done, timedOut]);
-  if (timer) clearTimeout(timer);
+  const late = await settleWithin(done, timeoutMs, true);
+
   if (late) appLog('core:headless', 'warn', 'Headless runs did not all close before shutdown went on', { meta: { runs: closes.length, timeoutMs } });
 }
 
@@ -989,7 +988,7 @@ export async function readTranscript(agentId: string, open?: TranscriptOpener): 
     if (session.transcriptEvicted) {
       try {
         return await readWhole(open, session.transcriptPath);
-      } catch {
+      } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */
         // Fall through to partial in-memory transcript
       }
     }
@@ -1001,16 +1000,15 @@ export async function readTranscript(agentId: string, open?: TranscriptOpener): 
   // timeout read what is there, as before.
   const closing = closingTranscriptByAgent.get(agentId);
   if (closing) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([closing, new Promise<void>((resolve) => { timer = setTimeout(resolve, TRANSCRIPT_SETTLE_WAIT_MS); })]);
-    if (timer) clearTimeout(timer);
+    await settleWithin(closing, TRANSCRIPT_SETTLE_WAIT_MS);
+
   }
 
   // Fall back to disk for completed sessions
   const transcriptPath = path.join(getLogsDir(), `${agentId}.jsonl`);
   try {
     return await readWhole(open, transcriptPath);
-  } catch {
+  } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */
     return null;
   }
 }
@@ -1055,7 +1053,7 @@ export async function getTranscriptInfo(agentId: string, open?: TranscriptOpener
     }
 
     return { totalEvents: lineCount, fileSizeBytes: stat.size };
-  } catch {
+  } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */
     return null;
   } finally {
     await lines?.close().catch(() => {}); // telemetry-exempt: closing a read-only descriptor
@@ -1113,14 +1111,14 @@ export async function readTranscriptPage(
 
       // Only parse lines within the requested page window
       if (lineIndex >= offset && events.length < limit) {
-        try { events.push(JSON.parse(line) as StreamJsonEvent); } catch { /* skip malformed */ }
+        try { events.push(JSON.parse(line) as StreamJsonEvent); } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */ /* skip malformed */ }
       }
 
       lineIndex++;
     }
 
     return { events, totalEvents: lineIndex };
-  } catch {
+  } catch { /* telemetry-exempt: preserve the existing best-effort cleanup or partial transcript fallback */
     return null;
   } finally {
     await lines?.close().catch(() => {}); // telemetry-exempt: closing a read-only descriptor

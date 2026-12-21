@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 import { isChatAgentBusy } from './agent-runtime/chat-busy';
 import { randomUUID } from 'crypto';
 import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../shared/helper-burn-pressure';
@@ -393,9 +394,8 @@ export async function readProviderQuota(providerId: string, options: { budgetMs?
     const backingOff = entry.failedAt !== undefined && now - entry.failedAt < QUOTA_FAILURE_BACKOFF_MS;
     if (!fresh && !backingOff) {
       const read = startRead(providerId, entry);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([read, new Promise<void>((resolve) => { timer = setTimeout(resolve, options.budgetMs ?? QUOTA_READ_BUDGET_MS); })]);
-      clearTimeout(timer);
+      await settleWithin(read, options.budgetMs ?? QUOTA_READ_BUDGET_MS);
+
     }
     return viewOf(entry, Date.now(), options.model);
   } catch (err) {
@@ -429,9 +429,8 @@ export async function forceProviderQuota(providerId: string, options: { budgetMs
       const auth = entry.cooldowns.auth;
       if (settled.outcome === 'windows' && auth && auth.at <= settled.startedAt) delete entry.cooldowns.auth;
     });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([read, new Promise<void>((resolve) => { timer = setTimeout(resolve, options.budgetMs ?? QUOTA_FORCED_READ_BUDGET_MS); })]);
-    clearTimeout(timer);
+    await settleWithin(read, options.budgetMs ?? QUOTA_FORCED_READ_BUDGET_MS);
+
     return { quota: viewOf(entry, Date.now()), outcome };
   } catch (err) {
     // telemetry-exempt: it reads as unknown, which is what the caller shows; logged.
@@ -629,14 +628,8 @@ export async function recheckProviderQuotaCooldown(
     if (!provider?.readPlanQuota) return { coolingDown: true };
 
     const waitForRead = async (read: Promise<SettledRead>): Promise<QuotaCooldownRecheckResult> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const settled = await Promise.race([
-        read,
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), options.budgetMs ?? QUOTA_READ_BUDGET_MS);
-        }),
-      ]);
-      clearTimeout(timer);
+      const settled = await settleWithin(read, options.budgetMs ?? QUOTA_READ_BUDGET_MS);
+
       const coolingDown = isProviderCoolingDownNow(providerId);
       return {
         coolingDown,

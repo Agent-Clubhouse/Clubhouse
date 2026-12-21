@@ -1,3 +1,4 @@
+import { settleWithin } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { StringDecoder } from 'string_decoder';
 import type { ChildProcess } from 'child_process';
@@ -211,10 +212,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       const child = this.child;
       if (!child || this.hasExited()) return;
       child.stdin?.end();
-      const exited = await Promise.race([
-        this.exited.then(() => true),
-        new Promise<false>((r) => setTimeout(() => r(false), CLOSE_GRACE_MS).unref?.()),
-      ]);
+      const exited = await settleWithin(this.exited.then(() => true), CLOSE_GRACE_MS, false, { unref: true });
       if (!exited) {
         this.log('warn', 'claude did not exit after stdin closed; killing');
         if (!await stopStructuredChild(child)) {

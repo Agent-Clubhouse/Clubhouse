@@ -1,3 +1,4 @@
+import { withTimeout } from './timing';
 /** Private source receipts for an already answered, exact held send. Never answers an approval. */
 import type { Grant } from '../../shared/agent-grants';
 import type { ConsumedCallApproval } from './grant-requests';
@@ -48,10 +49,7 @@ export async function heldMessageApprovalFactory(input: {
     && input.approval.scope.asks.length === 1 && input.approval.scope.asks[0].action === 'agent.message';
   if (!valid || !input.current()) throw new Error('held_approval_changed');
   const senderPolicyHash = heldMessageSavedPolicyHash(input.projectPath, input.callerId);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const policy = await Promise.race([input.policy(), new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('held_approval_policy_unavailable')), 5_000);
-  })]).finally(() => { if (timer) clearTimeout(timer); });
+  const policy = await withTimeout(input.policy(), 5_000, () => new Error('held_approval_policy_unavailable'));
   if (!input.current() || senderPolicyHash !== heldMessageSavedPolicyHash(input.projectPath, input.callerId)) throw new Error('held_approval_changed');
   return item => {
     if (used || !input.current() || !item.heldSender || item.heldSender.projectPath !== input.projectPath

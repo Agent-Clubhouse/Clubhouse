@@ -110,10 +110,11 @@ export function deadlineTimer(callback: () => void, options: {
 
 /** Always cancels the deadline, including when the operation rejects. */
 export async function withTimeout<T>(operation: PromiseLike<T>, timeoutMs: number,
-  timeoutError: () => unknown = () => new Error(`Timed out after ${timeoutMs}ms`)): Promise<T> {
+  timeoutError: () => unknown = () => new Error(`Timed out after ${timeoutMs}ms`),
+  options: { unref?: boolean } = {}): Promise<T> {
   const timer = deadlineTimer(() => {
     void Promise.resolve().then(timeoutError).then(rejectTimeout, rejectTimeout);
-  });
+  }, options);
   let rejectTimeout: (reason: unknown) => void = () => {};
   const timeout = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
   try {
@@ -122,6 +123,18 @@ export async function withTimeout<T>(operation: PromiseLike<T>, timeoutMs: numbe
   } finally {
     timer.dispose();
   }
+}
+
+/** Resolves to a fallback on timeout; operation rejections still propagate. */
+export async function settleWithin<T, F = undefined>(operation: PromiseLike<T> | T, timeoutMs: number,
+  fallback: F = undefined as F, options: { unref?: boolean } = {}): Promise<T | F> {
+  let resolveTimeout: (value: F) => void = () => {};
+  const timeout = new Promise<F>(resolve => { resolveTimeout = resolve; });
+  const timer = deadlineTimer(() => resolveTimeout(fallback), options);
+  try {
+    timer.restart(timeoutMs);
+    return await Promise.race([operation, timeout]);
+  } finally { timer.dispose(); }
 }
 
 /** Symmetric fractional jitter, clamped to [0, cap], with attempts starting at zero. */

@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isTerminalHandoff, type Handoff, type HandoffFailure, type HandoffResult } from '../../shared/handoffs';
@@ -226,12 +227,6 @@ export class HandoffWorker {
     // A terminal state can be visible while advance's changed callback is still
     // pruning storage. Those continuations outlive the attempt's invalidation.
     if (!this.cleanups.size && !this.continuations.size) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.allSettled([...this.continuations, ...this.cleanups]),
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); }),
-      ]);
-    } finally { if (timer) clearTimeout(timer); }
+    await settleWithin(Promise.allSettled([...this.continuations, ...this.cleanups]), 2_000);
   }
 }

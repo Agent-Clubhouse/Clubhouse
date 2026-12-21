@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 /** Pure current-catalog validation shared by per-agent provider selection.
  * No helper mappings, persistent catalog baselines or defaults are changed. */
 import { createHash } from 'node:crypto';
@@ -48,14 +49,9 @@ export function resolveProviderSelectionCatalog(list: ModelList | null, model: s
 /** The provider's existing cached catalog is authoritative. A bounded read
  * never falls back to a static guessed selection or mutates helper presets. */
 export async function readProviderSelectionCatalog(provider: OrchestratorProvider, model: string | undefined, effort: string | null | undefined, requireModel: boolean) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let list: ModelList | null = null;
   try {
-    list = await Promise.race([
-      provider.listModels?.() ?? Promise.resolve(null),
-      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); timer.unref?.(); }),
-    ]);
+    list = await settleWithin(provider.listModels?.() ?? Promise.resolve(null), 10_000, null, { unref: true });
   } catch { /* telemetry-exempt: unreadable catalogs are explicitly returned, never substituted. */ }
-  finally { clearTimeout(timer); }
   return resolveProviderSelectionCatalog(list, model, effort, requireModel, undefined, provider);
 }

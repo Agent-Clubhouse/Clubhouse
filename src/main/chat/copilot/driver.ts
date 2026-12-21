@@ -1,3 +1,4 @@
+import { withTimeout } from '../../services/timing';
 import { tel } from '../../telemetry/facade';
 import { LogRedactor } from '../../../shared/log-redaction';
 import { randomUUID } from 'node:crypto';
@@ -161,13 +162,6 @@ const LEVEL_NAMES: Partial<Record<PermissionLevel, string>> = { plan: 'Plan', as
 
 const ignore = (): void => undefined;
 
-function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new CopilotLaunchError(`${what} did not finish within ${ms}ms`, 'rpc_timeout')), ms);
-  });
-  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
-}
 
 /** Rejects when the CLI exits, so a request on a dead connection can't wait out its timeout. */
 function untilExit(server: CopilotServer): Promise<never> {
@@ -1464,7 +1458,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         return { status, auth };
       })();
       const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
-      const { status, auth } = await withTimeout(Promise.race([handshake, untilExit(running)]), remaining, 'Copilot handshake');
+      const { status, auth } = await withTimeout(Promise.race([handshake, untilExit(running)]), remaining, () => new CopilotLaunchError(`Copilot handshake did not finish within ${remaining}ms`, 'rpc_timeout'));
       // A provider stands in for a login only because start() hands it to the session.
       const ownProvider = !!copilotProviderFromEnv(copilotChildEnv(env));
       const needsLogin = !auth.isAuthenticated && !ownProvider;
@@ -1512,7 +1506,7 @@ export class CopilotSdkChatDriver implements ChatDriver {
         await session.open(status.version);
         return session;
       })();
-      const session = await withTimeout(Promise.race([opening, untilExit(server)]), START_TIMEOUT_MS, 'Copilot session start');
+      const session = await withTimeout(Promise.race([opening, untilExit(server)]), START_TIMEOUT_MS, () => new CopilotLaunchError(`Copilot session start did not finish within ${START_TIMEOUT_MS}ms`, 'rpc_timeout'));
       if (opts.signal?.aborted) {
         await session.close();
         throw new Error('Chat start cancelled');
@@ -1561,7 +1555,7 @@ export async function listCopilotSdkModels(binary: string, env: Record<string, s
       client = await connect(running);
       return client.listModels();
     })();
-    return await withTimeout(Promise.race([listing, untilExit(running)]), timeoutMs, 'Listing models');
+    return await withTimeout(Promise.race([listing, untilExit(running)]), timeoutMs, () => new CopilotLaunchError(`Listing models did not finish within ${timeoutMs}ms`, 'rpc_timeout'));
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
     await client?.forceStop().catch(ignore);

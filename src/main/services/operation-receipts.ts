@@ -1,3 +1,4 @@
+import { settleWithin } from './timing';
 import { createHash, randomUUID } from 'crypto';
 import { OPERATION_RECEIPT_FIELD, type OperationReceiptClaim, type OperationReceiptWire, type OperationReply } from '../../shared/operation-receipt';
 
@@ -68,9 +69,8 @@ export class OperationReceipts {
         .finally(() => { admitted.settled = true; });
       track?.(admitted.finished);
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([entry.finished, new Promise<void>(resolve => { timer = setTimeout(resolve, this.limits.waitMs); })]);
-    if (timer) clearTimeout(timer);
+    await settleWithin(entry.finished, this.limits.waitMs);
+
     const receipt = this.receipt(input.intentId, entry);
     // Normal terminal responses keep their existing shape. Only uncertainty has a receipt envelope.
     return receipt.state === 'completed' ? receipt.response! : { status: 202, body: receipt };

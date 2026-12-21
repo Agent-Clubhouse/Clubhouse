@@ -1,3 +1,4 @@
+import { settleWithin } from '../../timing';
 import { withRemoteManagementContinuation } from '../../remote-management-authority';
 import { requiredTemplateConsumerPolicy } from '../../managed-agents/template-consumer-policy';
 import { accessWithExecutionPolicy, hasExecutionPolicy, validateStoredExecutionPolicy } from '../../../../shared/execution-policy';
@@ -1195,7 +1196,7 @@ export function registerManagedTools(): void {
           ...(r.noSession && { note: 'There was no conversation to resume, so it started a new one.' }) });
         if (now) return answer(await restart);
         // Waiting for a turn can take long: answer after a short wait, and let the restart finish behind it.
-        const done = await settleWithin(restart, RESTART_ANSWER_MS);
+        const done = await settleWithin(restart, RESTART_ANSWER_MS, null);
         if (done) return answer(done);
         restart.catch((err: unknown) => {
           // telemetry-exempt: the persisted lifecycle receipt exposes failure after the tool answered.
@@ -1255,14 +1256,3 @@ const RESTART_ANSWER_MS = 10_000;
 /** get_agent_activation's bounded wait for a pending provider report: under the shortest CLI tool-call timeout (Codex, 60s), and how often it re-reads. */
 const ACTIVATION_WAIT_MAX_S = 45;
 const ACTIVATION_POLL_MS = 1_000;
-
-/** The promise's value if it settles within `ms`, or null. Rejects if it rejects within `ms`. */
-async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms); });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
