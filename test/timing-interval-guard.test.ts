@@ -3,21 +3,21 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
-// The telemetry sweeps were listed by #5483 but have not migrated on this base.
-// Pin their existing assignments until that separately reviewed migration lands.
+// All seven telemetry sweeps from #5483 now use every(...).
+// Only the separately tracked annex stale-eviction interval remains allowed.
 const files: Record<string, string[]> = {
   'services/clubhouse-mcp/tools/message-file-store.ts': [],
   'services/handoff-host.ts': [],
   'services/auto-update-service.ts': [],
   'services/plugin-update-service.ts': [],
   'services/annex-server.ts': ['staleEvictionInterval'],
-  'telemetry/bootstrap.ts': ['pruneTimer'],
-  'telemetry/lifecycle.ts': ['snapshotTimer'],
-  'telemetry/health.ts': ['sampleTimer'],
-  'telemetry/local-control.ts': ['retentionTimer'],
-  'telemetry/chat-telemetry.ts': ['stallTimer'],
-  'telemetry/local-recorder.ts': ['timer'],
-  'telemetry/workspace-gauges.ts': ['timer'],
+  'telemetry/bootstrap.ts': [],
+  'telemetry/lifecycle.ts': [],
+  'telemetry/health.ts': [],
+  'telemetry/local-control.ts': [],
+  'telemetry/chat-telemetry.ts': [],
+  'telemetry/local-recorder.ts': [],
+  'telemetry/workspace-gauges.ts': [],
 };
 
 describe('timing interval guard', () => {

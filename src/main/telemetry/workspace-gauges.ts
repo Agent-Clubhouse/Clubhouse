@@ -3,6 +3,7 @@
  * watches, sampled once a minute while telemetry is on. Nothing runs while
  * it is off. Follows the same start/stop pattern as health.ts.
  */
+import { every } from '../services/timing';
 import { isTelemetryActive, onRuntimeChange, tel } from './facade';
 
 export const WORKSPACE_SAMPLE_INTERVAL_MS = 60_000;
@@ -12,7 +13,7 @@ export interface WorkspaceGaugeSources {
   activeWatchCount: () => number;
 }
 
-let timer: ReturnType<typeof setInterval> | null = null;
+let timer: ReturnType<typeof every> | null = null;
 let installed = false;
 
 /** One sampling pass. Exported for tests. */
@@ -35,10 +36,10 @@ export function installWorkspaceTelemetry(sources: WorkspaceGaugeSources): void 
   const sync = (): void => {
     if (isTelemetryActive() && !timer) {
       void sampleWorkspace(sources);
-      timer = setInterval(() => void sampleWorkspace(sources), WORKSPACE_SAMPLE_INTERVAL_MS);
-      timer.unref?.();
+      timer = every(() => void sampleWorkspace(sources), WORKSPACE_SAMPLE_INTERVAL_MS);
+      timer.start();
     } else if (!isTelemetryActive() && timer) {
-      clearInterval(timer);
+      timer.stop();
       timer = null;
     }
   };
@@ -47,7 +48,7 @@ export function installWorkspaceTelemetry(sources: WorkspaceGaugeSources): void 
 }
 
 export function _resetWorkspaceTelemetryForTests(): void {
-  if (timer) clearInterval(timer);
+  if (timer) timer.stop();
   timer = null;
   installed = false;
 }

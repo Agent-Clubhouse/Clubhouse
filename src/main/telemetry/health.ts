@@ -27,6 +27,7 @@
  * watchdog tick, so switching between two Clubhouse windows doesn't flap.
  * Nothing runs while telemetry is off.
  */
+import { every } from '../services/timing';
 import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import { app, BrowserWindow, powerMonitor } from 'electron';
 import { ATTR, blockedFlowAttr } from '../../shared/telemetry/attributes';
@@ -100,7 +101,7 @@ let folded = false;
 /** Histogram max (ns) the watchdog has already looked at, and lateness (ms) it hasn't. */
 let seenLoopMax = 0;
 let unseenLoopLateMs = 0;
-let sampleTimer: ReturnType<typeof setInterval> | null = null;
+let sampleTimer: ReturnType<typeof every> | null = null;
 let watchdog: ReturnType<typeof setTimeout> | null = null;
 /** When the watchdog is due; its lateness is the stall. */
 let due = 0;
@@ -297,20 +298,20 @@ function start(): void {
   running = true;
   mode = nextMode(signalSource());
   openHistogram();
-  sampleTimer = setInterval(() => {
+  sampleTimer = every(() => {
     try {
       sampleHealth();
     } catch {
       // Sampling must never throw into the timer.
     }
   }, SAMPLE_INTERVAL_MS);
-  sampleTimer.unref?.();
+  sampleTimer.start();
   armWatchdog();
 }
 
 function stop(): void {
   running = false;
-  if (sampleTimer) clearInterval(sampleTimer);
+  if (sampleTimer) sampleTimer.stop();
   if (watchdog) clearTimeout(watchdog);
   histogram?.disable();
   sampleTimer = null;

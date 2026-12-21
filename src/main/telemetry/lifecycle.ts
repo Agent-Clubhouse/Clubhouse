@@ -9,6 +9,7 @@
  *
  * No OpenTelemetry imports: part of the main bundle.
  */
+import { every } from '../services/timing';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
@@ -206,7 +207,7 @@ export function markOsShutdown(): void {
 // --- Config snapshot (§5.4) ---------------------------------------------------
 
 const SNAPSHOT_INTERVAL_MS = 24 * 60 * 60 * 1000;
-let snapshotTimer: ReturnType<typeof setInterval> | null = null;
+let snapshotTimer: ReturnType<typeof every> | null = null;
 
 /** Gather counts and switches. Each source is optional: a failing read drops its attribute. */
 async function snapshotAttrs(): Promise<TelAttr[]> {
@@ -240,8 +241,8 @@ export async function recordConfigSnapshot(): Promise<void> {
   if (!isTelemetryActive()) return;
   tel.event('clubhouse.app.config_snapshot', await snapshotAttrs());
   if (!snapshotTimer) {
-    snapshotTimer = setInterval(() => void recordConfigSnapshot(), SNAPSHOT_INTERVAL_MS);
-    snapshotTimer.unref?.();
+    snapshotTimer = every(() => void recordConfigSnapshot(), SNAPSHOT_INTERVAL_MS);
+    snapshotTimer.start();
   }
 }
 
@@ -256,7 +257,7 @@ export function installLifecycleTelemetry(): void {
   // OS shutdown, restart and logoff are wired in os-session-end.ts (markOsShutdown).
   onRuntimeChange(() => {
     if (!isTelemetryActive() && snapshotTimer) {
-      clearInterval(snapshotTimer);
+      snapshotTimer.stop();
       snapshotTimer = null;
     }
   });
@@ -271,7 +272,7 @@ export function _resetLifecycleForTests(): void {
   shutdownSteps.length = 0;
   sessionWritten = false;
   osShutdown = false;
-  if (snapshotTimer) clearInterval(snapshotTimer);
+  if (snapshotTimer) snapshotTimer.stop();
   snapshotTimer = null;
   installed = false;
 }

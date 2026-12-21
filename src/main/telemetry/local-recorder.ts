@@ -15,6 +15,7 @@
  *
  * No OpenTelemetry imports: part of the main bundle.
  */
+import { every } from '../services/timing';
 import { telemetryInstanceId, telemetryServiceName } from './instance';
 import { parseWireTraceparent, scoped } from './trace-context';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -760,7 +761,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
 
   if (signals) writeHeader();
 
-  const timer = setInterval(() => {
+  const timer = every(() => {
     try {
       if (now() - windowStart >= metricInterval) {
         writeMetrics();
@@ -773,7 +774,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
       // The timer must never throw.
     }
   }, opts.flushIntervalMs ?? LOCAL_FLUSH_INTERVAL_MS);
-  timer.unref?.();
+  timer.start();
 
   return {
     level,
@@ -885,7 +886,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
         // Stop either way.
       }
       stopped = true;
-      clearInterval(timer);
+      timer.stop();
       await flushLines();
     },
 
