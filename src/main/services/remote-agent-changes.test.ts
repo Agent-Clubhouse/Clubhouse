@@ -157,3 +157,12 @@ describe('exact selected-agent passive Changes reader', () => {
     expect((await readRemoteAgentChanges('a3', { scope: 'branch' }, () => true)).status).toBe(200);
   });
 });
+
+it('refuses a successful strict lookup completed after authorization revocation (#5527)', async () => {
+  let allowed = true;
+  m.target.mockImplementationOnce(async () => {
+    allowed = false;
+    return { agent: { id: 'a1' }, project: { id: 'p', path: '/host' } };
+  });
+  expect(await readRemoteAgentChanges('a1', { scope: 'branch' }, () => allowed)).toEqual({ status: 403, body: { error: 'details_read_refused' } });
+});

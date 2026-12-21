@@ -2,8 +2,8 @@
 import type { RemoteAgentSettings } from '../../shared/remote-agent-settings';
 import { REMOTE_SETTINGS_MAX_BYTES } from '../../shared/remote-agent-settings';
 import { accessLabel, startableAccess } from '../../shared/agent-access';
-import { isDisposedAgent } from '../../shared/agent-helpers';
-import { resolveAgentConfigTarget, readResolvedAgentConfig, type AgentConfigTarget } from './agent-config-reader';
+import { readResolvedAgentConfig, type AgentConfigTarget } from './agent-config-reader';
+import { resolveRemoteAgentLookupContext, isSelectedRemoteAgentTarget } from './remote-agent-lookup';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { captureDisplayProvider, type DisplayProviderSnapshot } from './display-provider';
 import { readAgentAccessForDisplay } from './free-agent-settings';
@@ -37,8 +37,8 @@ export async function readRemoteAgentSettings(agentId: string, authorized: () =>
   const refused = () => ({ status: 403, body: { error: 'settings_read_refused' } });
   if (!authorized()) return refused();
   try {
-    let target: Awaited<ReturnType<typeof resolveAgentConfigTarget>>;
-    try { target = options.admittedTarget ?? await resolveAgentConfigTarget(agentId, undefined, { strict: true }); }
+    let target: AgentConfigTarget;
+    try { target = options.admittedTarget ?? await resolveRemoteAgentLookupContext(agentId); }
     catch (error) { // telemetry-exempt: distinguish a missing target from a bounded read error without exposing host details.
       if (!authorized()) return refused();
       return error instanceof AgentConfigTargetNotFoundError
@@ -47,7 +47,7 @@ export async function readRemoteAgentSettings(agentId: string, authorized: () =>
     }
     const { agent, project } = target;
     // This endpoint accepts ids, never a name resolved on behalf of an untrusted caller.
-    if (agent.id !== agentId || isDisposedAgent(agent)) return { status: 404, body: { error: 'agent_not_found' } };
+    if (!isSelectedRemoteAgentTarget(target, agentId)) return { status: 404, body: { error: 'agent_not_found' } };
     if (!authorized()) return refused();
     const targetWitness = captureReadOnlyConfigTargetWitness(target);
     const providerRead = options.admittedProvider ?? captureDisplayProvider(target);

@@ -9547,6 +9547,21 @@ describe('annex-client', () => {
       ]);
     });
 
+    it.each([404, 405])('keeps new-client/older-host selected reads unavailable (%s), with no projection fallback (#5527)', async status => {
+      for (const [route, read] of [
+        ['settings-details', () => annexClient.requestAgentSettings(FP, 'a1')],
+        ['details', () => annexClient.requestAgentDetails(FP, 'a1')],
+        ['changes?scope=branch', () => annexClient.requestAgentChanges(FP, 'a1', { scope: 'branch' })],
+      ] as const) {
+        const before = requests.length;
+        answers.push({ status, body: { error: 'not_found' } });
+        expect(await read()).toEqual({ status: 'unavailable' });
+        expect(requests).toHaveLength(before + 1);
+        expect(requests[before].method).toBe('GET');
+        expect(requests[before].url.endsWith(`/agents/a1/${route}`)).toBe(true);
+      }
+    });
+
     it('reads bounded exact-agent Details and treats old/refused/malformed contracts explicitly', async () => {
       const { REMOTE_DETAILS_CARD_IDS } = await import('../../shared/remote-agent-details');
       const value: RemoteAgentDetails = { version: 1, agentId: 'a?/#', readOnly: true, readAt: 1, providerId: 'codex-cli', running: false, status: 'sleeping', spawnedAt: null, sessionId: null, nativeSessionId: null, settings: null,

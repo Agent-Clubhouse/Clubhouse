@@ -24,8 +24,8 @@ import { resolveReadOnlyQuickTarget } from './read-only-quick-target';
 import { readRemoteQuickDetails } from './remote-quick-details';
 import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDetails, type RemoteDetailsCard, type RemoteDetailsCardId } from '../../shared/remote-agent-details';
 import { GRANT_GATED_SKILL_IDS } from '../../shared/managed-agents-types';
-import { isDisposedAgent } from '../../shared/agent-helpers';
-import { resolveAgentConfigTarget, type AgentConfigTarget } from './agent-config-reader';
+import type { AgentConfigTarget } from './agent-config-reader';
+import { resolveRemoteAgentLookupContext, isSelectedRemoteAgentTarget } from './remote-agent-lookup';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { readRemoteAgentSettings } from './remote-agent-settings';
 import { isAgentRunning } from './agent-system';
@@ -62,12 +62,12 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     const quick = await resolveReadOnlyQuickTarget(agentId, authorized);
     if (quick) return query?.card === 'orchestrate' ? { status: 400, body: { error: 'unsupported_helper_page' } } : readRemoteQuickDetails(quick, authorized, query);
     let target: AgentConfigTarget;
-    try { target = await resolveAgentConfigTarget(agentId, undefined, { strict: true }); }
+    try { target = await resolveRemoteAgentLookupContext(agentId); }
     catch (error) { return !authorized() ? refused() : error instanceof AgentConfigTargetNotFoundError
       ? { status: 404, body: { error: 'agent_not_found' } } : { status: 500, body: { error: 'agent_inventory_unreadable' } }; }
     if (!authorized()) return refused();
     const { agent, project } = target;
-    if (agent.id !== agentId || isDisposedAgent(agent)) return { status: 404, body: { error: 'agent_not_found' } };
+    if (!isSelectedRemoteAgentTarget(target, agentId)) return { status: 404, body: { error: 'agent_not_found' } };
     const dispatcher = isDispatcherIdentityAgentId(agentId);
     const targetWitness = captureReadOnlyConfigTargetWitness(target);
     const helperReceipts: Array<{ current(): boolean }> = [];
