@@ -1,4 +1,4 @@
-import { serialQueue } from '../util/serial-queue';
+import { createReplicaDisk, createReplicaStore } from './replica-store';
 /**
  * The durable replica of linked project state (shared/linked-project-state.ts):
  * Pin and Mark inactive records for linked copies, shared by Annex Network
@@ -10,7 +10,6 @@ import {
   mergeLinkedStateRecords, parseIncomingLinkedStateRecords, parseLinkedStateRecords,
   type LinkedProjectStateRecord, type LinkedStateIndex,
 } from '../../shared/linked-project-state';
-import { createSettingsStore } from './settings-store';
 import { appLog } from './log-service';
 import type { ReplicaChange, ReplicaStore } from './replica-network';
 
@@ -22,13 +21,20 @@ interface StoreOptions {
 }
 
 export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateRecord> {
-  private state: Saved | undefined;
   private indexed: { records: LinkedProjectStateRecord[]; index: LinkedStateIndex } | undefined;
-  private readonly pending = serialQueue();
-  private listeners = new Set<(change: ReplicaChange) => void>();
-  constructor(private options: StoreOptions) {}
-  private get(): Saved { return this.state ??= this.options.read(); }
-  records(): LinkedProjectStateRecord[] { return structuredClone(this.get().records); }
+  private readonly replica;
+  constructor(options: StoreOptions) {
+    this.replica = createReplicaStore<LinkedProjectStateRecord, Saved>({
+      read: () => options.read(), save: (value, current) => options.save(value, current),
+      keyOf: linkedStateRecordKey, pageSize: LINKED_PROJECT_STATE_PAGE_SIZE, maxRecords: LINKED_PROJECT_STATE_MAX_RECORDS,
+      pairingChanged: 'Linked project state pairing changed.',
+      parseIncoming: (raw) => parseIncomingLinkedStateRecords(raw, LINKED_PROJECT_STATE_MAX_RECORDS, (options.now ?? Date.now)()),
+      merge: (state, incoming) => { const records = mergeLinkedStateRecords(state.records, incoming); return records === state.records ? state : { version: 1, records }; },
+      observerFailed: (error) => { appLog('core:annex', 'warn', 'Linked project state observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } }); },
+    });
+  }
+  private get(): Saved { return this.replica.get(); }
+  records(): LinkedProjectStateRecord[] { return this.replica.records(); }
   /** The current records, read-only and uncopied. */
   current(): readonly LinkedProjectStateRecord[] { return this.get().records; }
   /** The current records by reference and field; the same object until they change. */
@@ -38,38 +44,18 @@ export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateR
     return this.indexed.index;
   }
   page(after?: string): { records: LinkedProjectStateRecord[]; next?: string } {
-    const rows = this.get().records;
-    let low = 0, high = rows.length;
-    if (after !== undefined) while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (linkedStateRecordKey(rows[middle]) <= after) low = middle + 1;
-      else high = middle;
-    }
-    const records = structuredClone(rows.slice(low, low + LINKED_PROJECT_STATE_PAGE_SIZE));
-    return { records, ...(low + records.length < rows.length && { next: linkedStateRecordKey(records[records.length - 1]) }) };
+    return this.replica.page(after);
   }
   onChange(listener: (change: ReplicaChange) => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return this.replica.onChange(listener);
   }
   /** Nothing to import: values from before sharing come in as clock-zero records. */
   migrate(): Promise<void> { return Promise.resolve(); }
   private update(change: (records: LinkedProjectStateRecord[]) => LinkedProjectStateRecord[], source?: string, current: () => boolean = () => true): Promise<void> {
-    const work = async () => {
-      if (!current()) throw new Error('Linked project state pairing changed.');
-      const previous = this.get(), records = change(previous.records);
-      if (records === previous.records) return;
-      const next: Saved = { version: 1, records };
-      await this.options.save(next, current);
-      this.state = next;
-      for (const listener of this.listeners) {
-        try { listener({ source, recordsChanged: true }); }
-        catch (error) { // telemetry-exempt: committed records survive a failed observer
-          appLog('core:annex', 'warn', 'Linked project state observer failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
-        }
-      }
-    };
-    return this.pending(work);
+    return this.replica.update((previous) => {
+      const records = change(previous.records);
+      return records === previous.records ? previous : { version: 1, records };
+    }, source, current);
   }
   /** This computer's own writes: explicit edits and clock-zero values from before sharing. */
   write(records: readonly LinkedProjectStateRecord[]): Promise<void> {
@@ -90,11 +76,10 @@ export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateR
   }
   /** Records from another computer. */
   merge(raw: unknown, source: string, current?: () => boolean): Promise<void> {
-    const incoming = parseIncomingLinkedStateRecords(raw, LINKED_PROJECT_STATE_MAX_RECORDS, (this.options.now ?? Date.now)());
-    return this.update((records) => mergeLinkedStateRecords(records, incoming), source, current);
+    return this.replica.merge(raw, source, current);
   }
   /** Resolves once every queued change has been saved. */
-  settled(): Promise<void> { return this.pending.settled(); }
+  settled(): Promise<void> { return this.replica.settled(); }
 }
 
 function parseSaved(raw: Record<string, unknown>): Saved {
@@ -104,18 +89,9 @@ function parseSaved(raw: Record<string, unknown>): Saved {
 let store: LinkedProjectStateStore | undefined;
 export function linkedProjectStateStore(): LinkedProjectStateStore {
   if (store) return store;
-  let unreadable = false;
-  const disk = createSettingsStore<Saved>('network-linked-project-state.json', { version: 1, records: [] }, parseSaved, {
-    atomic: true, mode: 0o600, rollBackFailedSaves: true,
-    onLoad: (result) => {
-      if ('error' in result) unreadable = (result.error as NodeJS.ErrnoException)?.code !== 'ENOENT';
-      else { try { parseSaved(JSON.parse(result.raw)); } catch { unreadable = true; /* telemetry-exempt: never overwrite an unreadable shared record */ } }
-    },
-  });
-  store = new LinkedProjectStateStore({
-    read: () => { const value = disk.get(); if (unreadable) throw new Error('Linked project state could not be read.'); return value; },
-    save: (value, current) => disk.save(value, { prepare: async () => {}, check: () => { if (current && !current()) throw new Error('Linked project state pairing changed.'); } }),
-  });
+  const disk = createReplicaDisk<Saved>('network-linked-project-state.json', { version: 1, records: [] }, parseSaved,
+    'Linked project state could not be read.', 'Linked project state pairing changed.');
+  store = new LinkedProjectStateStore({ read: disk.read, save: disk.save });
   return store;
 }
 export function _resetLinkedProjectStateStoreForTesting(): void { store = undefined; }

@@ -45,3 +45,13 @@ describe('linked project state replica', () => {
     expect(second.next).toBeUndefined();
   });
 });
+
+it('unsubscribes observers without changing durable records', async () => {
+  const f = replica(), store = f.make(), listener = vi.fn();
+  const unsubscribe = store.onChange(listener);
+  await store.write([rec('saved', 1, false)]);
+  unsubscribe();
+  await store.merge([rec('saved', 2)], B);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(f.make().records()).toEqual([rec('saved', 2)]);
+});
