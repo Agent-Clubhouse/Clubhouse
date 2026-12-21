@@ -26,9 +26,7 @@ describe('unchanged busy decisions from 3a5859ccd5424871c8a8ede1e0dd43a4ef363aba
       expect(isChatAgentBusy(state)).toBe(false);
       expect(isChatAgentMidTurn(state)).toBe(false);
     }
-    // @ts-expect-error Null is outside the typed contract; malformed observations still fail closed.
     expect(isChatAgentBusy(null)).toBe(false);
-    // @ts-expect-error Null is outside the typed contract; malformed observations still fail closed.
     expect(isChatAgentMidTurn(null)).toBe(false);
   });
 });
