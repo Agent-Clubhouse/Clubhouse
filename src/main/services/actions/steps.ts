@@ -1,3 +1,4 @@
+import { deliverToAgent } from '../deliver-to-agent';
 import { toActionDelivery } from '../agent-delivery-receipt';
 import { isChatAgentBusy } from '../agent-runtime/chat-busy';
 /**
@@ -104,16 +105,14 @@ type Delivered = 'delivered' | 'queued' | 'not_running' | 'stopping';
 
 /** Send text to a running agent. A busy chat agent gets it queued for its next turn. */
 async function deliver(targetId: string, text: string, routed: RoutedMessagePart[], options?: DeliveryOptions): Promise<Delivered> {
-  const runtime = getAgentRuntime(targetId);
-  if (!runtime?.isRunning()) return toActionDelivery({ boundary: 'local', status: 'not_running' });
-  const busy = runtime.kind === 'chat' && isChatAgentBusy(runtime.getState());
-  try {
-    const sent = await runtime.sendMessage(text, { source: 'action', routed, taskId: `action_${Date.now().toString(36)}`, ...(busy && { delivery: 'queued' }), ...options });
-    return toActionDelivery({ boundary: 'local', status: sent.delivery === 'queued' ? 'queued' : 'delivered' });
-  } catch (err) {
-    if (isAgentStoppingError(err)) return toActionDelivery({ boundary: 'local', status: 'stopping' });
-    throw err;
-  }
+  const outcome = await deliverToAgent(targetId, text, {
+    asleep: 'refuse',
+    // Caller options historically override the busy default, including explicit undefined.
+    busy: options && Object.prototype.propertyIsEnumerable.call(options, 'delivery') ? 'send' : 'queue',
+    options: { source: 'action', routed, taskId: `action_${Date.now().toString(36)}`, ...options },
+  });
+  if (outcome.receipt.boundary !== 'local') throw new Error('Expected local action delivery receipt');
+  return toActionDelivery(outcome.receipt);
 }
 
 /** Wait for a busy chat agent's turn to end, up to `ms`. Terminal agents' turn state is unknown: no wait. */

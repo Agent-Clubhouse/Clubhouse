@@ -6,6 +6,7 @@ vi.mock('../agent-runtime', () => ({
   isAgentStoppingError: () => false,
 }));
 
+import { AgentStoppingError } from '../agent-runtime/agent-stopping';
 import { resetAppEventBus } from '../app-event-bus';
 import { actionMessage, createStepRunner, type StepDeps } from './steps';
 import type { StepContext } from './engine';
@@ -709,5 +710,33 @@ describe('step runner', () => {
       expect(await createStepRunner(withDispatcher()).run({ kind: 'message', agentId: 'disp', text: 'hi' }, owned({ kind: 'app' })))
         .toMatchObject({ outcome: 'done', detail: 'Nothing needed checking.', agentId: 'disp' });
     });
+  });
+});
+
+
+describe('local delivery refusals and failures', () => {
+  it.each(['missing', 'asleep'])('retains the wake fallback after %s runtime refusal', async (state) => {
+    const sendMessage = vi.fn();
+    if (state === 'asleep') runtimes.set('pm', { kind: 'chat', isRunning: () => false, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+    const d = deps({ isRunning: () => true });
+    expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'done', detail: 'Woke pm with the message' });
+    expect(d.wake).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('reports a stopping refusal without waking or retrying', async () => {
+    const sendMessage = vi.fn(async () => { throw new AgentStoppingError('pm'); });
+    runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+    const d = deps();
+    expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'failed', detail: 'Couldn’t deliver the message: pm was going to sleep.' });
+    expect(d.wake).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rethrows the original ordinary error', async () => {
+    const error = new Error('send failed');
+    const sendMessage = vi.fn(async () => { throw error; });
+    runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+    await expect(createStepRunner(deps()).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).rejects.toBe(error);
   });
 });
