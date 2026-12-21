@@ -472,3 +472,36 @@ it('chunks long relative waits and clears a rearmed chunk on settlement', async 
   await assertion;
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([Infinity, -Infinity, NaN, 0, -10])('normalizes duration %s to a single immediate tick', async (ms) => {
+  const rejected = withTimeout(new Promise<never>(() => {}), ms);
+  const assertion = expect(rejected).rejects.toThrow(`Timed out after ${ms}ms`);
+  const fallback = settleWithin(new Promise<never>(() => {}), ms, 'expired');
+  expect(vi.getTimerCount()).toBe(2);
+  await vi.advanceTimersByTimeAsync(0);
+  await assertion;
+  await expect(fallback).resolves.toBe('expired');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('ignores captured duration callbacks after disposal', async () => {
+  const set = vi.fn(globalThis.setTimeout);
+  vi.stubGlobal('setTimeout', set);
+  try {
+    const timeoutError = vi.fn(() => new Error('late'));
+    const fallback = settleWithin(Promise.resolve('done'), MAX_TIMEOUT_MS + 50, 'expired');
+    const rejected = withTimeout(Promise.resolve('done'), 10, timeoutError);
+    const longCallback = set.mock.calls[0][0];
+    const shortCallback = set.mock.calls[1][0];
+    await expect(fallback).resolves.toBe('done');
+    await expect(rejected).resolves.toBe('done');
+    expect(vi.getTimerCount()).toBe(0);
+    if (typeof longCallback !== 'function' || typeof shortCallback !== 'function') throw new Error('Expected timer callbacks');
+    longCallback();
+    shortCallback();
+    await Promise.resolve();
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(timeoutError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -111,10 +111,13 @@ export function deadlineTimer(callback: () => void, options: {
 /** A relative wait, chunked without consulting the wall clock. */
 function armDuration(ms: number, onFire: () => void, unref = false): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let remaining = ms;
+  let remaining = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  let disposed = false;
   const arm = (): void => {
-    const chunk = Math.min(MAX_TIMEOUT_MS, Math.max(0, remaining));
+    if (disposed) return;
+    const chunk = Math.min(MAX_TIMEOUT_MS, remaining);
     timer = setTimeout(() => {
+      if (disposed) return;
       timer = undefined;
       remaining -= chunk;
       if (remaining > 0) arm();
@@ -124,6 +127,7 @@ function armDuration(ms: number, onFire: () => void, unref = false): () => void 
   };
   arm();
   return () => {
+    disposed = true;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };
