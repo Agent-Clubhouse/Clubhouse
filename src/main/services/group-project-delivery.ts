@@ -1,3 +1,4 @@
+import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 /**
  * Group project post notices (#3362): members hear about new posts when they
  * happen, as one short notice per burst, instead of spending turns polling.
@@ -68,7 +69,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { buildToolName, prefersCallWireTool } from './clubhouse-mcp/tool-registry';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { groupProjectMay, roleModeOf } from './group-project-roles';
-import { isChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta, type ChatSessionState } from '../../shared/chat';
+import { isChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta } from '../../shared/chat';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { tel } from '../telemetry/facade';
 import { appLog } from './log-service';
@@ -89,7 +90,6 @@ export const DEFAULT_SUBSCRIPTIONS = ['general', 'control'] as const;
 export const TOPIC_NAME = /^[a-z0-9._-]{1,64}$/;
 
 /** A turn is running: `starting` sends at once, so it isn't one. */
-const BUSY: ReadonlySet<ChatSessionState> = new Set(['running', 'waiting_permission', 'waiting_input']);
 
 interface NoticeMessage {
   id: string;
@@ -724,7 +724,7 @@ async function send(state: MemberState, batch: Batch): Promise<void> {
 
 function isBusy(agentId: string): boolean {
   const runtime = getAgentRuntime(agentId);
-  return !!runtime && runtime.kind === 'chat' && BUSY.has(runtime.getState());
+  return !!runtime && runtime.kind === 'chat' && isChatAgentMidTurn(runtime.getState());
 }
 
 async function acknowledge(

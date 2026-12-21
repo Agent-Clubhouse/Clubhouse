@@ -1,3 +1,5 @@
+import { toHelperDelivery } from '../../agent-delivery-receipt';
+import { isChatAgentMidTurn, isChatAgentBusy } from '../../agent-runtime/chat-busy';
 import { hasLocalCausalCall, localCausalInputs } from '../../dispatcher-federation-local-work';
 import { captureFederationInputs, hasFederationInputScope, withFederationInputs } from '../../dispatcher-federation-context';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
@@ -16,7 +18,7 @@ import type { FederatedRequest } from '../../../../shared/dispatcher-federation-
  * pending batch first, so the question still arrives after earlier updates.
  */
 
-import { coalesceUpdateTexts, parseRoutedText, type ChatSessionState, type RoutedMessagePart } from '../../../../shared/chat';
+import { coalesceUpdateTexts, parseRoutedText, type RoutedMessagePart } from '../../../../shared/chat';
 import { getAgentRuntime } from '../../agent-runtime';
 import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
 
@@ -36,13 +38,12 @@ interface Batch {
 
 const batches = new Map<string, Batch>();
 
-const BUSY: ReadonlySet<ChatSessionState> = new Set(['running', 'waiting_permission', 'waiting_input']);
 
 type Runtime = NonNullable<ReturnType<typeof getAgentRuntime>>;
 
 /** Busy: a chat parent mid-turn, or any terminal parent. */
 function isBusy(runtime: Runtime): boolean {
-  return runtime.kind !== 'chat' || BUSY.has(runtime.getState());
+  return runtime.kind !== 'chat' || isChatAgentMidTurn(runtime.getState());
 }
 
 /** A chat runtime that holds mid-turn messages in its own queue, merging MCP ones. */
@@ -60,14 +61,14 @@ export async function deliverNow(targetId: string, text: string, routed?: Routed
   beforeInput?.();
   const runtime = getAgentRuntime(targetId);
   // A chat runtime that is ending is still registered for a moment.
-  if (!runtime?.isRunning()) return 'not_running';
+  if (!runtime?.isRunning()) return toHelperDelivery({ boundary: 'local', status: 'not_running' });
   try {
     await runtime.sendMessage(text, { source: 'mcp', taskId, ...(routed && { routed }), ...(beforeInput && { beforeInput }) });
   } catch (err) {
-    if (isAgentStoppingError(err)) return 'stopping';
+    if (isAgentStoppingError(err)) return toHelperDelivery({ boundary: 'local', status: 'stopping' });
     throw err;
   }
-  return 'delivered';
+  return toHelperDelivery({ boundary: 'local', status: 'delivered' });
 }
 
 /** One update's display part; an update without one is parsed, so a batch stays in step. */
@@ -111,7 +112,7 @@ function enqueueHelperUpdate(targetId: string, text: string, part: RoutedMessage
       // Idle: the batch goes now. Stopped: the flush reports it. Starting
       // (a context clear) has no session to take it yet.
       batch.unsubscribe = runtime.onStateChange((state) => {
-        if (!BUSY.has(state) && state !== 'starting') void flushHelperUpdates(targetId);
+        if (!isChatAgentBusy(state)) void flushHelperUpdates(targetId);
       });
     }
     batches.set(targetId, batch);

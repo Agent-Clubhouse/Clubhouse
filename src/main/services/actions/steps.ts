@@ -1,3 +1,5 @@
+import { toActionDelivery } from '../agent-delivery-receipt';
+import { isChatAgentBusy } from '../agent-runtime/chat-busy';
 /**
  * What each Actions step does (#2918). A step that couldn't do its job comes
  * back failed with one line of reason: that is a mechanical failure, the only
@@ -22,7 +24,7 @@
 
 import { parseAgentAddress } from '../../../shared/agent-address';
 import { QUICK_STEP_ACCESS, type ActionOwner, type ActionRunTrigger, type ActionStep, type ActionStepResult } from '../../../shared/actions';
-import type { ChatSessionState, MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../shared/chat';
+import type { MessageDelivery, RoutedMessagePart, RuntimeSendOptions } from '../../../shared/chat';
 import { setAgentChain } from '../app-event-bus';
 import { getAgentRuntime, isAgentStoppingError } from '../agent-runtime';
 import type { StepContext, StepRunner } from './engine';
@@ -94,7 +96,6 @@ export interface DispatcherStepDelivery {
   messageOptions?: DeliveryOptions;
 }
 
-const BUSY: ReadonlySet<ChatSessionState> = new Set(['starting', 'running', 'waiting_permission', 'waiting_input']);
 const START_WAIT_MS = 2 * 60 * 1000;
 const STOP_RETRY_MS = 250;
 const SLEEP_WAIT_MS = 10 * 60 * 1000;
@@ -104,13 +105,13 @@ type Delivered = 'delivered' | 'queued' | 'not_running' | 'stopping';
 /** Send text to a running agent. A busy chat agent gets it queued for its next turn. */
 async function deliver(targetId: string, text: string, routed: RoutedMessagePart[], options?: DeliveryOptions): Promise<Delivered> {
   const runtime = getAgentRuntime(targetId);
-  if (!runtime?.isRunning()) return 'not_running';
-  const busy = runtime.kind === 'chat' && BUSY.has(runtime.getState());
+  if (!runtime?.isRunning()) return toActionDelivery({ boundary: 'local', status: 'not_running' });
+  const busy = runtime.kind === 'chat' && isChatAgentBusy(runtime.getState());
   try {
     const sent = await runtime.sendMessage(text, { source: 'action', routed, taskId: `action_${Date.now().toString(36)}`, ...(busy && { delivery: 'queued' }), ...options });
-    return sent.delivery === 'queued' ? 'queued' : 'delivered';
+    return toActionDelivery({ boundary: 'local', status: sent.delivery === 'queued' ? 'queued' : 'delivered' });
   } catch (err) {
-    if (isAgentStoppingError(err)) return 'stopping';
+    if (isAgentStoppingError(err)) return toActionDelivery({ boundary: 'local', status: 'stopping' });
     throw err;
   }
 }
@@ -118,10 +119,10 @@ async function deliver(targetId: string, text: string, routed: RoutedMessagePart
 /** Wait for a busy chat agent's turn to end, up to `ms`. Terminal agents' turn state is unknown: no wait. */
 function waitForIdle(targetId: string, ms: number): Promise<void> {
   const runtime = getAgentRuntime(targetId);
-  if (!runtime || runtime.kind !== 'chat' || !BUSY.has(runtime.getState())) return Promise.resolve();
+  if (!runtime || runtime.kind !== 'chat' || !isChatAgentBusy(runtime.getState())) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
-    const off = runtime.onStateChange((state) => { if (!BUSY.has(state)) done(); });
+    const off = runtime.onStateChange((state) => { if (!isChatAgentBusy(state)) done(); });
     function done() {
       clearTimeout(timer);
       off();

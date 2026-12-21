@@ -16,7 +16,7 @@ import { agentRegistry } from '../../agent-registry';
 import { currentRemoteCaller } from '../../annex-agent-calls';
 import { prepareDirectRemoteWireInput } from '../../remote-turn-provenance';
 import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
-import { BUSY_STATES } from '../../agent-runtime/checkpoint-tracker';
+import { isChatAgentBusy } from '../../agent-runtime/chat-busy';
 import * as agentSystem from '../../agent-system';
 import { listHelpersEverywhere } from '../../helper-index';
 import { appLog } from '../../log-service';
@@ -133,7 +133,7 @@ function turnRefusal(agentId: string, name: string): TurnRefusal | null {
   const hasQueued = (pending?.queuedMessages.length ?? 0) > 0;
   const hasPendingWork = hasQueued || pending?.hasActiveTurn === true || runtime.hasPendingWork?.() === true;
 
-  if (BUSY_STATES.has(state)) {
+  if (isChatAgentBusy(state)) {
     const waitingParts: string[] = [];
     if (hasApprovals) waitingParts.push('an in-flight human approval (only a human click answers an approval)');
     if (hasQuestions) waitingParts.push('an open question awaiting an answer');

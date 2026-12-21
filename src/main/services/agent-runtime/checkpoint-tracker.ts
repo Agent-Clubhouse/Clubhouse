@@ -1,3 +1,5 @@
+export { BUSY_STATES } from './chat-busy';
+import { isChatAgentBusy } from './chat-busy';
 /**
  * Takes a checkpoint at every chat turn start and end, and answers the
  * Changes panel's questions (what changed in a turn or session, revert or
@@ -10,7 +12,7 @@
  */
 
 import { createHash } from 'crypto';
-import type { ChatEvent, ChatSessionState } from '../../../shared/chat';
+import type { ChatEvent } from '../../../shared/chat';
 import type { CheckpointTurn, ChangesResult, RevertResult } from '../../../shared/chat-checkpoints';
 export type { CheckpointTurn, ChangesResult };
 import { agentRegistry } from '../agent-registry';
@@ -36,9 +38,6 @@ import {
 
 /** Turns of history kept per agent. */
 export const CHECKPOINT_TURNS_KEPT = 50;
-
-/** A chat agent in one of these is mid-turn. */
-export const BUSY_STATES: ReadonlySet<ChatSessionState> = new Set(['starting', 'running', 'waiting_permission', 'waiting_input']);
 
 const rootCache = new Map<string, string | null>();
 /** Snapshots taken just before a prompt was sent, waiting for that turn's id. */
@@ -261,7 +260,7 @@ export async function getChanges(agentId: string, scope: ChangesScope, filePath?
  */
 async function assertQuiet(agentId: string, root: string): Promise<void> {
   const runtime = getAgentRuntime(agentId);
-  if (openTurns.has(agentId) || (runtime?.kind === 'chat' && BUSY_STATES.has(runtime.getState()))) {
+  if (openTurns.has(agentId) || (runtime?.kind === 'chat' && isChatAgentBusy(runtime.getState()))) {
     throw new Error('Wait for the agent to finish its turn before changing its files');
   }
   if ((await neighbours(agentId, root)).length) {
@@ -427,7 +426,7 @@ export async function applyCheckpointOperation(agentId: string, expectedRevision
         // No await separates these final live checks and the host authority fence from the write.
         if (registeredTarget(agentId) !== target) throw new CheckpointOperationError('stale', 'The checkpoint target changed. Review it again.');
         const runtime = getAgentRuntime(agentId);
-        if (openTurns.has(agentId) || runtime?.kind === 'chat' && BUSY_STATES.has(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
+        if (openTurns.has(agentId) || runtime?.kind === 'chat' && isChatAgentBusy(runtime.getState())) throw new CheckpointOperationError('busy', 'Wait for the agent to finish its turn before changing files.');
         fence();
       },
       onEffect,
