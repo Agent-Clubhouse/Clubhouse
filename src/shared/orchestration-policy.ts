@@ -1,6 +1,10 @@
 import type { FreeAgentPermissionMode, HelperCascadeResult } from './types';
 import type { PermissionLevel } from './chat/capabilities';
-import { ACCESS_LEVELS as FIVE_LEVELS, accessFromLegacy, isAccessLevel as isFiveLevel, isLegacyFreeAgent, type AccessLevel } from './agent-access';
+import {
+  ACCESS_LEVELS as FIVE_LEVELS, HELPER_ACCESS_LEVELS, accessFromLaunch, accessFromLegacy, helperAccessInputFor,
+  helperLevelFromAccess, helperLevelFromLegacy, isAccessLevel as isFiveLevel, isHelperAccessLevel, isLegacyFreeAgent,
+  legacyLaunchFor, legacyLaunchForHelperLevel, parseHelperAccessInput, type AccessLevel, type AgentAccessLevel, type HelperRequestedAccess,
+} from './agent-access';
 
 /**
  * Orchestration policy (#2228): whether an agent may start and manage helper
@@ -15,9 +19,9 @@ import { ACCESS_LEVELS as FIVE_LEVELS, accessFromLegacy, isAccessLevel as isFive
  * - `auto`: Free Agent Mode on with the `auto` permission mode.
  * - `bypass`: Free Agent Mode on with `skip-all` (no permission prompts).
  */
-export type AgentAccessLevel = 'standard' | 'auto' | 'bypass';
+export type { AgentAccessLevel } from './agent-access';
 
-export const ACCESS_LEVELS: readonly AgentAccessLevel[] = ['standard', 'auto', 'bypass'];
+export const ACCESS_LEVELS: readonly AgentAccessLevel[] = HELPER_ACCESS_LEVELS;
 
 /**
  * A helper's access: `same` as the orchestrator (the default, including
@@ -299,8 +303,7 @@ export interface AgentLaunchAccess {
 
 /** The five-level level of launch settings: the recorded one, else what the legacy pair gives. */
 export function fiveLevelOf(launch: { freeAgentMode?: boolean; permissionMode?: FreeAgentPermissionMode; access?: AccessLevel } | undefined): AccessLevel {
-  if (launch?.access && isFiveLevel(launch.access)) return launch.access;
-  return accessFromLegacy(launch?.freeAgentMode, launch?.permissionMode);
+  return accessFromLaunch(launch);
 }
 
 /** The lower of two Access levels. */
@@ -309,18 +312,11 @@ export function lowerFiveLevel(a: AccessLevel, b: AccessLevel): AccessLevel {
 }
 
 /** What start_helper saved as asked for: a saved policy value, or an Access level (#3000). */
-export type HelperRequestedAccess = AgentAccessLevel | AccessLevel;
+export type { HelperRequestedAccess } from './agent-access';
 
 /** A level start_helper may ask for: `same`, one of the saved policy values, or an Access level (#3000). */
 export function helperAccessRequest(value: unknown): { legacy: AgentAccessLevel; access: AccessLevel } | undefined {
-  if (isFiveLevel(value)) {
-    const legacy: AgentAccessLevel = value === 'full_access' ? 'bypass' : value === 'auto' ? 'auto' : 'standard';
-    return { legacy, access: value };
-  }
-  if (value === 'standard') return { legacy: 'standard', access: 'ask' };
-  if (value === 'auto') return { legacy: 'auto', access: 'auto' };
-  if (value === 'bypass') return { legacy: 'bypass', access: 'full_access' };
-  return undefined;
+  return parseHelperAccessInput(value);
 }
 
 /**
@@ -329,8 +325,7 @@ export function helperAccessRequest(value: unknown): { legacy: AgentAccessLevel;
  * older Clubhouse after a rollback still reads it.
  */
 export function helperRequestedAccessFor(level: AccessLevel): HelperRequestedAccess {
-  if (level === 'plan' || level === 'auto_edit') return level;
-  return level === 'full_access' ? 'bypass' : level === 'auto' ? 'auto' : 'standard';
+  return helperAccessInputFor(level);
 }
 
 /**
@@ -371,7 +366,7 @@ export function effectiveHelperRequestedAccess(
     if (isLegacyFreeAgent(validAccess) === famOn) {
       return helperRequestedAccessFor(validAccess);
     }
-    const legacyLevel: AccessLevel = famOn ? 'auto' : 'ask';
+    const legacyLevel = accessFromLegacy(famOn, 'auto');
     let lowest = lowerFiveLevel(validAccess, legacyLevel);
     if (validReq) lowest = lowerFiveLevel(lowest, validReq);
     return helperRequestedAccessFor(lowest);
@@ -389,19 +384,12 @@ export function effectiveHelperRequestedAccess(
  * standard, never bypass.
  */
 export function accessLevelOf(launch: { freeAgentMode?: boolean; permissionMode?: FreeAgentPermissionMode } | undefined): AgentAccessLevel {
-  if (!launch?.freeAgentMode) return 'standard';
-  if (launch.permissionMode === 'skip-all') return 'bypass';
-  if (launch.permissionMode === 'auto') return 'auto';
-  return 'standard';
+  return helperLevelFromLegacy(launch?.freeAgentMode, launch?.permissionMode);
 }
 
 /** The launch settings for an access level, with the permission mode pinned. */
 export function launchAccessFor(level: AgentAccessLevel): AgentLaunchAccess {
-  switch (level) {
-    case 'standard': return { freeAgentMode: false, permissionMode: 'auto' };
-    case 'auto': return { freeAgentMode: true, permissionMode: 'auto' };
-    case 'bypass': return { freeAgentMode: true, permissionMode: 'skip-all' };
-  }
+  return legacyLaunchForHelperLevel(level);
 }
 
 /**
@@ -429,8 +417,7 @@ export function providerAccessLevel(
 ): AgentAccessLevel {
   if (providerId === 'claude-code' || providerId === 'codex-cli') {
     // Both read an unset mode with FAM as auto.
-    if (!launch.freeAgentMode) return 'standard';
-    return launch.permissionMode === 'skip-all' ? 'bypass' : 'auto';
+    return helperLevelFromAccess(accessFromLegacy(launch.freeAgentMode, launch.permissionMode));
   }
   if (providerId === 'antigravity-cli') {
     return launch.freeAgentMode ? 'bypass' : 'standard';
@@ -441,11 +428,7 @@ export function providerAccessLevel(
 
 /** A chat agent's live permission level as launch settings (lower levels read as standard). */
 export function launchAccessForChatLevel(level: PermissionLevel): AgentLaunchAccess {
-  switch (level) {
-    case 'full_access': return { ...launchAccessFor('bypass'), access: level };
-    case 'auto': return { ...launchAccessFor('auto'), access: level };
-    default: return { ...launchAccessFor('standard'), access: level };
-  }
+  return { ...legacyLaunchFor(level), access: level };
 }
 
 function rank(level: AgentAccessLevel): number {
@@ -500,7 +483,7 @@ export function resolveHelperAccess(
 }
 
 export function isAccessLevel(value: unknown): value is AgentAccessLevel {
-  return (ACCESS_LEVELS as readonly unknown[]).includes(value);
+  return isHelperAccessLevel(value);
 }
 
 /** True when `a` is a lower access level than `b`. */

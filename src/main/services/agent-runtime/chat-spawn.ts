@@ -21,6 +21,7 @@ import { randomUUID } from 'crypto';
 import * as path from 'path';
 import type { OrchestratorProvider } from '../../orchestrators';
 import type { FreeAgentPermissionMode, DurableAgentConfig } from '../../../shared/types';
+import { accessFromLegacy } from '../../../shared/agent-access';
 import type { AgentRuntime, ChatEventDataMap, PermissionLevel, RoutedMessagePart, SessionEndReason } from '../../../shared/chat';
 import { agentRegistry, getAgentNonce, untrackAgent } from '../agent-registry';
 import * as configPipeline from '../config-pipeline';
@@ -106,8 +107,7 @@ export interface ChatSpawnParams extends ExecutionPolicy {
 
 /** Free Agent Mode maps onto the permission ladder; otherwise ask first. */
 export function levelForFreeAgent(freeAgentMode: boolean | undefined, permissionMode: FreeAgentPermissionMode): PermissionLevel {
-  if (!freeAgentMode) return 'ask';
-  return permissionMode === 'skip-all' ? 'full_access' : 'auto';
+  return accessFromLegacy(freeAgentMode, permissionMode);
 }
 
 /** Find the Clubhouse chat session that last ran this native session, to continue its sequence. */

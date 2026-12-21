@@ -1,6 +1,6 @@
 /** Passive next-start evidence. No runtime probes, policy edits or approval decisions. */
 import type { DurableAgentConfig } from '../../shared/types';
-import { isLegacyFreeAgent, startableAccess } from '../../shared/agent-access';
+import { legacyLaunchFor, startableAccess } from '../../shared/agent-access';
 import { codexLevelSettings, codexTerminalSettings } from '../../shared/codex-policy-settings';
 import { executionPolicyReason, type AgentSandbox, type AgentApprovalPolicy } from '../../shared/execution-policy';
 import { readAgentAccessForDisplay } from './free-agent-settings';
@@ -12,7 +12,7 @@ export function resolvedMobileExecutionPolicy(config: DurableAgentConfig, projec
   const supported = !!runtime && !executionPolicyReason('codex-cli', runtime, config);
   const level = access.state === 'ok' && runtime ? startableAccess(access.value, 'codex-cli', runtime) : undefined;
   const resolved = level && supported ? runtime === 'chat' ? codexLevelSettings(level, config)
-    : codexTerminalSettings({ ...config, freeAgentMode: isLegacyFreeAgent(level), permissionMode: level === 'full_access' ? 'skip-all' : 'auto' }) : undefined;
+    : codexTerminalSettings({ ...config, ...legacyLaunchFor(level) }) : undefined;
   function fact<T extends AgentSandbox | AgentApprovalPolicy>(override: T | undefined, value: T | undefined): Fact<T> {
     if (!supported) return { state: 'unavailable', value: null, source: 'unavailable', applies: 'next_start' };
     if (override !== undefined) return { state: 'known', value: override, source: 'agent_override', applies: 'next_start' };

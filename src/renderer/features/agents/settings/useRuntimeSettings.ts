@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../../shared/agent-access';
+import { accessFromLegacy, isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../../shared/agent-access';
 import {
   normalizeDurableAgentAutoRouting,
   type DurableAgentAutoRouting,
@@ -248,7 +248,7 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
         // into known-vs-custom is left to the effect that waits on the model list.
         if (fresh('model')) setSavedModel(config?.model || 'default');
         if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
-        if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
+        if (fresh('access')) setAccess(config?.access ?? accessFromLegacy(config?.freeAgentMode, 'auto'));
       } catch {
         // telemetry-exempt: the rows keep what they show and saving still validates in main;
         // Auto routing says it couldn't read and locks.

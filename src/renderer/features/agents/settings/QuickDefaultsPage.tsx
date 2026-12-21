@@ -1,4 +1,4 @@
-import { isLegacyFreeAgent, type AccessLevel } from '../../../../shared/agent-access';
+import { accessForLegacyToggle, accessFromLegacy, type AccessLevel } from '../../../../shared/agent-access';
 import { Button } from '../../../components/Button';
 import { AccessSelect, accessHelp } from '../AccessSelect';
 import { Field, FieldLabel, inputClass, selectClass, textareaClass } from '../agentSettingsUi';
@@ -31,9 +31,9 @@ export function QuickDefaultsPage({ quick, agentName, agentAccess, providerId, c
   // mode's level: this agent's, when it is on too (main read it with the same mode), else Auto as the shared
   // reading has it.
   const draft = quick.value;
-  const legacyOn: AccessLevel = isLegacyFreeAgent(agentAccess) ? agentAccess : 'auto';
+  const legacyOn = accessForLegacyToggle(agentAccess, true, 'auto');
   const notSet = draft.access === undefined && draft.freeAgentMode === undefined;
-  const shown: AccessLevel = draft.access ?? (draft.freeAgentMode ? legacyOn : draft.freeAgentMode === false ? 'ask' : quick.defaultAccess);
+  const shown: AccessLevel = draft.access ?? (draft.freeAgentMode ? legacyOn : draft.freeAgentMode === false ? accessFromLegacy(false, 'auto') : quick.defaultAccess);
 
   return (
     <>

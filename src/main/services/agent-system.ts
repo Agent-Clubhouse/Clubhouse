@@ -1332,7 +1332,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         freeAgentMode: params.freeAgentMode,
         // A headless run can't ask, so it runs on its own: below Full access at
         // Auto, where a check decides, never skipping every prompt (#2761).
-        permissionMode: params.access === 'full_access' ? 'skip-all' : 'auto',
+        permissionMode: legacyLaunchFor(params.access ?? 'auto').permissionMode,
         access: params.access,
         ...(params.sandbox && { sandbox: params.sandbox }),
         ...(params.approvalPolicy && { approvalPolicy: params.approvalPolicy }),

@@ -23,6 +23,7 @@
  */
 
 import type { PermissionLevel } from '../../../shared/chat/capabilities';
+import { accessFromLegacy } from '../../../shared/agent-access';
 import type { SpawnOpts } from '../types';
 
 export class AntigravityAccessError extends Error { readonly telemetryName = 'AntigravityAccessError'; }
@@ -30,10 +31,9 @@ export class AntigravityAccessError extends Error { readonly telemetryName = 'An
 /** The level a terminal launch starts at, from `access` or the legacy free-agent pair. */
 export function antigravityStartLevel(opts: Pick<SpawnOpts, 'access' | 'freeAgentMode' | 'permissionMode'>): PermissionLevel {
   if (opts.access) return opts.access;
-  if (!opts.freeAgentMode) return 'ask';
   // The legacy pair: skip-all is Full access, anything else is Auto, which is
   // refused like an explicit Auto rather than quietly started lower.
-  return opts.permissionMode === 'skip-all' ? 'full_access' : 'auto';
+  return accessFromLegacy(opts.freeAgentMode, opts.permissionMode);
 }
 
 /** The start flags for a level. Throws for a level Antigravity can't start at. */
