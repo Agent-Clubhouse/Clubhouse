@@ -58,6 +58,13 @@ export interface AnnexOperationAuthRequirement {
 export interface AnnexOperationRefusal { status: number; code: string }
 /** No entry means no route-specific byte cap, rather than an invented zero/unlimited wire field. */
 export interface AnnexOperationSizeLimit { scope: 'request-body' | 'file' | 'total' | 'staged'; bytes: number }
+/** Optional desktop bindings; transport refusals preserve the existing client projection. */
+export interface AnnexOperationBinding {
+  ipcChannel: string;
+  preloadMethod: string;
+  clientRefusals: Record<string, string>;
+  clientFallbackError: string;
+}
 export interface AnnexOperationDefinition {
   id: string;
   family: string;
@@ -66,6 +73,7 @@ export interface AnnexOperationDefinition {
   sinceContractVersion: number;
   phoneUses: boolean;
   auth: AnnexOperationAuthRequirement;
+  binding?: AnnexOperationBinding;
   request?: AnnexOperationSchema;
   response: { status: number; body: AnnexOperationSchema };
   refusals: AnnexOperationRefusal[];
@@ -756,6 +764,15 @@ export const ANNEX_OPERATION_DEFINITIONS: readonly AnnexOperationDefinition[] = 
   },
   {
     "id": "host-availability.read",
+    "binding": {
+      "ipcChannel": "annex-client:host-availability",
+      "preloadMethod": "hostAvailability",
+      "clientRefusals": {
+        "404": "availability_not_supported",
+        "409": "availability_changed"
+      },
+      "clientFallbackError": "availability_unconfirmed"
+    },
     "family": "host-availability",
     "method": "GET",
     "path": "/api/v1/app/availability",
@@ -806,6 +823,15 @@ export const ANNEX_OPERATION_DEFINITIONS: readonly AnnexOperationDefinition[] = 
   },
   {
     "id": "host-availability.change",
+    "binding": {
+      "ipcChannel": "annex-client:host-availability",
+      "preloadMethod": "changeHostAvailability",
+      "clientRefusals": {
+        "404": "availability_not_supported",
+        "409": "availability_changed"
+      },
+      "clientFallbackError": "availability_unconfirmed"
+    },
     "family": "host-availability",
     "method": "PATCH",
     "path": "/api/v1/app/availability",
@@ -1270,6 +1296,9 @@ export const ANNEX_OPERATION_DEFINITIONS: readonly AnnexOperationDefinition[] = 
   }
 ];
 
+/** Runtime derivation and the published catalog share the same definitions. */
+export const ANNEX_OPERATIONS = ANNEX_OPERATION_DEFINITIONS;
+
 /** Return all defects, so a catalog change reports every broken declaration together. */
 export function validateAnnexOperationDefinitions(
   defs: readonly AnnexOperationDefinition[],
@@ -1295,6 +1324,8 @@ export function validateAnnexOperationDefinitions(
     if (!def.family || !Number.isInteger(def.sinceContractVersion) || def.sinceContractVersion < 1 || def.sinceContractVersion > ANNEX_CONTRACT_VERSION) errors.push(`Invalid version/family: ${def.id}`);
     for (const limit of def.sizeLimits) if (!Number.isSafeInteger(limit.bytes) || limit.bytes < 0) errors.push(`Invalid size limit: ${def.id}`);
     for (const refusal of def.refusals) if (!Number.isInteger(refusal.status) || refusal.status < 400 || refusal.status > 599) errors.push(`Invalid refusal: ${def.id}`);
+    if (def.binding && (!def.binding.ipcChannel || !def.binding.preloadMethod || !def.binding.clientFallbackError
+      || Object.keys(def.binding.clientRefusals).some(status => !/^[45][0-9]{2}$/.test(status)))) errors.push(`Invalid binding: ${def.id}`);
     if (def.request) visit(def.request);
     visit(def.response.body);
   }

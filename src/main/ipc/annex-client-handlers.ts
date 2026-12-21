@@ -1,3 +1,4 @@
+import { bindOperationIpc } from '../../shared/annex-operation-binding';
 import { isRemoteHookRequest, type RemoteHookRequest } from '../../shared/remote-managed-hooks';
 import { isLocalManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { isLocalManagedSkillChange } from '../../shared/remote-managed-payloads';
@@ -1444,7 +1445,7 @@ export function registerAnnexClientHandlers(): void {
       return res.outcome;
     }, IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST,
   ));
-  ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
+  bindOperationIpc<Parameters<typeof ipcMain.handle>[1]>('host-availability', (channel, handler) => ipcMain.handle(channel, handler), withHostSender(async (event, rawTarget: unknown, rawChange?: unknown) => {
     const frame = event.senderFrame;
     const controller = new AbortController();
     const retired = () => controller.abort();
@@ -1464,7 +1465,7 @@ export function registerAnnexClientHandlers(): void {
       if (change) return await withSettingsSurface('ui', undefined, () => host.changeHostAvailability(change, current));
       const result = host.hostAvailability.read(); current(); return result;
     } finally { event.sender.off('destroyed', retired); }
-  }, IPC.ANNEX_CLIENT.HOST_AVAILABILITY));
+  }, IPC.ANNEX_CLIENT.HOST_AVAILABILITY), IPC.ANNEX_CLIENT.HOST_AVAILABILITY);
 
   ipcMain.handle(IPC.ANNEX_CLIENT.STARTUP_STATUS, withHostSender(async (event, fingerprint: unknown) => {
     if (typeof fingerprint !== 'string' || !fingerprint || fingerprint.length > 256) throw new Error('invalid_startup_target');

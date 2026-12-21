@@ -1,3 +1,4 @@
+import { deriveOperationRouteRows } from './annex-operation-binding';
 /* structural ratchet must inspect the registered route table without starting Electron */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,16 @@ const routes: Array<{ method: string; pattern: RegExp }> = [];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(server) === 'ANNEX_HTTP_ROUTE_TABLE' && node.initializer && ts.isArrayLiteralExpression(node.initializer)) {
     for (const row of node.initializer.elements) {
+      if (ts.isSpreadElement(row) && ts.isCallExpression(row.expression)
+        && row.expression.expression.getText(server) === 'deriveOperationRouteRows') {
+        const [family, handler] = row.expression.arguments;
+        if (!family || !ts.isStringLiteral(family) || !handler || !ts.isIdentifier(handler)
+          || !server.statements.some(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === handler.text)) {
+          throw new Error('Invalid derived operation route registration');
+        }
+        routes.push(...deriveOperationRouteRows(family.text, async () => {}));
+        continue;
+      }
       if (!ts.isObjectLiteralExpression(row)) continue;
       const properties = row.properties.filter(ts.isPropertyAssignment);
       const method = properties.find(p => p.name.getText(server) === 'method')?.initializer;

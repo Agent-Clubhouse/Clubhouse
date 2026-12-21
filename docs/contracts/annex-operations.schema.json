@@ -596,6 +596,15 @@
         "revalidate": true,
         "reverse": "active-desktop-network-member"
       },
+      "binding": {
+        "clientFallbackError": "availability_unconfirmed",
+        "clientRefusals": {
+          "404": "availability_not_supported",
+          "409": "availability_changed"
+        },
+        "ipcChannel": "annex-client:host-availability",
+        "preloadMethod": "changeHostAvailability"
+      },
       "family": "host-availability",
       "id": "host-availability.change",
       "method": "PATCH",
@@ -685,6 +694,15 @@
         "direct": "paired-pinned-controller",
         "revalidate": true,
         "reverse": "active-desktop-network-member"
+      },
+      "binding": {
+        "clientFallbackError": "availability_unconfirmed",
+        "clientRefusals": {
+          "404": "availability_not_supported",
+          "409": "availability_changed"
+        },
+        "ipcChannel": "annex-client:host-availability",
+        "preloadMethod": "hostAvailability"
       },
       "family": "host-availability",
       "id": "host-availability.read",
