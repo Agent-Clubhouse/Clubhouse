@@ -84,7 +84,7 @@ export interface PersistedWait {
   agentId?: string;
   /** Queue identity only; never message content. */
   messageId?: string;
-  /** Keep quick-source read checks after its in-memory identity expires. */
+  /** Keep per-agent source read checks across restarts and queued delivery. */
   sourceAgentId?: string;
   device?: NonNullable<ActionRunTrigger['device']>;
   /**
@@ -1430,7 +1430,9 @@ export class ActionsEngine {
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
     // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
     if (this.refusedBoardWatch(action, trigger)) return;
-    if (occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && !this.canReadAgent(action.owner, occ.agentId)) return;
+    const delayMs = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
+    if (occ.agentId && (this.deps.facts.isQuickAgent?.(occ.agentId) || (delayMs > 0 && trigger.source.kind === 'project'))
+      && !this.canReadAgent(action.owner, occ.agentId)) return;
     // A refused device watch must not reveal activity through skipped runs or pending waits.
     if (trigger.source.kind === 'device' && this.deps.rights.checkSource(action.owner, trigger)) return;
     if (this.enforceLifetime(action)) return;
@@ -1441,7 +1443,6 @@ export class ActionsEngine {
     }
     const branchText = occ.branch === '*' ? 'many branches' : occ.branch;
     const detail = `${occ.subject} ${eventPhrase(occ.kind)}${branchText ? ` (${branchText})` : ''}`;
-    const delayMs = trigger.delaySeconds !== undefined ? trigger.delaySeconds * 1000 : (trigger.delayMinutes ?? 0) * 60_000;
     this.observe(action, { type: 'trigger', trigger: 'event', event: trigger.event, delayed: delayMs > 0 });
     if (!delayMs) {
       this.fire(action, { kind: 'event', at: this.now(), detail,
@@ -1457,7 +1458,7 @@ export class ActionsEngine {
       actionId: action.id,
       ...(occ.agentId && { agentId: occ.agentId }),
       ...(occ.messageId && { messageId: occ.messageId }),
-      ...(occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && { sourceAgentId: occ.agentId }),
+      ...(occ.agentId && (trigger.source.kind === 'project' || this.deps.facts.isQuickAgent?.(occ.agentId)) && { sourceAgentId: occ.agentId }),
       ...(occ.device && { device: occ.device }),
       ...this.recheckFields(trigger.event, occ),
       startedAt: now,
@@ -1729,14 +1730,23 @@ export class ActionsEngine {
     if (!action?.enabled) return;
     // Refused since the wait began: it ends with no run, no record and no idle time (#3672).
     if (this.refusedBoardWatch(action)) return;
+    // Legacy waits have only agentId. Check before condition reads or history, and carry the
+    // identity into fire/queued-delivery checks even when sourceAgentId was never saved (#5502).
+    const sourceAgentId = action.trigger.kind === 'event' && action.trigger.source.kind === 'project'
+      ? wait.agentId ?? wait.sourceAgentId : wait.sourceAgentId;
     if (action.trigger.kind === 'event' && action.trigger.event === 'group_project.board_idle') {
       (this.state.idleFiredAt ??= {})[action.id] = wait.startedAt;
       this.saveState();
     }
     const trigger: ActionRunTrigger = { kind: 'event', at: wait.startedAt, detail: wait.detail,
-      ...(wait.sourceAgentId && { sourceAgentId: wait.sourceAgentId }),
+      ...(sourceAgentId && { sourceAgentId }),
       ...(wait.device && { device: wait.device }),
     };
+    if (action.trigger.kind === 'event' && action.trigger.source.kind === 'project'
+      && wait.agentId && !this.canReadAgent(action.owner, wait.agentId)) {
+      this.fire(action, trigger, wait.chain); // Records only a redacted rights refusal.
+      return;
+    }
     if (!branchHolds || !this.conditionHolds(action, wait)) {
       if (atLaunch || this.isNoProgressAction(action.id)) {
         this.observe(action, { type: 'wait', what: 'dropped', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
@@ -1806,6 +1816,7 @@ export class ActionsEngine {
     const agentIds = trigger.source.kind === 'agent' ? [trigger.source.agentId]
       : trigger.source.kind === 'project' ? f.agentsInProject?.(trigger.source.projectId) ?? [] : [];
     for (const agentId of agentIds) {
+      if (trigger.source.kind === 'project' && !this.canReadAgent(action.owner, agentId)) continue;
       if (!f.agentExists(agentId) || !this.agentStateHoldsNow(trigger.event, agentId)) continue;
       // The state holds now: with none seen this session, it counts from now, so a repeated report
       // keeps this countdown's deadline (#5501) rather than restarting it.

@@ -513,8 +513,7 @@ describe('stall delivery details (#5508)', () => {
     await h.clock.advance(30 * MIN);
     await flush();
     expect(pendingStallSummary).not.toHaveBeenCalled();
-    if (sourceKind === 'agent') expect(h.deliver).not.toHaveBeenCalled();
-    else expect(vi.mocked(h.deliver).mock.calls[0][0].text).not.toContain('Pending permission');
+    expect(h.deliver).not.toHaveBeenCalled();
     expect(JSON.stringify([h.saved, h.history(action.id), h.engine.history(action.id, { kind: 'agent', agentId: 'other' })])).not.toContain('private-password');
     h.engine.stop();
   });
@@ -4604,5 +4603,182 @@ describe('queued message Actions (#5500)', () => {
     expect(h.saved.state.waits.find((w) => w.actionId === action.id)?.chain).toEqual([action.id]);
     await h.clock.advance(MIN);
     expect(h.history(action.id).some((run) => run.outcome === 'done')).toBe(false);
+  });
+});
+
+describe('project delayed Actions enforce per-agent read permissions (#5502)', () => {
+  const owner = { kind: 'agent', agentId: 'other' } as const;
+  const source = { kind: 'project', projectId: 'p1' } as const;
+  const events = ['agent.idle', 'agent.waiting', 'agent.no_progress', 'agent.message_queued'] as const;
+  type DelayedEvent = typeof events[number];
+
+  function projectSetup(opts: Setup = {}, connected = new Set(['lead', 'pm'])) {
+    const rights = createGrantRights({
+      agentName: (id) => id, parentOf: () => undefined,
+      isConnected: (from, to) => from === 'other' && connected.has(to),
+      agentProjectId: (id) => id === 'other' ? 'p2' : 'p1',
+      dispatcherAgentId: () => undefined, canStartAgents: () => false, agentAccess: () => 'ask',
+      agentProjectPath: (id) => id === 'other' ? '/p2' : '/p1', projectPath: (id) => `/${id}`,
+      grantsOf: (): Grant[] => [
+        { action: 'project.read', target: { kind: 'any' }, mode: 'allow' },
+        { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' },
+        { action: 'user.notify', target: { kind: 'app' }, mode: 'allow' },
+      ],
+    });
+    const waiting = opts.waiting ?? new Set<string>();
+    const h = setup({ ...opts, waiting, rights, facts: {
+      agentsInProject: (id) => id === 'p1' ? ['lead', 'pm'] : ['other'],
+      isMessageStillQueued: () => true,
+      ...opts.facts,
+    } });
+    function emit(event: DelayedEvent, agentId: string) {
+      h.running.add(agentId);
+      if (event === 'agent.message_queued') {
+        h.engine.handleQueueTransition({ agentId, messageId: `message-${agentId}`, status: 'queued', source: 'user', queuedAt: h.clock.t, at: h.clock.t, waitedMs: 0, queueDepth: 1, messageCount: 1 });
+      } else if (event === 'agent.waiting') {
+        waiting.add(agentId);
+        h.event({ type: 'agent.waiting', agentId, via: 'chat', reason: 'permission' });
+      } else if (event === 'agent.no_progress') {
+        h.event({ type: 'turn.started', agentId, via: 'chat' });
+      } else {
+        h.event({ type: 'turn.ended', agentId, via: 'chat', outcome: 'completed' });
+      }
+    }
+    return { ...h, rights, connected, emit };
+  }
+
+  it.each(events)('keeps independent %s deadlines for readable siblings', async (event) => {
+    const h = projectSetup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event, source, delaySeconds: 60 }, steps: [notify] }, owner);
+    h.emit(event, 'lead');
+    await h.clock.advance(20_000);
+    h.emit(event, 'pm');
+    expect(h.saved.state.waits).toMatchObject([
+      { agentId: 'lead', sourceAgentId: 'lead', dueAt: START + MIN },
+      { agentId: 'pm', sourceAgentId: 'pm', dueAt: START + MIN + 20_000 },
+    ]);
+    await h.clock.advance(39_999);
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(1);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'done', trigger: { sourceAgentId: 'lead' } }]);
+    expect(h.saved.state.waits).toMatchObject([{ agentId: 'pm', dueAt: START + MIN + 20_000 }]);
+    await h.clock.advance(19_999);
+    expect(h.stepCalls).toHaveLength(1);
+    await h.clock.advance(1);
+    expect(h.history(action.id)).toMatchObject([
+      { outcome: 'done', trigger: { sourceAgentId: 'lead' } },
+      { outcome: 'done', trigger: { sourceAgentId: 'pm' } },
+    ]);
+    expect(h.saved.state.waits).toEqual([]);
+    h.engine.stop();
+  });
+
+  it.each(events)('never arms or records unreadable live %s occurrences', async (event) => {
+    const h = projectSetup({}, new Set(['lead']));
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event, source, delaySeconds: 60 }, steps: [notify] }, owner);
+    expect(h.rights.checkSource(owner, action.trigger)).toBeNull();
+    expect(h.rights.checkSource(owner, { kind: 'event', event, source: { kind: 'agent', agentId: 'pm' } })).toContain('agent.read');
+    h.emit(event, 'pm');
+    await h.clock.advance(MIN);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(action.id)).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.hooks.observe).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'wait' }));
+    h.emit(event, 'lead');
+    expect(h.saved.state.waits).toMatchObject([{ agentId: 'lead', sourceAgentId: 'lead' }]);
+    expect(JSON.stringify([h.saved.state.waits, h.history(action.id)])).not.toContain('pm');
+    h.engine.stop();
+  });
+
+  it.each(['agent.waiting', 'agent.no_progress', 'agent.idle', 'agent.slept', 'agent.woke'] as const)('filters held %s states on create and enable', (event) => {
+    const h = projectSetup({ running: event === 'agent.slept' ? new Set() : new Set(['lead', 'pm']), waiting: new Set(['lead', 'pm']) }, new Set(['lead']));
+    h.engine.start();
+    if (event === 'agent.idle') {
+      for (const agentId of ['lead', 'pm']) h.event({ type: 'turn.ended', agentId, via: 'chat', outcome: 'completed' });
+    }
+    const create = (enabled: boolean) => h.engine.create({ trigger: { kind: 'event', event, source, delaySeconds: 60 }, steps: [notify], enabled }, owner);
+    const created = create(true);
+    const enabled = create(false);
+    h.engine.setEnabled(enabled.id, true);
+    expect(h.saved.state.waits.map((wait) => [wait.actionId, wait.agentId, wait.sourceAgentId])).toEqual([
+      [created.id, 'lead', 'lead'], [enabled.id, 'lead', 'lead'],
+    ]);
+    expect(h.history(created.id)).toEqual([]);
+    expect(h.history(enabled.id)).toEqual([]);
+    expect(JSON.stringify(h.saved.state.waits)).not.toContain('pm');
+    h.engine.stop();
+  });
+
+  it.each(events)('revoking lead during %s leaves the pm countdown and delivery intact', async (event) => {
+    const h = projectSetup();
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event, source, delaySeconds: 60 }, steps: [notify] }, owner);
+    h.emit(event, 'lead');
+    await h.clock.advance(20_000);
+    h.emit(event, 'pm');
+    h.connected.delete('lead');
+    // An unreadable repeat cannot restart either countdown.
+    h.emit(event, 'lead');
+    expect(h.saved.state.waits.map((wait) => wait.dueAt)).toEqual([START + MIN, START + MIN + 20_000]);
+    await h.clock.advance(40_000);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', trigger: { agentIds: [] } }]);
+    expect(JSON.stringify(h.history(action.id))).not.toContain('release-lead');
+    expect(h.saved.state.waits).toMatchObject([{ agentId: 'pm', dueAt: START + MIN + 20_000 }]);
+    await h.clock.advance(20_000);
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.history(action.id).at(-1)).toMatchObject({ outcome: 'done', trigger: { sourceAgentId: 'pm' } });
+    h.engine.stop();
+  });
+
+  it.each([-30_000, 30_000])('rechecks legacy waits without sourceAgentId after restart (%i ms after deadline)', async (lateBy) => {
+    const before = projectSetup();
+    before.engine.start();
+    const action = before.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source, delaySeconds: 60 }, steps: [notify] }, owner);
+    before.emit('agent.waiting', 'lead');
+    before.emit('agent.waiting', 'pm');
+    before.engine.stop();
+    const state: EngineState = JSON.parse(JSON.stringify(before.saved.state));
+    for (const wait of state.waits) delete wait.sourceAgentId;
+    const after = projectSetup({ actions: before.saved.actions, state, start: START + MIN + lateBy, waiting: new Set(['lead', 'pm']) }, new Set(['pm']));
+    after.engine.start();
+    await after.clock.advance(Math.max(0, -lateBy));
+    expect(after.saved.state.waits).toEqual([]);
+    expect(after.stepCalls).toHaveLength(1);
+    expect(after.history(action.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ outcome: 'skipped', trigger: expect.objectContaining({ agentIds: [] }) }),
+      expect.objectContaining({ outcome: 'done', trigger: expect.objectContaining({ sourceAgentId: 'pm' }) }),
+    ]));
+    expect(JSON.stringify(after.history(action.id))).not.toContain('release-lead');
+    after.engine.stop();
+  });
+
+  it.each([{ kind: 'user' }, { kind: 'app' }] as const)('preserves delayed project delivery for $kind owners without agent grants', async (actionOwner) => {
+    const h = projectSetup({}, new Set());
+    h.engine.start();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source, delaySeconds: 60 }, steps: [notify] }, actionOwner);
+    h.emit('agent.waiting', 'lead');
+    await h.clock.advance(MIN);
+    expect(h.stepCalls).toHaveLength(1);
+    expect(h.stepCalls[0].ctx.trigger).toMatchObject({ sourceAgentId: 'lead' });
+    if (actionOwner.kind === 'user') expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+    else expect(h.history(action.id)).toEqual([]); // App-owned runs stay hidden.
+    h.engine.stop();
+  });
+
+  it('preserves immediate project events without per-agent read grants', async () => {
+    const h = projectSetup({}, new Set());
+    h.engine.start();
+    const turn = h.engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source }, steps: [notify] }, owner);
+    const commit = h.engine.create({ trigger: { kind: 'event', event: 'git.commit', source }, steps: [notify] }, owner);
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    h.event({ type: 'git.commit', agentId: 'lead', repoPath: '/p1', branch: 'main' });
+    await flush();
+    expect(h.history(turn.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.history(commit.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.stepCalls).toHaveLength(2);
+    h.engine.stop();
   });
 });
