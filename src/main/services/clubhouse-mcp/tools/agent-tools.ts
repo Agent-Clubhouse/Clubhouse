@@ -23,6 +23,7 @@ import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
 import { requireString, optionalString, numberWithDefault } from './validation';
 import { getAgentRuntime } from '../../agent-runtime';
+import { deliverToAgent } from '../../deliver-to-agent';
 import { chatEventsToText } from '../../agent-runtime/chat-text';
 import { summarizePendingPermissions, summarizePendingQuestions } from '../../agent-runtime/pending-interaction-summary';
 import { pendingInteractions } from '../../mobile-control';
@@ -373,7 +374,20 @@ export function registerAgentTools(): void {
         const remoteTurn = remote ? prepareDirectRemoteWireInput(targetId, 'queued') : undefined;
         let sent: RuntimeSendResult;
         try {
-          sent = await runtime.sendMessage(taggedMessage, { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }), ...(beforeInput && { beforeInput }) });
+          const outcome = await deliverToAgent(runtime, taggedMessage, {
+            asleep: 'refuse', busy: 'send',
+            options: { source: 'mcp', taskId, submit: forceSubmit, routed, ...(remote && { delivery: 'queued' }) },
+            ...(beforeInput && { beforeInput }),
+          });
+          if (outcome.outcome !== 'sent') {
+            remoteTurn?.notSubmitted();
+            if (outcome.outcome === 'stopping') {
+              appLog('core:mcp', 'info', 'send_message: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
+              return { content: [{ type: 'text', text: `${targetName} is shutting down, so the message was not delivered.` }], isError: true };
+            }
+            return sleepingError(agentId, targetId, 'sending messages', true);
+          }
+          sent = outcome.result;
           remoteTurn?.accepted(sent?.delivery ?? 'prompt');
         } catch (err) {
           if (isUncertainDeliveryError(err)) remoteTurn?.accepted('prompt');
@@ -743,10 +757,21 @@ export function registerAgentTools(): void {
             await writeLineThenEnter(targetId, notice, timing.initialDelayMs);
             remoteTurn?.accepted('prompt');
           } else {
-            sent = await runtime.sendMessage(notice, {
-              source: 'mcp', taskId,
-              routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
+            const outcome = await deliverToAgent(runtime, notice, {
+              asleep: 'refuse', busy: 'send',
+              options: { source: 'mcp', taskId,
+                routed: [{ sender: { agentId, name: senderName }, text: `File delivered: ${filePath}` }],
+              },
             });
+            if (outcome.outcome !== 'sent') {
+              remoteTurn?.notSubmitted();
+              if (outcome.outcome === 'stopping') {
+                appLog('core:mcp', 'info', 'send_file: target is shutting down', { meta: { sourceAgent: agentId, targetAgent: targetId, taskId } });
+                return { content: [{ type: 'text', text: `${targetName} is shutting down, so the file notice was not delivered.` }], isError: true };
+              }
+              return sleepingError(agentId, targetId, 'sending files', true);
+            }
+            sent = outcome.result;
             remoteTurn?.accepted(sent?.delivery ?? 'prompt');
           }
         } catch (err) {
