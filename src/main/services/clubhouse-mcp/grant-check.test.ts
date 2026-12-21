@@ -23,12 +23,18 @@ vi.mock('../dispatcher/dispatcher-settings', async (importOriginal) => ({
   isDispatcherEnabled: () => true,
 }));
 
-import { buildToolName, callTool, getScopedToolList, listToolGrants, _resetForTesting, type RegisteredToolGrant } from './tool-registry';
+import {
+  buildToolName, callTool, getScopedToolList, listToolGrants, refusalReasonOf, registerToolTemplate,
+  setHandoffParticipantCheck, _resetForTesting, type RegisteredToolGrant,
+} from './tool-registry';
 import { agentRegistry } from '../agent-registry';
 import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
-import { capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
+import {
+  capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable,
+  registerActionOwnerLookup, toolGroupAllows, toolGroupRefusal, type ToolGroup, type ToolGroups,
+} from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
 import { setConnectionTools } from '../connection-grants-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
@@ -44,7 +50,8 @@ function leadAndAdmin(groupProjectId: string): GrantChange[] {
 }
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration } from './tool-grants';
 import type { Grant, GrantCaller, GrantCallTarget, GrantSource } from '../../../shared/agent-grants';
-import type { ToolGroups } from './tool-registry';
+import { ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
+import { registerBuiltinProviders } from '../../orchestrators';
 
 /**
  * The parity suite (#2968): for every tool the app registers, every kind of
@@ -66,6 +73,152 @@ afterEach(() => {
 const PROJECT = '/p';
 type Caller = 'plain' | 'orchestrator' | 'helper' | 'dispatcher';
 const CALLERS: Caller[] = ['plain', 'orchestrator', 'helper', 'dispatcher'];
+
+describe('tool group grants', () => {
+  it('allows an open group and refuses a closed group with its exact reason and message', () => {
+    const agentId = 'group-caller';
+    expect(toolGroupAllows(agentId, undefined)).toBe(true);
+    expect(toolGroupAllows(agentId, 'agentPanel')).toBe(true);
+    expect(toolGroupAllows(agentId, 'orchestration')).toBe(false);
+    expect(toolGroupRefusal('orchestration')).toEqual({
+      reason: 'group_off', message: ORCHESTRATION_OFF_MESSAGE,
+    });
+  });
+
+  it('allows any open group in an OR list and uses the first group’s message when all are closed', () => {
+    const agentId = 'group-caller';
+    const closed = ['orchestration', 'dispatcher'] as const;
+    expect(toolGroupAllows(agentId, ['orchestration', 'agentPanel'])).toBe(true);
+    expect(toolGroupAllows(agentId, closed)).toBe(false);
+    expect(toolGroupRefusal(closed)).toEqual({
+      reason: 'group_off', message: ORCHESTRATION_OFF_MESSAGE,
+    });
+    expect(toolGroupRefusal(['dispatcher', 'orchestration'])).toEqual({
+      reason: 'group_off', message: 'Only the Dispatcher can use this tool.',
+    });
+  });
+
+  it('refuses a closed group before Wake, disabledTools, arguments, or action grants', async () => {
+    const agentId = 'group-order-caller';
+    const targetId = 'group-order-peer';
+    const handler = vi.fn(async () => ({ content: [] }));
+    const suffix = 'wake_agent';
+    _resetForTesting();
+    try {
+      agentRegistry.register(agentId, { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+      setMcpCaller(agentId, PROJECT, {});
+      bindingManager.bind(agentId, { targetKind: 'agent', targetId, label: 'Peer' });
+      const binding = bindingManager.getBindingsForAgent(agentId)[0];
+      const name = buildToolName(binding, suffix);
+      const call = (args: Record<string, unknown> = {}) => callTool(agentId, name, args);
+      registerToolTemplate('agent', suffix, {
+        description: 'Authorization probe',
+        inputSchema: { type: 'object', properties: { ticket: { type: 'string' } }, required: ['ticket'] },
+      }, handler, { group: 'orchestration', grant: { actions: ['settings.app.write'], target: 'app' } });
+
+      bindingManager.setDisabledTools(agentId, targetId, [suffix]);
+      const groupOff = { isError: true, content: [{ type: 'text', text: ORCHESTRATION_OFF_MESSAGE }] };
+      const beforeWake = await call();
+      expect(beforeWake).toEqual(groupOff);
+      expect(refusalReasonOf(beforeWake)).toBe('group_off');
+      expect(getScopedToolList(agentId).some((tool) => tool.name === name)).toBe(false);
+
+      await setConnectionTools({ agentId }, { agentId: targetId }, [], [suffix]);
+      bindingManager.setDisabledTools(agentId, targetId, [suffix]);
+      const beforeDisabled = await call();
+      expect(beforeDisabled).toEqual(groupOff);
+      expect(refusalReasonOf(beforeDisabled)).toBe('group_off');
+      setOrchestrationEnabled(agentId, true);
+      const disabled = await call();
+      expect(refusalReasonOf(disabled)).toBe('tool_denied');
+      expect(disabled.content).toEqual([{ type: 'text', text: 'wake_agent is turned off on this connection.' }]);
+
+      setOrchestrationEnabled(agentId, false);
+      bindingManager.setDisabledTools(agentId, targetId, []);
+      const beforeAction = await call({ ticket: 'present' });
+      expect(beforeAction).toEqual(groupOff);
+      expect(refusalReasonOf(beforeAction)).toBe('group_off');
+
+      setOrchestrationEnabled(agentId, true);
+      expect(refusalReasonOf(await call())).toBe('invalid_args');
+      expect(refusalReasonOf(await call({ ticket: 'present' }))).toBe('no_grant');
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      setOrchestrationEnabled(agentId, false);
+      bindingManager.unbind(agentId, targetId);
+      agentRegistry.untrack(agentId);
+      _resetForTesting();
+    }
+  });
+});
+
+describe('passive Dispatcher tool groups', () => {
+  const agentId = 'passive-dispatcher';
+  const caller: GrantCaller = { kind: 'agent', agentId, projectPath: PROJECT };
+  const allows = (group: ToolGroups | undefined, grants: Grant[] = []) =>
+    toolGroupAllows(agentId, group, { caller, grants });
+
+  const eligible = [
+    'dispatcher', 'orchestration', 'crossProject', 'agentConfiguration',
+    'annexPeerFetch', 'actions', 'agentDelivery', 'groupProjects',
+  ] as const satisfies readonly ToolGroup[];
+
+  const refused = [
+    'agentPanel', 'agentMoveHandoff', 'dispatcherChat', 'dispatcherConnected',
+  ] as const satisfies readonly ToolGroup[];
+
+  it.each(eligible)('opens %s before the Dispatcher runtime exists', (group) => {
+    expect(isDispatcherAgent(agentId)).toBe(false);
+    expect(allows(group)).toBe(true);
+  });
+
+  it.each(refused)('keeps %s closed during passive preflight', (group) => {
+    expect(allows(group)).toBe(false);
+  });
+
+  it('admits ungrouped tools and OR groups with an eligible alternative', () => {
+    expect(allows(undefined)).toBe(true);
+    expect(allows(['agentPanel', 'dispatcher'])).toBe(true);
+    expect(allows(['agentPanel', 'dispatcherChat'])).toBe(false);
+  });
+
+  it('admits handoffs with either grant or retained participation', () => {
+    expect(allows('handoffs')).toBe(false);
+    for (const action of ['handoff.offer', 'handoff.accept'] as const) {
+      expect(allows('handoffs', [{ action, target: { kind: 'any' }, mode: 'allow' }])).toBe(true);
+    }
+
+    setHandoffParticipantCheck((id) => id === agentId);
+    try {
+      expect(allows('handoffs')).toBe(true);
+    } finally {
+      setHandoffParticipantCheck(() => false);
+    }
+  });
+
+  it('admits connection reads through a read grant or the management grant it follows', () => {
+    const manage: Grant = { action: 'connection.manage', target: { kind: 'any' }, mode: 'ask' };
+    const read: Grant = { action: 'connection.read', target: { kind: 'any' }, mode: 'allow' };
+    expect(allows('connections')).toBe(false);
+    expect(allows('connectionReads')).toBe(false);
+    expect(allows('connections', [read])).toBe(false);
+    expect(allows('connectionReads', [read])).toBe(true);
+    expect(allows('connections', [manage])).toBe(true);
+    expect(allows('connectionReads', [manage])).toBe(true);
+  });
+
+  it('admits the fixed-list group only for a qualifying CLI', () => {
+    expect(allows('fixedToolList')).toBe(false);
+    registerBuiltinProviders();
+    agentRegistry.register(agentId, { projectPath: PROJECT, orchestrator: 'codex-cli', runtime: 'chat' });
+    try {
+      expect(isDispatcherAgent(agentId)).toBe(false);
+      expect(allows('fixedToolList')).toBe(true);
+    } finally {
+      agentRegistry.untrack(agentId);
+    }
+  });
+});
 
 describe.each([
   { kind: 'agent', toolSuffix: 'get_status', action: 'agent.read', target: { kind: 'connected' } },

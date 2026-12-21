@@ -216,7 +216,7 @@ function setMode(action: GrantAction, target: GrantTarget, mode: Mode): void {
   setChanges([...changes, { action, target, mode }]);
 }
 
-type Layer = 'handler' | 'caller' | 'tool-group' | 'tool-catalog' | 'wire-ownership' | 'wire-grant-check'
+type Layer = 'handler' | 'caller' | 'tool-catalog' | 'wire-ownership' | 'wire-grant-check'
   | 'grant-evaluator' | 'grant-ask';
 interface Expected { listed: boolean; layer: Layer; reason?: ReturnType<typeof refusalReasonOf>; message?: string }
 const allowed = (listed = true): Expected => ({ listed, layer: 'handler' });
@@ -327,7 +327,7 @@ describe('current tool authorization parity (#5460 Part 1)', () => {
     const handler = vi.fn(async () => OK);
     registerGlobalTool(name, DEFINITION, handler, { group, grant: GROUP_GRANT });
     const expected: Expected = caller.closed ? callerRefusal : !caller.groups.includes(group)
-      ? { listed: false, layer: 'tool-group', reason: 'group_off', message: GROUPS[group].message }
+      ? { listed: false, layer: 'grant-evaluator', reason: 'group_off', message: GROUPS[group].message }
       : grantExpected(mode, 'agent.read', 'yourself');
     await assertParity(name, {}, expected, handler, 'agent.read', 'yourself');
     // Group refusal precedes grants even if the grant alone would allow/ask.
@@ -605,14 +605,14 @@ describe('ownership, group policy and handler boundaries', () => {
     handler.mockClear();
     fixture.dispatcherOn = false;
     invalidateToolListCache();
-    await assertParity('parity_or', {}, { listed: false, layer: 'tool-group', reason: 'group_off', message: ORCHESTRATION_OFF_MESSAGE }, handler);
+    await assertParity('parity_or', {}, { listed: false, layer: 'grant-evaluator', reason: 'group_off', message: ORCHESTRATION_OFF_MESSAGE }, handler);
   });
 
   it('retained handoff participation opens only the handoffs group', async () => {
     setupCaller(CALLERS[0]);
     const handler = vi.fn(async () => OK);
     registerGlobalTool('parity_handoff', DEFINITION, handler, { group: 'handoffs', grant: [] });
-    await assertParity('parity_handoff', {}, { listed: false, layer: 'tool-group', reason: 'group_off', message: GROUPS.handoffs.message }, handler);
+    await assertParity('parity_handoff', {}, { listed: false, layer: 'grant-evaluator', reason: 'group_off', message: GROUPS.handoffs.message }, handler);
     setHandoffParticipantCheck(id => id === CALLER);
     await assertParity('parity_handoff', {}, allowed(), handler);
   });
