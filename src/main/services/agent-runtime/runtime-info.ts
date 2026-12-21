@@ -62,7 +62,9 @@ async function willStartInChat(agentId: string, projectPath: string): Promise<bo
     };
     const providerId = resolveLaunchOrchestrator(config, settings).value;
     const driver = resolveChatDriver(providerId, resolveRuntimeMode(providerId, config.runtimeMode).driver);
-    return resolveLaunchPlan(config, settings, { chatCandidates: driver ? [driver.id] : [] }).runtime.willUseChat;
+    // This passive view hint doesn't resolve the live parent's helper ceiling; a provider's policy refusals still apply.
+    const record = config.parentAgentId ? { ...config, parentAgentId: undefined } : config;
+    return resolveLaunchPlan(record, settings, { chatCandidates: driver ? [driver.id] : [] }).runtime.willUseChat;
   } catch (err) {
     // telemetry-exempt: a read-only view hint; the spawn reads the same config and reports its own failure.
     appLog('core:chat', 'warn', 'Could not read the agent config to pick its runtime', {

@@ -4,7 +4,7 @@ const state = vi.hoisted(() => ({
   live: false,
   inflight: false,
   ptyRunning: false,
-  config: null as null | { id?: string; orchestrator?: string; runtimeMode?: 'chat' | 'terminal'; managed?: object; providerTransition?: object; worktreePath?: string },
+  config: null as null | { id?: string; orchestrator?: string; runtimeMode?: 'chat' | 'terminal'; managed?: object; providerTransition?: object; worktreePath?: string; parentAgentId?: string; sandbox?: 'workspace-write' | 'danger-full-access'; approvalPolicy?: 'on-request' | 'never' },
   /** The project's "Agents run on". */
   projectOrchestrator: undefined as string | undefined,
   configError: null as Error | null,
@@ -158,6 +158,7 @@ describe('next start from the launch plan (#5462)', () => {
       projectOrchestrator: undefined, providerMode: 'chat', chatOn: true,
     });
     state.drivers = new Set(['claude-code', 'github-copilot']);
+    vi.mocked(getDurableConfig).mockClear();
     vi.mocked(readProjectOrchestrator).mockClear();
   });
 
@@ -203,10 +204,27 @@ describe('next start from the launch plan (#5462)', () => {
     expect(await chat()).toBe(false);
   });
 
+  it("answers chat for a sleeping Codex helper with its own policy, without its parent's ceiling", async () => {
+    state.drivers = new Set(['codex-cli', 'claude-code']);
+    state.config = { orchestrator: 'codex-cli', parentAgentId: 'p', sandbox: 'workspace-write', approvalPolicy: 'on-request' };
+    expect(await chat()).toBe(true);
+    state.config = { orchestrator: 'codex-cli', parentAgentId: 'p', sandbox: 'danger-full-access', approvalPolicy: 'never' };
+    expect(await chat()).toBe(true);
+    // Another CLI has no mapping for these policies, so its start is still refused.
+    state.config = { orchestrator: 'claude-code', parentAgentId: 'p', sandbox: 'workspace-write' };
+    expect(await chat()).toBe(false);
+  });
+
   it('writes no agent record or setting while reading', async () => {
     state.config = {};
     state.projectOrchestrator = 'claude-code';
     expect(await chat()).toBe(true);
+    expect(getDurableConfig).toHaveBeenCalledWith('/work/proj', 'a1', { forLaunch: true });
+    expect(readProjectOrchestrator).toHaveBeenCalledWith('/work/proj');
+    vi.mocked(readProjectOrchestrator).mockClear();
+    state.config = { orchestrator: 'claude-code' };
+    expect(await chat()).toBe(true);
+    expect(readProjectOrchestrator).not.toHaveBeenCalled();
     expect(updateDurableConfig).not.toHaveBeenCalled();
     expect(saveChatRuntimeSettings).not.toHaveBeenCalled();
     expect(saveAccessSettings).not.toHaveBeenCalled();
