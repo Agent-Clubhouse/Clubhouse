@@ -7211,6 +7211,46 @@ describe('Codex permission scope through the shared desktop/Annex event contract
 });
 
 describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
+  it('checks complete queue membership even when the snapshot prunes queued and pending-dispatch IDs (#5500)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const beforePrompt = vi.fn(() => gate);
+    const { runtime } = makeRuntime(driver, { beforePrompt });
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 'queue-membership-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const ids: string[] = [];
+      for (let i = 0; i < 40; i++) {
+        const queued = await runtime.sendMessage(`${i}: ${'x'.repeat(1000)}`, { source: 'user', delivery: 'queued' });
+        if (!queued.messageId) throw new Error('Queued message must have an identity');
+        ids.push(queued.messageId);
+      }
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(40);
+      expect(runtime.getPendingSnapshot().queuedMessages.some((message) => message.messageId === ids[0])).toBe(false);
+      expect(runtime.hasQueuedMessage(ids[0])).toBe(true);
+      expect(runtime.hasQueuedMessage('not-queued')).toBe(false);
+
+      driver.last.emit({ type: 'turn_ended', turnId: 'queue-membership-turn', data: { stopReason: 'end_turn' } });
+      await vi.waitFor(() => expect(beforePrompt).toHaveBeenCalledTimes(1));
+      expect(runtime.getPendingWorkDiagnostic()).toMatchObject({ queuedCount: 39, pendingDispatch: true });
+      expect(runtime.getPendingSnapshot().queuedMessages.some((message) => message.messageId === ids[0])).toBe(false);
+      expect(runtime.hasQueuedMessage(ids[0])).toBe(true);
+      expect(driver.last.sent).toHaveLength(0);
+
+      release();
+      await vi.waitFor(() => expect(driver.last.sent).toHaveLength(1));
+      expect(runtime.hasQueuedMessage(ids[0])).toBe(false);
+      expect(runtime.hasQueuedMessage(ids[1])).toBe(true);
+      await runtime.removeQueued([ids[1]]);
+      expect(runtime.hasQueuedMessage(ids[1])).toBe(false);
+    } finally {
+      release();
+      await runtime.stop();
+    }
+  });
+
   it('reports unsettled permissions, questions, and queued messages without mutating queue state', async () => {
     const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
     const { runtime } = makeRuntime(driver);

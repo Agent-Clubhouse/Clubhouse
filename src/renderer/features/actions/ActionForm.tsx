@@ -253,6 +253,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
   const loadDevices = useAnnexStore((s) => s.loadDevices);
   const eventIsDevice = DEVICE_EVENT_KINDS.includes(draft.event);
   const eventIsGroup = GROUP_PROJECT_EVENT_KINDS.includes(draft.event);
+  const eventIsQueued = draft.event === 'agent.message_queued';
   const eventIsIdle = draft.event === 'agent.idle' || draft.event === 'agent.no_progress' || draft.event === 'group_project.board_idle';
   const localGroupProjects = useGroupProjectStore((s) => s.projects);
   const groupProjects = host ? host.options?.groupProjects ?? [] : localGroupProjects;
@@ -470,7 +471,7 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                 }
                 // App events take no agent; project events may name a project.
                 const keep = APP_EVENT_KINDS.includes(event) ? (event.startsWith('project.') && draft.source.startsWith('project:') ? draft.source : '') : draft.source.startsWith('project:') || draft.source.startsWith('agent:') || (draft.source === 'any' && ANY_AGENT_EVENT_KINDS.includes(event)) ? draft.source : '';
-                set({ event, source: keep, ...((event === 'agent.idle' || event === 'agent.no_progress') && { timing: 'delay' }) });
+                set({ event, source: keep, ...((event === 'agent.idle' || event === 'agent.no_progress' || event === 'agent.message_queued') && { timing: 'delay' }) });
               }}>
                 <optgroup label="Agent">{AGENT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
                 <optgroup label="Group project">{GROUP_PROJECT_EVENT_KINDS.map((k) => <option key={k} value={k}>{EVENT_LABELS[k]}</option>)}</optgroup>
@@ -509,19 +510,21 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                   className={`${settingsInput} w-32`} value={draft.absenceMinutes} onChange={(e) => set({ absenceMinutes: e.target.value })} />
               </Field>
             )}
-            <Field label="Timing" htmlFor={`${uid}-timing`} help={draft.event === 'agent.no_progress'
+            <Field label="Timing" htmlFor={`${uid}-timing`} help={eventIsQueued
+              ? 'Each message has its own wait. Picking it up or removing it cancels that wait. Computer sleep does not count.'
+              : draft.event === 'agent.no_progress'
               ? 'Counts while the agent is awake. A finished turn or commit restarts the wait; starting a turn keeps the deadline. Computer sleep does not count.'
               : eventIsDevice
               ? 'Device waits and grouping windows are independent. Delay re-checks the current state; grouping records events. Throttle limits the whole action.'
               : 'Choose no wait, a trailing delay with a re-check, or a fixed grouping window. Throttle is checked when a run starts.'}>
-              <select id={`${uid}-timing`} className={`${selectClass} w-full`} value={draft.source === 'any' ? 'coalesce' : eventIsIdle ? 'delay' : draft.timing}
-                disabled={draft.source === 'any' || eventIsIdle} onChange={(e) => set({ timing: e.target.value as ActionDraft['timing'] })}>
+              <select id={`${uid}-timing`} className={`${selectClass} w-full`} value={draft.source === 'any' ? 'coalesce' : (eventIsIdle || eventIsQueued) ? 'delay' : draft.timing}
+                disabled={draft.source === 'any' || eventIsIdle || eventIsQueued} onChange={(e) => set({ timing: e.target.value as ActionDraft['timing'] })}>
                 <option value="none">Run without waiting</option>
-                <option value="delay">Wait after the latest event</option>
+                <option value="delay">{eventIsQueued ? 'Wait while each message is queued' : 'Wait after the latest event'}</option>
                 <option value="coalesce">Group events from the first event</option>
               </select>
             </Field>
-            {(draft.source === 'any' || draft.timing === 'coalesce') && !eventIsIdle && (
+            {(draft.source === 'any' || draft.timing === 'coalesce') && !eventIsIdle && !eventIsQueued && (
               <Field label={draft.source === 'any' ? draft.event === 'agent.quick_finished' ? 'Group finishes for (seconds)' : 'Group turns for (seconds)' : 'Group events for (seconds)'} htmlFor={`${uid}-coalesce`}
                 help={draft.source === 'any'
                   ? 'Includes durable and quick agents that become readable later. A fixed window from the first event. Later events join without extending it. Excludes the subscriber and Dispatcher-owned agents. Watching activity is allowed by default for the Dispatcher and can be turned off in its Clubhouse permissions. Other agents need agent.watch. Each agent must also be readable. Ask first does not allow unattended runs. Nothing replays after relaunch.'
@@ -531,10 +534,12 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
                   onChange={(e) => set({ coalesceSeconds: e.target.value })} />
               </Field>
             )}
-            {draft.source !== 'any' && (draft.timing === 'delay' || eventIsIdle) && <Field
+            {draft.source !== 'any' && (draft.timing === 'delay' || eventIsIdle || eventIsQueued) && <Field
               label={eventIsIdle ? 'Idle for' : 'Wait first'}
               htmlFor={`${uid}-delay`}
-              help={eventIsIdle
+              help={eventIsQueued
+                ? 'Runs only if this message is still queued after the wait. Duplicate reports keep the first deadline. App restart cancels messages no longer queued.'
+                : eventIsIdle
                 ? 'Counts from the end of its last turn. A new turn resets it, and it runs once per idle stretch.'
                 : 'Each matching event restarts the wait. When it ends, the condition is checked again. If it no longer holds, the run is cancelled. Waits survive relaunch.'}
             >

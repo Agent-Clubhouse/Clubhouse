@@ -397,8 +397,17 @@ describe('actions store', () => {
   });
 });
 
-
 it('retains the private handoff exception receipt source and paths across history reload', () => {
   const run = { id: 'handoff-secret:confirmation', actionId: 'handoff-secret:confirmation', externalSource: 'handoff_secret', owner: { kind: 'user' }, trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 5, outcome: 'done', steps: [{ kind: 'notify', outcome: 'done', detail: 'fixture.txt' }] };
   expect(migrations.get('action-history.json')!({ runs: { [run.actionId]: [run] } })).toEqual({ version: 1, runs: { [run.actionId]: [run] } });
+});
+
+it('preserves bounded plain message identities and omits invalid or legacy values', () => {
+  const migrate = migrations.get('actions.json')!;
+  const ids: unknown[] = ['message-A', undefined, '', '   ', 1, 'x'.repeat(513), 'line\nbreak', 'nul\u0000byte'];
+  const raw = { actions: [], state: { waits: ids.map((messageId) => ({ actionId: 'queue', agentId: 'lead', messageId, startedAt: 1, dueAt: 2, detail: 'Queue wait', chain: [] })) } };
+  const result = migrate(raw) as { state: EngineState };
+  expect(result.state.waits).toHaveLength(ids.length);
+  expect(result.state.waits[0]).toMatchObject({ messageId: 'message-A', agentId: 'lead' });
+  for (const wait of result.state.waits.slice(1)) expect(wait).not.toHaveProperty('messageId');
 });

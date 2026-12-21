@@ -43,7 +43,7 @@ export function subscriptionStep(recipientAgentId: string, note: string | undefi
 export function suggestSubscriptionName(trigger: EventTrigger, recipient: string, names?: ActionNames): string {
   const when = describeTrigger(trigger, names);
   // "When X …" and "X goes idle for …" read as "when …"; "30 minutes after X …" stays as it is.
-  const tail = when.startsWith('When ') ? `when ${when.slice(5)}` : trigger.delayMinutes && trigger.event !== 'agent.idle' && trigger.event !== 'agent.no_progress' ? when : `when ${when}`;
+  const tail = when.startsWith('When ') ? `when ${when.slice(5)}` : trigger.delayMinutes && trigger.event !== 'agent.idle' && trigger.event !== 'agent.no_progress' && trigger.event !== 'agent.message_queued' ? when : `when ${when}`;
   const name = `Tell ${recipient} ${tail}`;
   return name.length > 80 ? `${name.slice(0, 79)}…` : name;
 }

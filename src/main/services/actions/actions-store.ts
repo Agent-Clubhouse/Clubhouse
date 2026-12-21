@@ -121,6 +121,8 @@ function sanitizeState(raw: unknown): EngineState {
         chain: Array.isArray(w.chain) ? w.chain.filter((c): c is string => typeof c === 'string') : [],
         detail: typeof w.detail === 'string' ? w.detail : '',
         ...(typeof w.agentId === 'string' && { agentId: w.agentId }),
+        ...(typeof w.messageId === 'string' && w.messageId.trim().length > 0 && w.messageId.length <= 512
+          && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(w.messageId) && { messageId: w.messageId }),
         ...(typeof w.sourceAgentId === 'string' && { sourceAgentId: w.sourceAgentId }),
         ...(sanitizeDevice(w.device) && { device: sanitizeDevice(w.device)! }),
         // What a membership, project or branch wait re-checks (#5627). Older files have none.

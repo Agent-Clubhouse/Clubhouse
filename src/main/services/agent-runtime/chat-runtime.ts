@@ -1718,6 +1718,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     };
   }
 
+  hasQueuedMessage(messageId: string): boolean {
+    return this.pendingDispatch?.messageId === messageId || this.queued.some((item) => item.messageId === messageId);
+  }
+
   getPendingSnapshot(): RuntimePendingSnapshot {
     const MAX_SNAPSHOT_BYTES = 32 * 1024;
     const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
