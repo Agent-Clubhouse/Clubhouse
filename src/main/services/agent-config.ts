@@ -754,6 +754,8 @@ function isMissingFileError(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+const readTextFile = (file: string): Promise<string> => fsp.readFile(file, 'utf-8');
+
 /**
  * Read a config file, returning null only when it does not exist. Any other
  * read failure (EACCES, EBUSY, EMFILE, ...) is transient from our point of view
@@ -768,7 +770,7 @@ async function readConfigFileIfPresent(filePath: string, uncertain?: () => void)
     }
     return null;
   }
-  const result = await readStateFile(filePath, { parse: raw => raw, isMissing: isMissingFileError });
+  const result = await readStateFile(filePath, { read: readTextFile, parse: raw => raw, isMissing: isMissingFileError });
   if (result.state === 'good') return result.value;
   if (result.state === 'missing') { uncertain?.(); return null; }
   const err = result.error;
@@ -1056,7 +1058,7 @@ async function writeAgentsToDiskWithOptions(
 
   let previousConfig: string | null = null;
   if (!skipBackup && await pathExists(configPath)) {
-    const previous = await readStateFile(configPath, { parse: raw => raw });
+    const previous = await readStateFile(configPath, { read: readTextFile, parse: raw => raw });
     if (previous.state === 'good') previousConfig = previous.value;
     // Non-fatal — if the current config is unreadable, we still write the
     // new config and leave the backup untouched rather than clobbering it.
@@ -1928,6 +1930,7 @@ export async function getBackupInfo(projectPath: string): Promise<{ backupAgents
   const cached = configCache.get(projectPath);
   if (cached?.dirty || cached?.pendingFlush) return null;
   const readSavedAgents = (file: string, label: 'saved' | 'backup') => readStateFile(file, {
+    read: readTextFile,
     parse: (raw): DurableAgentConfig[] => {
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error(`Invalid ${label} agent records`);
@@ -1971,7 +1974,7 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
     return { restoredCount: 0, agents: [...await peekDurableConfigs(projectPath)] };
   }
 
-  const backup = await readStateFile<unknown>(backupPath, { parse: raw => JSON.parse(raw) });
+  const backup = await readStateFile<unknown>(backupPath, { read: readTextFile, parse: raw => JSON.parse(raw) });
   if (backup.state !== 'good') throw backup.error;
   const parsed = backup.value;
   const backupAgents = Array.isArray(parsed) ? parsed.filter(isAgentRecord) : [];
@@ -2018,7 +2021,7 @@ export async function getDurableConfig(projectPath: string, agentId: string, opt
       return agent;
     }
     // Strict policy verification reads only the primary; never use passive fallback.
-    const primary = await readStateFile<unknown>(agentsConfigPath(projectPath), { parse: raw => JSON.parse(raw) });
+    const primary = await readStateFile<unknown>(agentsConfigPath(projectPath), { read: readTextFile, parse: raw => JSON.parse(raw) });
     if (primary.state !== 'good') throw primary.error;
     const parsed = primary.value;
     if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot read the saved agent records for launch');
