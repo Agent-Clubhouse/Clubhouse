@@ -2,10 +2,11 @@ import { LogRedactor } from '../../../shared/log-redaction';
 import { isInstallationTool, parseInstallationCall } from '../mcp-installations/review';
 /**
  * Bridge Server — HTTP server on localhost that handles MCP JSON-RPC
- * requests from bridge scripts. Same lifecycle pattern as hook-server.ts.
+ * requests from bridge scripts. Shares its listener lifecycle with hook-server.ts.
  */
 
-import * as http from 'http';
+import type * as http from 'http';
+import { createLoopbackHttpServer, readLoopbackBody } from '../loopback-http-server';
 import { randomUUID } from 'crypto';
 import { appLog } from '../log-service';
 import { getAgentNonce, agentRegistry } from '../agent-registry';
@@ -26,32 +27,6 @@ import { sanitizeGeminiToolSchema } from './gemini-tool-schema';
 
 const MAX_BODY_SIZE = 1024 * 1024; // 1MB
 const MCP_PROTOCOL_VERSION = '2024-11-05';
-
-let server: http.Server | null = null;
-let serverPort = 0;
-let readyPromise: Promise<number> | null = null;
-
-/**
- * One start's readiness. A stop or a newer start rejects the one it replaces,
- * so nobody waits on it forever, and a replaced start's listen or error
- * callback never publishes a port or settles the newer one.
- */
-interface Readiness {
-  promise: Promise<number> | null;
-  reject: (err: Error) => void;
-  settled: boolean;
-}
-let readiness: Readiness | null = null;
-
-function replaceReadiness(why: string): void {
-  const replaced = readiness;
-  readiness = null;
-  if (!replaced || replaced.settled) return;
-  replaced.settled = true;
-  // It may have no waiter left: this rejection is never an unhandled one.
-  replaced.promise?.catch((): undefined => undefined);
-  replaced.reject(new Error(why));
-}
 
 /** Active SSE connections keyed by agentId. */
 const sseConnections = new Map<string, Set<http.ServerResponse>>();
@@ -104,55 +79,11 @@ function setAgentConnection(agentId: string, connection: AgentMcpConnection, adm
 }
 
 export function getPort(): number {
-  return serverPort;
+  return loopbackServer.getPort();
 }
 
 export function waitReady(): Promise<number> {
-  if (serverPort > 0) return Promise.resolve(serverPort);
-  if (readyPromise) return readyPromise;
-  return Promise.reject(new Error('MCP bridge server not started'));
-}
-
-function readBody(req: http.IncomingMessage, res: http.ServerResponse): Promise<string | null> {
-  return new Promise((resolve) => {
-    // Collect raw Buffers and decode once at the end — `body += chunk` would
-    // decode each chunk separately and corrupt multi-byte UTF-8 characters
-    // split across chunk boundaries.
-    const chunks: Buffer[] = [];
-    let bodySize = 0;
-    let settled = false;
-    const finish = (body: string | null) => {
-      if (settled) return;
-      settled = true;
-      chunks.length = 0;
-      req.removeListener('data', onData);
-      req.removeListener('end', onEnd);
-      req.removeListener('aborted', onFailure);
-      req.removeListener('close', onFailure);
-      // Keep the guarded error listener: destroy() can emit an error after abort.
-      resolve(body);
-    };
-    const onFailure = () => finish(null);
-    const onEnd = () => finish(Buffer.concat(chunks).toString('utf8'));
-    const onData = (chunk: Buffer) => {
-      if (settled) return;
-      bodySize += chunk.length;
-      if (bodySize > MAX_BODY_SIZE) {
-        res.writeHead(413);
-        res.end();
-        finish(null);
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    };
-    req.on('data', onData);
-    req.on('end', onEnd);
-    req.on('error', onFailure);
-    req.on('close', onFailure);
-    req.on('aborted', onFailure);
-    if (req.destroyed) finish(null);
-  });
+  return loopbackServer.waitReady();
 }
 
 /** The header carrying the agent's nonce on every request. */
@@ -434,7 +365,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
 
-    const body = await readBody(req, res);
+    const body = await readLoopbackBody(req, res, MAX_BODY_SIZE);
     if (body === null) return;
     // Body delivery is asynchronous. A request from a replaced/untracked run
     // must never acquire the replacement's scope, session or handshake evidence.
@@ -566,6 +497,30 @@ function unsubscribeAll(): void {
   unsubscribeOrchestrationGate = null;
 }
 
+const loopbackServer = createLoopbackHttpServer({
+  name: 'MCP bridge server',
+  addressError: 'Failed to get MCP bridge server address',
+  replacePendingStart: true,
+  handleRequest,
+  onError: (_error, req) => {
+    // Never log raw transport errors or credentials.
+    appLog('core:mcp', 'error', 'Unexpected MCP request failure', {
+      meta: { method: req.method, route: 'unmatched' },
+    });
+  },
+  onListening: (port) => {
+    appLog('core:mcp', 'info', `MCP bridge server listening on 127.0.0.1:${port}`, {
+      meta: { port },
+    });
+  },
+  onAddressError: (err) => { appLog('core:mcp', 'error', err.message); },
+  onServerError: (err) => {
+    appLog('core:mcp', 'error', 'MCP bridge server error', {
+      meta: { error: err.message, stack: err.stack },
+    });
+  },
+});
+
 export function start(): Promise<number> {
   // A retry after a failed start: the last attempt's subscriptions go first.
   unsubscribeAll();
@@ -588,53 +543,11 @@ export function start(): Promise<number> {
     for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
   });
 
-  replaceReadiness('MCP bridge server start replaced by a newer start');
-  const own: Readiness = { promise: null, reject: () => undefined, settled: false };
-  readiness = own;
-  const ready = new Promise<number>((resolve, reject) => {
-    own.reject = reject;
-    const ownServer = http.createServer(handleRequest);
-    server = ownServer;
-
-    ownServer.listen(0, '127.0.0.1', () => {
-      // Replaced by a stop or a newer start: never publish this server's port.
-      if (readiness !== own) {
-        try { ownServer.close(); } catch { /* telemetry-exempt: a replaced server that is already closed */ }
-        return;
-      }
-      own.settled = true;
-      const addr = ownServer.address();
-      if (addr && typeof addr === 'object') {
-        serverPort = addr.port;
-        appLog('core:mcp', 'info', `MCP bridge server listening on 127.0.0.1:${serverPort}`, {
-          meta: { port: serverPort },
-        });
-        resolve(serverPort);
-      } else {
-        const err = new Error('Failed to get MCP bridge server address');
-        appLog('core:mcp', 'error', err.message);
-        reject(err);
-      }
-    });
-
-    ownServer.on('error', (err: Error) => {
-      appLog('core:mcp', 'error', 'MCP bridge server error', {
-        meta: { error: err.message, stack: err.stack },
-      });
-      own.settled = true;
-      // Settles only this start's readiness, never a newer one.
-      reject(err);
-    });
-  });
-  own.promise = ready;
-  readyPromise = ready;
-  return readyPromise;
+  return loopbackServer.start();
 }
 
 export function stop(): void {
   unsubscribeAll();
-  // A start still waiting on its listen is over: its waiters get a rejection.
-  replaceReadiness('MCP bridge server stopped');
 
   // Close all SSE connections
   for (const connections of sseConnections.values()) {
@@ -651,11 +564,7 @@ export function stop(): void {
     broadcastToAllWindows(IPC.MCP_BINDING.AGENT_CONNECTION_CHANGED, agentId);
   }
 
-  if (server) {
-    server.close();
-    server = null;
-    serverPort = 0;
-    readyPromise = null;
-    appLog('core:mcp', 'info', 'MCP bridge server stopped');
-  }
+  const wasStarted = loopbackServer.isStarted();
+  loopbackServer.stop();
+  if (wasStarted) appLog('core:mcp', 'info', 'MCP bridge server stopped');
 }
