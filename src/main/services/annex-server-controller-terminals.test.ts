@@ -1756,23 +1756,36 @@ describe('annex-server', () => {
         expect(shells.procs.has('pinless')).toBe(true);
       });
 
-      it('a throwing detached-shell sweep never skips the heartbeat\'s dead-client sweep', async () => {
+      it('a throwing detached-shell sweep never skips a client heartbeat deadline', async () => {
         fakeShells();
         const intervals = vi.spyOn(globalThis, 'setInterval');
         try {
           await startAndPair();
-          const tick = intervals.mock.calls.find((c) => c[1] === annexServer._testing.SERVER_HEARTBEAT_INTERVAL_MS)![0] as () => void;
+          // Capture the sweep before any client is admitted. It remains a separate every().
+          const sweep = intervals.mock.calls.find((c) => c[1] === annexServer._testing.SERVER_HEARTBEAT_INTERVAL_MS)![0] as () => void;
           const a = await connectAs(PHONE);
           await spawn(a, { sessionId: 'swept', projectId: 'p' });
           drop(a);
-          const dead = { readyState: 1, terminate: vi.fn(), ping: vi.fn() };
-          annexServer._testing.wss!.clients.add(dead as never);
-          annexServer._testing.wsAlive.set(dead as never, false);
+          const { EventEmitter } = await import('events');
+          vi.useFakeTimers();
+          const dead = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+          annexServer._testing.wsAuthTypes.set(dead as never, 'mtls');
+          annexServer._testing.registerPeerSocket(dead as never, PHONE.fingerprint, PHONE.tlsCertificateFingerprint);
+          annexServer._testing.wss!.emit('connection', dead);
+          await vi.advanceTimersByTimeAsync(0);
+          const { tel } = await import('../telemetry/facade');
+          const exception = vi.spyOn(tel, 'exception');
           vi.mocked(annexPeers.getPeer).mockImplementation(() => { throw new Error('peer store unreadable'); });
-          expect(() => tick()).not.toThrow();
-          expect(dead.terminate).toHaveBeenCalled();
-          annexServer._testing.wss!.clients.delete(dead as never);
-        } finally { intervals.mockRestore(); }
+          expect(() => sweep()).not.toThrow();
+          expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Ending unauthorized detached shells failed', expect.any(Object));
+          expect(exception).toHaveBeenCalledWith(expect.objectContaining({ message: 'annex_detached_shell_sweep_failed', stack: undefined }), { origin: 'main', handled: true });
+          vi.advanceTimersByTime(30_000);
+          expect(dead.ping).toHaveBeenCalledOnce();
+          expect(dead.terminate).not.toHaveBeenCalled();
+          expect(() => sweep()).not.toThrow();
+          vi.advanceTimersByTime(30_000);
+          expect(dead.terminate).toHaveBeenCalledOnce();
+        } finally { annexServer.stop(); vi.useRealTimers(); intervals.mockRestore(); }
       });
 
       it('caps tombstones per device: one device\'s churn never evicts another\'s', () => {

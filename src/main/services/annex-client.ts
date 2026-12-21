@@ -420,6 +420,7 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
+import { socketLiveness } from './timing';
 import { publishRemoteAgentEvent } from './remote-agent-event-feed';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { IPC } from '../../shared/ipc-channels';
@@ -946,8 +947,7 @@ interface SatelliteConnectionInternal {
   needsPairing: boolean;
   /** Why automatic reconnects stopped, if they did. A mismatch may still try a newly announced address once. */
   halt?: 'pairing' | 'mismatch' | 'clock' | null;
-  heartbeatInterval: ReturnType<typeof setInterval> | null;
-  pongTimeout: ReturnType<typeof setTimeout> | null;
+  heartbeat: ReturnType<typeof socketLiveness> | null;
   /** What Bonjour announced for it while this machine has been running (#3058). */
   discovered?: ReachAddress | null;
   /** Which of its candidate addresses the current attempt uses. */
@@ -968,8 +968,8 @@ interface SatelliteConnectionInternal {
 const REMOTE_ICON_MAX_BYTES = ICON_SERVED_MAX_BYTES * 2;
 
 // Heartbeat constants
-const HEARTBEAT_INTERVAL_MS = 30_000;  // 30s ping
-const PONG_TIMEOUT_MS = 10_000;        // 10s pong timeout → dead
+export const HEARTBEAT_INTERVAL_MS = 30_000;  // 30s ping
+export const PONG_TIMEOUT_MS = 10_000;        // 10s pong timeout → dead
 
 // ---------------------------------------------------------------------------
 // Remote PTY buffer cache
@@ -1810,11 +1810,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
         pingSentAt.delete(sat);
         recordHeartbeatRtt(Date.now() - sentAt);
       }
-      // Clear the pong timeout — connection is alive
-      if (sat.pongTimeout) {
-        clearTimeout(sat.pongTimeout);
-        sat.pongTimeout = null;
-      }
+      sat.heartbeat?.markAlive();
     });
 
     // A socket that's been replaced can still report while it closes, and none of that is about the new one.
@@ -2274,32 +2270,36 @@ function startHeartbeat(sat: SatelliteConnectionInternal): void {
   stopHeartbeat(sat);
   const ws = sat.ws;
   if (!ws) return;
-  sat.heartbeatInterval = setInterval(() => {
-    // A cleared timer may already be queued when resume replaces its socket.
-    if (sat.ws !== ws) return;
-    if (ws.readyState !== WebSocket.OPEN) {
-      stopHeartbeat(sat);
-      return;
-    }
-    // Send ping
-    try {
-      pingSentAt.set(sat, Date.now());
-      ws.ping();
-    } catch {
-      stopHeartbeat(sat);
-      setState(sat, 'disconnected', 'Heartbeat ping failed', { code: 'stopped-answering' });
-      scheduleReconnect(sat);
-      return;
-    }
-    // Set pong timeout
-    sat.pongTimeout = setTimeout(() => {
+  sat.heartbeat = socketLiveness({
+    intervalMs: HEARTBEAT_INTERVAL_MS,
+    pongTimeoutMs: PONG_TIMEOUT_MS,
+    unref: false,
+    ping: () => {
+      // A cleared timer may already be queued when resume replaces its socket.
+      if (sat.ws !== ws) return;
+      if (ws.readyState !== WebSocket.OPEN) {
+        stopHeartbeat(sat);
+        return;
+      }
+      // Send ping
+      try {
+        pingSentAt.set(sat, Date.now());
+        ws.ping();
+      } catch { // telemetry-exempt: classified disconnect status reports the failed heartbeat
+        stopHeartbeat(sat);
+        setState(sat, 'disconnected', 'Heartbeat ping failed', { code: 'stopped-answering' });
+        scheduleReconnect(sat);
+        return;
+      }
+    },
+    onDead: () => {
       if (sat.ws !== ws) return;
       appLog('core:annex-client', 'warn', 'Heartbeat pong timeout — closing connection', {
         meta: { fingerprint: sat.fingerprint },
         telemetry: { event: 'clubhouse.annex.heartbeat_timeout' },
       });
       sat.ws = null;
-      try { ws.terminate(); } catch (err) {
+      try { ws.terminate(); } catch (err) { // telemetry-exempt: shutdown failure is logged below; reconnect still proceeds
         appLog('core:annex-client', 'debug', 'Failed to terminate WebSocket on heartbeat timeout', {
           meta: { fingerprint: sat.fingerprint, error: err instanceof Error ? err.message : String(err) },
         });
@@ -2307,20 +2307,15 @@ function startHeartbeat(sat: SatelliteConnectionInternal): void {
       setState(sat, 'disconnected', 'Heartbeat timeout', { code: 'stopped-answering' });
       stopHeartbeat(sat);
       scheduleReconnect(sat);
-    }, PONG_TIMEOUT_MS);
-  }, HEARTBEAT_INTERVAL_MS);
+    },
+  });
+  sat.heartbeat.start();
 }
 
 function stopHeartbeat(sat: SatelliteConnectionInternal): void {
   pingSentAt.delete(sat);
-  if (sat.heartbeatInterval) {
-    clearInterval(sat.heartbeatInterval);
-    sat.heartbeatInterval = null;
-  }
-  if (sat.pongTimeout) {
-    clearTimeout(sat.pongTimeout);
-    sat.pongTimeout = null;
-  }
+  sat.heartbeat?.stop();
+  sat.heartbeat = null;
 }
 
 /** Explicit connection actions start a fresh retry and telemetry loop. */
@@ -2424,8 +2419,7 @@ function newSatellite(peer: { fingerprint: string; alias: string; icon: string; 
     reconnectTimer: null,
     reconnectAttempt: 0,
     needsPairing: false,
-    heartbeatInterval: null,
-    pongTimeout: null,
+    heartbeat: null,
     discovered: null,
     candidateIndex: 0,
   };
@@ -7207,8 +7201,7 @@ async function pairOverTls(target: {
     reconnectTimer: null,
     reconnectAttempt: 0,
     needsPairing: false,
-    heartbeatInterval: null,
-    pongTimeout: null,
+    heartbeat: null,
   };
   satellites.set(fingerprint, sat);
   broadcastSatellitesChanged();
@@ -7381,8 +7374,7 @@ export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: 
     reconnectTimer: null,
     reconnectAttempt: 0,
     needsPairing: false,
-    heartbeatInterval: null,
-    pongTimeout: null,
+    heartbeat: null,
   });
 }
 

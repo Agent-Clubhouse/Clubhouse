@@ -175,11 +175,14 @@ describe('every', () => {
     expect(fire).toHaveBeenCalledTimes(3);
   });
   it('unrefs by default and allows opting out', () => {
-    const set = vi.spyOn(globalThis, 'setInterval');
-    const timer = every(() => {}, 10); timer.start();
-    expect(set.mock.results[0].value.hasRef()).toBe(false); timer.stop();
-    const referenced = every(() => {}, 10, { unref: false }); referenced.start();
-    expect(set.mock.results[1].value.hasRef()).toBe(true); referenced.stop();
+    const set = vi.fn(globalThis.setInterval);
+    vi.stubGlobal('setInterval', set);
+    try {
+      const timer = every(() => {}, 10); timer.start();
+      expect(set.mock.results[0].value.hasRef()).toBe(false); timer.stop();
+      const referenced = every(() => {}, 10, { unref: false }); referenced.start();
+      expect(set.mock.results[1].value.hasRef()).toBe(true); referenced.stop();
+    } finally { vi.unstubAllGlobals(); }
   });
   it('preserves native callback error propagation', () => {
     const timer = every(() => { throw new Error('callback'); }, 10);
@@ -220,6 +223,118 @@ describe('socketLiveness', () => {
     vi.advanceTimersByTime(1000); expect(onDead).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('pings at 30 seconds and dies at 60 when timeout equals the interval', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 30_000, pongTimeoutMs: 30_000 });
+    socket.start();
+    vi.advanceTimersByTime(29_999);
+    expect(ping).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(ping).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(29_999);
+    expect(onDead).not.toHaveBeenCalled();
+    // The interval and deadline are both due now: no second ping may escape.
+    vi.advanceTimersByTime(1);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(onDead).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(90_000);
+    expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('accepts pongs just before the next tick across multiple equal-timeout cycles', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 30_000, pongTimeoutMs: 30_000 });
+    socket.start();
+    vi.advanceTimersByTime(30_000);
+    for (let cycle = 0; cycle < 3; cycle++) {
+      vi.advanceTimersByTime(29_999);
+      socket.markAlive();
+      vi.advanceTimersByTime(1);
+      expect(ping).toHaveBeenCalledTimes(cycle + 2);
+      expect(onDead).not.toHaveBeenCalled();
+    }
+    socket.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears all timers when ping throws and propagates the error', () => {
+    const failure = new Error('ping failed');
+    const ping = vi.fn((): void => { throw failure; });
+    const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    expect(() => vi.advanceTimersByTime(100)).toThrow(failure);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(1_000);
+    expect(onDead).not.toHaveBeenCalled();
+    ping.mockImplementation((): void => {});
+    socket.start();
+    vi.advanceTimersByTime(120);
+    expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no deadline when ping stops synchronously', () => {
+    const onDead = vi.fn();
+    const socket = socketLiveness({ ping: (): void => { socket.stop(); }, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    vi.advanceTimersByTime(100);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(onDead).not.toHaveBeenCalled();
+  });
+
+  it('accepts a synchronous pong without leaving a deadline', () => {
+    const onDead = vi.fn();
+    const ping = vi.fn((): void => { socket.markAlive(); });
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    vi.advanceTimersByTime(320);
+    expect(ping).toHaveBeenCalledTimes(3);
+    expect(onDead).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    socket.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores already queued interval and deadline callbacks after stop', () => {
+    const intervals = vi.fn(globalThis.setInterval);
+    const timeouts = vi.fn(globalThis.setTimeout);
+    vi.stubGlobal('setInterval', intervals);
+    vi.stubGlobal('setTimeout', timeouts);
+    try {
+      const ping = vi.fn(); const onDead = vi.fn();
+      const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+      socket.start();
+      vi.advanceTimersByTime(100);
+      const tick = intervals.mock.calls[0][0];
+      const expire = timeouts.mock.calls[0][0];
+      socket.stop();
+      if (typeof tick !== 'function' || typeof expire !== 'function') throw new Error('Expected timer callbacks');
+      tick(); expire();
+      vi.advanceTimersByTime(100);
+      expect(ping).toHaveBeenCalledOnce();
+      expect(onDead).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([true, false])('preserves unref=%s for both interval and deadline', (unref) => {
+    const intervals = vi.fn(globalThis.setInterval);
+    const timeouts = vi.fn(globalThis.setTimeout);
+    vi.stubGlobal('setInterval', intervals);
+    vi.stubGlobal('setTimeout', timeouts);
+    try {
+      const socket = socketLiveness({ ping: (): void => {}, onDead: (): void => {}, intervalMs: 100, pongTimeoutMs: 20, unref });
+      socket.start();
+      vi.advanceTimersByTime(100);
+      expect(intervals.mock.results[0].value.hasRef()).toBe(!unref);
+      expect(timeouts.mock.results[0].value.hasRef()).toBe(!unref);
+      socket.stop();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('does not extend an outstanding pong deadline with another ping', () => {
     const ping = vi.fn(); const onDead = vi.fn();
     const socket = socketLiveness({ ping, onDead, intervalMs: 10, pongTimeoutMs: 25 });
@@ -248,16 +363,19 @@ it('routes async interval rejections to onError or telemetry', async () => {
 
 it('starts and stops when the timer handle has no unref method', () => {
   const nativeSet = globalThis.setInterval;
-  const set = vi.spyOn(globalThis, 'setInterval');
-  set.mockImplementation((callback, delay) => {
-    const handle = nativeSet(callback, delay);
-    Object.defineProperty(handle, 'unref', { value: undefined });
-    return handle;
-  });
-  const callback = vi.fn(); const timer = every(callback, 10);
-  timer.start(); vi.advanceTimersByTime(10); timer.stop();
-  expect(callback).toHaveBeenCalledOnce();
-  expect(vi.getTimerCount()).toBe(0);
+  const set = vi.fn(globalThis.setInterval);
+  vi.stubGlobal('setInterval', set);
+  try {
+    set.mockImplementation((callback, delay) => {
+      const handle = nativeSet(callback, delay);
+      Object.defineProperty(handle, 'unref', { value: undefined });
+      return handle;
+    });
+    const callback = vi.fn(); const timer = every(callback, 10);
+    timer.start(); vi.advanceTimersByTime(10); timer.stop();
+    expect(callback).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it.each([0, -10])('expires a pending operation with timeout %s', async (timeoutMs) => {

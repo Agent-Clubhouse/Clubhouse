@@ -994,6 +994,62 @@ describe('read-only direction readiness (#3613 P7)', () => {
   });
 });
 
+describe('control socket liveness', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+
+  function openControl(): FakeSocket {
+    const ws = new FakeSocket();
+    control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
+    ws.deliver({ v: 1, type: 'hello', features: ['request'] });
+    return ws;
+  }
+
+  it('pins the protocol heartbeat interval', () => {
+    expect(control.HEARTBEAT_MS).toBe(30_000);
+  });
+
+  it('pings at 30 seconds and closes once at 60 seconds without a pong', () => {
+    const ws = openControl();
+    vi.advanceTimersByTime(29_999);
+    expect(ws.pings).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(ws.pings).toBe(1);
+    vi.advanceTimersByTime(29_999);
+    expect(ws.closed).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(ws.closed).toEqual({ code: 1001, reason: 'heartbeat' });
+    expect(ws.pings).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    expect(ws.pings).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['pong', 'frame'] as const)('keeps %s activity alive over multiple cycles', (activity) => {
+    const ws = openControl();
+    for (let cycle = 0; cycle < 3; cycle++) {
+      vi.advanceTimersByTime(30_000);
+      if (activity === 'pong') ws.emit('pong');
+      else ws.deliver({ v: 1, type: 'response', id: `unknown-${cycle}`, status: 200, headers: {}, body: '{}', encoding: 'utf8' });
+      expect(ws.closed).toBeNull();
+    }
+    expect(ws.pings).toBe(3);
+    control.closeFor(TARGET, 'in');
+    vi.advanceTimersByTime(60_000);
+    expect(ws.pings).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears an outstanding pong deadline on socket close', () => {
+    const ws = openControl();
+    vi.advanceTimersByTime(30_000);
+    ws.emit('close', 1000);
+    vi.advanceTimersByTime(60_000);
+    expect(ws.closed?.reason).toBe('closed');
+    expect(ws.pings).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('protocol: anything out of place closes the connection', () => {
   async function expectClosed(direction: 'in' | 'out', frame: unknown, code = CONTROL_CLOSE_PROTOCOL, binary = false) {
     const ws = new FakeSocket();

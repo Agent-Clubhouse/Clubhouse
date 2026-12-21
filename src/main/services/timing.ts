@@ -142,12 +142,21 @@ export function socketLiveness(options: {
   ping: () => void; onDead: () => void; intervalMs: number; pongTimeoutMs: number; unref?: boolean;
 }) {
   let awaitingPong = false;
-  const deadline = deadlineTimer(() => { stop(); options.onDead(); }, { unref: options.unref ?? true });
+  const deadline = deadlineTimer(() => {
+    if (!interval.isRunning() || !awaitingPong) return;
+    stop();
+    options.onDead();
+  }, { unref: options.unref ?? true });
   const interval = every(() => {
-    if (awaitingPong) return;
+    if (!interval.isRunning() || awaitingPong) return;
     awaitingPong = true;
     deadline.schedule(Date.now() + options.pongTimeoutMs);
-    options.ping();
+    // Arm first so a synchronous pong/stop can clear it. A failed ping must
+    // also retire the deadline, while preserving native error propagation.
+    try { options.ping(); } catch (err) {
+      stop();
+      throw err;
+    }
   }, options.intervalMs, { unref: options.unref });
   function stop(): void { interval.stop(); deadline.clear(); awaitingPong = false; }
   return {
