@@ -1,0 +1,354 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BUNDLED_BENCHMARK_CATALOG, type BenchmarkCatalog, type BenchmarkEntry,
+} from '../../../shared/helper-benchmarks';
+import { type AutoLevel, type PresetCellView, type ProviderRoutingView } from '../../../shared/helper-routing';
+import { HelperParetoChart } from './HelperParetoChart';
+
+type Eligible = Extract<ProviderRoutingView, { autoEligible: true }>;
+type Providers = Array<[string, ProviderRoutingView]>;
+
+const CATALOG = BUNDLED_BENCHMARK_CATALOG;
+
+const preset = (model: string, effort: string | null = 'high', extra: Partial<PresetCellView> = {}): PresetCellView => ({
+  effective: { model, effort }, builtin: { model, effort }, custom: null, state: 'valid', source: 'builtin', editable: true, ...extra,
+});
+const empty = preset('missing', null, { effective: null });
+
+function provider(cells: Partial<Eligible['cells']>, extra: Partial<Eligible> = {}): Eligible {
+  return {
+    autoEligible: true, autoCandidate: true,
+    choices: { models: [], asOf: null, source: 'live' },
+    quota: { state: 'unknown', source: 'none', asOf: null },
+    cells: { minimum: empty, easy: empty, medium: empty, hard: empty, maximum: empty, ...cells },
+    ...extra,
+  };
+}
+
+function run(providerId: BenchmarkEntry['provider'], model: string, cost: number | null, success: number | null, extra: Partial<BenchmarkEntry> = {}): BenchmarkEntry {
+  return {
+    provider: providerId, canonicalModelId: model, aliases: [], modelFamily: model.replace(/-\d.*$/, ''),
+    modelVersion: model.match(/\d.*$/)?.[0] ?? '1', effort: 'high', isDefaultEffort: false,
+    costUsdPerTask: cost, successRatePct: success, uncertaintyPct: null, notes: '',
+    costBasis: cost === null ? 'unavailable' : 'measured-api-equivalent',
+    sourceUrl: 'https://example.test/results', harness: 'Shared test harness', ...extra,
+  };
+}
+
+function catalog(...entries: BenchmarkEntry[]): BenchmarkCatalog {
+  return { ...CATALOG, benchmarks: [{ ...CATALOG.benchmarks[0], name: 'Test benchmark', version: '1.0', harnessSummary: 'Shared test harness', entries }] };
+}
+
+const claude = 'claude-code';
+const codex = 'codex-cli';
+const opus = 'claude-opus-5.5';
+const sonnet = 'claude-sonnet-5.5';
+const gpt = 'gpt-6.2-sol';
+
+function showData() {
+  fireEvent.click(screen.getByRole('button', { name: 'Show data' }));
+  return screen.getByRole('table');
+}
+
+function row(providerId: string, tier: AutoLevel) {
+  return screen.getByTestId(`helper-pareto-row-${providerId}-${tier}`);
+}
+
+function plottedPoint(name: RegExp) {
+  return within(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).getByRole('button', { name });
+}
+
+function inspection() {
+  return screen.getByRole('region', { name: /^Preset inspection/ });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('HelperParetoChart (#6101)', () => {
+  it('shows bundled metadata and only bundled choices, and switches datasets and scales', () => {
+    render(<HelperParetoChart providers={[[codex, provider({ medium: preset(gpt, 'medium') })]]} />);
+    const select = screen.getByRole('combobox', { name: 'Benchmark' });
+    const first = CATALOG.benchmarks[0];
+    expect(select).toHaveValue(first.id);
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(CATALOG.benchmarks.map(({ name, version }) => `${name} ${version}`));
+    expect(screen.getByText(new RegExp(`${first.taskCount} tasks · Snapshot ${first.snapshotDate}`))).toBeVisible();
+    expect(screen.getByText(/Cost methodology:.*Denominator:/)).toBeVisible();
+    expect(screen.getByText(/Public benchmarks are advisory/)).toBeVisible();
+    expect(screen.getByRole('link', { name: first.sources[0].label })).toHaveAttribute('rel', 'noreferrer');
+    expect(screen.getByRole('link', { name: first.sources[0].label })).toHaveAttribute('target', '_blank');
+    expect(plottedPoint(/^Codex Medium/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Linear' }));
+    expect(screen.getByRole('button', { name: 'Linear' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Approximate USD / task (linear)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Log' }));
+    expect(screen.getByRole('button', { name: 'Log' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(select, { target: { value: 'terminal-bench-4.1' } });
+    expect(select).toHaveValue('terminal-bench-4.1');
+    expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
+  });
+
+  it('forces linear for a true zero and restores Log when the zero-cost series is hidden', () => {
+    const inputs: Providers = [[claude, provider({ easy: preset(opus) })], [codex, provider({ easy: preset(gpt) })]];
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 0, 40), run(codex, gpt, 2, 55))} />);
+    const log = screen.getByRole('button', { name: 'Log' });
+    expect(log).toBeDisabled();
+    expect(log).toHaveAccessibleDescription(/Zero cannot be shown/);
+    expect(screen.getByRole('button', { name: 'Linear' })).toHaveAttribute('aria-pressed', 'true');
+    showData();
+    expect(row(claude, 'easy')).toHaveTextContent('$0.00');
+    expect(row(claude, 'hard')).not.toHaveTextContent('$0.00');
+    fireEvent.click(screen.getByRole('button', { name: /^Claude Code.*Coverage/ }));
+    expect(log).toBeEnabled();
+    expect(log).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('helper-pareto-row-claude-code-easy')).toBeNull();
+  });
+
+  it('shows fixed provider shapes, live status and coverage independently of visibility', () => {
+    const inputs: Providers = [
+      [claude, provider({ easy: preset(opus) }, { enabled: false, available: false })],
+      [codex, provider({})],
+      ['copilot-cli', provider({})],
+      ['antigravity-cli', provider({}, { autoCandidate: false })],
+    ];
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 40))} />);
+    const legend = within(screen.getByRole('group', { name: 'Provider visibility' }));
+    const buttons = legend.getAllByRole('button');
+    expect(buttons.map((button) => button.dataset.shape)).toEqual(['circle', 'square', 'triangle', 'diamond']);
+    expect(buttons[0]).toHaveTextContent('Claude Code · Disabled · Unavailable');
+    expect(buttons[0]).toHaveTextContent('Coverage: 1/5 tiers · 1 exact · 0 alias · 0 documented default · 4 unbenchmarked');
+    expect(buttons[2]).toHaveTextContent('Last resort');
+    expect(buttons[3]).toHaveTextContent('Excluded from Auto');
+    fireEvent.click(buttons[0]);
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'false');
+    expect(buttons[0]).toHaveTextContent('Coverage: 1/5 tiers');
+    expect(screen.queryByRole('button', { name: /^Claude Code Easy,/ })).toBeNull();
+    fireEvent.click(buttons[0]);
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'true');
+    expect(plottedPoint(/^Claude Code Easy/)).toHaveAttribute('data-shape', 'circle');
+  });
+
+  it('compares a large Medium gap against the visible baseline and reports missing values', () => {
+    const inputs: Providers = [
+      [claude, provider({ medium: preset(opus) })],
+      [codex, provider({ medium: preset(gpt) })],
+      ['antigravity-cli', provider({})],
+    ];
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 50), run(codex, gpt, 12, 82))} />);
+    const readout = screen.getByTestId('helper-pareto-comparison');
+    expect(readout).toHaveTextContent('Medium comparison · Baseline: Claude Code');
+    expect(readout).toHaveTextContent('Codex · Cost ratio: 6× · Success delta: +32 pp · Same harness · Same cost basis');
+    expect(readout).toHaveTextContent('Antigravity · Cost ratio: Unavailable · Success delta: Unavailable');
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Easy' }));
+    expect(readout).toHaveTextContent('Easy comparison');
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    fireEvent.mouseLeave(screen.getByRole('button', { name: 'Easy' }));
+    act(() => screen.getByRole('button', { name: 'Hard' }).focus());
+    expect(readout).toHaveTextContent('Hard comparison');
+    showData();
+    expect(row(codex, 'medium')).toHaveTextContent('82%');
+    expect(row(claude, 'medium')).toHaveTextContent('$2.00');
+  });
+
+  it.each([
+    [60, 'flat'],
+    [51, 'downward'],
+  ] as const)('marks an expensive %s%% effort step as a %s regression', (secondScore, kind) => {
+    render(<HelperParetoChart providers={[[claude, provider({ easy: preset(sonnet), medium: preset(opus) })]]}
+      catalog={catalog(run(claude, sonnet, 2, 60), run(claude, opus, 4, secondScore))} />);
+    const segment = screen.getByTestId('helper-pareto-segment');
+    expect(segment).toHaveAttribute('data-regression', kind);
+    expect(segment).toHaveAttribute('stroke-dasharray', '5 3');
+    expect(screen.getByText(/Dashed segments: Higher cost; no measured success gain/)).toBeVisible();
+    if (kind === 'downward') expect(Number(segment.getAttribute('y2'))).toBeGreaterThan(Number(segment.getAttribute('y1')));
+    showData();
+    expect(row(claude, 'medium')).toHaveTextContent('Higher cost; no measured success gain (Easy → Medium)');
+    expect(row(claude, 'medium')).toHaveTextContent('Strictly dominated by Claude Code Easy (same provider)');
+  });
+
+  it('identifies cross-provider domination while keeping undominated tradeoffs clear', () => {
+    const inputs: Providers = [
+      [claude, provider({ easy: preset(sonnet), medium: preset(opus) })],
+      [codex, provider({ medium: preset(gpt) })],
+    ];
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, sonnet, 1, 40), run(claude, opus, 4, 72), run(codex, gpt, 5, 71))} />);
+    expect(screen.getByText(/Dotted rings mark strictly dominated tiers/)).toBeVisible();
+    expect(screen.queryByText(/Dashed segments/)).toBeNull();
+    fireEvent.click(plottedPoint(/^Codex Medium/));
+    expect(inspection()).toHaveTextContent('Strictly dominated by Claude Code Medium (cross-provider)');
+    showData();
+    expect(row(codex, 'medium')).toHaveTextContent('Strictly dominated by Claude Code Medium (cross-provider)');
+    expect(row(claude, 'medium')).not.toHaveTextContent(/dominated|Higher cost/);
+    expect(row(claude, 'easy')).not.toHaveTextContent(/dominated|Higher cost/);
+  });
+
+  it('keeps segment endpoints in tier order even when cost falls and never bridges a gap', () => {
+    const inputs: Providers = [[codex, provider({
+      minimum: preset('gpt-6.1-terra'), easy: preset(gpt), hard: preset('gpt-6.3-astra'),
+    })]];
+    render(<HelperParetoChart providers={inputs}
+      catalog={catalog(run(codex, 'gpt-6.1-terra', 2, 45), run(codex, gpt, 1, 35), run(codex, 'gpt-6.3-astra', 4, 82))} />);
+    const segment = screen.getByTestId('helper-pareto-segment');
+    expect(segment).toHaveAttribute('data-from', 'minimum');
+    expect(segment).toHaveAttribute('data-to', 'easy');
+    expect(segment).not.toHaveAttribute('stroke-dasharray');
+    expect(Number(segment.getAttribute('x1'))).toBeGreaterThan(Number(segment.getAttribute('x2')));
+  });
+
+  it('keeps every inherited point keyboard reachable and inspects with Enter, Space or a click', () => {
+    const inputs: Providers = [
+      [claude, provider({ minimum: preset(sonnet, 'high', { follows: 'easy' }), easy: preset(sonnet),
+        hard: preset(opus), maximum: preset(opus, 'high', { follows: 'hard' }) })],
+      [codex, provider({ easy: preset(gpt) })],
+    ];
+    const onJump = vi.fn();
+    render(<HelperParetoChart providers={inputs} onJumpToPreset={onJump}
+      catalog={catalog(run(claude, sonnet, 1, 45), run(claude, opus, 4, 72, { uncertaintyPct: 2 }), run(codex, gpt, 2, 60))} />);
+    expect(screen.queryByRole('img')).toBeNull();
+    const minimum = plottedPoint(/^Claude Code Minimum/);
+    const easy = plottedPoint(/^Claude Code Easy/);
+    const otherEasy = plottedPoint(/^Codex Easy/);
+    expect(minimum).toHaveAttribute('tabindex', '0');
+    expect(easy).toHaveAttribute('tabindex', '-1');
+    act(() => { minimum.focus(); });
+    fireEvent.keyDown(minimum, { key: 'ArrowRight' });
+    expect(easy).toHaveFocus();
+    expect(easy).toHaveAttribute('tabindex', '0');
+    fireEvent.keyDown(easy, { key: 'Enter' });
+    expect(inspection()).toHaveTextContent('Follows Easy');
+    expect(screen.getByRole('status')).toHaveTextContent('Inspecting Claude Code Easy');
+    fireEvent.click(within(inspection()).getByRole('button', { name: 'Go to preset: Claude Code Minimum' }));
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(onJump).toHaveBeenCalledWith(claude, 'minimum');
+    fireEvent.keyDown(easy, { key: 'ArrowDown' });
+    expect(otherEasy).toHaveFocus();
+    fireEvent.keyDown(otherEasy, { key: ' ' });
+    expect(inspection()).toHaveTextContent('Codex Easy');
+    fireEvent.keyDown(otherEasy, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: /^Preset inspection/ })).toBeNull();
+    const maximum = plottedPoint(/^Claude Code Maximum/);
+    fireEvent.click(maximum);
+    expect(maximum).toHaveAccessibleName(/shared by Hard, Maximum/);
+    expect(inspection()).toHaveTextContent('Follows Hard');
+    expect(inspection()).toHaveTextContent('72% ± 2 pp');
+    expect(within(inspection()).getAllByRole('link', { name: 'Benchmark source' })[0]).toHaveAttribute('target', '_blank');
+  });
+
+  it('exposes all tiers in a sortable semantic table and keeps null observations last in both directions', () => {
+    const inputs: Providers = [[claude, provider({ easy: preset(sonnet), medium: preset(opus), hard: preset('claude-haiku-5.5') })]];
+    render(<HelperParetoChart providers={inputs}
+      catalog={catalog(run(claude, sonnet, 0, 30), run(claude, opus, 4, 60), run(claude, 'claude-haiku-5.5', null, 50))} />);
+    const table = showData();
+    expect(table).toHaveAccessibleName(/Test benchmark 1.0.*Shared test harness/);
+    expect(within(table).getAllByRole('row')).toHaveLength(6);
+    const costHeader = within(table).getByRole('columnheader', { name: 'Approx. Cost/Task' });
+    const sort = within(costHeader).getByRole('button');
+    const order = () => within(table).getAllByRole('row').slice(1).map((item) => item.dataset.testid?.split('-').pop());
+    expect(costHeader).toHaveAttribute('aria-sort', 'none');
+    fireEvent.click(sort);
+    expect(costHeader).toHaveAttribute('aria-sort', 'ascending');
+    expect(order()).toEqual(['easy', 'medium', 'minimum', 'hard', 'maximum']);
+    fireEvent.click(sort);
+    expect(costHeader).toHaveAttribute('aria-sort', 'descending');
+    expect(order()).toEqual(['medium', 'easy', 'minimum', 'hard', 'maximum']);
+    expect(row(claude, 'hard')).toHaveTextContent('Approximate cost is unavailable');
+    expect(within(row(claude, 'hard')).getAllByRole('cell')[3]).toHaveTextContent(/^Unavailable$/);
+    const inspect = within(row(claude, 'maximum')).getByRole('button', { name: /Inspect/ });
+    fireEvent.click(inspect);
+    expect(inspection()).toHaveTextContent('No effective model is available for this tier');
+    expect(inspection()).toHaveFocus();
+    fireEvent.keyDown(inspection(), { key: 'Escape' });
+    expect(inspect).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Hide data' })).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide data' }));
+    expect(screen.getByRole('button', { name: 'Show data' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it.each(['Escape', 'Dismiss'])('returns focus to Show data on %s after the table closes', (action) => {
+    render(<HelperParetoChart providers={[[claude, provider({ medium: preset(opus) })]]} catalog={catalog(run(claude, opus, 2, 60))} />);
+    showData();
+    const trigger = within(row(claude, 'medium')).getByRole('button', { name: 'Inspect Claude Code Medium' });
+    fireEvent.click(trigger);
+    expect(inspection()).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide data' }));
+    expect(trigger).not.toBeInTheDocument();
+    if (action === 'Escape') fireEvent.keyDown(inspection(), { key: 'Escape' });
+    else fireEvent.click(within(inspection()).getByRole('button', { name: 'Dismiss inspection' }));
+    expect(screen.queryByRole('region', { name: /^Preset inspection/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show data' })).toHaveFocus();
+  });
+
+  it.each(['missing model', 'missing effort', 'fallback list'] as const)('checks the built-in on reset preview with a %s', (scenario) => {
+    const custom = { model: opus, effort: 'high' };
+    const models = [{ id: opus, label: 'Opus', efforts: ['high'] }];
+    if (scenario === 'missing effort') models.push({ id: sonnet, label: 'Sonnet', efforts: ['low'] });
+    const inputs: Providers = [[claude, provider({ medium: preset(opus, 'high', {
+      source: 'custom', custom, builtin: { model: sonnet, effort: 'high' },
+    }) }, { choices: { source: scenario === 'fallback list' ? 'fallback' : 'live', asOf: null, models } })]];
+    const testCatalog = catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40));
+    const { rerender } = render(<HelperParetoChart providers={inputs} catalog={testCatalog} />);
+    showData();
+    expect(row(claude, 'medium')).toHaveTextContent(`Effective: ${opus} · high`);
+    rerender(<HelperParetoChart providers={inputs} catalog={testCatalog} preview={{ [claude]: { medium: null } }} />);
+    const previewed = row(claude, 'medium');
+    expect(previewed).toHaveTextContent(`Saved: ${opus} · high`);
+    expect(previewed).toHaveTextContent('Pending preview');
+    if (scenario === 'fallback list') {
+      expect(previewed).toHaveTextContent(`Effective: ${sonnet} · high`);
+      expect(previewed).toHaveTextContent('40%');
+    } else {
+      expect(previewed).toHaveTextContent('Effective: Unavailable');
+      expect(previewed).toHaveTextContent('No effective model is available for this tier');
+    }
+  });
+
+  const noEffortMetadata: string[] = [];
+  it.each([
+    { scenario: 'a live list without effort metadata', builtinModel: sonnet, choiceId: sonnet, customEfforts: noEffortMetadata, builtinEfforts: noEffortMetadata, available: true },
+    { scenario: 'an unlisted Claude alias whose family choice advertises only low', builtinModel: 'sonnet', choiceId: 'claude-sonnet-5-5', customEfforts: ['high'], builtinEfforts: ['low'], available: true },
+    { scenario: 'an unlisted Claude alias with no family choice', builtinModel: 'sonnet', choiceId: '', customEfforts: ['high'], builtinEfforts: noEffortMetadata, available: true },
+    { scenario: 'a listed Claude alias whose choice rejects medium', builtinModel: 'sonnet', choiceId: 'sonnet', customEfforts: ['high'], builtinEfforts: ['low'], available: false },
+  ])('previews the built-in with $scenario', ({ builtinModel, choiceId, customEfforts, builtinEfforts, available }) => {
+    const models = [{ id: opus, label: 'Opus', efforts: customEfforts }];
+    if (choiceId) models.push({ id: choiceId, label: 'Sonnet', efforts: builtinEfforts });
+    const inputs: Providers = [[claude, provider({ medium: preset(opus, 'high', {
+      source: 'custom', custom: { model: opus, effort: 'high' }, builtin: { model: builtinModel, effort: 'medium' },
+    }) }, { choices: { source: 'live', asOf: null, models } })]];
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40, { effort: 'medium' }))}
+      preview={{ [claude]: { medium: null } }} />);
+    showData();
+    const previewed = row(claude, 'medium');
+    expect(previewed).toHaveTextContent('Pending preview');
+    expect(previewed).toHaveTextContent(available ? `Effective: ${builtinModel} · medium` : 'Effective: Unavailable');
+    if (builtinModel === 'sonnet') expect(previewed).toHaveTextContent('Unbenchmarked');
+    else expect(previewed).toHaveTextContent('40%');
+  });
+
+  it('preserves saved and effective choices across stale, partially benchmarked and empty catalog views', () => {
+    const inputs: Providers = [[claude, provider({
+      minimum: preset('opus'),
+      easy: preset('claude-sonnet-5-5', 'high', { state: 'stale', custom: { model: 'removed-model', effort: 'high' } }),
+      medium: preset(opus, null),
+      hard: preset(opus, 'max'),
+    })]];
+    const testCatalog = catalog(run(claude, sonnet, 1, 40), run(claude, opus, 2, null, { isDefaultEffort: true }));
+    const { rerender } = render(<HelperParetoChart providers={inputs} catalog={testCatalog} />);
+    showData();
+    expect(row(claude, 'minimum')).toHaveTextContent('Unbenchmarked');
+    expect(row(claude, 'easy')).toHaveTextContent('Saved: removed-model · high');
+    expect(row(claude, 'easy')).toHaveTextContent('Effective: claude-sonnet-5-5 · high');
+    expect(row(claude, 'easy')).toHaveTextContent('Stale fallback');
+    expect(row(claude, 'easy')).toHaveTextContent('Alias');
+    expect(row(claude, 'medium')).toHaveTextContent('Documented effort default · Measured success is unavailable');
+    expect(row(claude, 'hard')).toHaveTextContent('The effective effort has no match in this benchmark');
+    rerender(<HelperParetoChart providers={inputs} catalog={{ ...testCatalog, benchmarks: [] }} />);
+    expect(screen.getByRole('combobox', { name: 'Benchmark' })).toBeDisabled();
+    expect(screen.getByRole('region', { name: 'Helper preset Pareto plot' })).toHaveTextContent('No visible tiers');
+    expect(row(claude, 'easy')).toHaveTextContent('No benchmark dataset is available');
+    expect(row(claude, 'easy')).toHaveTextContent('Stale fallback');
+  });
+});

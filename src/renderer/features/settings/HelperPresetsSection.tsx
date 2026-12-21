@@ -14,11 +14,13 @@ import {
   AUTO_LEVEL_FOLLOWS,
   AUTO_LEVELS,
   isAutoBoundLevel,
+  isAutoLevel,
   poolLabel,
   quotaRefetchDelaySeconds,
   type AutoLevel,
   type HelperRoutingSettings,
   type HelperRoutingUpdate,
+  type PresetCell,
   type PresetCellView,
   type ProviderRoutingView,
   type QuotaPoolView,
@@ -27,6 +29,7 @@ import {
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
+import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
 import { SettingsBlock, SettingsSection, settingsHelp, settingsInput } from './SettingsLayout';
 import { autoPick, inactiveReason, orderedProviders, providerName, type Eligible } from './helper-auto-pick';
 
@@ -116,7 +119,7 @@ function PresetRow({ provider, difficulty, view, labels, busy, onSave, onReset }
   const note = cellNote(cell, labels);
   const testId = `helper-preset-${provider}-${difficulty}`;
   return (
-    <li className="py-1" data-testid={testId}>
+    <li className="py-1" id={testId} data-testid={testId}>
       <div className="flex items-center gap-2.5 text-[13px]">
         <span className="w-16 text-ctp-text">{LEVEL_NAMES[difficulty]}</span>
         <select
@@ -182,6 +185,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [preview, setPreview] = useState<Record<string, Partial<Record<AutoLevel, PresetCell | null>>>>();
 
   const [refetches, setRefetches] = useState(0);
   /** Moves around Check again, so a timed read that overlapped it can't put back what it replaced. */
@@ -211,6 +215,21 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
     if (!settings) return false;
     setBusy(true);
     setError(null);
+    const nextPreview: NonNullable<typeof preview> = Object.create(null);
+    for (const { provider, difficulty, model, effort } of change.cells ?? []) {
+      if (isAutoLevel(difficulty)) (nextPreview[provider] ??= {})[difficulty] = { model, effort };
+    }
+    if (change.reset) {
+      for (const [provider, view] of Object.entries(settings.providers)) {
+        if (!view.autoEligible || (change.reset.provider && change.reset.provider !== provider)) continue;
+        for (const tier of AUTO_LEVELS) {
+          if (view.cells[tier]?.custom && (!change.reset.difficulty || change.reset.difficulty === tier)) {
+            (nextPreview[provider] ??= {})[tier] = null;
+          }
+        }
+      }
+    }
+    setPreview(Object.keys(nextPreview).length ? nextPreview : undefined);
     try {
       const result = await window.clubhouse.app.updateHelperRouting({ ...change, revision: settings.revision });
       if (result.ok === false) setError(result.message);
@@ -221,6 +240,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
       setError(`Couldn’t save. ${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
+      setPreview(undefined);
       setBusy(false);
     }
   }, [settings]);
@@ -299,6 +319,16 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
             {checking ? 'Checking…' : 'Check again'}
           </Button>
         </div>
+        {settings && (
+          <SettingsBlock className="mt-2">
+            <HelperParetoChart providers={providers} preview={preview} copilotAuto={settings.copilotAuto}
+              pendingLabel={preview ? 'Previewing unsaved change…' : null} canJumpToPreset={!busy}
+              onJumpToPreset={(provider, tier) => {
+                const row = document.getElementById(`helper-preset-${provider}-${tier}`);
+                focusHelperPreset(row?.querySelector('select') ?? null, row);
+              }} />
+          </SettingsBlock>
+        )}
         {!settings && !error && <p className={settingsHelp}>Loading…</p>}
         {providers.map(([provider, view]) => (
           view.autoEligible ? (

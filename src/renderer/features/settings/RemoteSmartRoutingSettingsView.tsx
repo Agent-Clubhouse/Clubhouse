@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AutoLevel, HelperRoutingSettings } from '../../../shared/helper-routing';
+import { flushSync } from 'react-dom';
+import { AUTO_LEVELS, isAutoLevel, type AutoLevel, type HelperRoutingSettings } from '../../../shared/helper-routing';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
@@ -8,10 +9,23 @@ import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAct
 import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
+import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
+import { orderedProviders } from './helper-auto-pick';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function resetPreview(providers: HelperRoutingSettings['providers']): Record<string, Partial<Record<AutoLevel, null>>> {
+  const preview: Record<string, Partial<Record<AutoLevel, null>>> = Object.create(null);
+  for (const [provider, view] of Object.entries(providers)) {
+    if (!view.autoEligible) continue;
+    for (const tier of AUTO_LEVELS) {
+      if (view.cells[tier]?.custom) (preview[provider] ??= {})[tier] = null;
+    }
+  }
+  return preview;
+}
 
 const validRouting = (value: unknown): value is HelperRoutingSettings => {
   const v = value as HelperRoutingSettings | null;
@@ -49,11 +63,13 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [cellDirty, setCellDirty] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'draft' | 'saving' | 'resetting'>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const modelControl = useRef<HTMLSelectElement>(null);
 
   const takeRouting = (value: HelperRoutingSettings) => {
     setRouting(value);
@@ -89,6 +105,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
         if (!routingChanges.copilotAuto) setCopilotAuto(value.copilotAuto ?? true);
       }
     } catch (e) {
+      // telemetry-exempt: the remote read error is shown in Settings.
       observation.reject();
       if (attempt === attemptRef.current) {
         setReadError(messageOf(e));
@@ -102,44 +119,44 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     if (connected) void load();
   }, [satelliteId, connected]);
 
-  const act = async (label: string, action: () => Promise<void>) => {
+  const saveRouting = async (kind: 'options' | 'cell' | 'reset') => {
+    const savesPreset = kind !== 'options';
     setBusy(true);
     setError(null);
     setNotice(null);
+    if (savesPreset) setPreviewMode(kind === 'reset' ? 'resetting' : 'saving');
     try {
-      await action();
-      setNotice(label);
+      if (!routing) throw new Error('Read helper presets before changing them.');
+      const value = await remoteCommand(satelliteId, {
+        type: 'helperRouting.update',
+        scope: 'app',
+        revision: routing.revision,
+        ...(kind === 'reset'
+          ? { reset: {} }
+          : kind === 'cell'
+            ? { cells: [{ provider, difficulty: level, model, effort: effort || null }] }
+            : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }),
+      });
+      if (!validRouting(value)) {
+        throw new Error('The host confirmed the change but its helper presets could not be refreshed. Reload to verify.');
+      }
+      takeRouting(value);
+      if (savesPreset) {
+        const selected = value.providers[provider];
+        const saved = selected?.autoEligible ? selected.cells[level as AutoLevel]?.effective : null;
+        setModel(saved?.model ?? '');
+        setEffort(saved?.effort ?? '');
+        setCellDirty(false);
+      }
+      setNotice('Host confirmed the helper presets.');
     } catch (e) {
+      // telemetry-exempt: the remote command error is shown in Settings.
       setError(messageOf(e));
     } finally {
+      if (savesPreset) setPreviewMode(undefined);
       setBusy(false);
     }
   };
-
-  const saveRouting = (cell = false, reset = false): void => void act('Host confirmed the helper presets.', async () => {
-    if (!routing) throw new Error('Read helper presets before changing them.');
-    const value = await remoteCommand(satelliteId, {
-      type: 'helperRouting.update',
-      scope: 'app',
-      revision: routing.revision,
-      ...(reset
-        ? { reset: {} }
-        : cell
-          ? { cells: [{ provider, difficulty: level, model, effort: effort || null }] }
-          : { ...(routingChanges.auto && { auto }), ...(routingChanges.copilotAuto && { copilotAuto }) }),
-    });
-    if (!validRouting(value)) {
-      throw new Error('The host confirmed the change but its helper presets could not be refreshed. Reload to verify.');
-    }
-    takeRouting(value);
-    if (cell || reset) {
-      const selected = value.providers[provider];
-      const saved = selected?.autoEligible ? selected.cells[level as AutoLevel]?.effective : null;
-      setModel(saved?.model ?? '');
-      setEffort(saved?.effort ?? '');
-      setCellDirty(false);
-    }
-  });
 
   const providerView = routing?.providers[provider];
   const eligible = providerView?.autoEligible ? providerView : null;
@@ -154,9 +171,18 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     setModel(cell?.effective?.model ?? '');
     setEffort(cell?.effective?.effort ?? '');
     setCellDirty(false);
+    setPreviewMode(undefined);
+  };
+
+  const previewEdits = () => {
+    setCellDirty(true);
+    setPreviewMode('draft');
   };
 
   const locked = busy || !connected;
+  const preview = previewMode === 'resetting' && routing ? resetPreview(routing.providers)
+    : previewMode && selectedCell && isAutoLevel(level) ? { [provider]: { [level]: { model, effort: effort || null } } } : undefined;
+  const pendingLabel = previewMode === 'saving' || previewMode === 'resetting' ? 'Saving preview…' : preview ? 'Previewing unsaved change…' : null;
 
   return (
     <SettingsPage
@@ -174,7 +200,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
         <>
           <SettingsSection
             title="Smart routing"
-            actions={<Button disabled={locked || !routingDirty} onClick={() => saveRouting()}>Save helper options</Button>}
+            actions={<Button disabled={locked || !routingDirty} onClick={() => void saveRouting('options')}>Save helper options</Button>}
           >
             <SettingsField label="Allow automatic CLI selection" help="Let orchestrators use Smart routing for helpers.">
               <Toggle
@@ -208,6 +234,17 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
             title="Difficulty presets"
             actions={<Button kind="ghost" disabled={locked} onClick={() => setConfirmReset(true)}>Reset helper presets</Button>}
           >
+            {!satellite?.needsPairing && (
+              <SettingsBlock>
+                <HelperParetoChart providers={orderedProviders(routing.providers)} preview={preview} remoteHostName={hostName}
+                  pendingLabel={pendingLabel} copilotAuto={routing.copilotAuto}
+                  canJumpToPreset={!locked && !cellDirty}
+                  onJumpToPreset={(nextProvider, nextLevel) => {
+                    flushSync(() => chooseCell(nextProvider, nextLevel));
+                    focusHelperPreset(modelControl.current);
+                  }} />
+              </SettingsBlock>
+            )}
             <SettingsField label="CLI" htmlFor="remote-helper-cli">
               <select
                 id="remote-helper-cli"
@@ -243,11 +280,12 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                 <SettingsField label="Model" htmlFor="remote-helper-model">
                   <select
                     id="remote-helper-model"
+                    ref={modelControl}
                     aria-label="Helper model"
                     disabled={locked || !selectedCell?.editable}
                     className={`${settingsInput} w-[220px]`}
                     value={model}
-                    onChange={(e) => { setModel(e.target.value); setEffort(''); setCellDirty(true); }}
+                    onChange={(e) => { setModel(e.target.value); setEffort(''); previewEdits(); }}
                   >
                     <option value="">Choose model</option>
                     {eligible.choices.models.map((choice) => (
@@ -262,7 +300,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                     disabled={locked || !selectedCell?.editable}
                     className={`${settingsInput} w-[220px]`}
                     value={effort}
-                    onChange={(e) => { setEffort(e.target.value); setCellDirty(true); }}
+                    onChange={(e) => { setEffort(e.target.value); previewEdits(); }}
                   >
                     <option value="">CLI default</option>
                     {eligible.choices.models.find((item) => item.id === model)?.efforts.map((id) => (
@@ -271,7 +309,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                   </select>
                 </SettingsField>
                 <SettingsBlock className="flex items-center gap-2">
-                  <Button disabled={locked || !cellDirty || !model || !selectedCell?.editable} onClick={() => saveRouting(true)}>
+                  <Button disabled={locked || !cellDirty || !model || !selectedCell?.editable} onClick={() => void saveRouting('cell')}>
                     Save helper preset
                   </Button>
                   {cellDirty && (
@@ -321,7 +359,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
         description="The host replaces its helper presets with the built-in values."
         confirmLabel="Reset presets"
         onCancel={() => setConfirmReset(false)}
-        onConfirm={() => { setConfirmReset(false); saveRouting(false, true); }}
+        onConfirm={() => { setConfirmReset(false); void saveRouting('reset'); }}
       />
     </SettingsPage>
   );

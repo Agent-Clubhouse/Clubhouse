@@ -391,6 +391,8 @@ export interface PresetCellView {
 export interface PresetChoice {
   id: string;
   label: string;
+  /** Model identity reported by the CLI, for read-only benchmark matching. */
+  resolvedId?: string;
   /** Empty when the list reports no levels for the model: a cell then takes no effort, and its CLI picks. */
   efforts: string[];
 }
