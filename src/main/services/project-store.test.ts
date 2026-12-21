@@ -2044,7 +2044,7 @@ describe('Atomic write and backup recovery', () => {
 
     // Verify that rename was called (atomic move)
     expect(vi.mocked(fsp.rename)).toHaveBeenCalledWith(tempFilePath, STORE_PATH);
-    expect(tempFilePath).toMatch(/\.tmp\./);
+    expect(path.basename(tempFilePath)).toMatch(/^\.projects\.json\.tmp-\d+-\d+$/);
     expect(project.name).toBe('new-project');
     expect(project.path).toBe('/Users/me/new-project');
   });
