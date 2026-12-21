@@ -77,7 +77,7 @@ export function createPluginHookHost(deps: ManagedAgentsDeps, readBundle: (id: s
       for (const child of bundle.children) {
         if ('corrupt' in child) throw unavailable();
         if (child.kind === 'hook') result.push({ pluginId: bundle.id, constituentKey: child.constituent.key,
-          digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan, binding: context.binding,
+          digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan, sourceTexts: plan.hookReviewSourceTexts, binding: context.binding,
           target: { provider: context.provider, runtime: context.runtime.mode, platform: process.platform },
           hook: child.payload, inventory: bundle.payload.inventoryFiles, enabled: selection.enabled,
           excluded: selection.excludedConstituents.includes(child.constituent.key), current: context.fence, executionCurrent: context.current });

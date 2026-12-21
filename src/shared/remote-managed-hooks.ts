@@ -2,6 +2,9 @@ import { MANAGED_HOOK_CAPABILITIES, MANAGED_HOOK_EVENTS, type ManagedHookRequest
 
 export const HOOK_REMOTE_LIMITS = Object.freeze({ requestBytes: 4096, chunkBytes: 48 * 1024,
   replyBytes: 128 * 1024, reviewBytes: 40 * 1024 * 1024, totalBytes: 64 * 1024 * 1024, sessions: 8, ttlMs: 10 * 60 * 1000 });
+export const MANAGED_HOOK_REMOTE_CAPABILITIES = Object.freeze({ ...MANAGED_HOOK_CAPABILITIES,
+  path: '/api/v1/projects/{projectId}/agents/{agentId}/managed-hooks', chunkBytes: HOOK_REMOTE_LIMITS.chunkBytes,
+  completeContentRequired: true, unsupportedProductionTuples: true });
 export interface RemoteHookRequest {
   version: 1;
   action: 'status' | ManagedHookRequest['action'] | 'chunk';
@@ -10,7 +13,7 @@ export interface RemoteHookRequest {
 }
 export interface RemoteHookReply {
   version: 1;
-  capabilities: typeof MANAGED_HOOK_CAPABILITIES;
+  capabilities: typeof MANAGED_HOOK_REMOTE_CAPABILITIES;
   statuses?: ManagedHookStatus[];
   status?: ManagedHookStatus;
   inspection?: { id: string; size: number; sha256: string; expiresAt: number };
@@ -51,7 +54,7 @@ export function isHookStatus(v: unknown): v is ManagedHookStatus {
 }
 export function isRemoteHookReply(v: unknown): v is RemoteHookReply {
   if (!object(v) || !closed(v, ['version', 'capabilities', 'statuses', 'status', 'inspection', 'chunk', 'error']) || v.version !== 1
-    || JSON.stringify(v.capabilities) !== JSON.stringify(MANAGED_HOOK_CAPABILITIES)) return false;
+    || JSON.stringify(v.capabilities) !== JSON.stringify(MANAGED_HOOK_REMOTE_CAPABILITIES)) return false;
   const branches = ['statuses', 'status', 'inspection', 'chunk', 'error'].filter(key => v[key] !== undefined);
   if (branches.length !== 1) return false;
   if (v.statuses !== undefined) return Array.isArray(v.statuses) && v.statuses.length <= 1000 && v.statuses.every(isHookStatus);

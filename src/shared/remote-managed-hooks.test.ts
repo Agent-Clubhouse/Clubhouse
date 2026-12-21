@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isManagedHookRequest, isRemoteHookReply, isRemoteHookRequest, isHookReview, isHookFinalPlan, isHookStatus } from './remote-managed-hooks';
-import { hookInput } from '../main/services/managed-agents/__fixtures__/plugin-hooks';
+import { MANAGED_HOOK_REMOTE_CAPABILITIES, isManagedHookRequest, isRemoteHookReply, isRemoteHookRequest, isHookReview, isHookFinalPlan, isHookStatus } from './remote-managed-hooks';
 import { MANAGED_HOOK_CAPABILITIES } from './managed-hook-types';
+import { hookInput } from '../main/services/managed-agents/__fixtures__/plugin-hooks';
 
 describe('strict hook wire contract', () => {
   it('refuses paths, content, bindings, authority tokens and unknown operations in control requests', () => {
@@ -26,9 +26,11 @@ describe('strict hook wire contract', () => {
     expect(target.provider).toBe('claude-code');
   });
   it('keeps status and content surfaces distinct and rejects unbounded or open replies', () => {
-    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_CAPABILITIES, statuses: [] })).toBe(true);
-    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_CAPABILITIES, statuses: [], script: 'hidden' })).toBe(false);
-    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_CAPABILITIES, chunk: { offset: 0, data: 'A'.repeat(100000), nextOffset: 99999, complete: false } })).toBe(false);
+    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_REMOTE_CAPABILITIES, statuses: [] })).toBe(true);
+    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_CAPABILITIES, statuses: [] })).toBe(false);
+    expect(isRemoteHookReply({ version: 1, capabilities: { ...MANAGED_HOOK_REMOTE_CAPABILITIES, completeContentRequired: false }, statuses: [] })).toBe(false);
+    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_REMOTE_CAPABILITIES, statuses: [], script: 'hidden' })).toBe(false);
+    expect(isRemoteHookReply({ version: 1, capabilities: MANAGED_HOOK_REMOTE_CAPABILITIES, chunk: { offset: 0, data: 'A'.repeat(100000), nextOffset: 99999, complete: false } })).toBe(false);
     expect(isHookReview({ status: { state: 'approved' }, files: [] })).toBe(false);
     expect(isHookStatus({ state: 'approved', secretSettingId: 'forbidden' })).toBe(false);
   });

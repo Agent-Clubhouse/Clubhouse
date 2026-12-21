@@ -1,7 +1,7 @@
 /** Bounded private inspection transport. Issued content proofs are single-use and original-human scoped. */
 import { randomUUID, createHash } from 'node:crypto';
-import { HOOK_REMOTE_LIMITS, isHookReview, isRemoteHookRequest, type RemoteHookRequest, type RemoteHookReply } from '../../../shared/remote-managed-hooks';
-import { MANAGED_HOOK_CAPABILITIES, type ManagedHookRequest, type ManagedHookReview, type ManagedHookStatus } from '../../../shared/managed-hook-types';
+import { HOOK_REMOTE_LIMITS, MANAGED_HOOK_REMOTE_CAPABILITIES, isHookReview, isRemoteHookRequest, type RemoteHookRequest, type RemoteHookReply } from '../../../shared/remote-managed-hooks';
+import type { ManagedHookRequest, ManagedHookReview, ManagedHookStatus } from '../../../shared/managed-hook-types';
 
 export interface RemoteHookHost {
   status(): Promise<ManagedHookStatus[]>;
@@ -18,7 +18,7 @@ export class PluginHookRemote {
     for (const [id, row] of this.inspections) if (row.expires <= this.now()) this.inspections.delete(id);
   }
   async request(owner: string, target: string, request: RemoteHookRequest, host: RemoteHookHost, current: () => void, authority: () => void = current): Promise<RemoteHookReply> {
-    const answer = (body: Omit<RemoteHookReply, 'version' | 'capabilities'>): RemoteHookReply => ({ version: 1, capabilities: MANAGED_HOOK_CAPABILITIES, ...body });
+    const answer = (body: Omit<RemoteHookReply, 'version' | 'capabilities'>): RemoteHookReply => ({ version: 1, capabilities: MANAGED_HOOK_REMOTE_CAPABILITIES, ...body });
     if (!isRemoteHookRequest(request)) return answer({ error: 'invalid' });
     this.sweep(); current(); authority();
     if (request.action === 'status') {

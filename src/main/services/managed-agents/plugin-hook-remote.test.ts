@@ -48,7 +48,9 @@ describe('bounded target-host Annex Needs you parity', () => {
   it('advertises individual gated actions and no portable approval or implicit fallback', async () => {
     const reply = await remote.request(owner, target, { version: 1, action: 'status' }, host, current);
     expect(isRemoteHookReply(reply)).toBe(true);
-    expect(reply.capabilities).toMatchObject({ contentInspection: true, approve: 'requires_admitted_tuple', execution: 'requires_admitted_tuple', portableApproval: false, implicitMutationFallback: false });
+    expect(reply.capabilities).toMatchObject({ contentInspection: true, approve: 'requires_admitted_tuple', execution: 'requires_admitted_tuple', portableApproval: false, implicitMutationFallback: false,
+      path: '/api/v1/projects/{projectId}/agents/{agentId}/managed-hooks', chunkBytes: HOOK_REMOTE_LIMITS.chunkBytes,
+      completeContentRequired: true, unsupportedProductionTuples: true });
     expect(JSON.stringify(reply)).not.toMatch(/command|guard.js|snapshot|hostInstance|binding|\/Users\//);
   });
   it('requires complete sequential inspection and consumes the original human content proof only once', async () => {

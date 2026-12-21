@@ -44,7 +44,7 @@ import {
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
-import { canonicalExecutionPlan, canonicalInventory, hookExecutionSemantics, finalPlanReviewSnapshot, reviewInventory, reviewText, type ExecutionAdmissionBinding } from './execution-plan';
+import { canonicalExecutionPlan, canonicalInventory, inventoryBytes, hookExecutionSemantics, finalPlanReviewSnapshot, reviewInventory, reviewText, type ExecutionAdmissionBinding } from './execution-plan';
 import { nativeHookEvent, protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { composeInstructions } from '../asset-catalog/composer';
@@ -145,6 +145,8 @@ export interface CanonicalProjectionInput {
 
 export interface CanonicalProjectionPlan {
   hookReviewPlan: ManagedHookFinalPlan;
+  /** Host-only untrusted source text; never serialized into the review DTO. */
+  hookReviewSourceTexts: string[];
   summary: ManagedPluginProjectionSummary;
   blocks: ProjectedBlock[];
   skills: ProjectedSkill[];
@@ -166,6 +168,14 @@ function isValidSkillFolder(skillName: string): boolean {
   if (!skillName || skillName === '.' || skillName === '..') return false;
   if (skillName.startsWith('.') || skillName.includes('/') || skillName.includes('\\')) return false;
   return !RESERVED_SKILL_FOLDERS.has(skillName.toLowerCase());
+}
+
+/** Extract source values individually, without generated hash fields or serialized host metadata. */
+function sourceTextValues(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(sourceTextValues);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(sourceTextValues);
+  return [];
 }
 
 /**
@@ -672,7 +682,7 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     hooks: constituentReceipts.filter(c => c.constituentKind === 'hook').map(c => ({
       pluginId: c.pluginId, constituentKey: c.constituentKey, executionPlanDigest: digest,
       state: 'unapproved', registration: 'not_registered', lastInvocation: 'never', capability: 'unsupported',
-      reason: 'provider_confinement_evidence_unavailable', reviewId: null, expiresAt: null,
+      reason: 'provider_confinement_evidence_unavailable', reviewId: null as string | null, expiresAt: null as number | null,
     })),
   };
 
@@ -724,8 +734,30 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
       effectiveRuntime: target.runtime, hostWitness: 'required-host-only' },
   }, digest);
 
+  const hookReviewSourceTexts = [renderedInstructions, ...input.standaloneBlocks.flatMap(sourceTextValues),
+    ...input.standaloneMcps.flatMap(mcp => sourceTextValues(mcp.content)),
+    ...input.standaloneSkills.flatMap(skill => [skill.name, skill.content.skillName,
+      ...skill.content.files.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')])])];
+  for (const selection of input.selections) {
+    const loaded = input.loadedPlugins.get(selection.id);
+    if (!loaded || 'missing' in loaded || 'corrupt' in loaded) continue;
+    const source = loaded.payload.provenance;
+    hookReviewSourceTexts.push(loaded.name, loaded.payload.description, ...sourceTextValues(loaded.payload.sourceIntent),
+      ...sourceTextValues(loaded.payload.upstreamVersion), ...sourceTextValues([source.sourceKey, source.repositoryUrl, source.commit]),
+      ...loaded.payload.inventoryFiles.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')]));
+    for (const child of loaded.children) {
+      if ('corrupt' in child) continue;
+      hookReviewSourceTexts.push(child.name);
+      if (child.kind === 'hook' || child.kind === 'skill') {
+        const { files, ...metadata } = child.payload;
+        hookReviewSourceTexts.push(...sourceTextValues(metadata), ...files.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')]));
+      } else hookReviewSourceTexts.push(...sourceTextValues(child.payload));
+    }
+  }
+
   return {
     hookReviewPlan,
+    hookReviewSourceTexts,
     summary,
     blocks,
     skills,

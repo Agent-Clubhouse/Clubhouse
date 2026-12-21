@@ -1,6 +1,5 @@
 import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
 import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
-import { MANAGED_HOOK_CAPABILITIES } from '../../shared/managed-hook-types';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
 import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
@@ -9319,8 +9318,6 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     fileAttachments: FILE_ATTACHMENTS_CAPABILITY,
     events: { transport: 'annex-websocket', replayRequest: 'mobile:replay', queueState: 'queue_state' },
     projectManagement: PROJECT_MANAGEMENT_CAPABILITY,
-    managedHooks: { ...MANAGED_HOOK_CAPABILITIES, path: '/api/v1/projects/{projectId}/agents/{agentId}/managed-hooks',
-      chunkBytes: HOOK_REMOTE_LIMITS.chunkBytes, completeContentRequired: true, unsupportedProductionTuples: true },
     managedCreate: { version: 1 },
     createOptions: { version: 1, path: '/api/v1/mobile/projects/{projectId}/create-options' },
     agentSettings: { version: 1, path: '/api/v1/mobile/agents/{agentId}/settings' },

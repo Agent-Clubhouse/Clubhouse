@@ -1,4 +1,4 @@
-import type { RuleAssetPayload } from '../../../../shared/asset-catalog-types';
+import type { ManagedPluginProvenance, RuleAssetPayload } from '../../../../shared/asset-catalog-types';
 import type { HookTupleEvidence } from '../../../orchestrators/managed-hook-contract';
 import { HOOK_COMPOSITION_GENERATION, HOOK_RUNNER_GENERATION } from '../../../orchestrators/managed-hook-contract';
 import { canonicalHash } from '../../asset-catalog/canonical-hash';
@@ -9,19 +9,20 @@ export const TEST_HOOK_EVIDENCE: HookTupleEvidence[] = [{ provider: 'claude-code
   sourceContract: 'clubhouse', asynchronous: false, inputContract: 'closed-event-tool-name-v1', outputContract: 'decision-v1', toolDialect: 'clubhouse', toolIdentityMap: {},
   adapterGeneration: 'fixture-shim-v1', confinementGeneration: HOOK_RUNNER_GENERATION, compositionGeneration: HOOK_COMPOSITION_GENERATION,
   nativeApproval: true, mandatoryChecks: true, isolationThroughReload: true }];
-export function planHook(input: Omit<PluginHookInput, 'finalPlan'> & { finalPlan?: PluginHookInput['finalPlan'] },
-  standaloneBlocks: readonly StandaloneBlockInput[] = [], additionalPlugins: readonly LoadedPluginBundle[] = []): PluginHookInput {
+export function planHook(input: Omit<PluginHookInput, 'finalPlan' | 'sourceTexts'> & { finalPlan?: PluginHookInput['finalPlan']; sourceTexts?: PluginHookInput['sourceTexts'] },
+  standaloneBlocks: readonly StandaloneBlockInput[] = [], additionalPlugins: readonly LoadedPluginBundle[] = [],
+  source: Pick<ManagedPluginProvenance, 'repositoryUrl' | 'commit'> = {}): PluginHookInput {
   const constituent = { key: input.constituentKey, kind: 'hook' as const, assetId: 'guard-child', revision: 1, sha256: canonicalHash(input.hook) };
   const bundle: LoadedPluginBundle = { id: input.pluginId, name: 'Fixture', revision: 1, payload: {
     schemaVersion: 1, scope: { kind: 'app' }, description: '', constituents: [constituent], inventoryFiles: [...input.inventory],
-    bundleSha256: canonicalHash(input.inventory), provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'fixture',
+    bundleSha256: canonicalHash(input.inventory), provenance: { ...source, format: 'clubhouse', importerVersion: 1, sourceKey: 'fixture',
       manifestSha256: canonicalHash('manifest'), sourceSnapshotSha256: canonicalHash(input.inventory) } },
     children: [{ constituent, kind: 'hook', name: 'Guard', payload: input.hook }] };
   const plan = planManagedPluginProjection({ standaloneBlocks, standaloneSkills: [], standaloneMcps: [],
     selections: [{ id: input.pluginId, enabled: input.enabled, excludedConstituents: input.excluded ? [input.constituentKey] : [] },
       ...additionalPlugins.map(plugin => ({ id: plugin.id, enabled: true, excludedConstituents: [] as string[] }))],
     loadedPlugins: new Map<string, LoadedPluginBundle>([[input.pluginId, bundle], ...additionalPlugins.map(plugin => [plugin.id, plugin] as const)]), target: input.target, admissionBinding: input.binding });
-  return { ...input, digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan };
+  return { ...input, digest: plan.executionPlanDigest, finalPlan: plan.hookReviewPlan, sourceTexts: plan.hookReviewSourceTexts };
 }
 export function hookInput(): PluginHookInput {
   return planHook({ pluginId: 'plugin', constituentKey: 'guard', digest: { version: 1, algorithm: 'sha256', sha256: '0'.repeat(64) },

@@ -4,7 +4,7 @@ import type * as http from 'http';
 import { createLoopbackHttpServer, readLoopbackBody } from './loopback-http-server';
 import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
-import { getAgentProjectPath, getAgentOrchestrator, getAgentNonce, resolveOrchestrator, agentRegistry } from './agent-registry';
+import { getAgentProjectPath, getAgentOrchestrator, resolveOrchestrator, agentRegistry } from './agent-registry';
 import { launchAccessForChatLevel } from '../../shared/orchestration-policy';
 import { isHookCapable } from '../orchestrators';
 import { appLog } from './log-service';
@@ -30,7 +30,8 @@ const MAX_BODY_SIZE = 1024 * 1024; // 1MB
 const STUCK_PERMISSION_SCAN_INTERVAL_MS = 30_000;
 const STUCK_PERMISSION_AGE_MS = 30_000;
 
-const managedHookChannels = new HookCallbackChannelGeneration(getAgentNonce);
+const readAgentNonce = (agentId: string): string | undefined => typeof agentRegistry?.get === 'function' ? agentRegistry.get(agentId)?.nonce : undefined;
+const managedHookChannels = new HookCallbackChannelGeneration(readAgentNonce);
 /** Non-secret channel generation only. Callback credentials stay in host memory and never enter a plan. */
 export function managedHookChannelGeneration(agentId: string): string { return managedHookChannels.current(agentId); }
 let stuckScanTimer: ReturnType<typeof setInterval> | null = null;
@@ -166,7 +167,7 @@ function parseRoute(url: string): { agentId: string; eventHint?: string } | null
 
 /** Validate nonce header against expected value for the agent */
 function validateNonce(agentId: string, req: http.IncomingMessage): boolean {
-  const expectedNonce = getAgentNonce(agentId);
+  const expectedNonce = readAgentNonce(agentId);
   if (!expectedNonce || !nonceMatches(req.headers['x-clubhouse-nonce'], expectedNonce)) {
     if (!expectedNonce) {
       appLog('core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', {
@@ -416,7 +417,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
         installationDelivery.require(agentId);
         return (runtime === 'pty' || runtime === 'headless')
           && registration?.runtime === runtime && registration.projectPath === projectPath
-          && !!nonce && registration.nonce === nonce && getAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
+          && !!nonce && registration.nonce === nonce && readAgentNonce(agentId) === nonce && agentRegistry.get(agentId) === registration
           && nonceMatches(req.headers['x-clubhouse-nonce'], nonce);
       } catch {
         // telemetry-exempt: an unavailable permission admission has no event.

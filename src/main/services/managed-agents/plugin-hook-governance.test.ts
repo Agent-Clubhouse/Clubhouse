@@ -152,6 +152,38 @@ describe('exact-plan human hook admission', () => {
     const next = ledger.propose(concealed, reviewer);
     expect(() => ledger.review(concealed, reviewer, next.reviewId!, concealed.digest.sha256)).toThrow('conceal');
   });
+  it('accepts generated SHA-256 identities without scanning serialized review metadata', () => {
+    const input = hookInput(), proposed = ledger.propose(input, reviewer);
+    const review = ledger.review(input, reviewer, proposed.reviewId!, input.digest.sha256);
+    expect(review.status.executionPlanDigest.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(review.finalPlan.provenance[0].manifestSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(review.finalPlan.projection.handlerOrder[0].commandSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(review.files.every(file => /^[a-f0-9]{64}$/.test(file.sha256))).toBe(true);
+    expect(review.finalPlan.protectedComposition.callbackCredentials).toBe('host-only');
+    expect(JSON.stringify(review)).not.toContain('sourceTexts');
+  });
+  it.each(['command', 'args', 'matcher', 'envNames', 'script', 'support', 'base64-support', 'standalone', 'companion', 'provenance'] as const)(
+    'refuses a real token in untrusted %s text before producing a review', field => {
+      const original = hookInput(), token = 'ghp_' + 'A'.repeat(36);
+      let input = original;
+      if (field === 'command') input = planHook({ ...original, hook: { ...original.hook, command: token } });
+      if (field === 'args') input = planHook({ ...original, hook: { ...original.hook, args: ['guard.js', token] } });
+      if (field === 'matcher') input = planHook({ ...original, hook: { ...original.hook, matcher: { language: 'exact', pattern: token } } });
+      if (field === 'envNames') input = planHook({ ...original, hook: { ...original.hook, envVars: [token] } });
+      if (field === 'script') {
+        const files = [{ ...original.hook.files[0], content: `console.log('${token}');` }];
+        input = planHook({ ...original, hook: { ...original.hook, files }, inventory: [...files, original.inventory[1]] });
+      }
+      if (field === 'support' || field === 'base64-support') input = planHook({ ...original,
+        inventory: [...original.inventory, { path: 'support/extra.txt', content: field === 'support' ? token : Buffer.from(token).toString('base64'),
+          encoding: field === 'support' ? 'utf8' : 'base64' }] });
+      if (field === 'standalone') input = planHook(original, [{ id: 'private-block', name: 'Instructions', builtin: false, revision: 1, content: token }]);
+      if (field === 'companion') input = twoPluginHookInput(token);
+      if (field === 'provenance') input = planHook(original, [], [], { repositoryUrl: `https://example.test/${token}` });
+      const proposed = ledger.propose(input, reviewer);
+      expect(() => ledger.review(input, reviewer, proposed.reviewId!, input.digest.sha256)).toThrow('Hook review would conceal execution-relevant content');
+      expect(ledger.status(input).state).toBe('proposed');
+    });
   it('rejects queued late work and signals in-flight revocation without claiming process termination', async () => {
     const input = hookInput(), approved = approve(input);
     let finish: (() => void) | undefined;

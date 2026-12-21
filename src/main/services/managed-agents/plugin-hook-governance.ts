@@ -14,6 +14,8 @@ import { hookTimeout, hookScript, HOOK_RESOURCE_LIMITS } from './plugin-hook-run
 export interface PluginHookInput {
   pluginId: string; constituentKey: string;
   finalPlan: ManagedHookFinalPlan;
+  /** All selected source text from the canonical planner, held only on the host. */
+  sourceTexts: readonly string[];
   digest: ExecutionPlanDigest; binding: ExecutionAdmissionBinding;
   target: { provider: string; runtime: string; platform: string };
   hook: HookAssetPayload; inventory: readonly SkillFile[];
@@ -92,7 +94,6 @@ export class PluginHookGovernance {
   review(input: PluginHookInput, reviewer: string, id: string, digest: string): ManagedHookReview {
     const row = this.pinned(input, reviewer, id, digest);
     if (row.state === 'approved') throw new Error('Hook is already approved; revoke before requesting a new review.');
-    if (!validatePayload('hook', input.hook).ok) throw new Error('Hook content cannot be reviewed safely. Clean and re-import the bundle.');
     if (!isHookFinalPlan(input.finalPlan) || input.finalPlan.digestContext.proposed.sha256 !== input.digest.sha256
       || input.finalPlan.target.provider !== input.target.provider || input.finalPlan.target.runtime !== input.target.runtime
       || input.finalPlan.target.platform !== input.target.platform) throw new Error('Complete final hook execution plan is unavailable. Preview again.');
@@ -103,13 +104,17 @@ export class PluginHookGovernance {
         throw new Error('Hook supporting content differs from its complete bundle inventory.');
       }
     }
-    const visible = [JSON.stringify(input.finalPlan), JSON.stringify(input.hook), ...input.inventory.map(file => `${file.path}\n${inventoryBytes(file).toString('utf8')}`)];
-    if (visible.some(text => containsSecretToken(text) || redactSecretValues(text) !== text
-      || /\/(?:Users|home|private|var|tmp)\/|[A-Za-z]:[\\/]|file:\/\//.test(text))) {
+    const hook = input.hook;
+    const visible = [hook.command ?? '', ...(hook.args ?? []), hook.matcher?.pattern ?? '', hook.matcher?.dialect ?? '',
+      hook.sourceEvent, ...(hook.envVars ?? []), ...input.inventory.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')])];
+    // Scan raw source values, not digest-bearing DTOs or host-generated contracts/metadata.
+    if ([...visible, ...input.sourceTexts].some(text => containsSecretToken(text) || redactSecretValues(text) !== text)
+      || visible.some(text => /\/(?:Users|home|private|var|tmp)\/|[A-Za-z]:[\\/]|file:\/\//.test(text))) {
       throw new Error('Hook review would conceal execution-relevant content. Clean and re-import the bundle.');
     }
+    if (!validatePayload('hook', input.hook).ok) throw new Error('Hook content cannot be reviewed safely. Clean and re-import the bundle.');
     // No truncation: a large review uses the bounded content channel and must display the complete payload.
-    const hook = input.hook, tuple = this.eligible(input);
+    const tuple = this.eligible(input);
     const review: ManagedHookReview = {
       finalPlan: { ...structuredClone(input.finalPlan), digestContext: { previous: row.previousDigest, proposed: input.digest } },
       status: this.status(input), event: hook.event, cadence: hook.event,
