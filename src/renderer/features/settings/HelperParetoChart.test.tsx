@@ -309,19 +309,21 @@ describe('HelperParetoChart (#6101)', () => {
   const noEffortMetadata: string[] = [];
   it.each([
     { scenario: 'a live list without effort metadata', builtinModel: sonnet, choiceId: sonnet, customEfforts: noEffortMetadata, builtinEfforts: noEffortMetadata, available: true },
-    { scenario: 'an unlisted Claude family alias', builtinModel: 'sonnet', choiceId: 'claude-sonnet-5-5', customEfforts: ['high'], builtinEfforts: ['high'], available: true },
-    { scenario: 'a Claude family choice that rejects the effort', builtinModel: 'sonnet', choiceId: 'claude-sonnet-5-5', customEfforts: ['high'], builtinEfforts: ['low'], available: false },
+    { scenario: 'an unlisted Claude alias whose family choice advertises only low', builtinModel: 'sonnet', choiceId: 'claude-sonnet-5-5', customEfforts: ['high'], builtinEfforts: ['low'], available: true },
+    { scenario: 'an unlisted Claude alias with no family choice', builtinModel: 'sonnet', choiceId: '', customEfforts: ['high'], builtinEfforts: noEffortMetadata, available: true },
+    { scenario: 'a listed Claude alias whose choice rejects medium', builtinModel: 'sonnet', choiceId: 'sonnet', customEfforts: ['high'], builtinEfforts: ['low'], available: false },
   ])('previews the built-in with $scenario', ({ builtinModel, choiceId, customEfforts, builtinEfforts, available }) => {
-    const models = [{ id: opus, label: 'Opus', efforts: customEfforts }, { id: choiceId, label: 'Sonnet', efforts: builtinEfforts }];
+    const models = [{ id: opus, label: 'Opus', efforts: customEfforts }];
+    if (choiceId) models.push({ id: choiceId, label: 'Sonnet', efforts: builtinEfforts });
     const inputs: Providers = [[claude, provider({ medium: preset(opus, 'high', {
-      source: 'custom', custom: { model: opus, effort: 'high' }, builtin: { model: builtinModel, effort: 'high' },
+      source: 'custom', custom: { model: opus, effort: 'high' }, builtin: { model: builtinModel, effort: 'medium' },
     }) }, { choices: { source: 'live', asOf: null, models } })]];
-    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40))}
+    render(<HelperParetoChart providers={inputs} catalog={catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40, { effort: 'medium' }))}
       preview={{ [claude]: { medium: null } }} />);
     showData();
     const previewed = row(claude, 'medium');
     expect(previewed).toHaveTextContent('Pending preview');
-    expect(previewed).toHaveTextContent(available ? `Effective: ${builtinModel} · high` : 'Effective: Unavailable');
+    expect(previewed).toHaveTextContent(available ? `Effective: ${builtinModel} · medium` : 'Effective: Unavailable');
     if (builtinModel === 'sonnet') expect(previewed).toHaveTextContent('Unbenchmarked');
     else expect(previewed).toHaveTextContent('40%');
   });

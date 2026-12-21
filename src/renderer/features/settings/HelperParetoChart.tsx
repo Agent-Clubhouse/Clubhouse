@@ -5,7 +5,7 @@ import {
   type AutoLevel, type PresetCell, type PresetCellView, type PresetChoice, type ProviderRoutingView,
 } from '../../../shared/helper-routing';
 import {
-  BUNDLED_BENCHMARK_CATALOG, buildParetoView, parseStructuredModelIdentity, tierComparisons,
+  BUNDLED_BENCHMARK_CATALOG, buildParetoView, tierComparisons,
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
   type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
@@ -61,13 +61,11 @@ function isBuiltinAvailable(provider: string, builtin: PresetCell | null, choice
   if (listed || provider !== 'claude-code') return !!listed && permitsEffort(listed);
 
   const base = builtin.model.replace(/\[1m\]$/i, '').toLowerCase();
+  // Claude accepts its family aliases even when the catalog has no entry to verify their effort.
+  if (/^(opus|sonnet|haiku|fable)$/.test(base)) return true;
   const resolved = models.find(({ id, resolvedId }) => id.toLowerCase() === base
     || (typeof resolvedId === 'string' && resolvedId.toLowerCase() === base));
-  if (resolved) return permitsEffort(resolved);
-  if (!/^(opus|sonnet|haiku|fable)$/.test(base)) return false;
-  // Family availability is separate from benchmark identity. Only a reported resolution can identify a specific run.
-  return models.some((choice) => permitsEffort(choice) && [choice.id, choice.resolvedId].some((id) =>
-    typeof id === 'string' && parseStructuredModelIdentity(id)?.family === `claude-${base}`));
+  return !!resolved && permitsEffort(resolved);
 }
 
 function benchmarkInput(provider: string, view: ProviderRoutingView): ParetoProviderInput {
