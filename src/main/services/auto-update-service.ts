@@ -1,3 +1,4 @@
+import { APP_UPDATE_CHECK_INTERVAL_MS as CHECK_INTERVAL_MS } from './update-check-intervals';
 import { every } from './timing';
 import { app, BrowserWindow, shell } from 'electron';
 import * as https from 'https';
@@ -27,7 +28,6 @@ const UPDATE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/u
 const PREVIEW_UPDATE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/updates/v2/preview.json';
 const HISTORY_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/updates/v2/history.json';
 const SQUIRREL_BASE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/squirrel';
-const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const MAX_HISTORY_VERSIONS = 5;
 const MAX_HISTORY_MONTHS = 3;
 const RETRY_COUNT = 3;

@@ -1,13 +1,24 @@
+import { tel } from '../telemetry/facade';
+
 /** Largest delay Node can represent without overflowing to a one millisecond timer. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** An interval whose callback retains native setInterval error propagation. */
-export function every(callback: () => void, intervalMs: number, options: { unref?: boolean } = {}) {
+export function every(callback: () => void | Promise<unknown>, intervalMs: number,
+  options: { unref?: boolean; onError?: (err: unknown) => void } = {}) {
   let timer: ReturnType<typeof setInterval> | undefined;
   return {
     start(): void {
       if (timer !== undefined) return;
-      timer = setInterval(callback, intervalMs);
+      timer = setInterval(() => {
+        const result = callback();
+        if (result && typeof result.then === 'function') {
+          void result.then(undefined, (err: unknown) => {
+            if (options.onError) options.onError(err);
+            else tel.exception(err, { origin: 'main', handled: true });
+          });
+        }
+      }, intervalMs);
       if (options.unref !== false) timer.unref?.();
     },
     stop(): void {

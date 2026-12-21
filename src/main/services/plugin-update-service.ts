@@ -1,3 +1,4 @@
+import { PLUGIN_UPDATE_CHECK_INTERVAL_MS as CHECK_INTERVAL_MS } from './update-check-intervals';
 import { every } from './timing';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -28,7 +29,6 @@ import { ATTR } from '../../shared/telemetry/attributes';
 // Config
 // ---------------------------------------------------------------------------
 
-const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours (same as app updates)
 const STARTUP_DELAY_MS = 60_000; // 1 minute after startup
 
 // ---------------------------------------------------------------------------
