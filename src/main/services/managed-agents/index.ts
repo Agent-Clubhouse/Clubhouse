@@ -20,6 +20,7 @@ import { readAgentHoldsActionForDisplay, agentHoldsAction } from '../agent-grant
 import { onOrchestrationGateChange } from '../clubhouse-mcp/orchestration-gate';
 import type { ManagedAgentSetup, ManagedAgentStatus, ManagedMcpProblem, ManagedPlainChoice, ManagedPlainPreview, ManagedRunningSnapshot } from '../../../shared/managed-agents-types';
 import { createManagedAgentsService, ManagedError, type ManagedAgentsService } from './service';
+import { pluginConsumerFence } from './plugin-consumer-fence';
 import { createManagedStateStore, managedStateDir } from './state-store';
 import { ensureBuiltinsOnceFor } from './builtins-once';
 import { queueManagedExcludes } from './git-excludes';
@@ -39,6 +40,7 @@ import {
   builtinSkillStatus,
   deliverManagedSetup,
   managedSettingsRows,
+  managedGrantedSkillIds,
   mcpServersOf,
   quickManagedLaunch,
   removeManagedClaudeExcludes,
@@ -76,8 +78,10 @@ export function managedAgents(): ManagedAgentsService {
       listAgents: (projectPath) => agentConfig.peekDurableConfigs(projectPath),
       listProjectsChecked: async (options) => {
         const { projects, readable } = await projectStore.peekProjectsChecked(options);
-        return { projects: projects.map((p) => ({ path: p.path, name: p.displayName || p.name })), readable };
+        return { projects: projects.map((p) => ({ id: p.id, path: p.path, name: p.displayName || p.name })), readable };
       },
+      pluginGrantedSkillIds: managedGrantedSkillIds,
+      pluginConsumerFence: () => pluginConsumerFence(() => projectStore.peekProjectsChecked({ strict: true })),
       listAgentsChecked: (projectPath, options) => agentConfig.peekDurableConfigsChecked(projectPath, options),
       getAgent: (projectPath, agentId) => agentConfig.getDurableConfig(projectPath, agentId),
       setManagedSetup: (projectPath, agentId, setup, precondition) => precondition
@@ -333,7 +337,7 @@ export async function activationFor(projectPath: string, agentId: string) {
   const running = system.isAgentRunning(agentId);
   const report = running ? getAgentRuntime(agentId)?.getProviderReport?.() : undefined;
   return managedActivationFor({
-    service: managedAgents(), agent, running, effectiveProvider: provider.id, materialized: delivered.get(agentId),
+    service: managedAgents(), agent, running, projectPath, effectiveProvider: provider.id, materialized: delivered.get(agentId),
     deliveryFailed: failedDeliveries.has(agentId), mcpProblems: mcpProblems.get(agentId), report,
   });
 }

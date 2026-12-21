@@ -13,6 +13,8 @@ import { validateExecutionPolicy } from '../../../shared/execution-policy';
  */
 import { managedPluginSelections, supportedManagedSetupVersion } from '../../../shared/managed-agents-types';
 import type { PluginSnapshot } from './plugin-import';
+import { createPluginLifecycle } from './plugin-lifecycle';
+import { withCodexHelperNote } from './codex-helper-note';
 import { nameIssues } from '../asset-catalog/validation';
 import { ACCESS_LEVELS, accessLabel, isAccessLevel, withAccess } from '../../../shared/agent-access';
 import { agentAccess, getDefaultAccess, getPermissionMode } from '../free-agent-settings';
@@ -133,12 +135,15 @@ export interface ManagedAgentsDeps {
   getAgent(projectPath: string, agentId: string): Promise<DurableAgentConfig | null>;
   setManagedSetup(projectPath: string, agentId: string, setup: ManagedAgentSetup | null, precondition?: import('../agent-config').ManagedSetupCommitPrecondition): Promise<void>;
   isRunning(agentId: string): boolean;
+  /** Synchronous host-only witness over complete consumer, registry, library and policy sources. */
+  pluginConsumerFence?(): (() => void) | Promise<() => void>;
+  pluginGrantedSkillIds?(agent: DurableAgentConfig): readonly string[];
   /** Called after anything that may change what an agent gets, so the UI can refresh. */
   onChanged?(): void;
   /** Called after an agent stops being managed, to remove what Clubhouse added to its folder for itself. Never throws. */
   onUnmanaged?(projectPath: string, agent: DurableAgentConfig): Promise<void>;
   /** Like listProjects, saying whether the list could be read. Retired built-ins are removed only when it could (D99). */
-  listProjectsChecked?(options?: { strict?: boolean }): Promise<{ projects: Array<{ path: string; name: string }>; readable: boolean }>;
+  listProjectsChecked?(options?: { strict?: boolean }): Promise<{ projects: Array<{ path: string; name: string; id?: string }>; readable: boolean }>;
   /** Like listAgents, saying whether the project's agents could be read (D99). `strict` takes only the complete saved file. */
   listAgentsChecked?(projectPath: string, options?: { strict?: boolean }): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }>;
   /** Set an agent's own helper template, when a retired built-in template it names becomes a copy (D99). */
@@ -334,7 +339,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
   }
 
   async function inertSummary(entry: CatalogEntry): Promise<InertManagedPartSummary> {
-    const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id))
+    const templatesUsing = new Set((await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => t.id));
+    const usedBy = (await managedAgents()).filter(({ agent }) => agent.managed?.plugins?.some(p => p.id === entry.id) || !!agent.managed?.templateId && templatesUsing.has(agent.managed.templateId))
       .map(({ projectPath, projectName, agent }) => ({ projectPath, projectName, agentId: agent.id, agentName: agent.name, color: agent.color, running: deps.isRunning(agent.id) }));
     const templates = (await allTemplates()).filter(t => t.setup.plugins?.some(p => p.id === entry.id)).map(t => ({ id: t.id, name: t.name }));
     const head = entry.revisions.find(r => r.revision === entry.headRevision)!;
@@ -350,6 +356,12 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       projection: head.projection,
       usedBy,
       templates,
+      ...(entry.kind === 'plugin' && { compatibility: Object.values(planManagedPluginProjectionMatrix({
+        standaloneBlocks: [], standaloneSkills: [], standaloneMcps: [],
+        selections: [{ id: entry.id, enabled: true, excludedConstituents: [] }],
+        loadedPlugins: new Map([[entry.id, await readPluginBundle(entry.id)]]), projectId: entry.owner.kind === 'project' ? entry.owner.projectId : undefined,
+        estimatedBudget: true,
+      })).map(plan => plan.summary) }),
       inert: true as const,
       activation: entry.kind === 'plugin' ? ('skills_and_always_on_rules_only' as const) : ('unavailable' as const),
       remoteCapability: {
@@ -361,13 +373,14 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     };
   }
 
-  async function readPluginBundle(id: string): Promise<LoadedPluginEntry> {
+  async function readPluginBundle(id: string, revision?: number): Promise<LoadedPluginEntry> {
     const index = await catalog.read();
     const entry = index.assets[id];
     if (!entry || entry.deletedAt || entry.kind !== 'plugin') return { missing: true };
+    const selectedRevision = revision ?? entry.headRevision;
     let payload: ManagedPluginPayload;
     try {
-      payload = await catalog.readRevision(entry.id, entry.headRevision) as ManagedPluginPayload;
+      payload = await catalog.readRevision(entry.id, selectedRevision) as ManagedPluginPayload;
     } catch {
       // telemetry-exempt: corrupt catalog revision fails closed without leaking host paths
       return { corrupt: true, message: 'Plugin revision payload is unreadable or corrupt.' };
@@ -395,7 +408,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         children.push({ constituent, corrupt: true, message: `Pinned constituent "${constituent.key}" payload is unreadable.` });
       }
     }
-    return { id: entry.id, name: entry.name, revision: entry.headRevision, payload, children };
+    return { id: entry.id, name: entry.name, revision: selectedRevision, payload, children };
   }
 
   async function loadProjectionInputs(
@@ -897,7 +910,26 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     }
   }
 
+  const lifecycle = createPluginLifecycle({ deps, templates: allTemplates, readBundle: readPluginBundle,
+    inputs: async (setup, agent) => {
+      const live = await liveEntries(), inputs = await loadProjectionInputs(setup, live);
+      for (const id of agent ? deps.pluginGrantedSkillIds?.(agent) ?? [] : []) {
+        if (inputs.standaloneSkills.some(skill => skill.id === id)) continue;
+        const entry = live[id];
+        if (!entry || entry.kind !== 'skill') throw new ManagedError('failed', 'Granted skill evidence is unavailable.');
+        const head = await readHead(entry);
+        const content = head.content;
+        if (content.kind !== 'skill') throw new ManagedError('failed', 'Granted skill evidence is unavailable.');
+        if (inputs.standaloneSkills.some(skill => skill.content.skillName.toLowerCase() === content.skillName.toLowerCase())) continue;
+        inputs.standaloneSkills.push({ id, name: entry.name, revision: entry.headRevision, builtin: entry.source.kind === 'builtin', content });
+      }
+      return inputs;
+    },
+    render: (agent, projectPath, text, provider) => withCodexHelperNote(replaceManagedWildcards(text, buildWildcardContext(agent, projectPath)), agent, provider), changed });
+
   const api = {
+    ...lifecycle,
+    isRunning: deps.isRunning,
     /** Selected committed head metadata, without payload reads or ordinary content/global settings paths. */
     openSetupMetadataForDisplay: () => catalog.openMetadataForDisplay(),
     async latestRestartReceipt(agentId: string): Promise<ManagedRestartReceipt | null> {
@@ -994,32 +1026,11 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       return matches;
     },
 
-    /** Reuse admission must prove absence of consumers, never infer it from a partial display scan. */
+    /** Exact reuse verifies the entire composite consumer inventory, even though no bytes change. */
     async pluginReuseFingerprint(id: string): Promise<string> {
-      const unavailable = () => new ManagedError('failed', 'Plugin consumer state is unavailable. Import an independent disabled copy instead.');
-      if (!deps.listProjectsChecked || !deps.listAgentsChecked) throw unavailable();
-      try {
-        const registered = await deps.listProjectsChecked({ strict: true });
-        if (!registered.readable) throw unavailable();
-        const consumers: Array<{ projectPath: string; selections: Array<{ agentId: string; plugins: ReturnType<typeof managedPluginSelections> }> }> = [];
-        for (const project of registered.projects) {
-          const read = await deps.listAgentsChecked(project.path, { strict: true });
-          if (!read.readable) throw unavailable();
-          const selections: Array<{ agentId: string; plugins: ReturnType<typeof managedPluginSelections> }> = [];
-          for (const agent of read.agents) {
-            if (agent.disposedAt || !agent.managed) continue;
-            const setup = withClubhouseSetup(agent.managed);
-            selections.push({ agentId: agent.id, plugins: setup.plugins ?? [] });
-            if (setup.plugins?.some(p => p.id === id)) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
-          }
-          consumers.push({ projectPath: project.path, selections });
-        }
-        const templates = await allTemplates();
-        if (templates.some(t => t.setup.plugins?.some(p => p.id === id))) throw new ManagedError('in_use', 'Re-import into a referenced shared plugin is unavailable. Import an independent disabled copy.');
-        return canonicalHash({ projects: registered.projects, consumers, templates: templates.map(t => ({ id: t.id, plugins: managedPluginSelections(t.setup.plugins) })) });
-      } catch (error) { // telemetry-exempt: unknown consumer evidence refuses reuse without exposing host paths or parser details
-        if (error instanceof ManagedError && error.code === 'in_use') throw error;
-        throw unavailable();
+      try { return (await lifecycle.pluginConsumers(id)).digest; }
+      catch { // telemetry-exempt: strict inventory failure is a safe refusal without host data
+        throw new ManagedError('failed', 'Plugin consumer state is unavailable. Repair the evidence and preview again.');
       }
     },
 
@@ -1649,7 +1660,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // Refused whole when a setting isn't one the setting takes, before anything is compared or written.
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
-      if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) throw new ManagedError('not_permitted', 'Plugin selection pushes require the composite lifecycle review in Phase 2. Edit the inert template selections through saveTemplate.');
+      if (current.setup.plugins?.length && edited.setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve template plugin selections.');
       await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
       const live = await liveEntries();
       const label = await templateLabeler();
@@ -1705,7 +1716,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // Checked before any agent is written, so a bad setting never leaves agents half-updated.
       const next = { ...withClubhousePartIn(edited), settings: checkTemplateSettings(edited.settings) };
       const current = await api.getTemplate(id);
-      if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) throw new ManagedError('not_permitted', 'Plugin selection pushes require the composite lifecycle review in Phase 2. Edit the inert template selections through saveTemplate.');
+      if (current.setup.plugins?.length && edited.setup.plugins === undefined) throw new ManagedError('invalid', 'Explicitly preserve template plugin selections.');
       const nextPlugins = await checkedPluginSelections(next.setup.plugins, current.source?.projectId);
       const live = await liveEntries();
       // Every part the edit names must still exist, as its kind.
@@ -1741,6 +1752,26 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
           opts.checkSettingsAccess(target, agent, pushSettings(agent, before, next.settings, changes));
         }
       }
+      for (const target of agents) {
+        const agent = await deps.getAgent(target.projectPath, target.agentId);
+        if (!agent?.managed || agent.managed.templateId !== id) continue;
+        const { changes, before } = plan.forAgent(agent, target.projectPath);
+        const applicable = changes.filter(change => pushApplies(change, agent, changes, next.settings, label, target.projectPath));
+        if (!applicable.some(change => change.kind === 'setting' && change.key === 'plugins')) continue;
+        let projected = { ...agent.managed };
+        for (const change of applicable) {
+          if (change.kind === 'add') {
+            const key = change.part === 'block' ? 'blocks' : change.part === 'skill' ? 'skills' : 'mcps';
+            projected = { ...projected, [key]: [...projected[key], change.id] };
+          } else if (change.kind === 'remove') projected = replaceIn(projected, change.id, null);
+          else if (change.kind === 'setting' && change.key === 'plugins') projected = { ...projected, plugins: nextPlugins };
+        }
+        const settings = pushSettings(agent, before, next.settings, changes);
+        const providerId = settings.orchestrator ?? await deps.resolveProvider?.(target.projectPath, agent.orchestrator) ?? agent.orchestrator;
+        const project = (await deps.listProjects()).find(item => item.path === target.projectPath);
+        await api.checkSetup(projected, { providerId, projectId: project?.id,
+          renderInstructions: text => replaceManagedWildcards(text, buildWildcardContext(agent, target.projectPath)) });
+      }
       opts?.checkTemplateWrite?.();
       const settingsOut: TemplatePushResult[] = [];
       const reached: PushedAgent[] = [];
@@ -1769,6 +1800,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
             if (!list.includes(change.id)) list.push(change.id);
           } else if (change.kind === 'remove') {
             setup = replaceIn(setup, change.id, null);
+          } else if (change.kind === 'setting' && change.key === 'plugins') {
+            setup = { ...setup, plugins: nextPlugins };
           }
         }
         try {
@@ -2188,10 +2221,10 @@ function stillWanted(missed: MissedChange, entry: MissedPush, { next, nameOf, la
     if (listOf({ version: 1, ...next.setup }, missed.part).includes(missed.id) !== missed.add) return null;
     return { kind: missed.add ? 'add' : 'remove', part: missed.part, id: missed.id, name: nameOf(missed.id) };
   }
-  const value = flattenSettings(next.settings)[missed.key];
+  const value = missed.key === 'plugins' ? next.setup.plugins ?? [] : flattenSettings(next.settings)[missed.key];
   if (JSON.stringify(value ?? null) !== JSON.stringify(missed.value)) return null;
   const grant = missed.key.startsWith('grants.') ? grantByKey(next.settings, missed.key) ?? grantByKey({ grants: entry.grants }, missed.key) : undefined;
-  return { kind: 'setting', key: missed.key, from: missed.from, to: label(missed.key, value), ...(grant && { label: grantChangeLabel(grant) }) };
+  return { kind: 'setting', key: missed.key, from: missed.from, to: missed.key === 'plugins' ? JSON.stringify(value) : label(missed.key, value), ...(grant && { label: grantChangeLabel(grant) }) };
 }
 
 /** The edit's changes, plus what this agent is still without from earlier pushes and still lacks. */
@@ -2225,7 +2258,7 @@ function missedFrom(own: AgentPush, agent: DurableAgentConfig, projectPath: stri
     // What follows a model change is worked out again from that change; order is never pushed.
     if (c.kind === 'order' || (c.kind === 'setting' && c.followsModel) || !pushApplies(c, agent, own.changes, next, label, projectPath)) continue;
     if (c.kind !== 'setting') { changes.push({ part: c.part, id: c.id, add: c.kind === 'add' }); continue; }
-    changes.push({ key: c.key, from: c.from, value: values[c.key] ?? null });
+    changes.push({ key: c.key, from: c.from, value: c.key === 'plugins' ? JSON.parse(c.to) : values[c.key] ?? null });
     const gone = c.key.startsWith('grants.') && values[c.key] === undefined ? grantByKey(own.before, c.key) : undefined;
     if (gone) grants.push(gone);
   }
@@ -2246,6 +2279,7 @@ export function diffTemplates(
     for (const id of after) if (!before.includes(id)) changes.push({ kind: 'add', part: kind, id, name: nameOf(id) });
     for (const id of before) if (!after.includes(id)) changes.push({ kind: 'remove', part: kind, id, name: nameOf(id) });
   }
+  if (canonicalHash(current.setup.plugins ?? []) !== canonicalHash(next.setup.plugins ?? [])) changes.push({ kind: 'setting', key: 'plugins', label: 'Managed plugins', from: JSON.stringify(current.setup.plugins ?? []), to: JSON.stringify(next.setup.plugins ?? []) });
   const shared = next.setup.blocks.filter((id) => current.setup.blocks.includes(id));
   const sharedBefore = current.setup.blocks.filter((id) => next.setup.blocks.includes(id));
   if (shared.join('\n') !== sharedBefore.join('\n')) changes.push({ kind: 'order' });
@@ -2264,6 +2298,7 @@ function applies(change: ManagedTemplateChange, agent: DurableAgentConfig, label
   if (change.kind === 'add') return !listOf(setup, change.part).includes(change.id);
   if (change.kind === 'remove') return listOf(setup, change.part).includes(change.id);
   if (change.kind === 'order') return false;
+  if (change.key === 'plugins') return JSON.stringify(setup.plugins ?? []) !== change.to;
   // Back to no level: the agent goes to the Default access, so one already there doesn't change.
   if (change.key === 'access' && change.to === label('access', undefined)) return agentAccess(agent, projectPath) !== getDefaultAccess();
   // A permission is compared with what the agent's template layer sets, not with the person's own change over it (#2971).

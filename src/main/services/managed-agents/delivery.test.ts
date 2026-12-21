@@ -280,6 +280,20 @@ afterEach((context) => {
 });
 
 describe('deliverManagedSetup', () => {
+  it.each(['legacyInstructionsFile', 'configDir'] as const)('resolves known-empty plugin evidence when a minimal provider omits %s', async field => {
+    const minimal = provider({}, 'copilot-cli');
+    const conventions: Partial<OrchestratorProvider['conventions']> = minimal.conventions;
+    delete conventions[field];
+    agent.managed = { version: 1, blocks: [], skills: [], mcps: [] };
+    const resolved = await resolveManagedSetup(service, agent.managed, agent, { projectPath: project, provider: minimal });
+    expect(resolved.pluginProjection).toMatchObject({ target: { provider: minimal.id }, plugins: [], blocked: false });
+    expect(resolved.pluginProjection?.antigravityBudget?.fits).toBe(true);
+    agent.managed = { ...agent.managed, version: 2, plugins: [{ id: 'missing-plugin', enabled: true, excludedConstituents: [] }] };
+    await expect(resolveManagedSetup(service, agent.managed, agent, { projectPath: project, provider: minimal })).rejects.toMatchObject({
+      code: 'plugin_projection_blocked', message: 'Managed plugin delivery requires complete provider projection conventions.',
+    });
+  });
+
   it('writes exactly the blocks in order with wildcards filled, and nothing else', async () => {
     const rules = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'Work on @@StandbyBranch.' } }));
     agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity, rules.id], skills: [], mcps: [] };

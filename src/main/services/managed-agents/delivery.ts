@@ -1,3 +1,5 @@
+import { compatibilityReceipt } from './compatibility';
+import { delivered, failedDeliveries } from './delivery-records';
 import { managedPluginSelections } from '../../../shared/managed-agents-types';
 import { installationDelivery, type InstallationLaunch } from '../mcp-installations/launch-plan';
 import { assertRemoteManagementAuthority } from '../remote-management-authority';
@@ -83,9 +85,9 @@ interface Resolved {
    * installs to the same folder (#3344, like D75): the person's skill wins.
    */
   grantedSkipped?: Array<{ name: string; folder: string; keptName: string }>;
-  /** Canonical projection summary when the setup includes managed plugin selections (#6004). */
+  /** Canonical desired projection, including known-empty plugin selections (#6004). */
   pluginProjection?: ManagedPluginProjectionSummary;
-  /** Content-addressed digest of the canonical projection plan when plugins are present. */
+  /** Content-addressed digest of the resolved canonical projection plan. */
   executionPlanDigest?: ExecutionPlanDigest;
   /** Opaque plan digest hex string included in setupFingerprint when any plugin is enabled. */
   pluginPlan?: string;
@@ -138,64 +140,71 @@ async function resolveSetup(
     out.mcps.push({ id, name: head.entry.name, revision: head.entry.headRevision, builtin: head.entry.source.kind === 'builtin', content: head.content, droppedEnvValues: head.droppedEnvValues });
   }
   const plugins = setup.plugins ?? [];
-  if (plugins.length > 0) {
-    const loadedPlugins = new Map<string, LoadedPluginEntry>();
-    for (const selection of plugins) {
-      if (!loadedPlugins.has(selection.id)) {
-        loadedPlugins.set(selection.id, service.readPluginBundle ? await service.readPluginBundle(selection.id) : { missing: true });
-      }
+  // A resolved managed setup has known desired evidence even after its final plugin is removed.
+  const loadedPlugins = new Map<string, LoadedPluginEntry>();
+  for (const selection of plugins) {
+    if (!loadedPlugins.has(selection.id)) {
+      loadedPlugins.set(selection.id, service.readPluginBundle ? await service.readPluginBundle(selection.id) : { missing: true });
     }
-    const projectId = service.projectIdForPath
-      ? await service.projectIdForPath(opts?.projectPath ?? '', agent?.worktreePath)
-      : undefined;
-    const targetProvider = opts?.provider?.id ?? agent?.orchestrator ?? 'claude-code';
-    const renderInstructions = opts?.projectPath && agent
-      ? (raw: string) => withCodexHelperNote(replaceManagedWildcards(raw, wildcardContextFor(opts.projectPath!, agent)), agent, targetProvider)
-      : undefined;
-    const plan = planManagedPluginProjection({
-      standaloneBlocks: out.blocks,
-      standaloneSkills: out.skills,
-      standaloneMcps: out.mcps,
-      selections: plugins,
-      loadedPlugins,
-      target: {
-        provider: targetProvider,
-        ...(opts?.provider && {
-          conventions: {
-            instructionsFile: instructionsFileRel(opts.provider),
-            skillsRoot: skillsFolderOf(opts.provider.conventions),
-          },
-        }),
-      },
-      projectId,
-      ...(renderInstructions && { renderInstructions }),
-    });
-    out.blocks = plan.blocks;
-    out.skills = plan.skills;
-    // Bundled plugin MCPs never enter out.mcps in Phase 1B.
-    out.mcps = plan.mcps;
-    out.pluginProjection = plan.summary;
-    out.executionPlanDigest = plan.executionPlanDigest;
-    // Canonical plugin plan identity independent of worktree wildcard expansion or provider conventions,
-    // so deliverManagedSetup and statusFor/resolveSetupForStatus always compute identical fingerprints (#6004).
-    const enabledPlugins = plan.summary.plugins.filter((p) => p.enabled);
-    if (enabledPlugins.length > 0) {
-      out.pluginPlan = canonicalHash(enabledPlugins.map((p) => ({
-        id: p.id,
-        revision: p.revision,
-        bundleSha256: p.bundleSha256,
-        excludedConstituents: p.excludedConstituents,
-        constituents: plan.summary.constituents
-          .filter((c) => c.pluginId === p.id)
-          .map((c) => ({
-            key: c.constituentKey,
-            assetId: c.constituentAssetId,
-            revision: c.constituentRevision,
-            sha256: c.sha256,
-            selected: c.selected,
-          })),
-      })));
-    }
+  }
+  const projectId = service.projectIdForPath
+    ? await service.projectIdForPath(opts?.projectPath ?? '', agent?.worktreePath)
+    : undefined;
+  const targetProvider = opts?.provider?.id ?? agent?.orchestrator ?? 'claude-code';
+  const renderInstructions = opts?.projectPath && agent
+    ? (raw: string) => withCodexHelperNote(replaceManagedWildcards(raw, wildcardContextFor(opts.projectPath!, agent)), agent, targetProvider)
+    : undefined;
+  const conventions = opts?.provider?.conventions;
+  const completeProjectionConventions = conventions && typeof conventions.configDir === 'string'
+    && typeof conventions.legacyInstructionsFile === 'string'
+    && (typeof conventions.skillsRoot === 'string' || typeof conventions.skillsDir === 'string');
+  if (opts?.provider && !completeProjectionConventions && plugins.length > 0) {
+    throw new ManagedStartRefused('plugin_projection_blocked', 'Managed plugin delivery requires complete provider projection conventions.');
+  }
+  const plan = planManagedPluginProjection({
+    standaloneBlocks: out.blocks,
+    standaloneSkills: out.skills,
+    standaloneMcps: out.mcps,
+    selections: plugins,
+    loadedPlugins,
+    target: {
+      provider: targetProvider,
+      runtime: resolveRuntimeMode(targetProvider, agent?.runtimeMode).mode,
+      ...(opts?.provider && completeProjectionConventions && {
+        conventions: {
+          instructionsFile: instructionsFileRel(opts.provider),
+          skillsRoot: skillsFolderOf(opts.provider.conventions),
+        },
+      }),
+    },
+    projectId,
+    ...(renderInstructions && { renderInstructions }),
+  });
+  out.blocks = plan.blocks;
+  out.skills = plan.skills;
+  // Bundled plugin MCPs never enter out.mcps in Phase 1B.
+  out.mcps = plan.mcps;
+  out.pluginProjection = plan.summary;
+  out.executionPlanDigest = plan.executionPlanDigest;
+  // Canonical plugin plan identity independent of worktree wildcard expansion or provider conventions,
+  // so deliverManagedSetup and statusFor/resolveSetupForStatus always compute identical fingerprints (#6004).
+  const enabledPlugins = plan.summary.plugins.filter((p) => p.enabled);
+  if (enabledPlugins.length > 0) {
+    out.pluginPlan = canonicalHash(enabledPlugins.map((p) => ({
+      id: p.id,
+      revision: p.revision,
+      bundleSha256: p.bundleSha256,
+      excludedConstituents: p.excludedConstituents,
+      constituents: plan.summary.constituents
+        .filter((c) => c.pluginId === p.id)
+        .map((c) => ({
+          key: c.constituentKey,
+          assetId: c.constituentAssetId,
+          revision: c.constituentRevision,
+          sha256: c.sha256,
+          selected: c.selected,
+        })),
+    })));
   }
   for (const id of granted) {
     const head = await service.headContent(id);
@@ -1817,6 +1826,8 @@ export async function previewManagedSetup(params: {
     mcps: resolved.mcps.map((m) => ({ id: m.id, name: m.name, serverKey: m.content.serverKey, builtin: m.builtin, ...(m.droppedEnvValues.length > 0 && { droppedEnvValues: m.droppedEnvValues }) })),
     missing: resolved.missing,
     ...(resolved.grantedSkipped?.length && { grantedSkipped: resolved.grantedSkipped.map(grantedSkippedNote) }),
+    compatibility: compatibilityReceipt({ desired: resolved.pluginProjection, materialized: delivered.get(params.agent.id)?.pluginProjection,
+      running: params.service.isRunning?.(params.agent.id), deliveryFailed: failedDeliveries.has(params.agent.id) }),
     ...(resolved.pluginProjection && { pluginProjection: resolved.pluginProjection }),
     ...(antigravityBudget && { antigravityBudget }),
     ...(nativeInputPreflight && nativeInputPreflight.findings.length > 0 && { nativeInputPreflight }),

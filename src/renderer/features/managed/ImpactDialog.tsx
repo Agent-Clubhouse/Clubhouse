@@ -92,3 +92,45 @@ export function ImpactDialog({ open, partName, consumers, templates = [], busy, 
     </Modal>
   );
 }
+
+/** Composite review deliberately offers no restart: running text stays tied to its launch receipt. */
+export function PluginImpactDialog({ preview, busy, error, onConfirm, onCancel }: {
+  preview: import('../../../shared/managed-agents-types').ManagedPluginImpactPreview | null;
+  busy?: boolean;
+  error?: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return <Modal open={preview !== null} onClose={onCancel} busy={busy} title="Review shared plugin impact"
+    width="w-[660px] max-w-[calc(100vw-32px)]" testId="plugin-impact-dialog"
+    footer={dismiss => <>
+      <Button onClick={dismiss} disabled={busy}>Cancel</Button>
+      <Button kind="primary" onClick={onConfirm} disabled={busy || !preview?.confirmationToken || preview.blocked || preview.unknownImpact}>Confirm {preview?.operation}</Button>
+    </>}>
+    {preview && <div className="flex flex-col gap-3 text-xs">
+      <p>Running agents keep their delivered skills and instructions until their next start. This change does not restart agents or approve executable content.</p>
+      {preview.unknownImpact && <p role="alert" className="text-ctp-error">Consumer impact could not be verified. Repair the unavailable evidence and preview again.</p>}
+      {preview.blocked && !preview.unknownImpact && <p role="alert" className="text-ctp-error">A consumer has blocked compatibility. Resolve its diagnostics before confirming.</p>}
+      {preview.consumers.length === 0 && !preview.unknownImpact && <p>No agent or template currently references this plugin.</p>}
+      <ul className="flex flex-col gap-2">
+        {preview.consumers.map(consumer => <li key={`${consumer.kind}:${consumer.projectId ?? ''}:${consumer.id}`} className="rounded border border-surface-1 p-2">
+          <p className="font-medium">{consumer.name} · {consumer.kind}{consumer.running ? ' · Running: setup changes at next start' : ''}</p>
+          <p className="text-ctp-subtext0">Referenced via {consumer.paths.join(' and ')}</p>
+          {consumer.after.map((plan, index) => <div key={plan.target.provider} className="mt-1">
+            <p>{plan.target.provider}: {plan.blocked ? 'Blocked' : 'Compatible'}</p>
+            {plan.antigravityBudget && <p>UTF-8 instructions: {plan.antigravityBudget.bytes.toLocaleString()} / {plan.antigravityBudget.maxBytes.toLocaleString()} bytes · change {consumer.carryOver[index]?.antigravityBudgetDelta?.delta ?? 'unknown'}</p>}
+            <p>{plan.constituents.filter(item => item.selected && item.compatibility === 'supported').length} selected constituents · {plan.inertConstituents.length} inert</p>
+            <p>Instruction order: {plan.instructionOrder?.join(' → ') || 'None'}</p>
+            {consumer.carryOver[index] && <p>{consumer.carryOver[index].retained.length} retained · {consumer.carryOver[index].destinationChanged.length} destination changes · {consumer.carryOver[index].newlyBlocked.length} newly blocked · {consumer.carryOver[index].newlyInert.length} newly inert · {consumer.carryOver[index].removed.length} removed · {consumer.carryOver[index].added.length} added</p>}
+            {plan.reasons.map((reason, reasonIndex) => <p key={`${reason.code}:${reasonIndex}`} className="text-ctp-warning">{reason.message}</p>)}
+            <ul>{plan.constituents.map(item => <li key={`${item.pluginId}:${item.constituentKey}`} className="text-ctp-subtext0">
+              {item.constituentKey} · {item.excluded ? 'Excluded' : item.selected ? item.compatibility : 'Disabled'} · {item.projection.destination ?? 'Inert'}
+            </li>)}</ul>
+            <p className="font-mono break-all text-ctp-overlay1">Plan: {plan.executionPlanDigest.sha256}</p>
+          </div>)}
+        </li>)}
+      </ul>
+      {error && <p role="alert" className="text-ctp-error">{error}</p>}
+    </div>}
+  </Modal>;
+}

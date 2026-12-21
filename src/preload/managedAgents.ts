@@ -17,6 +17,10 @@ import type {
   ManagedPluginDiscoveryResult,
   ManagedPluginImportPreview,
   ManagedPluginInspection,
+  ManagedPluginImpactPreview,
+  ManagedPluginLifecycleReceipt,
+  ManagedPluginLifecycleRequest,
+  ManagedPluginForkTarget,
   ManagedPreview,
   ManagedResult,
   ManagedSetupProjectionPreview,
@@ -133,6 +137,12 @@ const managed = {
   /** Import a discovered plugin candidate as an independent disabled copy. */
   importPlugin: (projectPath: string, candidateId: string, name: string) =>
     call<InertManagedPartSummary>(IPC.MANAGED.IMPORT_PLUGIN, projectPath, candidateId, name),
+  previewPluginImpact: (request: ManagedPluginLifecycleRequest) =>
+    call<ManagedPluginImpactPreview>(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, request),
+  commitPluginImpact: (pluginId: string, confirmationToken: string, targetPlanDigest: string) =>
+    call<ManagedPluginLifecycleReceipt>(IPC.MANAGED.COMMIT_PLUGIN_IMPACT, pluginId, confirmationToken, targetPlanDigest),
+  forkPlugin: (pluginId: string, target: ManagedPluginForkTarget, name: string) =>
+    call<ManagedPluginLifecycleReceipt>(IPC.MANAGED.FORK_PLUGIN, pluginId, target, name),
   /** Live canonical plugin projection & Antigravity 24,000-byte UTF-8 budget preview. */
   previewSetup: (input: { setup: SetupInput; provider?: string; projectPath?: string; agentId?: string; agentName?: string }) =>
     call<ManagedSetupProjectionPreview>(IPC.MANAGED.PREVIEW_SETUP, input),

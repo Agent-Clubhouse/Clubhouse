@@ -1,3 +1,4 @@
+import { compatibilityReceipt } from './compatibility';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from '../handoff-control-authority';
 import { accessWithResolvedExecutionPolicy, validateExecutionPolicy, hasExecutionPolicy } from '../../../shared/execution-policy';
 /**
@@ -659,6 +660,7 @@ export async function previewConvert(projectPath: string, agentId: string): Prom
   const provider = await resolveOrchestrator(projectPath, agent.orchestrator);
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
   return {
+    compatibility: compatibilityReceipt({}),
     blocks: plan.keepInstructions ? [plan.blockName] : [],
     skills: plan.skills.map((s) => s.folder),
     mcps: plan.mcps.map((m) => m.serverKey),

@@ -16,6 +16,8 @@ import {
   type ManagedPluginDiscoveryResult,
   type ManagedPluginImportPreview,
   type ManagedPluginInspection,
+  type ManagedPluginLifecycleRequest,
+  type ManagedPluginForkTarget,
   type ManagedPluginSelection,
   type ManagedResult,
   type ManagedSetupProjectionPreview,
@@ -33,6 +35,8 @@ import { withSwitchLock } from '../services/managed-agents/auto-migrate';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
 import { discoverManagedAssets, type NativeAssetSource } from '../services/managed-agents/discovery';
 import { prepareManagedAssetImport } from '../services/managed-agents/imports';
+import { readPluginCandidate } from '../services/managed-agents/plugin-import';
+import { compatibilityReceipt } from '../services/managed-agents/compatibility';
 import { blockingErrorMessage } from '../services/managed-agents/projection';
 import { checkTemplateSettings, ManagedError } from '../services/managed-agents/service';
 import { executableBits } from '../services/managed-agents/file-modes';
@@ -551,7 +555,7 @@ export function registerManagedAgentsHandlers(): void {
         provenance: p.provenance,
         constituents: p.constituents,
         matches: p.matches,
-        sharedReimportDisabled: true,
+        sharedReimportDisabled: false,
         droppedEnvValues: p.droppedEnvValues,
         diagnostics: p.diagnostics,
         note: p.note,
@@ -567,6 +571,46 @@ export function registerManagedAgentsHandlers(): void {
       return prepared.commit('user');
     }), IPC.MANAGED.IMPORT_PLUGIN,
   ));
+
+  ipcMain.handle(IPC.MANAGED.PREVIEW_PLUGIN_IMPACT, withHostValidatedArgs([
+    objectArg<ManagedPluginLifecycleRequest>({ validate: value => {
+      idArg()(value.pluginId, 'pluginId');
+      if (value.operation === 'rollback') {
+        numberArg({ min: 1 })(value.revision, 'revision');
+        if (!Number.isSafeInteger(value.revision) || Object.keys(value).some(key => !['pluginId', 'operation', 'revision'].includes(key))) throw new ManagedError('invalid');
+      } else if (value.operation === 'reimport') {
+        stringArg({ maxLength: 4096 })(value.projectPath, 'projectPath'); idArg()(value.candidateId, 'candidateId');
+        if (Object.keys(value).some(key => !['pluginId', 'operation', 'projectPath', 'candidateId'].includes(key))) throw new ManagedError('invalid');
+      } else if (value.operation !== 'remove' || Object.keys(value).some(key => !['pluginId', 'operation'].includes(key))) throw new ManagedError('invalid');
+      return true;
+    } }),
+  ], (event, request) => result(async () => {
+    const actor = `renderer:${event.sender.id}`;
+    if (request.operation === 'reimport') {
+      const project = await registeredProjectFor(request.projectPath);
+      const source = pluginSourceForProject(project);
+      return s().previewPluginImpact(request.pluginId, { operation: 'reimport',
+        readSnapshot: () => readPluginCandidate(source.plugins!, request.candidateId) }, actor);
+    }
+    return s().previewPluginImpact(request.pluginId, request, actor);
+  }), IPC.MANAGED.PREVIEW_PLUGIN_IMPACT));
+
+  ipcMain.handle(IPC.MANAGED.COMMIT_PLUGIN_IMPACT, withHostValidatedArgs([idArg(), idArg(), stringArg({ maxLength: 64 })],
+    (event, pluginId, token, digest) => result(() => s().commitPluginImpact(pluginId, token, digest, `renderer:${event.sender.id}`)), IPC.MANAGED.COMMIT_PLUGIN_IMPACT));
+
+  ipcMain.handle(IPC.MANAGED.FORK_PLUGIN, withHostValidatedArgs([idArg(), objectArg<ManagedPluginForkTarget>({ validate: target => {
+    if (target.kind === 'agent') {
+      stringArg({ maxLength: 4096 })(target.projectPath, 'projectPath'); idArg()(target.agentId, 'agentId');
+      if (Object.keys(target).some(key => !['kind', 'projectPath', 'agentId'].includes(key))) throw new ManagedError('invalid');
+    } else if (target.kind === 'template') {
+      idArg()(target.templateId, 'templateId');
+      if (Object.keys(target).some(key => !['kind', 'templateId'].includes(key))) throw new ManagedError('invalid');
+    } else throw new ManagedError('invalid');
+    return true;
+  } }), stringArg({ maxLength: 120 })], (event, pluginId, target, name) => result(async () => {
+    if (target.kind === 'agent') await registeredProjectFor(target.projectPath);
+    return s().forkPlugin(pluginId, target, name, `renderer:${event.sender.id}`);
+  }), IPC.MANAGED.FORK_PLUGIN));
 
   ipcMain.handle(IPC.MANAGED.PREVIEW_SETUP, withHostValidatedArgs(
     [objectArg<{ setup: { blocks: string[]; skills: string[]; mcps: string[]; plugins?: ManagedPluginSelection[] }; provider?: string; projectPath?: string; agentId?: string; agentName?: string }>({ validate: (v) => {
@@ -614,6 +658,7 @@ export function registerManagedAgentsHandlers(): void {
       });
       return {
         pluginProjection: plan.summary,
+        compatibility: compatibilityReceipt({ desired: plan.summary }),
         antigravityBudget: plan.antigravityBudget,
         blocked: plan.blocked,
         ...(plan.blocked && { refusalMessage: blockingErrorMessage(plan) }),

@@ -15,6 +15,10 @@ export type ParityEntry = { kind: 'remote'; equivalent: RemoteEquivalent; reason
 // and tools remain separate slices; this shell adds no remote content route,
 // artifact guest, phone UI or host authority. Live Annex acceptance is deferred.
 export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
+  "managed:preview-plugin-impact": { kind: 'host-only', reason: 'Host verifies complete composite consumer evidence; remote mutation review is unavailable without complete supported plan display.' },
+  "managed:commit-plugin-impact": { kind: 'host-only', reason: 'Single-use renderer-bound confirmation is target-host local; no remote mutation fallback or execution approval.' },
+  "managed:fork-plugin": { kind: 'host-only', reason: 'Independent plugin copy and consumer reassignment require local review; execution approvals never copy.' },
+
   "agent-artifact:document": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Native registered-main-frame document handshake. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "agent-artifact:data": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Bounded data methods authorized by native guest/frame and document generation. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "agent-artifact:delta": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Generation-fenced revision-only notification to the authorized guest frame. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },

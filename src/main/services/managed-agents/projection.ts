@@ -662,6 +662,8 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     plugins: pluginSummaries,
     constituents: constituentReceipts,
     inertConstituents,
+    antigravityBudget,
+    instructionOrder: blocks.map((block) => block.id),
   };
 
   return {

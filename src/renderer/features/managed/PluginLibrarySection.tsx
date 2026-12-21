@@ -7,6 +7,9 @@ import type {
   ManagedPluginDiscoveryResult,
   ManagedPluginImportPreview,
   ManagedPluginInspection,
+  ManagedPluginImpactPreview,
+  ManagedPluginForkTarget,
+  ManagedPluginLifecycleRequest,
 } from '../../../shared/managed-agents-types';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
@@ -14,6 +17,7 @@ import { TabList } from '../../components/TabList';
 import { formatAgo } from '../agents/states/format';
 import { settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { errorText, managed, unwrap, useManagedPlugins } from './managedApi';
+import { PluginImpactDialog } from './ImpactDialog';
 import { AgentDot, DroppedEnvNote } from './parts-ui';
 
 const GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,140px)_minmax(0,140px)] gap-x-4 items-center';
@@ -79,7 +83,7 @@ function ConstituentGroup({ title, items, inert, testId }: {
 }
 
 /** Expandable inspection view for one imported managed plugin (#6004 Phase 1). */
-export function PluginInspectionDetail({ plugin }: { plugin: InertManagedPartSummary }) {
+export function PluginInspectionDetail({ plugin, onKeepMine }: { plugin: InertManagedPartSummary; onKeepMine?: (target: ManagedPluginForkTarget, name: string) => void }) {
   const [detail, setDetail] = useState<ManagedPluginInspection | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -167,14 +171,14 @@ export function PluginInspectionDetail({ plugin }: { plugin: InertManagedPartSum
               <li key={`${u.projectPath}:${u.agentId}`} className="grid grid-cols-[18px_minmax(0,1fr)_auto] gap-x-2.5 items-center py-1.5 border-t border-surface-0 text-[13px]">
                 <AgentDot name={u.agentName} color={u.color} />
                 <span className="min-w-0 truncate"><span className="text-ctp-text">{u.agentName}</span> <span className="text-xs text-ctp-overlay1">{u.projectName}</span></span>
-                <span className="text-xs text-ctp-overlay1">{u.running ? 'Running' : 'Sleeping'}</span>
+                <span className="text-xs text-ctp-overlay1">{u.running ? 'Running' : 'Sleeping'}{onKeepMine && <Button onClick={() => onKeepMine({ kind: 'agent', projectPath: u.projectPath, agentId: u.agentId }, `${plugin.name} (${u.agentName})`.slice(0, 120))}>Keep mine</Button>}</span>
               </li>
             ))}
             {detail.templates.map((t) => (
               <li key={`template:${t.id}`} className="grid grid-cols-[18px_minmax(0,1fr)_auto] gap-x-2.5 items-center py-1.5 border-t border-surface-0 text-[13px]">
                 <span aria-hidden />
                 <span className="min-w-0 truncate text-ctp-text">{t.name}</span>
-                <span className="text-xs text-ctp-overlay1">Template</span>
+                <span className="text-xs text-ctp-overlay1">Template{onKeepMine && <Button onClick={() => onKeepMine({ kind: 'template', templateId: t.id }, `${plugin.name} (${t.name})`.slice(0, 120))}>Keep mine</Button>}</span>
               </li>
             ))}
           </ul>
@@ -186,8 +190,7 @@ export function PluginInspectionDetail({ plugin }: { plugin: InertManagedPartSum
 
 /**
  * Discover and import managed plugins from registered project sources (#6004 Phase 1).
- * Imported plugins always land inert and unselected. Re-import into an already-referenced
- * shared plugin is disabled in Phase 1; independent disabled copies are offered instead.
+ * Independent imports land disabled; shared re-import requires a complete impact-confirmed revision.
  */
 export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
   open: boolean;
@@ -201,6 +204,9 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
   const [preview, setPreview] = useState<ManagedPluginImportPreview | null>(null);
   const [copyName, setCopyName] = useState('');
   const [busy, setBusy] = useState(false);
+  const { value: library } = useManagedPlugins(open);
+  const [sharedTarget, setSharedTarget] = useState('');
+  const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -208,6 +214,8 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
     setError(null);
     setSelected(null);
     setPreview(null);
+    setImpact(null);
+    setSharedTarget('');
     let cancelled = false;
     void unwrap(managed().discoverPlugins(projectPath))
       .then((r) => { if (!cancelled) setResults(r); })
@@ -247,12 +255,31 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
     }
   };
 
-  const hasReferencedMatch = (preview?.matches ?? []).some((m) => m.consumers > 0 || m.templates > 0);
+  const reviewShared = async () => {
+    if (!selected || !sharedTarget) return;
+    setBusy(true); setError(null);
+    try { setImpact(await unwrap(managed().previewPluginImpact({ operation: 'reimport', pluginId: sharedTarget,
+      projectPath: selected.projectPath, candidateId: selected.candidate.id }))); }
+    catch (err) { /* telemetry-exempt: shown in import review */ setError(errorText(err)); }
+    finally { setBusy(false); }
+  };
+  const commitShared = async () => {
+    if (!impact?.confirmationToken) return;
+    setBusy(true); setError(null);
+    try {
+      const receipt = await unwrap(managed().commitPluginImpact(impact.pluginId, impact.confirmationToken, impact.targetPlanDigest));
+      if (receipt.status === 'partial') { setError(`Shared revision ${receipt.revision} committed; cleanup failed for ${receipt.consumers.filter(consumer => consumer.status === 'failed').map(consumer => consumer.id).join(', ')}. Inspect these setups before retrying.`); setImpact(null); return; }
+      const plugin = (library ?? []).find(item => item.id === receipt.pluginId);
+      if (plugin) onImported({ ...plugin, revision: receipt.revision });
+      onClose();
+    } catch (err) { /* telemetry-exempt: shown in shared review */ setError(errorText(err)); }
+    finally { setBusy(false); }
+  };
   const totalCandidates = (results ?? []).reduce((sum, r) => sum + r.candidates.length, 0);
 
-  return (
+  return (<>
     <Modal
-      open={open}
+      open={open && !impact}
       onClose={onClose}
       busy={busy}
       title={selected ? `Import plugin: ${selected.candidate.nativeName}` : 'Import managed plugins'}
@@ -336,29 +363,16 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
 
             <DroppedEnvNote names={preview.droppedEnvValues} testId="plugin-import-dropped-env" />
 
-            {preview.matches.length > 0 && (
-              <div
-                data-testid="plugin-reimport-guard"
-                className="rounded-md border border-ctp-warning/40 bg-ctp-warning/10 p-2.5 flex flex-col gap-1.5 text-xs"
-              >
-                <div className="font-medium text-ctp-warning">
-                  Matching library plugin{preview.matches.length === 1 ? '' : 's'} found
-                </div>
-                <p className="text-ctp-subtext1">
-                  {hasReferencedMatch
-                    ? 'Re-importing into an already-referenced shared plugin is disabled in Phase 1. Shared plugin re-import and consumer update review arrive in Phase 2. Import an independent disabled copy instead.'
-                    : 'Re-importing into a shared plugin is disabled in Phase 1 (shared re-import arrives in Phase 2). Import an independent disabled copy instead.'}
-                </p>
-                <label className="flex items-center gap-2 text-ctp-overlay1 cursor-not-allowed">
-                  <input type="radio" name="plugin-import-mode" disabled checked={false} readOnly />
-                  <span>Re-import into shared plugin (available in Phase 2)</span>
-                </label>
-                <label className="flex items-center gap-2 text-ctp-text">
-                  <input type="radio" name="plugin-import-mode" checked readOnly />
-                  <span>Import as independent disabled copy</span>
-                </label>
-              </div>
-            )}
+            {(library?.length ?? 0) > 0 && <div className="rounded-md border border-surface-1 p-2.5 flex flex-col gap-2 text-xs">
+              <label>Shared plugin to re-import
+                <select aria-label="Shared plugin to re-import" className={settingsInput} value={sharedTarget} onChange={event => setSharedTarget(event.target.value)} disabled={busy}>
+                  <option value="">Choose a library plugin</option>
+                  {library?.map(plugin => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
+                </select>
+              </label>
+              <Button disabled={busy || !sharedTarget} onClick={() => void reviewShared()}>Review shared re-import</Button>
+              <p>Reviews every affected agent and template before replacing the shared snapshot.</p>
+            </div>}
 
             <label className="flex flex-col gap-1 text-xs text-ctp-subtext1">
               Library name (independent disabled copy)
@@ -377,7 +391,8 @@ export function PluginImportDialog({ open, projectPath, onClose, onImported }: {
         {error && <p role="alert" className={settingsError}>{error}</p>}
       </div>
     </Modal>
-  );
+    <PluginImpactDialog preview={impact} busy={busy} error={error} onCancel={() => setImpact(null)} onConfirm={() => void commitShared()} />
+  </>);
 }
 
 /** Tab switcher between a part kind and imported managed plugins in PartLibraryView (#6004). */
@@ -413,6 +428,36 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [impact, setImpact] = useState<ManagedPluginImpactPreview | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const review = async (request: ManagedPluginLifecycleRequest) => {
+    setBusy(true); setLifecycleError(null); setNotice(null);
+    try { setImpact(await unwrap(managed().previewPluginImpact(request))); }
+    catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
+    finally { setBusy(false); }
+  };
+  const commit = async () => {
+    if (!impact?.confirmationToken) return;
+    setBusy(true); setLifecycleError(null);
+    try {
+      const receipt = await unwrap(managed().commitPluginImpact(impact.pluginId, impact.confirmationToken, impact.targetPlanDigest));
+      setNotice(`Plugin ${receipt.operation} committed at revision ${receipt.revision}. ${receipt.status === 'partial' ? `Cleanup failed for ${receipt.consumers.filter(consumer => consumer.status === 'failed').map(consumer => consumer.id).join(', ')}; inspect these setups before retrying.` : 'Running agents keep their launch setup until their next start.'}`);
+      setImpact(null); reload();
+    } catch (err) { /* telemetry-exempt: shown in review */ setLifecycleError(errorText(err)); }
+    finally { setBusy(false); }
+  };
+  const keepMine = async (plugin: InertManagedPartSummary, target: ManagedPluginForkTarget, name: string) => {
+    setBusy(true); setLifecycleError(null);
+    try {
+      const receipt = await unwrap(managed().forkPlugin(plugin.id, target, name));
+      setNotice(receipt.status === 'partial' ? `Independent copy ${receipt.forkId} was created, but assignment failed. Inspect it before retrying.` : 'Independent copy assigned. Other consumers keep the shared plugin.');
+      reload();
+    } catch (err) { /* telemetry-exempt: shown in library */ setLifecycleError(errorText(err)); }
+    finally { setBusy(false); }
+  };
+
 
   const openImport = (next: boolean) => {
     setImporting(next);
@@ -435,13 +480,15 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
           onChange={(e) => setQuery(e.target.value)}
         />
         <span className="text-xs text-ctp-overlay1">
-          Phase 1 delivers skills and always-on rules. Scoped rules, bundled MCPs, and hooks stay inert.
+          Delivers skills and always-on rules. Scoped rules, bundled MCPs, and hooks stay inert.
         </span>
         <Button kind="primary" className="ml-auto" onClick={() => openImport(true)} data-testid="managed-plugin-import-btn">
           Import plugin
         </Button>
       </div>
       {error && <p role="alert" className={`${settingsError} mb-2`}>{error}</p>}
+      {lifecycleError && <p role="alert" className={settingsError}>{lifecycleError}</p>}
+      {notice && <p role="status" className={settingsHelp}>{notice}</p>}
       <div className={`${GRID} px-3 pb-1 text-xs text-ctp-overlay1`} aria-hidden>
         <span>Name</span><span>Used by</span><span>Updated</span>
       </div>
@@ -469,7 +516,13 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
                 </span>
                 <span className="text-xs text-ctp-overlay1 truncate">{updatedText(p.updatedAt)}</span>
               </button>
-              {open && <PluginInspectionDetail plugin={p} />}
+              {open && <>
+                <div className="flex gap-2 px-3 py-2">
+                  <Button disabled={busy || p.revision < 2} onClick={() => void review({ operation: 'rollback', pluginId: p.id, revision: p.revision - 1 })}>Review rollback</Button>
+                  <Button disabled={busy} onClick={() => void review({ operation: 'remove', pluginId: p.id })}>Review removal</Button>
+                </div>
+                <PluginInspectionDetail plugin={p} onKeepMine={(target, name) => { if (!busy) void keepMine(p, target, name); }} />
+              </>}
             </li>
           );
         })}
@@ -481,6 +534,7 @@ export function PluginLibrarySection({ onImportOpenChange }: { onImportOpenChang
           </li>
         )}
       </ul>
+      <PluginImpactDialog preview={impact} busy={busy} error={lifecycleError} onConfirm={() => void commit()} onCancel={() => setImpact(null)} />
       <PluginImportDialog
         open={importing}
         onClose={() => openImport(false)}

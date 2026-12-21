@@ -1,5 +1,6 @@
 /** Inert, bounded format adapters used by the existing discovery/import pipeline. No provider, process or network APIs. */
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import type { AssetPayloadByKind, ManagedPluginFormat, ManagedPluginConstituent, ManagedPluginPayload, ManagedPluginScope, SkillFile, HookEvent, HookAssetPayload, RuleAssetPayload } from '../../../shared/asset-catalog-types';
 import { readFrontMatterValue, stripFrontMatter } from '../../../shared/front-matter';
@@ -60,6 +61,8 @@ interface Location { base: string; manifest: string; format: ManagedPluginFormat
 type ChildKind = 'skill' | 'rule' | 'mcp' | 'hook';
 export type ImportedPluginChild = { [K in ChildKind]: { key: string; kind: K; name: string; payload: AssetPayloadByKind[K] } }[ChildKind];
 export interface PluginSnapshot {
+  /** Main-only immutable witness; never serialized into portable metadata or catalog payloads. */
+  readonly sourceWitness: Readonly<{ check(): void }>;
   candidate: PluginCandidate;
   children: ImportedPluginChild[];
   existingConstituents: ManagedPluginConstituent[];
@@ -138,6 +141,29 @@ export async function readPluginCandidate(source: RegisteredPluginSource, id: st
 }
 
 async function readLocation(source: RegisteredPluginSource, loc: Location, candidate: PluginCandidate): Promise<PluginSnapshot> {
+  const nativeFs = await import('node:fs');
+  const sourceChecks = new Map<string, () => void>();
+  const sourceSignature = (stat: import('node:fs').BigIntStats) => [stat.dev, stat.ino, stat.birthtimeNs, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  const captureSource = (relative: string, kind: 'file' | 'directory') => {
+    const full = path.resolve(source.root, relative);
+    if (sourceChecks.has(full)) return;
+    const original = nativeFs.lstatSync(full, { bigint: true });
+    const valid = (stat: import('node:fs').BigIntStats) => !stat.isSymbolicLink()
+      && (kind === 'directory' ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n);
+    if (!valid(original)) return refuse('plugin_path_refused');
+    const signature = sourceSignature(original);
+    sourceChecks.set(full, () => {
+      const current = nativeFs.lstatSync(full, { bigint: true });
+      if (!valid(current) || sourceSignature(current) !== signature) return refuse('plugin_source_changed');
+    });
+  };
+  // Pin the registered anchor and every ancestor of the selected bundle before asynchronous reads.
+  captureSource('', 'directory');
+  let ancestor = '';
+  for (const segment of loc.base.split('/').filter(Boolean)) {
+    ancestor = join(ancestor, segment);
+    captureSource(ancestor, 'directory');
+  }
   const inventory: SkillFile[] = [];
   const originals: Array<{ path: string; hash: string; mode: boolean; dev: number; ino: number; mtime: number; ctime: number }> = [];
   const diagnostics: PluginDiagnostic[] = [];
@@ -149,6 +175,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
   if (!anchor.isDirectory() || anchor.isSymbolicLink()) return refuse('plugin_path_refused');
   const walk = async (base: string, depth: number): Promise<void> => {
     if (depth > PLUGIN_LIMITS.depth) return refuse('plugin_limit');
+    captureSource(base, 'directory');
     const folderStat = await fs.lstat(base ? await sourcePath(source.root, base) : source.root);
     folders.push({ path: base, dev: folderStat.dev, ino: folderStat.ino, mtime: folderStat.mtimeMs, ctime: folderStat.ctimeMs });
     // entries requires at least one segment; the explicit bundle root is validated above.
@@ -167,6 +194,7 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
       if (inventory.length >= PLUGIN_LIMITS.files) return refuse('plugin_limit');
       const limit = relative === loc.manifest ? PLUGIN_LIMITS.manifestBytes : PLUGIN_LIMITS.fileBytes;
       if (stat.size > limit || bytes + stat.size > PLUGIN_LIMITS.bundleBytes) return refuse('plugin_limit');
+      captureSource(full, 'file');
       const read = await readFile(source.root, full, limit);
       bytes += read.bytes.length;
       const utf8 = !read.bytes.includes(0) && Buffer.from(read.bytes.toString('utf8')).equals(read.bytes);
@@ -395,7 +423,15 @@ async function readLocation(source: RegisteredPluginSource, loc: Location, candi
       ...(manifest.repositoryUrl !== undefined && { repositoryUrl: safeText(manifest.repositoryUrl) }), ...(manifest.commit !== undefined && { commit: safeText(manifest.commit) }) } };
   // Validation remains the canonical authority, even before children have catalog ids.
   if (!validatePayload('plugin', { ...plugin, constituents: existingConstituents }).ok) return refuse('plugin_schema');
-  return { candidate, children, existingConstituents, constituentOrder, plugin, diagnostics, droppedEnvValues: [...dropped].sort(), fingerprint: canonicalHash({ anchor: { dev: anchor.dev, ino: anchor.ino }, originals, folders, plugin, children, existingConstituents, constituentOrder }) };
+  const checks = Object.freeze([...sourceChecks.values()]);
+  const sourceWitness = Object.freeze({ check: () => {
+    try { for (const check of checks) check(); }
+    catch { // telemetry-exempt: native source changes become a safe refusal without host paths
+      return refuse('plugin_source_changed');
+    }
+  } });
+  sourceWitness.check();
+  return { sourceWitness, candidate, children, existingConstituents, constituentOrder, plugin, diagnostics, droppedEnvValues: [...dropped].sort(), fingerprint: canonicalHash({ anchor: { dev: anchor.dev, ino: anchor.ino }, originals, folders, plugin, children, existingConstituents, constituentOrder }) };
 }
 
 /** Desktop main registers the selected anchor; handles are opaque, expiring, and never portable. */

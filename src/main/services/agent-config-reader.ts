@@ -8,7 +8,9 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import type { ManagedPartContent } from '../../shared/managed-agents-types';
+import { compatibilityReceipt } from './managed-agents/compatibility';
+import { delivered, failedDeliveries } from './managed-agents/delivery-records';
+import type { ManagedCompatibilityReceipt, ManagedPartContent } from '../../shared/managed-agents-types';
 import { peekDurableConfigs, peekDurableConfigsChecked } from './agent-config';
 import { getDispatcherState, getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { getDispatcherPath, getDispatcherChatPath } from './dispatcher/dispatcher-paths';
@@ -149,6 +151,7 @@ export async function readResolvedAgentConfig({ agent, project: p }: AgentConfig
     agent: { id: agent.id, name: prefix(agent.name, 200) },
     evidence: agent.managed ? 'desired_setup' : 'instruction_file',
     providerLoaded: 'not_confirmed',
+    compatibility: undefined as ManagedCompatibilityReceipt | undefined,
     instructions: { text: '', provenance: agent.managed ? 'managed_parts' : 'custom', truncated: false },
     parts: [] as Array<Record<string, unknown>>,
     missing: [] as string[],
@@ -163,9 +166,12 @@ export async function readResolvedAgentConfig({ agent, project: p }: AgentConfig
     const ids = [...agent.managed.blocks, ...agent.managed.skills, ...agent.managed.mcps];
     // Refuse oversized saved setups before resolving their content.
     if (ids.length > CONFIG_MAX_PARTS) throw new Error(`The setup exceeds the ${CONFIG_MAX_PARTS}-part read limit.`);
-    const resolved = await resolveManagedSetup(service, agent.managed, agent);
     // The CLI it starts on, as for a plain agent below: a helper saved with none runs on the project's (#3781).
     const providerId = options.provider?.id ?? (await resolveOrchestrator(p.path, agent.orchestrator)).id;
+    const provider = options.provider ?? await resolveOrchestrator(p.path, agent.orchestrator);
+    const resolved = await resolveManagedSetup(service, agent.managed, agent, { projectPath: p.path, provider });
+    result.compatibility = compatibilityReceipt({ desired: resolved.pluginProjection, materialized: delivered.get(agent.id)?.pluginProjection,
+      running: service.isRunning?.(agent.id), deliveryFailed: failedDeliveries.has(agent.id) });
     const instructions = await renderManagedInstructions(p.path, agent, resolved, providerId);
     result.instructions.text = prefix(instructions);
     result.instructions.truncated = Buffer.byteLength(instructions) > CONFIG_TEXT_BYTES;
@@ -173,6 +179,12 @@ export async function readResolvedAgentConfig({ agent, project: p }: AgentConfig
     result.totalParts = parts.length;
     result.truncated = parts.length > CONFIG_MAX_PARTS;
     for (const item of parts.slice(0, CONFIG_MAX_PARTS)) {
+      // Composite children have synthetic projection ids; their immutable pins are in the compatibility receipt.
+      if ('pluginId' in item && item.pluginId) {
+        result.parts.push({ id: item.id, name: prefix(item.name, 200), revision: item.revision,
+          provenance: { kind: 'managed-plugin', pluginId: item.pluginId }, content: { omitted: 'plugin_metadata_only' } });
+        continue;
+      }
       const head = await service.headContent(item.id);
       if (!head || head.entry.headRevision !== item.revision) throw new Error('The part changed while reading configuration. Read it again.');
       const content: ManagedPartContent = head.content;
