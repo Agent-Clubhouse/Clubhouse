@@ -11,6 +11,38 @@ import { writeDispatcherMemory } from './dispatcher-memory-writer';
 import { listMemoryPages, runMemoryUpkeep } from './dispatcher-upkeep';
 import { searchDispatcher } from './dispatcher-search';
 
+const hooks = vi.hoisted(() => ({
+  onUtimesSync: undefined as ((...args: Parameters<typeof import('fs').utimesSync>) => void) | undefined,
+  onAsyncUtimes: undefined as ((...args: Parameters<typeof import('fs/promises').utimes>) => void) | undefined,
+  afterRename: undefined as ((from: string, to: string) => void | Promise<void>) | undefined,
+}));
+
+vi.mock('fs/promises', async (original) => {
+  const actual = await original<typeof import('fs/promises')>();
+  return {
+    ...actual,
+    utimes: async (...args: Parameters<typeof actual.utimes>) => {
+      hooks.onAsyncUtimes?.(...args);
+      return actual.utimes(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      await actual.rename(...args);
+      await hooks.afterRename?.(String(args[0]), String(args[1]));
+    },
+  };
+});
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  return {
+    ...actual,
+    promises: await import('fs/promises'),
+    utimesSync: (...args: Parameters<typeof actual.utimesSync>) => {
+      hooks.onUtimesSync?.(...args);
+      return actual.utimesSync(...args);
+    },
+  };
+});
+
 const NOW = new Date('2026-11-10T12:00:00Z');
 const DAY = 86_400_000;
 let base: string;
@@ -25,6 +57,9 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 afterEach(() => {
+  hooks.onUtimesSync = undefined;
+  hooks.onAsyncUtimes = undefined;
+  hooks.afterRename = undefined;
   vi.useRealTimers();
   fs.rmSync(base, { recursive: true, force: true });
 });
@@ -44,26 +79,25 @@ describe('write_memory and shared memory writes', () => {
     const newer = new Date('2026-11-11T12:00:00Z');
     fs.utimesSync(file, old, old);
     const events: string[] = [];
-    const utimes = fs.utimesSync;
-    const stamp = vi.spyOn(fs, 'utimesSync').mockImplementation((staged, atime, mtime) => {
+    const stamp = vi.fn((staged: fs.PathLike) => {
       expect(String(staged)).not.toBe(file);
       expect(path.basename(String(staged))).toMatch(/^\.freshness\.md\.tmp-/);
       events.push('stamp');
-      utimes(staged, atime, mtime);
     });
-    const asyncStamp = vi.spyOn(fs.promises, 'utimes');
-    const rename = fs.promises.rename;
-    const publish = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      await rename(from, to);
+    const asyncStamp = vi.fn();
+    hooks.onUtimesSync = stamp;
+    hooks.onAsyncUtimes = asyncStamp;
+    hooks.afterRename = (_from, to) => {
       if (String(to) === file) {
         events.push('rename');
         expect(fs.statSync(file).mtimeMs).toBe(old.getTime());
         if (externalEdit) {
           fs.writeFileSync(file, topic('New external facts'));
-          utimes(file, newer, newer);
+          hooks.onUtimesSync = undefined;
+          fs.utimesSync(file, newer, newer);
         }
       }
-    });
+    };
     try {
       await memoryWrite(relative, topic('Maintenance facts'), 'maintenance', root, { preserveFreshness: true });
       expect(events).toEqual(['stamp', 'rename']);
@@ -72,9 +106,9 @@ describe('write_memory and shared memory writes', () => {
       expect(fs.readFileSync(file, 'utf8')).toContain(externalEdit ? 'New external facts' : 'Maintenance facts');
       expect(fs.statSync(file).mtimeMs).toBe((externalEdit ? newer : old).getTime());
     } finally {
-      stamp.mockRestore();
-      asyncStamp.mockRestore();
-      publish.mockRestore();
+      hooks.onUtimesSync = undefined;
+      hooks.onAsyncUtimes = undefined;
+      hooks.afterRename = undefined;
     }
   });
 
