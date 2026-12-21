@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { DeliveryRuntime } from './deliver-to-agent';
+import type { ContentBlock, RuntimeSendOptions } from '../../shared/chat';
 import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import type {
@@ -151,9 +153,9 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
       holders: [],
     })),
     getAgentRegistration: vi.fn(async (agentId) => (agentId === 'a1' || agentId === 'a2' ? { orchestrator: 'claude-code', runtime: 'pty' } : null)),
-    getAgentRuntime: vi.fn(async (agentId) => {
-      if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'pty', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
-      if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'chat', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
+    getAgentRuntime: vi.fn(async (agentId: string): Promise<DeliveryRuntime | null> => {
+      if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle' as const, kind: 'pty' as const, sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
+      if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle' as const, kind: 'chat' as const, sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
       return null;
     }),
     getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
@@ -296,22 +298,22 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
 
   it.each(['stopping', 'ordinary'] as const)('propagates injection failure: %s', async mode => {
     const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
-    const { host } = makeDeps({ getAgentRuntime: vi.fn(async () => ({
-      agentId: 'a2', kind: 'chat', isRunning: () => true, getState: () => 'idle',
+    const { host } = makeDeps({ getAgentRuntime: vi.fn(async (): Promise<DeliveryRuntime> => ({
+      agentId: 'a2', kind: 'chat' as const, isRunning: () => true, getState: () => 'idle' as const,
       sendMessage: vi.fn(async () => { throw error; }),
     })) });
     await expect(host.injectMessage({ agentId: 'a2', message: 'hello' }, () => true)).rejects.toBe(error);
   });
 
   it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects empty/spoofed inputs', async () => {
-    const sendMessage = vi.fn(async (_msg: string, opts?: { source?: string; beforeInput?: () => void }) => {
+    const sendMessage = vi.fn(async (_msg: string | ContentBlock[], opts?: RuntimeSendOptions) => {
       opts?.beforeInput?.();
       return { delivery: 'prompt' as const };
     });
     const { host, deps } = makeDeps({
-      getAgentRuntime: vi.fn(async (agentId) => {
-        if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'pty', sendMessage };
-        if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'chat', sendMessage };
+      getAgentRuntime: vi.fn(async (agentId: string): Promise<DeliveryRuntime | null> => {
+        if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle' as const, kind: 'pty' as const, sendMessage };
+        if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle' as const, kind: 'chat' as const, sendMessage };
         return null;
       }),
     });
@@ -355,11 +357,12 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     let chatOk = true;
     const chatSent: string[] = [];
     const { host: chatHost } = makeDeps({
-      getAgentRuntime: vi.fn(async () => ({
-        agentId: 'a2', isRunning: () => true, getState: () => 'idle', kind: 'chat',
-        sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
+      getAgentRuntime: vi.fn(async (): Promise<DeliveryRuntime> => ({
+        agentId: 'a2', isRunning: () => true, getState: () => 'idle' as const, kind: 'chat' as const,
+        sendMessage: vi.fn(async (msg: string | ContentBlock[], opts?: RuntimeSendOptions) => {
           chatOk = false;
           opts?.beforeInput?.();
+          if (typeof msg !== 'string') throw new Error('Expected a text injection');
           chatSent.push(msg);
           return { delivery: 'prompt' as const };
         }),
@@ -374,9 +377,9 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     // Drivers wrap beforeInput throws in ChatNonAdmissionError with the revocation error in cause.
     let wrappedOk = true;
     const { host: wrappedChatHost } = makeDeps({
-      getAgentRuntime: vi.fn(async () => ({
-        agentId: 'a2', isRunning: () => true, getState: () => 'idle', kind: 'chat',
-        sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
+      getAgentRuntime: vi.fn(async (): Promise<DeliveryRuntime> => ({
+        agentId: 'a2', isRunning: () => true, getState: () => 'idle' as const, kind: 'chat' as const,
+        sendMessage: vi.fn(async (msg: string | ContentBlock[], opts?: RuntimeSendOptions) => {
           wrappedOk = false;
           try {
             opts?.beforeInput?.();
@@ -388,6 +391,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
               cause: err,
             });
           }
+          if (typeof msg !== 'string') throw new Error('Expected a text injection');
           chatSent.push(msg);
           return { delivery: 'prompt' as const };
         }),
