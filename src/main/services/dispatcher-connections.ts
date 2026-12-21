@@ -1,3 +1,4 @@
+import { setAsideStateFile } from '../util/state-file-backup';
 import { replaceFile } from '../util/atomic-file';
 /**
  * Direct agent-to-agent links the Dispatcher made (#2661), and their
@@ -135,10 +136,12 @@ function isRemovedPair(value: unknown): value is RemovedPair {
 }
 
 async function quarantine(file: string, reason: string): Promise<void> {
-  const aside = `${file}.corrupt-${Date.now()}`;
-  await fsp.rename(file, aside);
+  const stamp = Date.now();
+  const movedTo = await setAsideStateFile(file, {
+    setAsidePath: (attempt) => attempt === 0 ? `${file}.corrupt-${stamp}` : `${file}.corrupt-${stamp}-${attempt}`,
+  });
   appLog('core:mcp', 'warn', 'Dispatcher connections file was unreadable; moved it aside and continued with none', {
-    meta: { file, movedTo: aside, reason },
+    meta: { file, movedTo, reason },
   });
 }
 

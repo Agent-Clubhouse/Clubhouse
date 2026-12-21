@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import { readStateFile, setAsideStateFile } from '../util/state-file-backup';
 import * as path from 'path';
 import { app } from 'electron';
 import type {
@@ -153,33 +154,33 @@ type JsonFileRead = { found: boolean; value?: unknown; error?: unknown };
  * reported via `error` so callers can distinguish "missing" from "unreadable".
  */
 async function readJsonFileOrQuarantine(file: string): Promise<JsonFileRead> {
-  let raw: string;
+  const result = await readStateFile(file, {
+    read: (filePath) => fs.readFile(filePath, 'utf-8'),
+    parse: (raw): unknown => JSON.parse(raw),
+    isMissing: isMissingFileError,
+  });
+  if (result.state === 'good') return { found: true, value: result.value };
+  if (result.state === 'io-failed') return { found: false, error: result.error };
+  if (result.state === 'missing') return { found: false };
+  const quarantinePath = getCorruptQuarantinePath(file);
+  let quarantined = false;
   try {
-    raw = await fs.readFile(file, 'utf-8');
+    await setAsideStateFile(file, {
+      setAsidePath: (attempt) => attempt === 0 ? quarantinePath : `${quarantinePath}-${attempt}`,
+    });
+    quarantined = true;
   } catch (err) {
-    return isMissingFileError(err) ? { found: false } : { found: false, error: err };
-  }
-  try {
-    return { found: true, value: JSON.parse(raw) };
-  } catch {
-    const quarantinePath = getCorruptQuarantinePath(file);
-    let quarantined = false;
-    try {
-      await fs.rename(file, quarantinePath);
-      quarantined = true;
-    } catch (err) {
-      // If the file vanished or is already quarantined, keep the read as absent.
-      // Any other failure leaves the corrupt file in place; the read is still absent.
-      if (!isMissingFileError(err)) {
-        appLog(NS, 'warn', 'Could not quarantine a corrupt plugin storage file', {
-          meta: { op: 'quarantine_rename', code: loggedErrnoCode(err) },
-        });
-      }
+    // If the file vanished or is already quarantined, keep the read as absent.
+    // Any other failure leaves the corrupt file in place; the read is still absent.
+    if (!isMissingFileError(err)) {
+      appLog(NS, 'warn', 'Could not quarantine a corrupt plugin storage file', {
+        meta: { op: 'quarantine_rename', code: loggedErrnoCode(err) },
+      });
     }
-    // Reported only for a file actually moved aside.
-    if (quarantined) persist.recovery('plugin_kv', 'quarantined');
-    return { found: false };
   }
+  // Reported only for a file actually moved aside.
+  if (quarantined) persist.recovery('plugin_kv', 'quarantined');
+  return { found: false };
 }
 
 /** Keys whose backup fallback was already reported this session. */

@@ -3,6 +3,7 @@ import * as path from 'path';
 import { app } from 'electron';
 
 vi.mock('fs/promises', () => ({
+  open: vi.fn(async () => ({ close: vi.fn(async () => undefined) })),
   readFile: vi.fn(),
   writeFile: vi.fn(),
   mkdir: vi.fn(),
@@ -12,6 +13,11 @@ vi.mock('fs/promises', () => ({
   rm: vi.fn(),
   rename: vi.fn(),
   realpath: vi.fn(),
+}));
+// Exercise the real reservation and retry helpers against the same filesystem fake.
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
+  promises: await import('fs/promises'),
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: async (_store: string, work: () => Promise<void>) => work() } }));
@@ -51,6 +57,19 @@ describe('plugin-storage', () => {
   // ── Key-Value Storage ───────────────────────────────────────────────
 
   describe('readKey', () => {
+    it('reserves a collision-safe quarantine path before moving corrupt bytes', async () => {
+      vi.mocked(fsp.readFile).mockResolvedValueOnce('{broken').mockRejectedValueOnce(enoent());
+      vi.mocked(fsp.open).mockRejectedValueOnce(fsError('EEXIST'));
+      await expect(readKey({ pluginId: 'p', scope: 'global', key: 'collision' })).resolves.toBeUndefined();
+      const reservations = vi.mocked(fsp.open).mock.calls;
+      expect(reservations).toHaveLength(2);
+      const base = String(reservations[0][0]);
+      expect(reservations[0]).toEqual([base, 'wx', 0o600]);
+      expect(reservations[1]).toEqual([`${base}-1`, 'wx', 0o600]);
+      expect(fsp.rename).toHaveBeenCalledWith(
+        path.join(GLOBAL_BASE, 'p', 'kv', 'collision.json'), `${base}-1`);
+    });
+
     it('reads and parses JSON from kv directory', async () => {
       vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({ hello: 'world' }));
       const result = await readKey({ pluginId: 'my-plugin', scope: 'global', key: 'config' });
