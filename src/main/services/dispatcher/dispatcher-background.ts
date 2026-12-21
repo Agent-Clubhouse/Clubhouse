@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 /**
  * The Dispatcher's background work (#3040): Clubhouse's own hidden Actions
  * for memory upkeep and check-ins, kept in step with the Behavior level.
@@ -36,7 +38,7 @@ import {
   type BackgroundActionSpec,
 } from './dispatcher-background-plan';
 import { getDispatcherBehaviorPlan, onDispatcherBehaviorChanged } from './dispatcher-behavior';
-import { observeMemoryPage, readMemoryAccess, readIfExists, writeFileAtomic } from './dispatcher-memory';
+import { observeMemoryPage, readMemoryAccess, readIfExists } from './dispatcher-memory';
 import { getDispatcherAgentId, getDispatcherState, onDispatcherChanged } from './dispatcher-service';
 import { listMemoryPages, measureMemoryHealth, runMemoryUpkeep, type MemoryPage, type UpkeepReport } from './dispatcher-upkeep';
 import { dispatcherTelemetryActive, recordMemoryHealth, recordMemoryUpkeep } from '../../telemetry/dispatcher-telemetry';
@@ -242,7 +244,8 @@ export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string
         const updated = entry?.lastAgentWrite ?? (entry?.lastClubhouseWrite ? 0 : p.updatedAt ?? p.mtimeMs);
         return updated > since && reviewable(p);
       });
-      await writeFileAtomic(deps.stateFile(), `${JSON.stringify({ lastCheckedAt: checkedAt } satisfies UpkeepState)}\n`);
+      await fsp.mkdir(path.dirname(deps.stateFile()), { recursive: true });
+      await replaceFile(deps.stateFile(), `${JSON.stringify({ lastCheckedAt: checkedAt } satisfies UpkeepState)}\n`, undefined);
     } catch (err) {
       recordMemoryUpkeep({ outcome: 'error' });
       throw err;

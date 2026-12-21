@@ -23,10 +23,15 @@ vi.mock('fs/promises', () => ({
     return state.files.get(file)!;
   },
   mkdir: async (): Promise<void> => undefined,
-  writeFile: async (file: string, body: string) => {
-    if (state.failStore && file.includes(`dispatcher-connections.json.tmp.`)) throw Object.assign(new Error('fake store failure'), { code: 'ENOSPC' });
+  stat: async (): Promise<never> => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+  open: async (file: string) => ({
+    writeFile: async (body: string) => {
+    if (state.failStore && file.includes(`.dispatcher-connections.json.tmp-`)) throw Object.assign(new Error('fake store failure'), { code: 'ENOSPC' });
     state.files.set(file, body);
-  },
+    },
+    sync: async (): Promise<void> => undefined,
+    close: async (): Promise<void> => undefined,
+  }),
   rename: async (from: string, to: string) => {
     if (!state.files.has(from)) throw Object.assign(new Error('fake missing source'), { code: 'ENOENT' });
     state.files.set(to, state.files.get(from)!);
@@ -187,4 +192,10 @@ describe('isolated Dispatcher watcher work observer', () => {
     });
     expect(state.listeners.size).toBe(0);
   });
+});
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const promises = await import('fs/promises');
+  return { ...actual, promises };
 });

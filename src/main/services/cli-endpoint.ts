@@ -1,3 +1,4 @@
+import { replaceFile } from '../util/atomic-file';
 /**
  * The clubhouse CLI's endpoint (#2598): display settings for programs outside
  * the app, on the always-running hook server, so it adds no port. That
@@ -18,7 +19,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as http from 'http';
 import * as path from 'path';
-import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import { getBaseDirPath } from './base-dir';
 import { appLog } from './log-service';
 
@@ -42,14 +43,7 @@ export async function publishCliEndpoint(listeningPort: number): Promise<void> {
   const nextToken = randomBytes(32).toString('hex');
   const file = endpointFilePath();
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
-  try {
-    await fsp.writeFile(tmp, JSON.stringify({ port: listeningPort, token: nextToken }), { mode: 0o600 });
-    await fsp.rename(tmp, file);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true });
-    throw err;
-  }
+  await replaceFile(file, JSON.stringify({ port: listeningPort, token: nextToken }), 0o600);
   token = nextToken;
   port = listeningPort;
 }

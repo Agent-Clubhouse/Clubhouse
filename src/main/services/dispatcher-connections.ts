@@ -1,3 +1,4 @@
+import { replaceFile } from '../util/atomic-file';
 /**
  * Direct agent-to-agent links the Dispatcher made (#2661), and their
  * provenance. Each entry is one direction of one pair. An end is any local,
@@ -185,22 +186,6 @@ async function readStoreFile(options: { strict?: boolean } = {}): Promise<StoreS
   };
 }
 
-async function writeFileAtomically(file: string, body: string, precondition?: SettingsCommitPrecondition): Promise<void> {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
-  try {
-    await fsp.writeFile(tmp, body, 'utf-8');
-    if (precondition) {
-      await precondition.prepare();
-      precondition.check();
-    }
-    await fsp.rename(tmp, file);
-    precondition?.atomicCommitted?.(body);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true }).catch((): void => undefined);
-    throw err;
-  }
-}
 
 const pairKey = (pair: Pair) => `${pair.agentId}\u0000${pair.targetId}`;
 
@@ -297,7 +282,8 @@ async function savePendingRemovals(): Promise<void> {
   try {
     // Reading first means a file this can't read is left alone, not overwritten.
     await readPendingFile();
-    await writeFileAtomically(dispatcherPendingRemovalsPath(), JSON.stringify({ version: 1, removals: [...pendingRemovals.values()] }, null, 2));
+    await fsp.mkdir(path.dirname(dispatcherPendingRemovalsPath()), { recursive: true });
+    await replaceFile(dispatcherPendingRemovalsPath(), JSON.stringify({ version: 1, removals: [...pendingRemovals.values()] }, null, 2), undefined);
     pendingSaved = true;
   } catch (err) {
     // telemetry-exempt: logged; the caller reports pendingSaved to the user
@@ -362,8 +348,8 @@ async function saveStore(state: StoreState, requirePendingCleanup = false, preco
     connections: state.connections,
     removedByUser: state.removedByUser,
   }, null, 2);
-  if (precondition) await writeFileAtomically(dispatcherConnectionsPath(), body, precondition);
-  else await writeFileAtomically(dispatcherConnectionsPath(), body);
+  await fsp.mkdir(path.dirname(dispatcherConnectionsPath()), { recursive: true });
+  await replaceFile(dispatcherConnectionsPath(), body, undefined, precondition);
   writesProven = true;
   writesBlocked = false;
   await clearPendingRemovals(requirePendingCleanup);
@@ -539,7 +525,8 @@ function probeStoreWrites(): Promise<boolean> {
     if (writesProven) return true;
     const probe = `${dispatcherConnectionsPath()}.probe.${randomUUID().slice(0, 8)}`;
     try {
-      await writeFileAtomically(probe, '');
+      await fsp.mkdir(path.dirname(probe), { recursive: true });
+      await replaceFile(probe, '', undefined);
       await fsp.rm(probe, { force: true });
       writesProven = true;
       writesBlocked = false;

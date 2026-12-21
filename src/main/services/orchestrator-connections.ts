@@ -1,3 +1,4 @@
+import { replaceFile } from '../util/atomic-file';
 /**
  * Connections an orchestrator made with its connection tools (#2230): its own
  * and its helpers' agent-to-agent wires and group-project memberships.
@@ -26,7 +27,6 @@
 
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
 import * as projectStore from './project-store';
 import { listDurable, onAgentConfigChanged, projectKey } from './agent-config';
 import { listHelpersEverywhere } from './helper-index';
@@ -167,20 +167,8 @@ async function saveStore(projectPath: string, state: StoreState, precondition?: 
   }
   const file = connectionsStorePath(projectPath);
   await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
   const body = JSON.stringify({ version: CONNECTION_STORE_VERSION, connections: [...state.connections, ...state.unknown] }, null, 2);
-  try {
-    await fsp.writeFile(tmp, body, 'utf-8');
-    if (precondition) {
-      await precondition.prepare();
-      precondition.check();
-    }
-    await fsp.rename(tmp, file);
-    precondition?.atomicCommitted?.(body);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true }).catch((): void => undefined);
-    throw err;
-  }
+  await replaceFile(file, body, undefined, precondition);
 }
 
 /** One read or read-modify-write at a time per project. */

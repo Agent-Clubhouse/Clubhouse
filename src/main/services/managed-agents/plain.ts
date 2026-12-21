@@ -1,3 +1,4 @@
+import { replaceFile } from '../../util/atomic-file';
 /**
  * Switch to plain (#2927, D98): the counterpart of Switch to managed.
  * Clubhouse stops writing the agent's setup at each start, and the files it
@@ -6,7 +7,7 @@
  * what was added since Clubhouse wrote them is carried into the file that
  * comes back, and the preview shows the result before anything changes.
  */
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -280,24 +281,6 @@ export async function previewSwitchToPlain(deps: PlainDeps, projectPath: string,
 
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/**
- * Write through a temporary file and a rename. The MCP file can hold env
- * values, so the temporary file never stays behind in the worktree, where it
- * would be untracked and could be committed: it is removed if the write or the
- * rename fails (on Windows a rename over an open file can).
- */
-async function writeAtomically(file: string, content: string): Promise<void> {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
-  try {
-    await fsp.writeFile(tmp, content, 'utf-8');
-    await fsp.rename(tmp, file);
-  } catch (err) {
-    // telemetry-exempt: rethrown to the caller, which reports it to the person
-    await fsp.rm(tmp, { force: true }).catch(() => { /* telemetry-exempt: the rethrown error says what failed */ });
-    throw err;
-  }
-}
 
 /**
  * Switch a managed agent to plain. Refused when its files changed since the
@@ -349,7 +332,8 @@ export async function switchToPlain(
   }
   if (choice.restoreMcp && state.mcpResult !== null && provider.conventions.mcpConfigFile) {
     try {
-      await writeAtomically(path.join(worktree, provider.conventions.mcpConfigFile), state.mcpResult);
+      await fsp.mkdir(path.dirname(path.join(worktree, provider.conventions.mcpConfigFile)), { recursive: true });
+      await replaceFile(path.join(worktree, provider.conventions.mcpConfigFile), state.mcpResult, undefined);
     } catch (err) {
       // telemetry-exempt: collected and reported to the person below, with the reason.
       failures.push(`Its earlier MCP file couldn't be written (${reason(err)}). The copy is still at ${preview.mcp!.before!.copy}.`);

@@ -1,3 +1,4 @@
+import { replaceFile } from '../util/atomic-file';
 import type { PressureDecision, PressureOutcome } from '../../shared/helper-burn-pressure';
 import { readAutoBurnPacingReceipt, type AutoBurnPacingReceipt } from '../../shared/helper-quota-pacing';
 import { readPressure, readPressureOutcome } from '../services/helper-burn-pressure';
@@ -204,14 +205,11 @@ function persist(): void {
         prune();
         const target = file;
         const body = JSON.stringify({ version: LEDGER_FORMAT_VERSION, entries: [...entries.values()] } satisfies Stored);
-        const tmp = `${target}.tmp.${randomUUID().slice(0, 8)}`;
         try {
           await fsp.mkdir(path.dirname(target), { recursive: true });
-          await fsp.writeFile(tmp, body, 'utf-8');
-          await fsp.rename(tmp, target);
+          await replaceFile(target, body, undefined);
           writeCount++;
         } catch (error) {
-          await fsp.rm(tmp, { force: true }).catch((): void => undefined);
           if (!reportedFailure) {
             reportedFailure = true;
             try {

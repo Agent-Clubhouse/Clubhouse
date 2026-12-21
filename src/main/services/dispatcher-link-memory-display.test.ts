@@ -38,7 +38,7 @@ it('observes cold corrupt/temp primary stores without reading, recovering, probi
 it.each(['saved', 'unsaved'] as const)('projects an actual owner pending removal with %s persistence, excluding unrelated pending records', async (mode) => {
   await put(2, [link(), link({ agentId: 'PRIVATE_OTHER_OWNER', targetId: 'PRIVATE_OTHER_TARGET' })]);
   let restore = () => {};
-  if (mode === 'unsaved') { const fail = vi.spyOn(fs, 'writeFile').mockRejectedValue(new Error('fixture rejects pending write')); restore = () => fail.mockRestore(); }
+  if (mode === 'unsaved') { const fail = vi.spyOn(fs, 'open').mockRejectedValue(new Error('fixture rejects pending write')); restore = () => fail.mockRestore(); }
   expect(await recordUserRemoval(pair())).toBe(true); expect(await recordUserRemoval({ agentId: 'PRIVATE_OTHER_OWNER', targetId: 'PRIVATE_OTHER_TARGET' })).toBe(true); restore();
   m.side.mockClear(); m.legacy.mockClear(); m.enabled.mockClear(); const before = await disk(), { result, receipts } = read();
   expect.soft(result).toMatchObject({ state: 'ok', value: { storeWrites: 'unobserved', rows: [{ agentId: 'selected', targetId: 'target', pendingRemoval: { value: true }, removalSaved: { value: mode === 'saved' } }] } });
@@ -52,13 +52,13 @@ it.each(['prior-project', 'unknown-project'] as const)('keeps %s pending associa
 });
 it.each(['writable', 'blocked'] as const)('shows %s only as recorded owner evidence, never a display-triggered probe', async (mode) => {
   if (mode === 'writable') { await put(1, []); expect(await addDispatcherConnections([link()])).toHaveLength(1); }
-  else { await put(); const fail = vi.spyOn(fs, 'writeFile').mockRejectedValue(new Error('fixture rejects write probe')); await dispatcherConnectionSource.collect(); fail.mockRestore(); }
+  else { await put(); const fail = vi.spyOn(fs, 'open').mockRejectedValue(new Error('fixture rejects write probe')); await dispatcherConnectionSource.collect(); fail.mockRestore(); }
   m.side.mockClear(); m.legacy.mockClear(); m.enabled.mockClear(); const before = await disk(), { result, receipts } = read();
   expect.soft(result).toMatchObject({ state: 'ok', value: { storeWrites: mode === 'writable' ? 'recorded-writable' : 'recorded-blocked' } }); expect.soft(receipts[0].current()).toBe(true); expect.soft(await disk()).toEqual(before); expect.soft(m.legacy).not.toHaveBeenCalled(); expect.soft(m.enabled).not.toHaveBeenCalled(); expect.soft(m.side).not.toHaveBeenCalled();
 });
 it.each(['new-removal', 'saved-transition', 'write-observation', 'reset', 'unrelated'] as const)('retains private selected owner receipts after actual %s operations', async (mode) => {
   await put(2, [link(), link({ agentId: 'other', targetId: 'elsewhere' })]);
-  if (mode === 'saved-transition' || mode === 'reset') { const fail = vi.spyOn(fs, 'writeFile').mockRejectedValue(new Error('fixture refuses pending save')); expect(await recordUserRemoval(pair())).toBe(true); fail.mockRestore(); }
+  if (mode === 'saved-transition' || mode === 'reset') { const fail = vi.spyOn(fs, 'open').mockRejectedValue(new Error('fixture refuses pending save')); expect(await recordUserRemoval(pair())).toBe(true); fail.mockRestore(); }
   const { result, receipts } = read(); expect(result.state).toBe('ok'); expect(receipts[0].current()).toBe(true);
   if (mode === 'new-removal') expect(await recordUserRemoval(pair())).toBe(true);
   if (mode === 'saved-transition') await settlePendingRemovals();
@@ -84,3 +84,9 @@ it.each(['null-selected', 'long-selected', 'relative-project', 'long-project', '
 });
 
 it('invalidates an admitted process-known receipt if the host base profile changes', () => { const { receipts } = read(); m.base = path.join(root, 'other-profile'); expect(receipts[0].current()).toBe(false); });
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const promises = await import('fs/promises');
+  return { ...actual, promises };
+});

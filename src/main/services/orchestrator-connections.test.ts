@@ -248,7 +248,6 @@ describe('removeStoredPair rename-level commit fence (#4664)', () => {
   it('aborts right before fsp.rename without changing the store when revoked during temp write', async () => {
     const { removeStoredPair } = await import('./orchestrator-connections');
     const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
-    const fsp = await import('fs/promises');
     await addConnections(home, [entry('durable_lead', 'durable_h1')]);
     let authorized = true;
     let committed = false;
@@ -257,10 +256,15 @@ describe('removeStoredPair rename-level commit fence (#4664)', () => {
       check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
       atomicCommitted: () => { committed = true; },
     };
-    const origWriteFile = fsp.writeFile;
-    const writeSpy = vi.spyOn(fsp, 'writeFile').mockImplementationOnce(async (...args) => {
-      await origWriteFile(...args);
-      authorized = false;
+    const originalOpen = fs.promises.open;
+    const writeSpy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await originalOpen(...args);
+      const write = handle.writeFile.bind(handle);
+      vi.spyOn(handle, 'writeFile').mockImplementationOnce(async (...writeArgs) => {
+        await write(...writeArgs);
+        authorized = false;
+      });
+      return handle;
     });
     try {
       await expect(removeStoredPair('durable_lead', 'durable_h1', precondition)).rejects.toThrow(ConnectionsAuthorizationRevokedError);

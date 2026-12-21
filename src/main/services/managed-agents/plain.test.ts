@@ -219,7 +219,7 @@ describe('Switch to plain, review fixes (#2927)', () => {
     h.failMcpRename = true;
     const err = await user(() => switchToPlain(deps, project, agent.id, { restoreMcp: true, token: preview.token })).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'failed' });
-    expect(fs.readdirSync(wt).filter((f) => f.startsWith('.mcp.json.tmp'))).toEqual([]);
+    expect(fs.readdirSync(wt).filter((f) => f.startsWith('.mcp.json.tmp') || f.startsWith('..mcp.json.tmp-'))).toEqual([]);
   });
 
   it('refuses a switch without the token from a preview', async () => {
@@ -383,4 +383,10 @@ describe('Switch to plain on Antigravity (#3792, #5893)', () => {
     await user(() => switchToPlain(deps, project, agent.id, { restoreInstructions: true, token: preview.token }));
     expect(agentsMd().equals(MINE)).toBe(true);
   });
+});
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const promises = await import('fs/promises');
+  return { ...actual, promises };
 });

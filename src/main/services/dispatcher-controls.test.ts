@@ -49,6 +49,10 @@ vi.mock('fs/promises', async (importOriginal) => {
       if (state.failWrite?.(String(args[0]))) throw failed('ENOSPC');
       return actual.writeFile(...args);
     },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (state.failWrite?.(String(args[0]))) throw failed('ENOSPC');
+      return actual.open(...args);
+    },
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       if (state.failRead?.(String(args[0]))) throw failed('EACCES');
       return actual.readFile(...args);
@@ -1755,4 +1759,10 @@ describe('the store', () => {
   it('lives outside the Dispatcher\'s working folder', () => {
     expect(dispatcherConnectionsPath().startsWith(path.join(state.base, 'dispatcher') + path.sep)).toBe(false);
   });
+});
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const promises = await import('fs/promises');
+  return { ...actual, promises };
 });
