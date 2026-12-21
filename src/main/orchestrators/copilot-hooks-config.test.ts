@@ -1,3 +1,4 @@
+import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,9 +8,11 @@ import { CopilotCliProvider } from './copilot-cli-provider';
 import { appLog } from '../services/log-service';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('fs/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('fs/promises')>(),
-}));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async original => {
+  const actual = await original<typeof import('fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile), writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
+});
 
 const roots: string[] = [];
 async function fixture(content?: string) {
@@ -73,7 +76,7 @@ describe('Copilot hook document boundary', () => {
 
   it('repairs version-only residue once across concurrent reads and leaves subsequent reads unchanged', async () => {
     const { root, file } = await fixture('{\r\n  "version": 1\r\n}\r\n');
-    const write = vi.spyOn(fsp, 'writeFile');
+    const write = vi.spyOn(fsp, 'open');
     const repaired = { version: 1, hooks: {} };
     expect(await Promise.all(Array.from({ length: 8 }, () => readCopilotHooksConfig(root)))).toEqual(Array(8).fill(repaired));
     const bytes = await fsp.readFile(file, 'utf8');
@@ -102,16 +105,12 @@ describe('Copilot hook document boundary', () => {
 
   it('keeps valid on-disk JSON while serializing readers through an atomic repair', async () => {
     const { root, file } = await fixture('{"version":1}');
-    const write = fsp.writeFile;
+    const written = spyOnAtomicFileWrites(fsp);
     let writing!: () => void;
     const started = new Promise<void>((resolve) => { writing = resolve; });
     let resume!: () => void;
     const paused = new Promise<void>((resolve) => { resume = resolve; });
-    vi.spyOn(fsp, 'writeFile').mockImplementationOnce(async (...args) => {
-      await write(...args);
-      writing();
-      await paused;
-    });
+    written.mockImplementationOnce(async () => { writing(); await paused; });
     const first = readCopilotHooksConfig(root);
     await started;
     expect(JSON.parse(await fsp.readFile(file, 'utf8'))).toEqual({ version: 1 });
@@ -135,11 +134,10 @@ describe('Copilot hook document boundary', () => {
     const started = new Promise<void>((resolve) => { writing = resolve; });
     let resume!: () => void;
     const paused = new Promise<void>((resolve) => { resume = resolve; });
-    const write = vi.spyOn(fsp, 'writeFile').mockImplementation(async (_file, value) => {
-      writing();
-      await paused;
-      contents = String(value);
-    });
+    const write = vi.spyOn(fsp, 'open').mockImplementation(async () => ({
+      writeFile: async (value: string) => { writing(); await paused; contents = value; },
+      sync: async () => {}, close: async () => {},
+    }) as unknown as import('fs/promises').FileHandle);
     vi.spyOn(fsp, 'rename').mockResolvedValue(undefined);
     const first = readCopilotHooksConfig('C:\\Project');
     await started;
@@ -172,7 +170,7 @@ describe('Copilot hook document boundary', () => {
   it('reports an unwritable residue file and allows a later repair retry', async () => {
     const content = '{"version":1}';
     const { root, file } = await fixture(content);
-    vi.spyOn(fsp, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    vi.spyOn(fsp, 'open').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
     await expect(readCopilotHooksConfig(root)).rejects.toThrow(`Cannot repair legacy version-only Copilot hooks at ${file}`);
     expect(await fsp.readFile(file, 'utf8')).toBe(content);
     expect(await fsp.readdir(path.dirname(file))).toEqual(['hooks.json']);
@@ -183,7 +181,7 @@ describe('Copilot hook document boundary', () => {
   it('preserves the original and cleans up the temporary file when repair rename fails', async () => {
     const content = '{"version":1}';
     const { root, file } = await fixture(content);
-    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'ENOSPC' }));
     await expect(readCopilotHooksConfig(root)).rejects.toThrow(`Cannot repair legacy version-only Copilot hooks at ${file}`);
     expect(await fsp.readFile(file, 'utf8')).toBe(content);
     expect(await fsp.readdir(path.dirname(file))).toEqual(['hooks.json']);

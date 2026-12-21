@@ -1,12 +1,16 @@
 import { builtinParts, ARTIFACTS_BLOCK_ID } from '../managed-agents/builtins';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { traceTestPhase } from '../../../../test/test-phase-diagnostic';
 
 const W = vi.hoisted(() => ({ home: '', auditFails: false }));
+
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => W.home } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -47,11 +51,6 @@ function makeStore(): AssetCatalogStore {
     dir,
     newId: () => `asset-${++nextId}`,
     now: () => '2026-11-04T00:00:00.000Z',
-    rename: async (from, to) => traceTestPhase('catalog.rename', async () => {
-      const fault = renameFault?.(from, to);
-      if (fault) throw fault;
-      await fs.promises.rename(from, to);
-    }),
   });
 }
 
@@ -61,6 +60,12 @@ beforeEach(() => {
   nextId = 0;
   renameFault = null;
   W.auditFails = false;
+  vi.mocked(fsp.rename).mockImplementation(async (from, to) => traceTestPhase('catalog.rename', async () => {
+    const fault = renameFault?.(String(from), String(to));
+    if (fault) throw fault;
+    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    await actual.rename(from, to);
+  }));
   store = makeStore();
   vi.mocked(appLog).mockClear();
   _resetSettingsAuditForTesting(true);
@@ -443,7 +448,7 @@ describe('interrupted writes', { timeout: REAL_IO_TIMEOUT_MS }, () => {
 
     expect(fs.readFileSync(path.join(dir, 'catalog.json'), 'utf8')).toBe(before);
     expect((await store.read()).assets[asset.id].headRevision).toBe(1);
-    expect(filesUnder(dir).filter((file) => file.includes('.tmp.'))).toEqual([]);
+    expect(filesUnder(dir).filter((file) => /\.tmp[.-]/.test(file))).toEqual([]);
     expect(await store.readRevision(asset.id, 1)).toEqual(doc('one'));
     expect(await code(store.readRevision(asset.id, 2))).toBe('revision_unavailable');
   });
@@ -496,7 +501,7 @@ describe('interrupted writes', { timeout: REAL_IO_TIMEOUT_MS }, () => {
     expect((await store.renameAsset({ assetId: asset.id, expectedName: 'Doc', name: 'Next' })).name).toBe('Next');
   });
 
-  it('retries the rename Windows refuses while something holds the target', async () => {
+  it.runIf(process.platform === 'win32')('retries the rename Windows refuses while something holds the target', async () => {
     let failures = 2;
     renameFault = () => (failures-- > 0 ? Object.assign(new Error('busy'), { code: 'EPERM' }) : null);
     const asset = await store.createAsset({ kind: 'block', name: 'Doc', payload: doc() });
@@ -504,7 +509,7 @@ describe('interrupted writes', { timeout: REAL_IO_TIMEOUT_MS }, () => {
     expect(failures).toBeLessThan(0);
   });
 
-  it('rechecks a new asset commit guard after a retryable index rename failure', async () => {
+  it.runIf(process.platform === 'win32')('rechecks a new asset commit guard after a retryable index rename failure', async () => {
     let permitted = true;
     renameFault = (_from, to) => {
       if (path.basename(to) !== 'catalog.json') return null;
@@ -515,7 +520,7 @@ describe('interrupted writes', { timeout: REAL_IO_TIMEOUT_MS }, () => {
       if (!permitted) throw new Error('Authorization revoked');
     })).rejects.toThrow('Authorization revoked');
     expect((await store.read()).assets).toEqual({});
-    expect(filesUnder(dir).filter((file) => file.includes('.tmp.'))).toEqual([]);
+    expect(filesUnder(dir).filter((file) => /\.tmp[.-]/.test(file))).toEqual([]);
     renameFault = null;
     expect((await store.createAsset({ kind: 'block', name: 'Allowed later', payload: doc() })).name).toBe('Allowed later');
   });

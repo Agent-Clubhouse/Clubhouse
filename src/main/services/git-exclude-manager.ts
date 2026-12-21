@@ -1,6 +1,7 @@
 import * as fsp from 'fs/promises';
 import { randomUUID } from 'crypto';
 import * as path from 'path';
+import { replaceFile } from '../util/atomic-file';
 
 /**
  * Manages entries in .git/info/exclude (shared across all worktrees instantly,
@@ -24,7 +25,7 @@ async function getExcludePath(projectPath: string): Promise<string> {
       }
     }
   } catch {
-    // Fall through to default
+    // telemetry-exempt: an absent .git entry uses the default path.
   }
   return path.join(projectPath, '.git', 'info', 'exclude');
 }
@@ -102,40 +103,35 @@ function enqueueWrite(excludePath: string, operation: () => Promise<void>): Prom
   });
 }
 
-const RENAME_TRIES = 5;
-
-/**
- * Write the file through a temporary file and a rename, so git never reads
- * half of it. The exclude file is never removed first. A rename refused for a
- * moment (Windows, another process has the file open) is tried again; one
- * still refused is replaced by copying the temporary file over it. If even
- * that fails, the temporary file is kept beside it with the whole content.
- */
-async function writeAtomically(filePath: string, content: string): Promise<void> {
-  const tempPath = `${filePath}.tmp.${randomUUID().slice(0, 8)}`;
-  await fsp.writeFile(tempPath, content, 'utf-8');
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= RENAME_TRIES; attempt++) {
-    try {
-      await fsp.rename(tempPath, filePath);
-      return;
-    } catch (error) {
-      lastError = error;
-      const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as NodeJS.ErrnoException).code) : '';
-      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY' && code !== 'EEXIST') {
-        await fsp.rm(tempPath, { force: true });
-        throw error;
-      }
-      if (attempt < RENAME_TRIES) await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
-    }
-  }
+/** Preserve Git's copy fallback and recoverable content after sharing errors. */
+async function replaceExcludeFile(filePath: string, content: string): Promise<void> {
+  let publicationAttempted = false;
   try {
-    await fsp.copyFile(tempPath, filePath);
-  } catch {
-    // telemetry-exempt: rethrown below; the temporary file keeps the whole content
-    throw lastError;
+    await replaceFile(filePath, content, undefined, {
+      prepare: async () => {},
+      check: () => {},
+      staged: () => { publicationAttempted = true; },
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (!publicationAttempted || !['EPERM', 'EACCES', 'EBUSY', 'EEXIST'].includes(code ?? '')) throw error;
+    // replaceFile has cleaned its staging file. Keep a separate recovery copy
+    // only for Git's historical non-atomic fallback; a failed copy leaves it
+    // beside exclude and reports the original publication failure.
+    const recoveryPath = `${filePath}.tmp.${randomUUID().slice(0, 8)}`;
+    try {
+      const handle = await fsp.open(recoveryPath, 'wx');
+      try {
+        await handle.writeFile(content, 'utf-8');
+        await handle.sync();
+      } finally { await handle.close(); }
+      await fsp.copyFile(recoveryPath, filePath);
+    } catch {
+      // telemetry-exempt: report the original rename failure; retain recovery content.
+      throw error;
+    }
+    await fsp.rm(recoveryPath, { force: true });
   }
-  await fsp.rm(tempPath, { force: true });
 }
 
 async function rewrite(projectPath: string, tag: string, patternsFor: (current: string[]) => string[]): Promise<void> {
@@ -146,12 +142,12 @@ async function rewrite(projectPath: string, tag: string, patternsFor: (current: 
     try {
       existing = await fsp.readFile(excludePath, 'utf-8');
     } catch {
-      found = false; // No exclude file yet
+      found = false; // telemetry-exempt: no readable exclude file yet.
     }
     const content = withTag(existing, tag, patternsFor(splitTag(existing, tag).patterns));
     if (content === null || (!found && content === '')) return;
     await fsp.mkdir(path.dirname(excludePath), { recursive: true });
-    await writeAtomically(excludePath, content);
+    await replaceExcludeFile(excludePath, content);
   });
 }
 

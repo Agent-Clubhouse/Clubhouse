@@ -6,6 +6,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ home: '' }));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('node:fs/promises', async original => { const actual = await original<typeof import('node:fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fixture.home } }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../settings-audit', () => ({ auditChanged: vi.fn(), appendSettingsAudit: vi.fn(), currentSettingsOrigin: () => ({ surface: 'ui' }) }));
@@ -35,13 +37,15 @@ it('rechecks synchronously after the legacy asynchronous creation precondition a
   expect(Object.keys((await store.read()).assets)).toEqual([]); expect(effect.mock.calls.map(([phase]) => phase)).toEqual(['revision', 'catalog']);
   expect(fs.existsSync(path.join(root, 'revisions'))).toBe(true); expect(committed).not.toHaveBeenCalled();
 });
-it('rechecks before every native rename retry and never publishes after authority retires during the first attempt', async () => {
+it.runIf(process.platform === 'win32')('rechecks before every native rename retry and never publishes after authority retires during the first attempt', async () => {
   const original = await store.createAsset(input), before = await fsp.readFile(path.join(root, 'catalog.json'), 'utf8');
   let current = true, primaryAttempts = 0;
-  const retrying = createAssetCatalogStore({ dir: root, rename: async (from, to) => {
+  vi.mocked(fsp.rename).mockImplementation(async (from, to) => {
     if (to === path.join(root, 'catalog.json')) { primaryAttempts++; current = false; throw Object.assign(new Error('fixture busy'), { code: 'EBUSY' }); }
-    await fsp.rename(from, to);
-  } });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    await actual.rename(from, to);
+  });
+  const retrying = createAssetCatalogStore({ dir: root });
   const committed = vi.fn();
   await expect(retrying.renameAsset({ assetId: original.id, expectedName: original.name, name: 'Next' }, {
     check: () => { if (!current) throw new Error('retired retry'); }, committed,

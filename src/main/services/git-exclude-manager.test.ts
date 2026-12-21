@@ -1,26 +1,30 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('fs/promises', () => ({
-  stat: vi.fn(() => Promise.resolve({ isFile: () => false })),
-  readFile: vi.fn(() => Promise.resolve('')),
-  writeFile: vi.fn(() => Promise.resolve(undefined)),
-  rename: vi.fn(() => Promise.resolve(undefined)),
-  rm: vi.fn(() => Promise.resolve(undefined)),
-  copyFile: vi.fn(() => Promise.resolve(undefined)),
-  mkdir: vi.fn(() => Promise.resolve(undefined)),
-}));
+vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    stat: vi.fn(async () => ({ isFile: () => false, mode: 0o644 })),
+    readFile: vi.fn(async () => ''),
+    writeFile: vi.fn(async () => {}),
+    rename: vi.fn(async () => {}),
+    rm: vi.fn(async () => {}),
+    copyFile: vi.fn(async () => {}),
+    mkdir: vi.fn(async () => {}),
+  });
+});
 
 import * as fsp from 'fs/promises';
 import { addExclusions, removeExclusions, replaceExclusions } from './git-exclude-manager';
 
 function normalizedPath(value: unknown): string {
-  return String(value).replaceAll('\\', '/');
+  return String(value).replace(/\\/g, '/');
 }
 
 describe('git-exclude-manager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(fsp.stat).mockResolvedValue({ isFile: () => false } as any);
+    vi.mocked(fsp.stat).mockResolvedValue({ isFile: () => false, mode: 0o644 } as Awaited<ReturnType<typeof fsp.stat>>);
   });
 
   const written = (call = 0) => vi.mocked(fsp.writeFile).mock.calls[call][1] as string;
@@ -35,7 +39,7 @@ describe('git-exclude-manager', () => {
       expect(written()).toBe('# >>> clubhouse-mode\nCLAUDE.md\n.mcp.json\n# <<< clubhouse-mode\n');
       expect(fsp.rename).toHaveBeenCalledTimes(1);
       const [tempPath, excludePath] = vi.mocked(fsp.rename).mock.calls[0];
-      expect(normalizedPath(tempPath)).toContain('.tmp.');
+      expect(normalizedPath(tempPath)).toContain('.tmp-');
       expect(normalizedPath(excludePath)).toContain('.git/info/exclude');
     });
 
@@ -103,7 +107,7 @@ describe('git-exclude-manager', () => {
       expect(excludeContent).toBe('# >>> first\nfirst.txt\n# <<< first\n# >>> second\nsecond.txt\n# <<< second\n');
     });
 
-    it('tries a refused rename again and never removes the exclude file first', async () => {
+    it.runIf(process.platform === 'win32')('tries a refused rename again and never removes the exclude file first', async () => {
       vi.mocked(fsp.readFile).mockResolvedValue('');
       vi.mocked(fsp.rename).mockRejectedValueOnce(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
 
@@ -123,20 +127,51 @@ describe('git-exclude-manager', () => {
       const [from, to] = vi.mocked(fsp.copyFile).mock.calls[0];
       expect(normalizedPath(to)).toMatch(/\.git\/info\/exclude$/);
       expect(normalizedPath(from)).toContain('.git/info/exclude.tmp.');
-      expect(fsp.rm).toHaveBeenCalledTimes(1);
-      expect(normalizedPath(vi.mocked(fsp.rm).mock.calls[0][0])).toBe(normalizedPath(from));
+      expect(fsp.rm).toHaveBeenCalledTimes(2);
+      expect(normalizedPath(vi.mocked(fsp.rm).mock.calls[1][0])).toBe(normalizedPath(from));
       vi.mocked(fsp.rename).mockResolvedValue(undefined);
     });
 
     it('keeps the temporary file, with the whole content, when nothing can replace the exclude file', async () => {
       vi.mocked(fsp.readFile).mockResolvedValue('');
-      vi.mocked(fsp.rename).mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
-      vi.mocked(fsp.copyFile).mockRejectedValueOnce(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+      const failure = Object.assign(new Error('rename refused'), { code: 'EEXIST' });
+      vi.mocked(fsp.rename).mockRejectedValue(failure);
+      vi.mocked(fsp.copyFile).mockRejectedValueOnce(Object.assign(new Error('copy refused'), { code: 'EACCES' }));
 
-      await expect(addExclusions('/project', 'clubhouse-mode', ['CLAUDE.md'])).rejects.toThrow('EPERM');
+      await expect(addExclusions('/project', 'clubhouse-mode', ['CLAUDE.md'])).rejects.toBe(failure);
+      expect(written(1)).toBe('# >>> clubhouse-mode\nCLAUDE.md\n# <<< clubhouse-mode\n');
+      const [recovery] = vi.mocked(fsp.copyFile).mock.calls[0];
+      expect(fsp.rm).not.toHaveBeenCalledWith(recovery, expect.anything());
 
-      expect(fsp.rm).not.toHaveBeenCalled();
+      expect(fsp.rm).toHaveBeenCalledTimes(1);
+      expect(normalizedPath(vi.mocked(fsp.rm).mock.calls[0][0])).toContain('.exclude.tmp-');
       vi.mocked(fsp.rename).mockResolvedValue(undefined);
+    });
+
+    it('flushes and closes the staging handle before publishing exclude', async () => {
+      await addExclusions('/project', 'durable', ['kept']);
+      const handle = await vi.mocked(fsp.open).mock.results[0].value;
+      expect(fsp.open).toHaveBeenCalledWith(expect.stringContaining('.exclude.tmp-'), 'wx', expect.any(Number));
+      expect(vi.mocked(fsp.writeFile).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(handle.sync).mock.invocationCallOrder[0]);
+      expect(vi.mocked(handle.sync).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(handle.close).mock.invocationCallOrder[0]);
+      expect(vi.mocked(handle.close).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fsp.rename).mock.invocationCallOrder[0]);
+    });
+
+    it('does not run the copy fallback for a staging permission failure', async () => {
+      const failure = Object.assign(new Error('staging denied'), { code: 'EACCES' });
+      vi.mocked(fsp.writeFile).mockRejectedValueOnce(failure);
+      await expect(addExclusions('/project', 'durable', ['kept'])).rejects.toBe(failure);
+      expect(fsp.rename).not.toHaveBeenCalled(); expect(fsp.copyFile).not.toHaveBeenCalled();
+      expect(fsp.rm).toHaveBeenCalledTimes(1);
+    });
+
+    it('cleans only its staging file after a non-sharing rename failure and preserves the error', async () => {
+      const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      vi.mocked(fsp.rename).mockRejectedValueOnce(failure);
+      await expect(addExclusions('/project', 'durable', ['kept'])).rejects.toBe(failure);
+      const [staging] = vi.mocked(fsp.rename).mock.calls[0];
+      expect(fsp.rm).toHaveBeenCalledExactlyOnceWith(staging, { force: true });
+      expect(fsp.copyFile).not.toHaveBeenCalled();
     });
 
     it('continues a queued write after an earlier write fails', async () => {

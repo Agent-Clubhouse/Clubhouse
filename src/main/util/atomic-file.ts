@@ -5,6 +5,8 @@ import type { TelemetryMutationToken } from '../telemetry/mutation-lock';
 export interface CommitPrecondition {
   prepare(): Promise<void>;
   check(): void;
+  /** Optional caller fence after opening staging and before writing its body. */
+  beforeWrite?(): void;
   /** Inspect the closed, flushed staging file before the first rename attempt. */
   staged?(filePath: string): void;
   /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
@@ -39,19 +41,35 @@ const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath
  * the search indexer) has the file open. Retry with backoff for about 3 seconds.
  */
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1500];
+export const RENAME_RETRY_DELAYS_MS: readonly number[] = [50, 100, 200, 400, 800, 1500];
 const renameWait = new Int32Array(new SharedArrayBuffer(4));
+let renameSleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let renameSleepSync: (ms: number) => void = (ms) => { Atomics.wait(renameWait, 0, 0, ms); };
+
+/** Replace the retry sleep for tests; returns a restore function. */
+export function _setRenameSleepForTesting(fn: (ms: number) => Promise<void>): () => void {
+  const previous = renameSleep;
+  renameSleep = fn;
+  return () => { renameSleep = previous; };
+}
+
+/** Replace the synchronous retry sleep for tests; returns a restore function. */
+export function _setRenameSyncSleepForTesting(fn: (ms: number) => void): () => void {
+  const previous = renameSleepSync;
+  renameSleepSync = fn;
+  return () => { renameSleepSync = previous; };
+}
 function renameRetryDelay(attempt: number, error: unknown): number | undefined {
   const code = (error as NodeJS.ErrnoException)?.code;
   return process.platform === 'win32' && code && RENAME_RETRY_CODES.has(code) ? RENAME_RETRY_DELAYS_MS[attempt] : undefined;
 }
-function renameOverSync(from: string, to: string): void {
+function renameOverSync(from: string, to: string, renameSync: typeof fs.renameSync = fs.renameSync): void {
   for (let attempt = 0; ; ++attempt) {
-    try { fs.renameSync(from, to); return; }
+    try { renameSync(from, to); return; }
     catch (error) {
       const delay = renameRetryDelay(attempt, error);
       if (delay === undefined) throw error;
-      Atomics.wait(renameWait, 0, 0, delay);
+      renameSleepSync(delay);
     }
   }
 }
@@ -66,10 +84,13 @@ async function renameOver(from: string, to: string, precondition?: CommitPrecond
     } catch (err) {
       const delay = renameRetryDelay(attempt, err);
       if (delay === undefined) throw err;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await renameSleep(delay);
     }
   }
 }
+
+/** Standalone publication of an already-staged file uses the same retry policy. */
+export { renameOver as renameWithRetry, renameOverSync as renameSyncWithRetry };
 
 /** The target's permission bits, to carry over to its replacement. */
 async function existingMode(filePath: string): Promise<number | undefined> {
@@ -120,6 +141,7 @@ function* replacementSteps(
     const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
     created = true;
     try {
+      precondition?.beforeWrite?.();
       yield handle.writeFile(body, 'utf-8');
       yield handle.sync();
     } finally { yield handle.close(); }
@@ -155,7 +177,7 @@ const synchronousReplacementIO: ReplacementIO = {
       sync: () => fs.fsyncSync(fd), close: () => fs.closeSync(fd) };
   },
   chmod: (file, mode) => fs.chmodSync(file, mode),
-  rename: renameOverSync,
+  rename: (from, to) => renameOverSync(from, to),
   remove: (file) => fs.rmSync(file, { force: true }),
 };
 

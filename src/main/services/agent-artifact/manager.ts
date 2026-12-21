@@ -1,3 +1,4 @@
+import { replaceFileSync } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -106,14 +107,10 @@ export class AgentArtifactManager {
     this.data.set(key, store); return store;
   }
   private persist(file: string, value: unknown): void {
-    const temporary = file + '.' + randomUUID(), bytes = Buffer.from(JSON.stringify(value));
+    const body = JSON.stringify(value), bytes = Buffer.byteLength(body);
     const previous = fs.existsSync(file) ? fs.lstatSync(file).size : 0;
-    if (this.snapshots.diskBytes() - previous + bytes.length > CAPS.retainedBytes) throw new Error('agent-artifact:disk-budget');
-    const handle = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
-    try {
-      try { fs.writeFileSync(handle, bytes); fs.fsyncSync(handle); } finally { fs.closeSync(handle); }
-      fs.renameSync(temporary, file);
-    } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+    if (this.snapshots.diskBytes() - previous + bytes > CAPS.retainedBytes) throw new Error('agent-artifact:disk-budget');
+    replaceFileSync(file, body, 0o600);
   }
   private commentStore(identity: AgentArtifactIdentity): AgentArtifactComments {
     const key = artifactIdentityKey(identity), cached = this.comments.get(key);
