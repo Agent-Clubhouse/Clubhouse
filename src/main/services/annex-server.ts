@@ -264,6 +264,7 @@ import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
 import { appLog } from './log-service';
+import { every, socketLiveness } from './timing';
 import { trackOperation } from './main-stall-monitor';
 import { SoundPackImportError } from './sound-pack-import-model';
 import { soundPackImportHost } from './sound-pack-import-host';
@@ -763,11 +764,17 @@ let unsubDispatcher: (() => void) | null = null;
 let unsubDispatcherPresence: (() => void) | null = null;
 let unsubAppUpdate: (() => void) | null = null;
 let staleEvictionInterval: ReturnType<typeof setInterval> | null = null;
-let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 
 // Server-side WebSocket heartbeat: detect dead controller connections (e.g. mobile app killed)
 const SERVER_HEARTBEAT_INTERVAL_MS = 30_000; // 30s ping interval
-const wsAlive = new WeakMap<WebSocket, boolean>();
+const wsLiveness = new Map<WebSocket, ReturnType<typeof socketLiveness>>();
+const heartbeatSweep = every(() => {
+  if (!wss) return;
+  try { endUnauthorizedDetachedShells(); } catch (err) {
+    appLog('core:annex', 'error', 'Ending unauthorized detached shells failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
+    tel.exception(Object.assign(new Error('annex_detached_shell_sweep_failed'), { stack: undefined }), { origin: 'main', handled: true });
+  }
+}, SERVER_HEARTBEAT_INTERVAL_MS, { unref: false });
 /** Sockets that locked this screen ("Controlled by"): mTLS from anything but a fellow network member. */
 const lockingSockets = new WeakSet<WebSocket>();
 
@@ -13012,9 +13019,25 @@ function startServer(strict = false): Promise<void> {
   wss.on('headers', (headers) => { headers.push(`X-Clubhouse-Server: ${serializeAnnexClientHeader(localAnnexClientInfo())}`); });
 
   wss.on('connection', async (ws) => {
-    // Mark connection alive for heartbeat
-    wsAlive.set(ws, true);
-    ws.on('pong', () => { wsAlive.set(ws, true); });
+    // Each client owns its ping deadline, including reverse subscriptions.
+    const heartbeat = socketLiveness({
+      intervalMs: SERVER_HEARTBEAT_INTERVAL_MS,
+      pongTimeoutMs: SERVER_HEARTBEAT_INTERVAL_MS,
+      unref: false,
+      ping: () => {
+        try { ws.ping(); } catch { // telemetry-exempt: the failed socket is terminated
+          heartbeat.stop();
+          ws.terminate();
+        }
+      },
+      onDead: () => {
+        appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
+        ws.terminate();
+      },
+    });
+    wsLiveness.set(ws, heartbeat);
+    ws.on('pong', () => { heartbeat.markAlive(); });
+    heartbeat.start();
 
     // Nothing reaches this socket until its snapshot has. Events from here on come after it,
     // so its cursor is this seq: the build reads state later, and an event it already
@@ -13056,6 +13079,8 @@ function startServer(strict = false): Promise<void> {
     // Register close handler before any await so a disconnect during buildSnapshot
     // is handled correctly and never leaves the satellite stuck in locked state.
     ws.on('close', (code) => {
+      heartbeat.stop();
+      wsLiveness.delete(ws);
       closePtyInputPacer(ws);
       heldFrames.delete(ws);
       firstSnapshotWaiters.delete(ws);
@@ -13299,26 +13324,8 @@ function startServer(strict = false): Promise<void> {
     dropUnconnectedPeers();
   }, 60_000);
 
-  // Server-side heartbeat: ping all WS clients and terminate unresponsive ones.
-  // This catches dead controller connections (e.g. mobile app killed, network lost)
-  // that would otherwise leave the "connected (paused)" badge stuck forever.
-  heartbeatInterval = setInterval(() => {
-    if (!wss) return;
-    // Never at the cost of this tick's dead-client sweep below.
-    try { endUnauthorizedDetachedShells(); } catch (err) {
-      appLog('core:annex', 'error', 'Ending unauthorized detached shells failed', { meta: { error: err instanceof Error ? err.message : String(err) } });
-      tel.exception(Object.assign(new Error('annex_detached_shell_sweep_failed'), { stack: undefined }), { origin: 'main', handled: true });
-    }
-    for (const client of wss.clients) {
-      if (wsAlive.get(client) === false) {
-        appLog('core:annex', 'info', 'Heartbeat: terminating unresponsive WebSocket client');
-        client.terminate();
-        continue;
-      }
-      wsAlive.set(client, false);
-      try { client.ping(); } catch { client.terminate(); }
-    }
-  }, SERVER_HEARTBEAT_INTERVAL_MS);
+  // Shell authorization is swept independently of each client's liveness.
+  heartbeatSweep.start();
 
   // Start both servers
   let mainReady = false;
@@ -13583,10 +13590,9 @@ export function stop(): void {
     staleEvictionInterval = null;
   }
 
-  if (heartbeatInterval) {
-    clearInterval(heartbeatInterval);
-    heartbeatInterval = null;
-  }
+  heartbeatSweep.stop();
+  for (const heartbeat of wsLiveness.values()) heartbeat.stop();
+  wsLiveness.clear();
 
   annexEventBus.setActive(false);
 
@@ -14407,7 +14413,7 @@ export const _testing = {
   get awaitingFirstConnection() { return awaitingFirstConnection; },
   dropUnconnectedPeers,
   SERVER_HEARTBEAT_INTERVAL_MS,
-  wsAlive,
+  wsLiveness,
   wsAuthTypes,
   wsPeerFingerprints,
   wsPeerPins,
@@ -14430,7 +14436,7 @@ export const _testing = {
   MAX_SHELL_TOMBSTONES_PER_DEVICE,
   SHELL_REATTACH_GRACE_MS,
   get wss() { return wss; },
-  get heartbeatInterval() { return heartbeatInterval; },
+  get heartbeatRunning() { return heartbeatSweep.isRunning(); },
   get trackedQuickAgents() { return trackedQuickAgents; },
   quickAgentCleanupTimers,
   releaseMtlsLockIfLastClient,

@@ -57,6 +57,7 @@ import {
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
+import { socketLiveness } from './timing';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { ControlBulkLane, BULK_CHUNK_BYTES, type BulkKind } from './annex-control-bulk';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
@@ -321,8 +322,7 @@ interface Link {
   offered: Set<string> | null;
   closed: boolean;
   helloTimer: ReturnType<typeof setTimeout> | null;
-  heartbeat: ReturnType<typeof setInterval> | null;
-  alive: boolean;
+  heartbeat: ReturnType<typeof socketLiveness> | null;
   pending: Map<string, Pending>;
   /** Requester: requests given up on locally (cancelled or timed out) whose late bulk response is refused once, not treated as a protocol fault. */
   cancelled: Map<string, CancelledRequest>;
@@ -708,7 +708,7 @@ function closeLink(link: Link, code: number, reason: string, failWith: ControlEr
     devicesChanged();
   }
   if (link.helloTimer) clearTimeout(link.helloTimer);
-  if (link.heartbeat) clearInterval(link.heartbeat);
+  link.heartbeat?.stop();
   link.helloTimer = null;
   link.heartbeat = null;
   for (const pending of [...link.pending.values()]) {
@@ -749,7 +749,7 @@ function inboundStillAllowed(link: Link): boolean {
 function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined, remotePort?: number): Link {
   const link = {
     ws, fingerprint, pin, direction, remoteAddress, remotePort, connectedAt: new Date().toISOString(), features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
-    helloTimer: null, heartbeat: null, alive: true, pending: new Map(), cancelled: new Map(), replying: new Map(), subscriptions: new Map(), subscription: null,
+    helloTimer: null, heartbeat: null, pending: new Map(), cancelled: new Map(), replying: new Map(), subscriptions: new Map(), subscription: null,
   } as Link;
   link.bulk = makeBulkLane(link);
   links.add(link);
@@ -762,13 +762,14 @@ function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in'
     }
   }, HELLO_TIMEOUT_MS);
   link.helloTimer.unref?.();
-  link.heartbeat = setInterval(() => {
-    if (!link.alive) { refuseLink(link, 1001, 'heartbeat', 'no heartbeat'); return; }
-    link.alive = false;
-    try { ws.ping(); } catch { /* telemetry-exempt: a closing socket */ }
-  }, HEARTBEAT_MS);
-  link.heartbeat.unref?.();
-  ws.on('pong', () => { link.alive = true; });
+  link.heartbeat = socketLiveness({
+    intervalMs: HEARTBEAT_MS,
+    pongTimeoutMs: HEARTBEAT_MS,
+    ping: () => { try { ws.ping(); } catch { /* telemetry-exempt: a closing socket */ } },
+    onDead: () => { refuseLink(link, 1001, 'heartbeat', 'no heartbeat'); },
+  });
+  ws.on('pong', () => { link.heartbeat?.markAlive(); });
+  link.heartbeat.start();
   ws.on('message', (data: RawData, isBinary: boolean) => onFrame(link, data, isBinary));
   let errorRecorded = false;
   ws.on('close', (code: number) => {
@@ -787,7 +788,7 @@ function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in'
 
 function onFrame(link: Link, data: RawData, isBinary: boolean): void {
   if (link.closed) return;
-  link.alive = true;
+  link.heartbeat?.markAlive();
   if (!inboundStillAllowed(link)) return;
   if (isBinary) {
     if (!link.features?.has('bulk') || rawLength(data) > BULK_CHUNK_BYTES + 40) { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'binary frame'); return; }

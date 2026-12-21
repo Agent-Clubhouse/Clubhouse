@@ -4361,6 +4361,11 @@ describe('annex-client', () => {
   // -------------------------------------------------------------------------
 
   describe('heartbeat ping failure', () => {
+    it('pins the heartbeat and pong timeout constants', () => {
+      expect(annexClient.HEARTBEAT_INTERVAL_MS).toBe(30_000);
+      expect(annexClient.PONG_TIMEOUT_MS).toBe(10_000);
+    });
+
     it('transitions to disconnected and schedules reconnect on ping throw', async () => {
       const { WebSocket: WsMock } = await import('ws');
 
@@ -5564,6 +5569,49 @@ describe('annex-client', () => {
         annexClient.resumeAllConnections();
         expect(sockets).toHaveLength(1);
         expect(annexClient.getSatellite(FP)).toEqual(stopped);
+      });
+
+      it('measures RTT once per ping across multiple heartbeat cycles', async () => {
+        const telemetry = await import('../telemetry/annex-telemetry');
+        const rtt = vi.spyOn(telemetry, 'recordHeartbeatRtt');
+        await discover();
+        const ws = sockets[0];
+        ws.handlers.open();
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(ws.ping).not.toHaveBeenCalled();
+        for (let cycle = 0; cycle < 3; cycle++) {
+          await vi.advanceTimersByTimeAsync(cycle === 0 ? 1 : 29_975);
+          await vi.advanceTimersByTimeAsync(25);
+          ws.handlers.pong();
+          ws.handlers.pong();
+          expect(rtt).toHaveBeenCalledTimes(cycle + 1);
+          expect(rtt).toHaveBeenLastCalledWith(25);
+          expect(ws.terminate).not.toHaveBeenCalled();
+        }
+        expect(ws.ping).toHaveBeenCalledTimes(3);
+      });
+
+      it('accepts a synchronous pong without arming a stray timeout', async () => {
+        await discover();
+        const ws = sockets[0];
+        ws.ping.mockImplementation((): void => { ws.handlers.pong(); });
+        ws.handlers.open();
+        await vi.advanceTimersByTimeAsync(100_000);
+        expect(ws.ping).toHaveBeenCalledTimes(3);
+        expect(ws.terminate).not.toHaveBeenCalled();
+        expect(annexClient.isMachineConnected(FP)).toBe(true);
+      });
+
+      it('keeps the client interval and pong deadline referenced', async () => {
+        const intervals = vi.spyOn(globalThis, 'setInterval');
+        const timeouts = vi.spyOn(globalThis, 'setTimeout');
+        await discover();
+        sockets[0].handlers.open();
+        await vi.advanceTimersByTimeAsync(30_000);
+        const intervalIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
+        const timeoutIndex = timeouts.mock.calls.findIndex(([, delay]) => delay === 10_000);
+        expect(intervals.mock.results[intervalIndex].value.hasRef()).toBe(true);
+        expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
       });
 
       it('keeps the current socket pong effective', async () => {

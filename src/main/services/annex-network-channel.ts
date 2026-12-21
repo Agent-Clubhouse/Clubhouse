@@ -37,6 +37,7 @@ import * as annexPeers from './annex-peers';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
+import { socketLiveness } from './timing';
 
 // ---------------------------------------------------------------------------
 // State
@@ -76,7 +77,7 @@ let wss: WebSocketServer | null = null;
 /** How long a channel may stay silent before its hello, before it's closed. */
 const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the channel is dead (sleep, a network change). */
-const HEARTBEAT_MS = 30_000;
+export const HEARTBEAT_MS = 30_000;
 /** The longest wait before dialing a kept channel again, jitter included. */
 export const NETWORK_REDIAL_MAX_MS = 30_000;
 
@@ -361,18 +362,18 @@ function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, dir
     if (!ch.member) refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'membership_only', 'no hello');
   }, HELLO_TIMEOUT_MS);
   helloTimer.unref?.();
-  let alive = true;
-  ws.on('pong', () => { alive = true; });
-  const heartbeat = setInterval(() => {
-    if (!alive) { refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'timeout', 'no pong'); return; }
-    alive = false;
-    try { ws.ping(); } catch { /* telemetry-exempt: a closing socket; its close handler cleans up */ }
-  }, HEARTBEAT_MS);
-  heartbeat.unref?.();
+  const heartbeat = socketLiveness({
+    intervalMs: HEARTBEAT_MS,
+    pongTimeoutMs: HEARTBEAT_MS,
+    ping: () => { try { ws.ping(); } catch { /* telemetry-exempt: a closing socket; its close handler cleans up */ } },
+    onDead: () => { refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'timeout', 'no pong'); },
+  });
+  ws.on('pong', () => { heartbeat.markAlive(); });
+  heartbeat.start();
   ws.on('message', (data, isBinary) => handle(ch, data, isBinary));
   ws.on('close', (code: number | undefined, reason: Buffer | undefined) => {
     clearTimeout(helloTimer);
-    clearInterval(heartbeat);
+    heartbeat.stop();
     channels.delete(ch);
     if (direction === 'out') outgoingClosed(ch, code ?? 0, reason?.toString() ?? '');
   });

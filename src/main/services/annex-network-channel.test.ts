@@ -146,14 +146,53 @@ describe('Annex Network channel (#3060)', () => {
     expect(ws.closed?.code).toBe(4400);
   });
 
-  it('pings, keeps a channel that answers, and closes one that stops answering (sleep, a network change)', () => {
+  it('pins the membership heartbeat interval', () => {
+    expect(channel.HEARTBEAT_MS).toBe(30_000);
+  });
+
+  it('first pings at 30 seconds, then closes at 60 seconds without a pong', () => {
+    vi.useFakeTimers();
+    try {
+      const ws = open();
+      ws.deliver(hello);
+      vi.advanceTimersByTime(29_999);
+      expect(ws.pings).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(ws.pings).toBe(1);
+      vi.advanceTimersByTime(29_999);
+      expect(ws.closed).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(ws.closed).toEqual({ code: 4400, reason: 'timeout' });
+      vi.advanceTimersByTime(60_000);
+      expect(ws.pings).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('clears a pending pong deadline on close', () => {
     vi.useFakeTimers();
     try {
       const ws = open();
       ws.deliver(hello);
       vi.advanceTimersByTime(30_000);
+      ws.terminate();
+      vi.advanceTimersByTime(60_000);
       expect(ws.pings).toBe(1);
-      ws.emit('pong');
+      expect(ws.closed).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('pings, keeps a channel that answers, and closes one that stops answering (sleep, a network change)', () => {
+    vi.useFakeTimers();
+    try {
+      const ws = open();
+      ws.deliver(hello);
+      for (let cycle = 0; cycle < 3; cycle++) {
+        vi.advanceTimersByTime(30_000);
+        expect(ws.pings).toBe(cycle + 1);
+        ws.emit('pong');
+      }
       vi.advanceTimersByTime(30_000);
       expect(ws.closed).toBeNull();
       vi.advanceTimersByTime(30_000);

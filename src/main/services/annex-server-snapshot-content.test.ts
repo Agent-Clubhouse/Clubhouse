@@ -13,6 +13,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 // Keep first: registers the shared mocks before any other import loads.
 import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
+import { EventEmitter } from 'events';
 import http from 'http';
 import https from 'https';
 import fs from 'fs';
@@ -643,21 +644,123 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('server-side heartbeat', () => {
-    it('starts heartbeat interval when server starts', async () => {
+    it('starts the heartbeat sweep when server starts', async () => {
       const { _testing } = await import('./annex-server');
       annexServer.start();
-      expect(_testing.heartbeatInterval).not.toBeNull();
+      expect(_testing.heartbeatRunning).toBe(true);
       await waitForListeners();
     });
 
-    it('clears heartbeat interval on server stop', async () => {
+    it('stops the heartbeat sweep on server stop', async () => {
       const { _testing } = await import('./annex-server');
       annexServer.start();
-      expect(_testing.heartbeatInterval).not.toBeNull();
+      expect(_testing.heartbeatRunning).toBe(true);
       await waitForListeners();
 
       annexServer.stop();
-      expect(_testing.heartbeatInterval).toBeNull();
+      expect(_testing.heartbeatRunning).toBe(false);
+    });
+
+    async function openHeartbeatSocket() {
+      const ws = Object.assign(new EventEmitter(), {
+        readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn(),
+      });
+      annexServer._testing.wss!.emit('connection', ws);
+      await vi.advanceTimersByTimeAsync(0);
+      return ws;
+    }
+
+    it('pings each socket at 30 seconds and terminates once at 60 without a pong', async () => {
+      await startAndPair();
+      vi.useFakeTimers();
+      try {
+        const ws = await openHeartbeatSocket();
+        vi.advanceTimersByTime(29_999);
+        expect(ws.ping).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(ws.ping).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(29_999);
+        expect(ws.terminate).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(ws.terminate).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(60_000);
+        expect(ws.ping).toHaveBeenCalledOnce();
+        expect(ws.terminate).toHaveBeenCalledOnce();
+      } finally { annexServer.stop(); vi.useRealTimers(); }
+    });
+
+    it('keeps pongs independent across clients and repeated cycles', async () => {
+      await startAndPair();
+      vi.useFakeTimers();
+      try {
+        const alive = await openHeartbeatSocket();
+        const dead = await openHeartbeatSocket();
+        for (let cycle = 0; cycle < 3; cycle++) {
+          vi.advanceTimersByTime(30_000);
+          alive.emit('pong');
+        }
+        expect(alive.ping).toHaveBeenCalledTimes(3);
+        expect(alive.terminate).not.toHaveBeenCalled();
+        expect(dead.ping).toHaveBeenCalledOnce();
+        expect(dead.terminate).toHaveBeenCalledOnce();
+      } finally { annexServer.stop(); vi.useRealTimers(); }
+    });
+
+    it('clears every per-client handle on close and stop, even before close arrives', async () => {
+      await startAndPair();
+      vi.useFakeTimers();
+      try {
+        const closed = await openHeartbeatSocket();
+        const stopped = await openHeartbeatSocket();
+        vi.advanceTimersByTime(30_000);
+        closed.emit('close', 1000);
+        expect(annexServer._testing.wsLiveness.has(closed as never)).toBe(false);
+        expect(annexServer._testing.wsLiveness.size).toBe(1);
+        annexServer.stop();
+        expect(annexServer._testing.wsLiveness.size).toBe(0);
+        vi.advanceTimersByTime(60_000);
+        expect(closed.ping).toHaveBeenCalledOnce();
+        expect(stopped.ping).toHaveBeenCalledOnce();
+        expect(closed.terminate).not.toHaveBeenCalled();
+        expect(stopped.terminate).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { annexServer.stop(); vi.useRealTimers(); }
+    });
+
+    it('keeps the sweep, client interval and pong deadline referenced', async () => {
+      const intervals = vi.spyOn(globalThis, 'setInterval');
+      await startAndPair();
+      const sweepIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
+      expect(intervals.mock.results[sweepIndex].value.hasRef()).toBe(true);
+      vi.useFakeTimers();
+      const fakeIntervals = vi.spyOn(globalThis, 'setInterval');
+      const timeouts = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        await openHeartbeatSocket();
+        vi.advanceTimersByTime(30_000);
+        const intervalIndex = fakeIntervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
+        const timeoutIndex = timeouts.mock.calls.findIndex(([, delay]) => delay === 30_000);
+        expect(fakeIntervals.mock.results[intervalIndex].value.hasRef()).toBe(true);
+        expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
+      } finally {
+        annexServer.stop();
+        fakeIntervals.mockRestore(); timeouts.mockRestore();
+        vi.useRealTimers(); intervals.mockRestore();
+      }
+    });
+
+    it('terminates immediately when ping throws and leaves no liveness timer', async () => {
+      await startAndPair();
+      vi.useFakeTimers();
+      try {
+        const ws = await openHeartbeatSocket();
+        ws.ping.mockImplementation((): void => { throw new Error('closing'); });
+        vi.advanceTimersByTime(30_000);
+        expect(ws.terminate).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(60_000);
+        expect(ws.terminate).toHaveBeenCalledOnce();
+        expect(ws.ping).toHaveBeenCalledOnce();
+      } finally { annexServer.stop(); vi.useRealTimers(); }
     });
 
     it('exposes correct heartbeat interval constant', async () => {

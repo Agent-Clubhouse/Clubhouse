@@ -220,6 +220,110 @@ describe('socketLiveness', () => {
     vi.advanceTimersByTime(1000); expect(onDead).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('pings at 30 seconds and dies at 60 when timeout equals the interval', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 30_000, pongTimeoutMs: 30_000 });
+    socket.start();
+    vi.advanceTimersByTime(29_999);
+    expect(ping).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(ping).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(29_999);
+    expect(onDead).not.toHaveBeenCalled();
+    // The interval and deadline are both due now: no second ping may escape.
+    vi.advanceTimersByTime(1);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(onDead).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(90_000);
+    expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('accepts pongs just before the next tick across multiple equal-timeout cycles', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 30_000, pongTimeoutMs: 30_000 });
+    socket.start();
+    vi.advanceTimersByTime(30_000);
+    for (let cycle = 0; cycle < 3; cycle++) {
+      vi.advanceTimersByTime(29_999);
+      socket.markAlive();
+      vi.advanceTimersByTime(1);
+      expect(ping).toHaveBeenCalledTimes(cycle + 2);
+      expect(onDead).not.toHaveBeenCalled();
+    }
+    socket.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears all timers when ping throws and propagates the error', () => {
+    const failure = new Error('ping failed');
+    const ping = vi.fn((): void => { throw failure; });
+    const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    expect(() => vi.advanceTimersByTime(100)).toThrow(failure);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(1_000);
+    expect(onDead).not.toHaveBeenCalled();
+    ping.mockImplementation((): void => {});
+    socket.start();
+    vi.advanceTimersByTime(120);
+    expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no deadline when ping stops synchronously', () => {
+    const onDead = vi.fn();
+    const socket = socketLiveness({ ping: (): void => { socket.stop(); }, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    vi.advanceTimersByTime(100);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(onDead).not.toHaveBeenCalled();
+  });
+
+  it('accepts a synchronous pong without leaving a deadline', () => {
+    const onDead = vi.fn();
+    const ping = vi.fn((): void => { socket.markAlive(); });
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    vi.advanceTimersByTime(320);
+    expect(ping).toHaveBeenCalledTimes(3);
+    expect(onDead).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    socket.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores already queued interval and deadline callbacks after stop', () => {
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    const timeouts = vi.spyOn(globalThis, 'setTimeout');
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start();
+    vi.advanceTimersByTime(100);
+    const tick = intervals.mock.calls[0][0];
+    const expire = timeouts.mock.calls[0][0];
+    socket.stop();
+    if (typeof tick !== 'function' || typeof expire !== 'function') throw new Error('Expected timer callbacks');
+    tick(); expire();
+    vi.advanceTimersByTime(100);
+    expect(ping).toHaveBeenCalledOnce();
+    expect(onDead).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([true, false])('preserves unref=%s for both interval and deadline', (unref) => {
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    const timeouts = vi.spyOn(globalThis, 'setTimeout');
+    const socket = socketLiveness({ ping: (): void => {}, onDead: (): void => {}, intervalMs: 100, pongTimeoutMs: 20, unref });
+    socket.start();
+    vi.advanceTimersByTime(100);
+    expect(intervals.mock.results[0].value.hasRef()).toBe(!unref);
+    expect(timeouts.mock.results[0].value.hasRef()).toBe(!unref);
+    socket.stop();
+  });
+
   it('does not extend an outstanding pong deadline with another ping', () => {
     const ping = vi.fn(); const onDead = vi.fn();
     const socket = socketLiveness({ ping, onDead, intervalMs: 10, pongTimeoutMs: 25 });
