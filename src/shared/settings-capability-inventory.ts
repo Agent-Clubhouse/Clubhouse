@@ -376,7 +376,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/orchestrators/managed-hook-contract.ts","sha256":"4cd2da21a061cae10cda9d05d67b0e2130955b15122c692b2f4d209c905d97a9"},
     {"file":"src/main/orchestrators/managed-hook-contract.test.ts","sha256":"98e3e3a41080aec074436c48a420938294039e28a59b8316268f84525ebd7e6b"},
     {"file":"src/main/services/asset-catalog/store.test.ts","sha256":"20308f34a4ea7e25fdc799ddc46b8f52226a37dbd0e0b430ca943dd6cee3858f"},
-    {"file":"src/main/services/clubhouse-mcp/grant-check.test.ts","sha256":"5e93947b0206a73a71ba46ababc2b6c2662f088409f937d37a7ac0e7e9ec6138"},
+    {"file":"src/main/services/clubhouse-mcp/grant-check.test.ts","sha256":"ff2f3d4e2fdbebada2d46640cded79dfdf676cdbdbf15c19fbb494977acd6684"},
     {"file":"src/main/services/managed-agents/builtins.ts","sha256":"b313cc0646573ac42f66907bd9b94cd106371ed49237e16380029f123f35cdf4"},
     {"file":"src/renderer/chrome/AgentPanelShell.test.tsx","sha256":"2c1154ff94a045cee80398f5e79b024748e9c3deb6524b3938b74464d5997cb3"},
     {"file":"src/renderer/chrome/pluginTabSurfaces.test.tsx","sha256":"0b26a9b5d9e77a598195727d6697dd40cb17e24449e7aa4abe5ed123e0799e9d"},

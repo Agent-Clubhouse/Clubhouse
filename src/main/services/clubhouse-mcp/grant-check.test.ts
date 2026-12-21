@@ -126,8 +126,7 @@ describe('agent wire Wake switch', () => {
     const list = () => checkToolGrantWithEvidence(agentId, grant, {}, evidence, wire, undefined, true);
 
     expect(call()).toEqual(wakeOff);
-    if (mode === 'off') expect(list()).toMatchObject({ ok: false, reason: 'no_grant' });
-    else expect(list()).toEqual(wakeOff);
+    expect(list()).toMatchObject({ ok: false, reason: 'no_grant' });
     expect(isListable(list())).toBe(false);
 
     await setConnectionTools({ agentId }, { agentId: binding.targetId }, [], ['wake_agent']);
@@ -140,6 +139,16 @@ describe('agent wire Wake switch', () => {
     if (mode === 'off') expect(call()).toMatchObject({ ok: false, reason: 'no_grant' });
     expect(list()).toEqual(call());
     expect(isListable(list())).toBe(mode !== 'off');
+  });
+
+  it('refuses to list Wake with a broad connected grant when Wake it is off', () => {
+    const evidence: { caller: GrantCaller; grants: Grant[] } = {
+      caller: { kind: 'agent', agentId },
+      grants: [{ action: 'agent.wake', target: { kind: 'connected' }, mode: 'allow', source: 'user' }],
+    };
+    const listing = checkToolGrantWithEvidence(agentId, grant, {}, evidence, wire, undefined, true);
+    expect(listing).toEqual(wakeOff);
+    expect(isListable(listing)).toBe(false);
   });
 
   it('uses the Wake refusal before the disabled wire refusal for calls', async () => {
