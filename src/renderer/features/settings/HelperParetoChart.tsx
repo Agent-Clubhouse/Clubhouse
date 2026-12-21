@@ -7,7 +7,7 @@ import {
 import {
   BUNDLED_BENCHMARK_CATALOG, buildParetoView, tierComparisons,
   type BenchmarkCatalog, type BenchmarkDataset, type BenchmarkMatchResult,
-  type ParetoPoint, type ParetoProviderInput, type ParetoView,
+  type ParetoCellInput, type ParetoPoint, type ParetoProviderInput, type ParetoView,
 } from '../../../shared/helper-benchmarks';
 import { Button } from '../../components/Button';
 import { providerName } from './helper-auto-pick';
@@ -44,20 +44,33 @@ function providerStyle(provider: string) {
     : { shape: 'circle' as const, color: 'text-ctp-overlay1' };
 }
 
-const MISSING_CELL: PresetCellView = {
-  effective: null, custom: null, builtin: { model: '', effort: null }, state: 'valid', source: 'builtin', editable: false,
-};
+const MISSING_BUILTIN: PresetCell = { model: '', effort: null };
+
+function projectPreset(cell: PresetCell | null | undefined): PresetCell | null {
+  if (typeof cell?.model !== 'string' || (cell.effort !== null && typeof cell.effort !== 'string')) return null;
+  return { model: cell.model, effort: cell.effort };
+}
 
 function benchmarkInput(provider: string, view: ProviderRoutingView): ParetoProviderInput {
-  const cells = Object.fromEntries(AUTO_LEVELS.map((tier) => {
-    const cell = view.cells?.[tier] ?? MISSING_CELL;
-    const follows = isAutoBoundLevel(tier) && cell.follows === AUTO_LEVEL_FOLLOWS[tier] ? cell.follows : undefined;
-    // A snapshot with no effective preset has already rejected the built-in fallback.
-    return [tier, { ...cell, follows, builtin: cell.builtin ?? MISSING_CELL.builtin, custom: cell.custom ?? null, builtinAvailable: cell.effective !== null }];
-  })) as ParetoProviderInput['cells'];
-  const resolvedIds = Object.fromEntries(view.autoEligible
-    ? view.choices.models.filter(({ resolvedId }) => typeof resolvedId === 'string').map(({ id, resolvedId }) => [id, resolvedId])
-    : []);
+  const choices = view.autoEligible ? view.choices : undefined;
+  const projectCell = (tier: AutoLevel): ParetoCellInput => {
+    const cell: PresetCellView | undefined = view.cells?.[tier];
+    const follows = isAutoBoundLevel(tier) && cell?.follows === AUTO_LEVEL_FOLLOWS[tier] ? cell.follows : undefined;
+    const builtin = projectPreset(cell?.builtin);
+    const offered = builtin && choices?.models.find(({ id }) => id === builtin.model);
+    const builtinAvailable = !!builtin && (choices?.source !== 'live'
+      || (!!offered && (builtin.effort === null || offered.efforts.includes(builtin.effort))));
+    return {
+      effective: projectPreset(cell?.effective), custom: projectPreset(cell?.custom), builtin: builtin ?? MISSING_BUILTIN,
+      state: cell?.state ?? 'valid', follows, builtinAvailable,
+    };
+  };
+  const cells: Record<AutoLevel, ParetoCellInput> = {
+    minimum: projectCell('minimum'), easy: projectCell('easy'), medium: projectCell('medium'),
+    hard: projectCell('hard'), maximum: projectCell('maximum'),
+  };
+  const resolvedIds = Object.fromEntries((choices?.models ?? [])
+    .filter(({ resolvedId }) => typeof resolvedId === 'string').map(({ id, resolvedId }) => [id, resolvedId]));
   return { provider, cells, resolvedIds };
 }
 
@@ -404,6 +417,7 @@ export function HelperParetoChart({
   const inspectionId = useId();
   const panel = useRef<HTMLElement>(null);
   const inspectionTrigger = useRef<Element | null>(null);
+  const dataToggle = useRef<HTMLButtonElement>(null);
   const [benchmarkId, setBenchmarkId] = useState(catalog.benchmarks[0]?.id);
   const [preferLog, setPreferLog] = useState(true);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<string>>(new Set());
@@ -415,7 +429,7 @@ export function HelperParetoChart({
 
   const benchmark = catalog.benchmarks.find(({ id }) => id === benchmarkId) ?? catalog.benchmarks[0];
   // Keep preset rows and previews readable with an empty catalog. An empty entry list cannot produce observations.
-  const emptyBenchmark = { ...BUNDLED_BENCHMARK_CATALOG.benchmarks[0], entries: [] };
+  const emptyBenchmark: BenchmarkDataset = { ...BUNDLED_BENCHMARK_CATALOG.benchmarks[0], entries: [] };
   const providerViews = new Map(providers);
   const inputs = providers.map(([provider, view]) => benchmarkInput(provider, view));
   const view = buildParetoView({ providers: inputs.filter(({ provider }) => !hiddenProviders.has(provider)), benchmark: benchmark ?? emptyBenchmark, preview });
@@ -447,7 +461,11 @@ export function HelperParetoChart({
   const dismiss = () => {
     setSelection(undefined);
     const trigger = inspectionTrigger.current;
-    if (trigger instanceof HTMLElement || trigger instanceof SVGElement) trigger.focus({ preventScroll: true });
+    if (trigger?.isConnected && (trigger instanceof HTMLElement || trigger instanceof SVGElement)) {
+      trigger.focus({ preventScroll: true });
+    } else {
+      dataToggle.current?.focus({ preventScroll: true });
+    }
   };
   const toggleProvider = (provider: string) => {
     setHiddenProviders((previous) => {
@@ -587,7 +605,7 @@ export function HelperParetoChart({
           );
         })}
       </section>
-      <Button onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
+      <Button ref={dataToggle} onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
         {showTable ? 'Hide data' : 'Show data'}
       </Button>
       {showTable && <BenchmarkTable id={tableId} rows={rows} jump={jump}

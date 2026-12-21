@@ -268,6 +268,44 @@ describe('HelperParetoChart (#6101)', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
+  it.each(['Escape', 'Dismiss'])('returns focus to Show data on %s after the table closes', (action) => {
+    render(<HelperParetoChart providers={[[claude, provider({ medium: preset(opus) })]]} catalog={catalog(run(claude, opus, 2, 60))} />);
+    showData();
+    const trigger = within(row(claude, 'medium')).getByRole('button', { name: 'Inspect Claude Code Medium' });
+    fireEvent.click(trigger);
+    expect(inspection()).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide data' }));
+    expect(trigger).not.toBeInTheDocument();
+    if (action === 'Escape') fireEvent.keyDown(inspection(), { key: 'Escape' });
+    else fireEvent.click(within(inspection()).getByRole('button', { name: 'Dismiss inspection' }));
+    expect(screen.queryByRole('region', { name: /^Preset inspection/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show data' })).toHaveFocus();
+  });
+
+  it.each(['missing model', 'missing effort', 'fallback list'] as const)('checks the built-in on reset preview with a %s', (scenario) => {
+    const custom = { model: opus, effort: 'high' };
+    const models = [{ id: opus, label: 'Opus', efforts: ['high'] }];
+    if (scenario === 'missing effort') models.push({ id: sonnet, label: 'Sonnet', efforts: ['low'] });
+    const inputs: Providers = [[claude, provider({ medium: preset(opus, 'high', {
+      source: 'custom', custom, builtin: { model: sonnet, effort: 'high' },
+    }) }, { choices: { source: scenario === 'fallback list' ? 'fallback' : 'live', asOf: null, models } })]];
+    const testCatalog = catalog(run(claude, opus, 2, 60), run(claude, sonnet, 1, 40));
+    const { rerender } = render(<HelperParetoChart providers={inputs} catalog={testCatalog} />);
+    showData();
+    expect(row(claude, 'medium')).toHaveTextContent(`Effective: ${opus} · high`);
+    rerender(<HelperParetoChart providers={inputs} catalog={testCatalog} preview={{ [claude]: { medium: null } }} />);
+    const previewed = row(claude, 'medium');
+    expect(previewed).toHaveTextContent(`Saved: ${opus} · high`);
+    expect(previewed).toHaveTextContent('Pending preview');
+    if (scenario === 'fallback list') {
+      expect(previewed).toHaveTextContent(`Effective: ${sonnet} · high`);
+      expect(previewed).toHaveTextContent('40%');
+    } else {
+      expect(previewed).toHaveTextContent('Effective: Unavailable');
+      expect(previewed).toHaveTextContent('No effective model is available for this tier');
+    }
+  });
+
   it('preserves saved and effective choices across stale, partially benchmarked and empty catalog views', () => {
     const inputs: Providers = [[claude, provider({
       minimum: preset('opus'),
