@@ -267,8 +267,6 @@ function resumeStrategyFor(orchestrator: string): ResumeStrategy {
   return supportsAutoResumeAfterUpdate(provider) ? 'auto' : 'manual';
 }
 
-/** Chat states with a turn in progress. */
-
 /**
  * Every live agent the update restart stops (#2053): terminals, chat sessions
  * and headless runs. Chat agents resume like terminals; a headless run ends

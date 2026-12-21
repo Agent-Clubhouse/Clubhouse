@@ -89,8 +89,6 @@ export const DEFAULT_SUBSCRIPTIONS = ['general', 'control'] as const;
 /** A name an agent may give a new channel: lowercase letters, digits, dot, dash, underscore. */
 export const TOPIC_NAME = /^[a-z0-9._-]{1,64}$/;
 
-/** A turn is running: `starting` sends at once, so it isn't one. */
-
 interface NoticeMessage {
   id: string;
   topic: string;
