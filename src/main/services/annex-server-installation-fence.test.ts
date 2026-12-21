@@ -588,6 +588,56 @@ describe('complete remote observation contract', () => {
   const observations = (frames: string[]) => frames.map(frame => JSON.parse(frame) as { type: string; payload: { state?: { turnState: string; pendingQuestions: unknown[]; pendingPermissions: unknown[] } } })
     .filter(frame => frame.type === 'agent:observation').map(frame => frame.payload.state!);
 
+  it.each([false, true])('uses a direct runtime witness when Annex starts after the pending installation question (revoke=%s)', async revoke => {
+    stop(); // No Annex capture listener exists while this runtime produces its pending question.
+    driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
+    await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
+    await emitter().emit({ type: 'question', data: { requestId: 'before-annex', questions: [{
+      id: 'one', prompt: 'Private question predating Annex', allowFreeText: true,
+    }] } });
+    const transcript = await runtime.readTranscript();
+    start();
+    const client = viewer('reader');
+    const registration = agentRegistry.get(agentId), session = runtime.getSessionId();
+    const held = gate(), entered = gate();
+    const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
+      entered.release(); await held.wait; return transcript;
+    });
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    const pending = _testing.prepareSnapshotObservations(built);
+    try {
+      await entered.wait;
+      if (revoke) owned = false;
+      held.release(); await pending;
+      expect(agentRegistry.get(agentId)).toBe(registration);
+      expect(runtime.getSessionId()).toBe(session);
+      expect(runtime.getState()).toBe('waiting_input');
+      const frame = _testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], client.ws);
+      if (revoke) {
+        expect(JSON.parse(frame).payload).not.toHaveProperty('agentObservation');
+        expect(frame).not.toContain('Private question predating Annex');
+        expect(await _testing.captureAgentObservation(agentId)).toBeNull();
+        expect(read).toHaveBeenCalledTimes(1); // Lost ownership cannot start another transcript read.
+      } else {
+        expect(JSON.parse(frame).payload.agentObservation.states[agentId].pendingQuestions).toHaveLength(1);
+        expect(frame).toContain('Private question predating Annex');
+      }
+    } finally { held.release(); await pending; read.mockRestore(); }
+  });
+
+  it('withholds completeness when the runtime cannot supply an observation witness', async () => {
+    viewer('reader');
+    const witness = vi.spyOn(runtime, 'captureObservationWitness').mockReturnValue(undefined);
+    const read = vi.spyOn(runtime, 'readTranscript');
+    try {
+      expect(await _testing.captureAgentObservation(agentId)).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); witness.mockRestore(); }
+  });
+
   it('publishes pending-question changes despite identical chat detailed status, only to the captured live audience', async () => {
     const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
     driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });

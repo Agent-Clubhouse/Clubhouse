@@ -363,6 +363,13 @@ export class ScribeRemoteObserver {
   syncTargets(registrations: readonly ScribeTargetRegistration[]): void {
     this.registrations = registrations.map((r) => ({ id: r.id, kind: r.kind, targets: [...r.targets] }));
     if (this.hasRemoteCoverage()) {
+      if (this.isActive()) {
+        // Registration changes do not produce a new transport snapshot. Seed
+        // newly covered identities from the already-admitted catalog/state cache.
+        for (const sat of this.deps.getSatellites()) {
+          if (this.hasPushState(sat)) this.seedPushTargets(sat);
+        }
+      }
       this.start();
     } else {
       this.stop();
@@ -527,6 +534,29 @@ export class ScribeRemoteObserver {
     }
   }
 
+  private rememberSnapshotRow(machineId: string, row: SnapshotAgentRow, status = row.status): void {
+    this.rememberTracked(`${machineId}\u0000${row.agentId}`, {
+      agentId: row.agentId, parentAgentId: row.parentAgentId, projectId: row.projectId,
+      machineId, name: row.name, status, turnState: null, runtime: null,
+      waitingFingerprint: null, errorMessage: row.detailedState === 'error' ? row.detailedMessage : null,
+      metadata: row.metadata,
+    });
+  }
+
+  private seedPushTargets(sat: SatelliteConnection): void {
+    const machineId = sat.fingerprint.toLowerCase();
+    for (const row of extractSnapshotRows(sat)) {
+      if (this.tracked.has(`${machineId}\u0000${row.agentId}`) || !this.matchRemote({
+        machineId, agentId: row.agentId, parentAgentId: row.parentAgentId,
+        projectId: row.projectId, includeParentMatch: false,
+      }).length) continue;
+      const state = parseRemoteAgentState(sat.snapshot?.agentObservation?.states?.[row.agentId]);
+      if (!state) continue;
+      this.rememberSnapshotRow(machineId, row, state.running ? 'running' : 'sleeping');
+      this.applyPushedStatus(sat, row, state);
+    }
+  }
+
   private processSatelliteSnapshot(sat: SatelliteConnection, emitDiffs: boolean): void {
     const machineId = sat.fingerprint.toLowerCase();
     const local = this.deps.localMachineId().toLowerCase();
@@ -538,6 +568,7 @@ export class ScribeRemoteObserver {
     const rows = extractSnapshotRows(sat);
     const observation = sat.snapshot?.agentObservation;
     const complete = !!this.deps.onRemoteAgentEvent && !!sat.snapshotReceipt && observation?.version === REMOTE_AGENT_OBSERVATION_VERSION
+      && typeof observation.lastSeq === 'number' && Number.isSafeInteger(observation.lastSeq) && observation.lastSeq >= 0
       && rows.every(row => parseRemoteAgentState(observation.states?.[row.agentId]));
     if (complete) this.pushMachines.set(machineId, sat.snapshotReceipt!);
     else this.pushMachines.delete(machineId);
@@ -559,19 +590,7 @@ export class ScribeRemoteObserver {
       const prev = this.tracked.get(key);
 
       if (!prev) {
-        this.rememberTracked(key, {
-          agentId: row.agentId,
-          parentAgentId: row.parentAgentId,
-          projectId: row.projectId,
-          machineId,
-          name: row.name,
-          status: row.status,
-          turnState: null,
-          runtime: null,
-          waitingFingerprint: null,
-          errorMessage: row.detailedState === 'error' ? row.detailedMessage : null,
-          metadata: row.metadata,
-        });
+        this.rememberSnapshotRow(machineId, row);
         if (shouldEmit) {
           this.onEvent({
             ts,

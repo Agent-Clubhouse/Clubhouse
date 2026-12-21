@@ -34,7 +34,10 @@ The field is also omitted if including it would exceed the snapshot frame budget
 legacy catalog delivery remains available and the receiver retains polling.
 
 Following that snapshot, `agent:observation` frames carry `{ agentId, state }`
-using the same state schema. A separate additive frame keeps enriched summaries
+using the same state schema. Only non-negative safe-integer frame sequences
+strictly newer than a valid observation baseline are accepted. Missing or invalid
+sequences cannot erase the cursor or enter the observation feed. A separate
+additive frame keeps enriched summaries
 under their own captured audience; it does not widen the audiences of existing
 hook, approval, quick-agent or status frames. Older clients ignore the new field
 and frame and keep their existing status/read behavior. Older servers omit the
@@ -51,10 +54,14 @@ gap; accepted observation sequence numbers prevent an older snapshot from
 overwriting that newer state. The observation baseline cursor also prevents
 held/redundant older observations from replaying over the initial sampled state.
 When another peer needs fallback, the shared poll timer skips complete peers.
+Adding registrations while active seeds only newly covered catalog identities
+from the accepted safe cache, without a new snapshot, lifecycle bursts or reads.
 
 A missing/invalid snapshot contract or malformed advertised state restores the
 full bounded, fair 30-second read cycle and the Part 1 invalidation refresh.
-Connection/admission changes invalidate push completeness; cached snapshots do
+Every actual stream retirement, including reverse end and authorization loss,
+publishes a connection invalidation. Connection/admission changes invalidate
+push completeness; cached snapshots do
 not re-admit a current peer. Reconnect requires a newly accepted snapshot and
 baselines without synthetic lifecycle bursts. Catalog removal prevents later
 frames from recreating an observation target. Legacy peer connection behavior
@@ -89,7 +96,10 @@ server generation and command epoch, project registry generation, durable
 identity/disposal, registration and nonce, runtime/session/native/display ids,
 and PTY process identity. Installation publications retain and intersect the
 original `captureInstallationChat` audience and its installation freshness check.
-The latest captured installation witness also fences subsequent summary reads.
+Chat summaries obtain a trusted `captureObservationWitness()` directly from the
+runtime, binding the private live driver session, generation and installation
+ownership callback. This works when Annex starts after the runtime. Missing or
+stale witnesses withhold completeness; they never imply ordinary/fresh ownership.
 Revoked, replaced, retired and newly connected viewers cannot inherit an older
 read. Every socket's snapshot is encoded against its own captured lease,
 including reverse virtual sockets; no enriched state is shared between viewers.
@@ -109,9 +119,12 @@ cards, disconnect/reconnect, lost admission and audience/catalog removal, frozen
 sanitization, PTY subscriptions and expiry, per-socket snapshots, and asynchronous
 revocation/identity/installation fences. The two-desktop mixed-version harness
 also checks a nonce-less older-shaped producer cannot claim complete coverage
-while the existing v2 status read remains usable.
+while the existing v2 status read remains usable. Stacked review regressions cover
+Annex starting after a pending installation question, ownership lost mid-read,
+new target registration without a snapshot, invalid sequence/cursor rejection,
+and reverse end/auth-loss followed by a fresh lifecycle baseline.
 
 Test execution, compiler/typecheck, lint, build/Electron/Playwright, hosted CI,
-independent exact-head review and live paired-platform acceptance are deferred by
-the Part 2 assignment. Test definitions and static source checks do not establish
+independent review of the stacked fixes and live paired-platform acceptance are
+deferred by the Part 2 assignment. Test definitions and static source checks do not establish
 those gates as passed.

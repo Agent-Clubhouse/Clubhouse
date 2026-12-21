@@ -765,6 +765,7 @@ function retireSatelliteStream(sat: SatelliteConnectionInternal): void {
   retirePrivateScope(stream);
   sat.iconState = undefined;
   sat.snapshotReceipt = undefined;
+  publishRemoteAgentEvent(sat.fingerprint, 'connection');
   if (stream.via === 'reverse') {
     stream.subscription?.close();
     for (const key of remoteStreams.keys()) {
@@ -2067,7 +2068,9 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
       if (snapshotAdmissionCurrent(sat) && snapshot && observation?.version === REMOTE_AGENT_OBSERVATION_VERSION) {
         // Initial snapshots already include state sampled after their legacy
         // held-frame cursor. Do not replay an older observation over that baseline.
-        if (typeof msg.seq === 'number' && typeof observation.lastSeq === 'number' && msg.seq <= observation.lastSeq) break;
+        const seq = msg.seq, baseline = observation.lastSeq;
+        if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0
+          || typeof baseline !== 'number' || !Number.isSafeInteger(baseline) || baseline < 0 || seq <= baseline) break;
         const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload as Record<string, unknown> : null;
         const agentId = payload?.agentId, state = parseRemoteAgentState(payload?.state);
         if (typeof agentId === 'string' && state) {
@@ -2080,10 +2083,10 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
           // Retain the latest accepted state for a later observer and for fallback
           // after malformed coverage, without admitting a new catalog identity.
           if (known) sat.snapshot = { ...snapshot, agents,
-            lastSeq: typeof msg.seq === 'number' && Number.isSafeInteger(msg.seq) ? Math.max(snapshot.lastSeq, msg.seq) : snapshot.lastSeq,
+            lastSeq: Math.max(snapshot.lastSeq, seq),
             agentObservation: {
               version: REMOTE_AGENT_OBSERVATION_VERSION,
-              ...(typeof msg.seq === 'number' && Number.isSafeInteger(msg.seq) ? { lastSeq: msg.seq } : {}),
+              lastSeq: seq,
               states: { ...observation.states, [agentId]: state },
             },
           };

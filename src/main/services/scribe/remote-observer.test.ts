@@ -57,7 +57,7 @@ describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
     });
     const states: Record<string, RemoteAgentState> = { chat: state(null, false, 'idle'), pty: state(null, false, 'idle') };
     const rows = ['chat', 'pty'].map(id => ({ id, kind: 'durable', status: 'sleeping' }));
-    const sat = makeSatellite('peer', makeSnapshot({ 'rproj-1': rows }, current ? { agentObservation: { version: 1, states } } : {}));
+    const sat = makeSatellite('peer', makeSnapshot({ 'rproj-1': rows }, current ? { agentObservation: { version: 1, lastSeq: 0, states } } : {}));
     sat.snapshotReceipt = 'receipt-1';
     const read = vi.fn(async (_machine: string, id: string): Promise<RemoteObserveReadResult> => ({ ok: true, status: states[id] }));
     const events: import('./remote-observer').RemoteObservedEvent[] = [];
@@ -121,6 +121,34 @@ describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
     expect(JSON.stringify(pushed)).not.toContain('ghp_1234567890abcdefghij1234567890');
   });
 
+  it('seeds newly registered targets from the accepted complete cache without another snapshot or polling', async () => {
+    const h = pushHarness(true);
+    try {
+      h.observer.reset();
+      h.states.chat = h.state('chat', true, 'idle'); h.rows[0].status = 'running';
+      h.states.pty = h.state('pty', true, 'idle'); h.rows[1].status = 'running';
+      const targets = (ids: string[]): import('./event-collector').ScribeTargetRegistration[] => [{
+        id: 's', kind: 'scribe', targets: ids.map(agentId => ({ kind: 'agent' as const, machineId: 'peer', agentId })),
+      }];
+      h.observer.syncTargets(targets(['chat']));
+      expect(h.events).toEqual([]);
+      h.observer.syncTargets(targets(['chat', 'pty']));
+      expect(h.events).toEqual([]); // No synthetic create/awake/asleep on a registration change.
+      await h.update('pty', h.state('pty', true, 'running'));
+      await h.update('pty', { ...h.state('pty', true, 'waiting_input'), pendingQuestions: [{ questions: [{
+        prompt: 'Newly covered question', allowFreeText: true, multiSelect: false,
+      }] }] });
+      await h.update('pty', h.state('pty', true, 'running'));
+      await h.update('pty', { ...h.state('pty', true, 'waiting_permission'), pendingPermissions: [{ title: 'Newly covered approval' }] });
+      expect(h.events.map(event => [event.agentId, event.type, event.reason])).toEqual([
+        ['pty', 'turn.started', undefined], ['pty', 'agent.waiting', 'question'],
+        ['pty', 'turn.started', undefined], ['pty', 'agent.waiting', 'permission'],
+      ]);
+      expect(h.read).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { h.observer.reset(); }
+  });
+
   it('retains the 30-second poll and unchanged events for an older peer without the additive contract', async () => {
     const h = pushHarness(false);
     h.rows[0].status = 'running'; h.states.chat = h.state('chat', true, 'running'); h.notify();
@@ -156,13 +184,24 @@ describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
     h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'quick-or-denied', state: h.state('chat', true, 'running') });
     expect(h.events).toHaveLength(before);
     // A new audience catalog removes the target; later events cannot resurrect it.
-    h.sat.snapshot!.agents = {}; h.sat.snapshot!.agentObservation = { version: 1, states: {} }; h.notify();
+    h.sat.snapshot!.agents = {}; h.sat.snapshot!.agentObservation = { version: 1, lastSeq: 0, states: {} }; h.notify();
     expect(h.events[h.events.length - 1].type).toBe('agent.deleted');
     const removed = h.events.length;
     h.publish({ machineId: 'peer', kind: 'agent:observation', agentId: 'chat', state: h.state('chat', true, 'running') });
     await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 3);
     expect(h.events).toHaveLength(removed); expect(h.read).not.toHaveBeenCalled();
     h.observer.reset();
+  });
+
+  it.each([undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('retains polling when the observation baseline is invalid (%s)', async lastSeq => {
+    const h = pushHarness(true);
+    try {
+      h.states.chat = h.state('chat', true, 'idle'); h.rows[0].status = 'running';
+      h.sat.snapshot!.agentObservation = { version: 1, lastSeq, states: h.states };
+      h.notify();
+      await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+      expect(h.read).toHaveBeenCalledTimes(1);
+    } finally { h.observer.reset(); }
   });
 
   it('restores polling for incomplete snapshots or a malformed advertised state', async () => {

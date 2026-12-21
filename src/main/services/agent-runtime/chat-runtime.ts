@@ -1601,6 +1601,22 @@ export class ChatAgentRuntime implements AgentRuntime {
     return this.sessionId;
   }
 
+  /** Capture live output authority directly, even before an Annex listener exists. */
+  captureObservationWitness(): (() => boolean) | undefined {
+    const session = this.session, generation = this.generation, owns = this.opts.installationOwnsOutput;
+    if (this.opts.permissionLaunch?.kind === 'installation' && !owns) return undefined;
+    const current = (): boolean => {
+      try {
+        return this.isSameLiveSession(session) && this.generation === generation
+          && this.opts.installationOwnsOutput === owns && (!owns || owns() === true);
+      } catch {
+        appLog('core:chat', 'warn', 'Chat observation ownership unavailable');
+        return false;
+      }
+    };
+    return current() ? current : undefined;
+  }
+
   /** Set when the last session open was asked to resume: whether it did, and the load's timings. */
   getResumeOpen(): { honored: boolean; timing?: ChatResumeTiming } | undefined {
     return this.resumeOpen;

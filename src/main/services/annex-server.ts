@@ -2450,7 +2450,6 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
 
 /** Observation summaries never enter the shared replay or another socket's snapshot. */
 const observationProjectPaths = new Map<string, string>();
-const installationObservationOrigins = new WeakMap<AgentRuntime, InstallationOutput>();
 const observationRevisions = new Map<string, number>();
 let observationEpoch = 0;
 const ptyObservationListeners = new Map<string, () => void>();
@@ -2499,10 +2498,11 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
   const projects = projectStore.projectRegistryMutationState();
   if (projects.pending || !durable || isDisposedAgent(durable) || durable.controllerHelper) return null;
   const identity = heldAgentIdentityKey(durable), nonce = registration?.nonce, kind = registration?.runtime;
-  const origin = runtime && installationObservationOrigins.get(runtime);
   const session = runtime?.getSessionId?.(), native = runtime?.getNativeSessionId?.(), display = runtime?.getDisplayRunId?.();
   const terminalProcess = runtime?.kind === 'pty' ? ptyManager.processIdentity(agentId) : undefined;
   const running = !!registration;
+  const runtimeCurrent = running && kind === 'chat' ? runtime?.captureObservationWitness?.() : undefined;
+  if (running && kind === 'chat' && !runtimeCurrent?.()) return null;
   if (running && (!nonce || runtime?.kind === 'chat' && !runtime.isRunning())) return null;
   const revision = observationRevisions.get(agentId);
   const current = () => {
@@ -2513,7 +2513,7 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
       && !config.controllerHelper && heldAgentIdentityKey(config) === identity
       && agentRegistry.get(agentId) === registration && registration?.nonce === nonce && registration?.runtime === kind
       && (!registration || registration.projectPath === projectPath)
-      && observationRevisions.get(agentId) === revision && (!running || !origin || !origin.stale())
+      && observationRevisions.get(agentId) === revision && (!running || kind !== 'chat' || runtimeCurrent?.() === true)
       && (runtime?.kind !== 'pty' || ptyManager.processIdentity(agentId) === terminalProcess)
       && (runtime?.kind !== 'chat' || getAgentRuntime(agentId) === runtime && runtime.getSessionId?.() === session
         && runtime.getNativeSessionId?.() === native && runtime.getDisplayRunId?.() === display && (!running || runtime.isRunning() && !['sleeping', 'error'].includes(runtime.getState())));
@@ -2599,8 +2599,6 @@ function observePtyAgent(agentId: string): void {
 // Bind the registered durable by id and project, never a name or event-provided recipient.
 function captureInstallationChat(origin: InstallationOutput): ChatEventListener | undefined {
   const { agentId, sessionId } = origin;
-  const originalRuntime = getAgentRuntime(agentId);
-  if (originalRuntime && origin.isRuntime(originalRuntime)) installationObservationOrigins.set(originalRuntime, origin);
   const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
   if (!server) return;
   // Account for missed live output at publication even if every socket was
