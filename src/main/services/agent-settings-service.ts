@@ -4,7 +4,6 @@ import { isPermissionRules } from '../../shared/permission-rules';
 import { isLaunchCatalog } from '../../shared/remote-agent-launch-catalog';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
 import { parseMcpJson } from '../../shared/mcp-config';
-import { replaceWildcards, type WildcardContext } from '../../shared/wildcard-replacer';
 import { auditChanges, projectAuditTarget, type AuditKeyFormat } from './settings-audit';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { randomUUID } from 'crypto';
@@ -1513,89 +1512,6 @@ export async function updateProjectAgentDefaults(
     if (next.helperAuto !== previous.helperAuto) noteRoutingPolicyChanged();
   }
   return next;
-}
-
-function jsonEscapedWildcards(ctx: WildcardContext): WildcardContext {
-  const esc = (v: string | undefined) => (v === undefined ? undefined : JSON.stringify(v).slice(1, -1));
-  return {
-    agentName: esc(ctx.agentName)!, standbyBranch: esc(ctx.standbyBranch)!, agentPath: esc(ctx.agentPath)!,
-    sourceControlProvider: esc(ctx.sourceControlProvider),
-    buildCommand: esc(ctx.buildCommand ?? 'npm run build'), testCommand: esc(ctx.testCommand ?? 'npm test'), lintCommand: esc(ctx.lintCommand ?? 'npm run lint'),
-  };
-}
-
-/**
- * Apply project-level agent defaults as snapshots into an agent's worktree.
- * Called during agent creation. Uses the provided writeInstructions function
- * and conventions to write to the correct orchestrator-specific paths.
- *
- * @param worktreePath  - The agent's worktree directory
- * @param projectPath   - The project root (for reading defaults)
- * @param writeInstructions - Orchestrator-specific instructions writer
- * @param conv          - Orchestrator conventions for path resolution
- * @param wildcards     - The new agent's `@@` values, filled into the instructions,
- *                        permission rules and MCP JSON before they're written (#2439)
- */
-export async function applyAgentDefaults(
-  worktreePath: string,
-  projectPath: string,
-  writeInstructions?: (worktreePath: string, content: string) => void | Promise<void>,
-  conv?: SettingsConventions,
-  wildcards?: WildcardContext,
-): Promise<void> {
-  const c = conv || CLAUDE_CODE_CONVENTIONS;
-  const raw = await readProjectAgentDefaults(projectPath);
-  if (!raw) return;
-  const fill = (text: string) => (wildcards ? replaceWildcards(text, wildcards) : text);
-  // Inside JSON a filled value is escaped, so a quote or backslash in a name or command can't break it.
-  const fillJson = (json: string) => (wildcards ? replaceWildcards(json, jsonEscapedWildcards(wildcards)) : json);
-  const defaults = {
-    ...raw,
-    ...(raw.instructions && { instructions: fill(raw.instructions) }),
-    ...(raw.mcpJson && { mcpJson: fillJson(raw.mcpJson) }),
-    ...(raw.permissions && {
-      permissions: {
-        ...(raw.permissions.allow && { allow: raw.permissions.allow.map(fill) }),
-        ...(raw.permissions.deny && { deny: raw.permissions.deny.map(fill) }),
-      },
-    }),
-  };
-
-  if (defaults.permissions) assertPermissionRulesSupported(defaults.permissions, c);
-
-  if (defaults.instructions) {
-    if (writeInstructions) {
-      await writeInstructions(worktreePath, defaults.instructions);
-    } else {
-      await writeClaudeMd(worktreePath, defaults.instructions);
-    }
-  }
-
-
-  if (defaults.mcpJson) {
-    try {
-      const mcpPath = path.join(worktreePath, c.mcpConfigFile);
-      const dir = path.dirname(mcpPath);
-      await fsp.mkdir(dir, { recursive: true });
-
-      if (c.settingsFormat === 'toml') {
-        const { jsonMcpToToml } = await import('./toml-utils');
-        const tomlContent = jsonMcpToToml(defaults.mcpJson);
-        if (tomlContent) {
-          await fsp.writeFile(mcpPath, tomlContent, 'utf-8');
-        }
-      } else {
-        JSON.parse(defaults.mcpJson); // Validate before writing
-        await fsp.writeFile(mcpPath, defaults.mcpJson, 'utf-8');
-      }
-    } catch (err) {
-      appLog(LOG_NS, 'warn', 'Skipped invalid MCP config in agent defaults', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    }
-  }
-  if (defaults.permissions) {
-    await writePermissions(worktreePath, defaults.permissions, conv);
-  }
-
 }
 
 /**

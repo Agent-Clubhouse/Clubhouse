@@ -25,7 +25,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
-vi.mock('./agent-settings-service', () => ({ applyAgentDefaults: vi.fn(), readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
 
 import { appLog } from './log-service';

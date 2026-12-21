@@ -11,7 +11,6 @@ const base = vi.hoisted(() => ({ dir: '' }));
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => base.dir }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-settings-service', () => ({
-  applyAgentDefaults: vi.fn(async () => undefined),
   readProjectAgentDefaults: vi.fn(async () => ({})),
 }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));

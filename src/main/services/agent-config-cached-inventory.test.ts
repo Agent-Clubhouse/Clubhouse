@@ -31,7 +31,7 @@ vi.mock('./fs-utils', () => ({ pathExists: vi.fn(async file => files.has(String(
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => false) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
-vi.mock('./agent-settings-service', () => ({ applyAgentDefaults: vi.fn(async () => {}), readProjectAgentDefaults: vi.fn(async () => ({})) }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: vi.fn(async () => ({})) }));
 
 async function load(rows = [row()]) {
   files.set(config, JSON.stringify(rows));
