@@ -40,6 +40,7 @@ import { appLog } from '../log-service';
 import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import * as orchestratorSettings from '../orchestrator-settings';
 import * as projectStore from '../project-store';
+import { deadlineTimer } from '../timing';
 import {
   registerScribeTargets,
   unregisterScribeTargets,
@@ -88,7 +89,6 @@ export const MAX_GOALS = 12;
 export const MAX_GOAL_CHARS = 300;
 export const MAX_TARGETS = 64;
 
-const MAX_TIMER_MS = 2_147_483_647;
 const READ_ONLY_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['codex-cli']);
 const PASS_TIMEOUT_MS = 10 * 60_000;
 
@@ -504,7 +504,7 @@ function summarizePassSamples(samples: readonly UsageSample[], tracker: RunUsage
 export class ScribeRuntime {
   private started = false;
   private detachCollectorStore: (() => void) | null = null;
-  private expiryTimers = new Map<string, unknown>();
+  private expiryTimers = new Map<string, ReturnType<typeof deadlineTimer>>();
   private runningPasses = new Set<string>();
   private activePassHelpers = new Map<string, ActivePassSpend>();
   private activePassHelperByScribe = new Map<string, string>();
@@ -605,8 +605,8 @@ export class ScribeRuntime {
       }
     }
 
-    for (const handle of this.expiryTimers.values()) {
-      this.deps.clock.clearTimeout(handle);
+    for (const timer of this.expiryTimers.values()) {
+      timer.clear();
     }
     this.expiryTimers.clear();
     this.detachChatSpendListener();
@@ -1163,32 +1163,24 @@ export class ScribeRuntime {
   }
 
   private clearExpiryTimer(scribeId: string): void {
-    const handle = this.expiryTimers.get(scribeId);
-    if (handle !== undefined) {
-      this.deps.clock.clearTimeout(handle);
-      this.expiryTimers.delete(scribeId);
-    }
+    this.expiryTimers.get(scribeId)?.clear();
+    this.expiryTimers.delete(scribeId);
   }
 
   private armExpiryTimer(scribeId: string, expiresAtMs: number): void {
     this.clearExpiryTimer(scribeId);
     if (!Number.isFinite(expiresAtMs)) return;
-    const delay = Math.max(0, expiresAtMs - this.now());
-    const step = Math.min(delay, MAX_TIMER_MS);
-    const handle = this.deps.clock.setTimeout(() => {
+    const timer = deadlineTimer(() => {
       this.expiryTimers.delete(scribeId);
-      if (this.now() < expiresAtMs) {
-        this.armExpiryTimer(scribeId, expiresAtMs);
-        return;
-      }
       void this.stopScribe(scribeId, { reason: 'expired', runWrapUp: false }).catch((err) => {
         // Logged; timer callback must not reject unhandled
         appLog(NS, 'warn', 'Scribe automatic expiry cleanup failed', {
           meta: { scribeId, error: err instanceof Error ? err.message : String(err) },
         });
       });
-    }, step);
-    this.expiryTimers.set(scribeId, handle);
+    }, { clock: this.deps.clock });
+    this.expiryTimers.set(scribeId, timer);
+    timer.reschedule(expiresAtMs);
   }
 
   private ensureChatSpendListener(): void {

@@ -27,6 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
+import { deadlineTimer } from '../timing';
 import { writeFileAtomic } from './dispatcher-memory';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
@@ -155,7 +156,7 @@ export function matchRequest(requests: readonly DispatcherRequest[], q: RequestQ
 
 let requests: DispatcherRequest[] | null = null;
 let saving: Promise<void> = Promise.resolve();
-let timer: ReturnType<typeof setTimeout> | null = null;
+const timer = deadlineTimer(() => checkRequestTimeouts(), { unref: true, wakeEachStep: true });
 const listeners = new Set<() => void>();
 
 export type RequestEndedHandler = (request: DispatcherRequest, ending: RequestEnding, detail?: string) => void;
@@ -760,21 +761,17 @@ export function checkRequestTimeouts(now = Date.now()): void {
 }
 
 function schedule(): void {
-  if (timer) clearTimeout(timer);
-  timer = null;
+  timer.clear();
   if (!endedHandler || recoveringWork) return;
   const deadlines = (requests ?? []).map(requestDeadline).filter((d): d is number => d !== null);
   if (!deadlines.length) return;
-  const delay = Math.min(Math.max(0, Math.min(...deadlines) - Date.now()), 2 ** 31 - 1);
-  timer = setTimeout(() => { timer = null; checkRequestTimeouts(); }, delay);
-  timer.unref?.();
+  timer.restart(Math.min(...deadlines) - Date.now());
 }
 
 /** For tests. */
 export async function _resetDispatcherRequestsForTesting(): Promise<void> {
   await saving;
-  if (timer) clearTimeout(timer);
-  timer = null;
+  timer.clear();
   requests = null;
   saving = Promise.resolve();
   listeners.clear();

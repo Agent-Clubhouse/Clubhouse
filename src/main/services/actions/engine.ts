@@ -53,6 +53,7 @@ import { parseAgentAddress } from '../../../shared/agent-address';
 import type { AnnexDeliveryStatus } from '../../../shared/annex-delivery';
 import type { AgentSleepInfo } from '../../../shared/types';
 import type { AppEvent } from '../app-event-bus';
+import { deadlineTimer } from '../timing';
 import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
 import { scrubInteractionText, scrubStructuredDetail, type PendingQuestionSummary, type PendingPermissionSummary } from '../agent-runtime/pending-interaction-summary';
 
@@ -416,7 +417,7 @@ interface EventBatch {
 export class ActionsEngine {
   private actions = new Map<string, Action>();
   private state: EngineState = { nextAt: {}, waits: [] };
-  private timer: unknown = null;
+  private readonly timer: ReturnType<typeof deadlineTimer>;
   private started = false;
   private lastClockAt = 0;
   private timerExpectedWakeAt: number | null = null;
@@ -447,7 +448,12 @@ export class ActionsEngine {
   private branchCheckSeq = 0;
   private idCounter = 0;
 
-  constructor(private readonly deps: EngineDeps) {}
+  constructor(private readonly deps: EngineDeps) {
+    this.timer = deadlineTimer(() => {
+      if (this.suspendedAt !== null) this.resume();
+      else this.tick();
+    }, { clock: deps.clock, maxStepMs: MAX_TIMER_MS, wakeEachStep: true });
+  }
 
   private now(): number { return this.deps.clock.now(); }
 
@@ -529,8 +535,7 @@ export class ActionsEngine {
   }
 
   stop(): void {
-    if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
-    this.timer = null;
+    this.timer.clear();
     this.timerExpectedWakeAt = null;
     this.suspendedAt = null;
     this.started = false;
@@ -1147,8 +1152,7 @@ export class ActionsEngine {
   private armTimer(): void {
     if (!this.started || this.suspendedAt !== null) return;
     this.reconcileClock();
-    if (this.timer !== null) this.deps.clock.clearTimeout(this.timer);
-    this.timer = null;
+    this.timer.clear();
     this.timerExpectedWakeAt = null;
     let earliest = Infinity;
     for (const a of this.actions.values()) {
@@ -1161,13 +1165,8 @@ export class ActionsEngine {
     for (const w of this.state.waits) if (w.pausedAt === undefined && !this.branchChecks.has(w)) earliest = Math.min(earliest, w.dueAt);
     for (const batch of this.turnBatches.values()) earliest = Math.min(earliest, batch.dueAt);
     if (earliest === Infinity) return;
-    const delay = Math.max(0, Math.min(MAX_TIMER_MS, earliest - this.now()));
+    const delay = this.timer.restart(earliest - this.now());
     this.timerExpectedWakeAt = this.now() + delay;
-    this.timer = this.deps.clock.setTimeout(() => {
-      this.timer = null;
-      if (this.suspendedAt !== null) this.resume();
-      else this.tick();
-    }, delay);
   }
 
   /** Run whatever is due: schedule times (with catch-up), one-time actions, and waits. */
