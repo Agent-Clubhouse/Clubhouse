@@ -5,6 +5,7 @@ import { app } from 'electron';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
 import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from './settings-store';
+import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
 import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
@@ -78,7 +79,10 @@ function parseTrustedPeers(raw: string): AnnexPeer[] {
 }
 /** A row can be normalized only if doing so does not migrate retained legacy data. */
 export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
-  try { parseTrustedPeers(JSON.stringify([row])); return true; } catch { return false; }
+  try { parseTrustedPeers(JSON.stringify([row])); return true; } catch {
+    // telemetry-exempt: validation predicate; no file mutation or private error reporting.
+    return false;
+  }
 }
 
 export const OBSERVATION_FIELDS: ReadonlySet<string> = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
@@ -111,25 +115,22 @@ function validateProposedPeers(raw: string, committed: string | undefined): void
     if ((identities.get(row.fingerprint.toLowerCase()) ?? 0) > 1) throw new Error('annex_peer_snapshot_invalid');
   }
 }
-type ReadResult = { state: 'good'; rows: AnnexPeer[] } | { state: 'missing' | 'corrupt' | 'io-failed' };
 const READ_RETRY_CODES = new Set(['EMFILE', 'ENFILE', 'EACCES', 'EPERM', 'EBUSY', 'EIO', 'EAGAIN', 'ETIMEDOUT']);
 const READ_RETRY_DELAYS_MS = [10, 20];
 const readWait = new Int32Array(new SharedArrayBuffer(4));
-function read(file: string, parse: (raw: string) => AnnexPeer[]): ReadResult {
-  let raw: string;
+function readPeerBytes(file: string): string {
   for (let attempt = 0; ; ++attempt) {
-    try { raw = fs.readFileSync(file, 'utf8'); break; }
+    try { return fs.readFileSync(file, 'utf8'); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT') return { state: 'missing' };
       const delay = READ_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined || !READ_RETRY_CODES.has(code ?? '')) return { state: 'io-failed' };
+      if (delay === undefined || !READ_RETRY_CODES.has(code ?? '')) throw error;
       Atomics.wait(readWait, 0, 0, delay);
     }
   }
-  try { return { state: 'good', rows: parse(raw) }; }
-  catch { return { state: 'corrupt' }; }
 }
+const peerReader = (parse: (raw: string) => AnnexPeer[]) => ({ parse, read: readPeerBytes });
+const read = (file: string, parse: (raw: string) => AnnexPeer[]) => readStateFileSync(file, peerReader(parse));
 const INVALID_BACKUP = JSON.stringify({ invalid: true, reason: 'trust-change' });
 const problem = (code: AnnexPeerStoreProblem['code']): AnnexPeerStoreProblem => ({
   code,
@@ -172,20 +173,25 @@ export class AnnexPeerStore {
   private loadFiles(): AnnexPeer[] {
     this.loaded = true;
     if (this.file === null) { this.committed = '[]'; this.committedTrust = trustSignature([]); return []; }
-    const main = read(this.file, parseMainPeers);
+    const { primary: main, backup: fallback } = readStateFileWithBackupSync(this.file, {
+      backupPath: `${this.file}.bak`, primary: peerReader(parseMainPeers), backup: peerReader(parseTrustedPeers),
+      // An IO failure must never promote older trust over a temporarily locked main.
+      shouldFallback: (primary) => primary.state !== 'io-failed',
+    });
     if (main.state === 'io-failed') { this.blocked = true; this.report('read-failed'); return []; }
     if (main.state === 'good') {
       this.blocked = false; this.notice = undefined;
-      this.committed = encodeSavedPairings(main.rows);
-      this.committedTrust = trustSignature(main.rows);
-      return this.migrateIncarnations(main.rows);
+      this.committed = encodeSavedPairings(main.value);
+      this.committedTrust = trustSignature(main.value);
+      return this.migrateIncarnations(main.value);
     }
-    const backup = read(`${this.file}.bak`, parseTrustedPeers);
+    // Fallback is populated for every missing/corrupt main; IO failures returned above.
+    const backup = fallback!;
     this.backupMissing = backup.state === 'missing';
     if (backup.state === 'good') {
       this.blocked = false;
-      this.committed = encodeSavedPairings(backup.rows);
-      this.committedTrust = trustSignature(backup.rows);
+      this.committed = encodeSavedPairings(backup.value);
+      this.committedTrust = trustSignature(backup.value);
       this.needsMainRestore = true;
       this.recovered = true;
       this.preserveCorruptMain = main.state === 'corrupt';
@@ -196,11 +202,14 @@ export class AnnexPeerStore {
         this.backupPending = this.committed;
         this.refreshBackup();
         appLog('core:annex', 'warn', 'Recovered Annex pairings from their backup', { meta: { code: 'peer_store_recovered' } });
-      } catch { this.report('write-failed'); }
-      if (this.needsMainRestore && backup.rows.some(row => row.role && row.tlsCertificateFingerprint && !savedPairingIncarnation(row))) {
+      } catch {
+        // telemetry-exempt: report the bounded persistence problem, never credential/error contents.
+        this.report('write-failed');
+      }
+      if (this.needsMainRestore && backup.value.some(row => row.role && row.tlsCertificateFingerprint && !savedPairingIncarnation(row))) {
         this.blocked = true; return [];
       }
-      return this.migrateIncarnations(backup.rows);
+      return this.migrateIncarnations(backup.value);
     }
     if (main.state === 'missing' && backup.state === 'missing') {
       this.blocked = false; this.notice = undefined; this.committed = '[]'; this.committedTrust = trustSignature([]); return [];
@@ -243,7 +252,10 @@ export class AnnexPeerStore {
       replaceFileSync(`${this.file}.bak`, this.backupPending, PRIVATE_MODE, { syncDirectory: true,
         onRenamed: () => { this.backupMissing = false; } });
       this.backupPending = undefined; this.backupMissing = false; this.notice = undefined;
-    } catch { this.report('backup-failed'); }
+    } catch {
+      // telemetry-exempt: report the bounded persistence problem, never credential/error contents.
+      this.report('backup-failed');
+    }
   }
 
   /**
@@ -278,14 +290,16 @@ export class AnnexPeerStore {
       if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
       // Invalidate DURABLY before publishing new authority. A crash anywhere
       // after main rename, or a failed refresh, can never promote older trust.
-      if (trustSignature(rows) !== this.committedTrust && !this.backupMissing) {
-        replaceFileSync(`${this.file}.bak`, INVALID_BACKUP, PRIVATE_MODE, { syncDirectory: true });
-        this.backupPending = undefined;
-      }
-      replaceFileSync(this.file, body, PRIVATE_MODE, { syncDirectory: true, onRenamed: () => {
-        this.needsMainRestore = false; this.committed = body; this.committedTrust = trustSignature(rows);
-        this.blocked = false; this.clearPending(); this.backupPending = body;
-      } });
+      const invalidateBackup = trustSignature(rows) !== this.committedTrust && !this.backupMissing;
+      writeStateFileWithBackupSync(this.file, body, {
+        backupPath: `${this.file}.bak`, mode: PRIVATE_MODE,
+        backup: invalidateBackup ? { kind: 'body', body: INVALID_BACKUP } : { kind: 'preserve' },
+        backupOptions: { syncDirectory: true }, onBackupWritten: () => { this.backupPending = undefined; },
+        options: { syncDirectory: true, onRenamed: () => {
+          this.needsMainRestore = false; this.committed = body; this.committedTrust = trustSignature(rows);
+          this.blocked = false; this.clearPending(); this.backupPending = body;
+        } },
+      });
     } catch (error) { this.report(this.blocked ? 'unreadable' : 'write-failed'); throw error; }
     this.refreshBackup();
     if (!explicitReset) this.countLeftoverTempFiles();
@@ -321,6 +335,7 @@ export class AnnexPeerStore {
     if (!this.pending || this.file === null || this.blocked) return true;
     try { this.save(parseMainPeers(this.pending)); return true; }
     catch {
+      // telemetry-exempt: save already reports a bounded problem; quit/timer flush must not throw.
       if (!this.notice) this.report('write-failed');
       return false; // No timer/quit exception; keep the last complete snapshot.
     }
