@@ -4839,3 +4839,213 @@ describe('group-forward characterization (#5467 Part 4)', () => {
     stop(); expect(original).toHaveBeenCalledOnce(); expect(continuation).toHaveBeenCalledOnce();
   });
 });
+
+describe('durable receive characterization (#5467 Part 5)', () => {
+  type Kind = 'regular' | 'group' | 'wake' | 'held' | 'dispatcher';
+  type ToolResult = Awaited<ReturnType<StartAgentCallsOptions['runTool']>>;
+  const kinds: readonly Kind[] = ['regular', 'group', 'wake', 'held', 'dispatcher'];
+  const issuedAt = '2026-12-21T12:00:00.000Z';
+  const at = Date.parse(issuedAt);
+  const target = { projectPath: '/synthetic/receive', identity: 'receive-target', namespace: 'receive-project' };
+  const authority = { key: 'receive-authority', assertOperation: () => {}, assertRequest: () => {} };
+  let clearLookup: () => void = () => {};
+
+  function barrier<Value>() {
+    let resolve: (value: Value | PromiseLike<Value>) => void = () => {};
+    const promise = new Promise<Value>((done: (value: Value | PromiseLike<Value>) => void) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(at);
+  });
+  afterEach(() => { stop(); clearLookup(); clearLookup = () => {}; delete transport.checkHeldMessage; vi.useRealTimers(); });
+
+  async function fixture(kind: Kind, effect: () => Promise<ToolResult> = async () => ok('receive café')) {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink(inbound.from, inbound.to, true);
+    await setConnectionTools(inbound.from, inbound.to, []);
+    if (kind === 'dispatcher') clearLookup = setFederationLookup((from: Parameters<Parameters<typeof setFederationLookup>[0]>[0],
+      to: Parameters<Parameters<typeof setFederationLookup>[0]>[1]) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    transport.checkHeldMessage = async (_machine: string, query: DirectCallReceiptQuery) => ({ status: 200,
+      body: { version: 1, allowed: true, callId: query.callId, payloadHash: query.payloadHash } });
+    const effectMock = vi.fn(effect);
+    const groupRun = vi.fn(async () => ({ kind: 'completed' as const, result: await effectMock() }));
+    const groupCapture = vi.fn(() => ({ current: () => {}, run: groupRun }));
+    const wakePrepare = vi.fn(async () => ({ kind: 'approved' as const }));
+    const wakeCapture = vi.fn(() => ({ current: () => {}, prepare: wakePrepare, dispose: () => {} }));
+    const inspect = vi.fn(async (_id: string): Promise<typeof target | null> => target);
+    const dispatcherReceive = vi.fn(async () => effectMock());
+    const duplicate = vi.fn(async () => {});
+    let ready = false, notify: ((id: string) => void) | undefined;
+    const settled = barrier<void>();
+    const update = store.update;
+    vi.spyOn(store, 'update').mockImplementation(async (change: Parameters<AnnexDeliveryStore['update']>[0],
+      timestamp?: number, precondition?: Parameters<AnnexDeliveryStore['update']>[2]) => {
+      await update(change, timestamp, precondition);
+      if (store.get().inbox.some((record: DeliveryFile['inbox'][number]) => record.state === 'delivered' || record.state === 'indeterminate')) settled.resolve(undefined);
+    });
+    stop();
+    stop = startFixture(store, {
+      runTool: async () => effectMock(),
+      groupReceiver: { capture: groupCapture }, wakeReceiver: { capture: wakeCapture },
+      heldRecipient: { inspect, current: () => true, ready: () => ready,
+        onReady: (listener: (id: string) => void) => { notify = listener; return () => { notify = undefined; }; } },
+      remoteDispatcher: { isTarget: (id: string) => id === 'controller', isAvailable: () => true, receive: dispatcherReceive, duplicate },
+    });
+    const body: DurableAgentCall = {
+      v: 1, callId: `receive-${kind}`, from: { agentId: 'sender', name: 'Scout' }, to: 'receiver', tool: 'send_message', args: { message: 'receive café' },
+      epoch: { sender: 'peer-epoch', receiver: 'self-epoch' },
+    };
+    if (kind === 'group') Object.assign(body, { tool: 'sleep_agent', group: { version: 1, id: 'gp_receive', createdAt: 'original', host: SELF }, groupIssuedAt: issuedAt });
+    if (kind === 'wake') Object.assign(body, { tool: 'wake_agent', wake: { version: 1, issuedAt } });
+    if (kind === 'held') Object.assign(body, { callId: `held_${at.toString(36)}_00000000-0000-4000-8000-000000000005`,
+      args: { message: 'receive café', hold_if_sleeping: true }, heldMessage: { version: 1, issuedAt } });
+    if (kind === 'dispatcher') Object.assign(body, { to: 'controller', tool: 'update_agent', args: { agent_id: 'receiver', color: 'blue' } });
+    const invoke = (request: DurableAgentCall = body) => receiveAgentCallNative(OTHER, request, at, authority);
+    const wakeHeld = () => { ready = true; notify?.('receiver'); };
+    const key = `${OTHER}/${deliveryHash({ sender: 'self-epoch', receiver: 'peer-epoch' })}/${body.callId}`;
+    return { store, body, key, invoke, effectMock, groupCapture, wakeCapture, wakePrepare, inspect, dispatcherReceive, duplicate, wakeHeld, settled: settled.promise };
+  }
+
+  function receiptBytes(callId: string, result: ReturnType<typeof ok>, state: string, reason?: string): string {
+    return `{"result":${JSON.stringify(result)},"delivery":{"callId":"${callId}","state":"${state}","receiptAt":"${issuedAt}"${reason ? `,"reason":"${reason}"` : ''}}}`;
+  }
+
+  it.each(kinds)('replays terminal %s receipt bytes before limiting without repeating any receiver effect', async (kind: Kind) => {
+    const f = await fixture(kind);
+    const requestBytes = JSON.stringify(f.body);
+    await f.invoke();
+    if (kind === 'held') { f.wakeHeld(); await f.settled; }
+    const retained = kind === 'group'
+      ? ok(JSON.stringify({ status: 'delivered', callId: f.body.callId, error: 'group_result_not_replayed' })) : ok('receive café');
+    const expected = receiptBytes(f.body.callId, retained, 'delivered', kind === 'held' ? 'held_message_delivered' : undefined);
+    for (let attempt = 0; attempt <= RATE_LIMIT.calls; attempt++) expect(JSON.stringify(await f.invoke())).toBe(expected);
+    expect(JSON.stringify(f.body)).toBe(requestBytes);
+    expect(f.effectMock).toHaveBeenCalledOnce();
+    expect(f.groupCapture).toHaveBeenCalledTimes(kind === 'group' ? 1 : 0);
+    expect(f.wakeCapture).toHaveBeenCalledTimes(kind === 'wake' ? 1 : 0);
+    expect(f.wakePrepare).toHaveBeenCalledTimes(kind === 'wake' ? 1 : 0);
+    expect(f.inspect).toHaveBeenCalledTimes(kind === 'held' ? 2 : 0);
+    expect(f.dispatcherReceive).toHaveBeenCalledTimes(kind === 'dispatcher' ? 1 : 0);
+    expect(f.duplicate).toHaveBeenCalledTimes(kind === 'dispatcher' ? RATE_LIMIT.calls + 1 : 0);
+    expect(f.store.get().inbox[0].result).toEqual(retained);
+  });
+
+  it.each(kinds)('pins the exact saved-payload conflict for %s without an effect', async (kind: Kind) => {
+    const f = await fixture(kind);
+    await f.store.update((file: DeliveryFile) => { file.inbox.push({ key: f.key, payloadHash: agentCallPayloadHash(f.body), state: 'delivered',
+      createdAt: issuedAt, updatedAt: issuedAt, result: ok('persisted'), ...(kind === 'group' && { groupCall: { authorityKey: authority.key } }) }); });
+    const changed = { ...f.body, args: { ...f.body.args, changed: true } };
+    const message = kind === 'group' ? 'This call id names different content.' : 'This call id already names different content.';
+    expect(JSON.stringify(await f.invoke(changed))).toBe(`{"status":400,"error":"idempotency_conflict","message":"${message}"}`);
+    expect(f.effectMock).not.toHaveBeenCalled(); expect(f.groupCapture).not.toHaveBeenCalled();
+    expect(f.wakeCapture).not.toHaveBeenCalled(); expect(f.inspect).not.toHaveBeenCalled(); expect(f.dispatcherReceive).not.toHaveBeenCalled();
+  });
+
+  it.each(kinds)('keeps claimed and indeterminate %s receipts unknown without re-execution', async (kind: Kind) => {
+    const f = await fixture(kind);
+    for (const state of ['claimed', 'indeterminate'] as const) {
+      await f.store.update((file: DeliveryFile) => {
+        file.inbox = [{ key: f.key, payloadHash: agentCallPayloadHash(f.body), state, createdAt: issuedAt, updatedAt: issuedAt,
+          ...(kind === 'group' && { groupCall: { authorityKey: authority.key } }),
+          ...(kind === 'held' && { heldMessage: { version: 1 as const, machine: OTHER, body: f.body, target,
+            authorityHash: deliveryHash(getConnectionDirection(inbound.from, inbound.to)), expiresAt: new Date(at + 60_000).toISOString() } }) }];
+      });
+      const result = { ...ok('The receiver restarted during this call. It will not run it again because input may already have been accepted. Inspect the target before sending new work.'), isError: true };
+      const expected = receiptBytes(f.body.callId, result, 'indeterminate', state === 'claimed' ? 'receiver_interrupted' : undefined);
+      expect(JSON.stringify(await f.invoke())).toBe(expected);
+      expect(JSON.stringify(await f.invoke())).toBe(expected);
+    }
+    expect(f.effectMock).not.toHaveBeenCalled(); expect(f.groupCapture).not.toHaveBeenCalled();
+    expect(f.wakeCapture).not.toHaveBeenCalled(); expect(f.inspect).not.toHaveBeenCalled(); expect(f.dispatcherReceive).not.toHaveBeenCalled();
+  });
+
+  it.each(['regular', 'group', 'wake', 'dispatcher'] as const)('preserves %s in-flight semantics and cleans the completed registration', async (kind: Kind) => {
+    const entered = barrier<void>(), release = barrier<void>();
+    const f = await fixture(kind, async () => { entered.resolve(undefined); await release.promise; return ok('receive café'); });
+    const first = f.invoke(); await entered.promise;
+    const second = f.invoke();
+    const changed = { ...f.body, args: { ...f.body.args, changed: true } };
+    const message = kind === 'group' ? 'This call id names different content.' : 'This call id already names different content.';
+    expect(JSON.stringify(await f.invoke(changed))).toBe(`{"status":400,"error":"idempotency_conflict","message":"${message}"}`);
+    if (kind === 'group') expect(JSON.stringify(await second)).toBe(receiptBytes(f.body.callId,
+      { ...ok(JSON.stringify({ status: 'unknown', callId: f.body.callId, error: 'group_call_in_flight' })), isError: true }, 'indeterminate'));
+    else {
+      let finished = false;
+      void second.then(() => { finished = true; });
+      await Promise.resolve(); expect(finished).toBe(false);
+    }
+    release.resolve(undefined);
+    const completed = await first;
+    if (kind !== 'group') expect(JSON.stringify(await second)).toBe(JSON.stringify(completed));
+    await f.store.update((file: DeliveryFile) => { Object.assign(file.inbox[0], { state: 'indeterminate', result: ok('cleanup proof'), reason: 'synthetic_cleanup' }); });
+    expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, ok('cleanup proof'), 'indeterminate', 'synthetic_cleanup'));
+    expect(f.effectMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['regular', 'group', 'wake', 'dispatcher'] as const)('pins %s conflicts before its durable claim is written', async (kind: Kind) => {
+    const f = await fixture(kind), entered = barrier<void>(), release = barrier<void>();
+    const update = f.store.update;
+    vi.spyOn(f.store, 'update').mockImplementationOnce(async (change: Parameters<AnnexDeliveryStore['update']>[0],
+      timestamp?: number, precondition?: Parameters<AnnexDeliveryStore['update']>[2]) => {
+      entered.resolve(undefined); await release.promise; await update(change, timestamp, precondition);
+    });
+    const first = f.invoke(); await entered.promise;
+    expect(f.store.get().inbox).toEqual([]);
+    expect(JSON.stringify(await f.invoke({ ...f.body, args: { ...f.body.args, changed: true } })))
+      .toBe('{"status":400,"error":"idempotency_conflict","message":"This call id is already running with different content."}');
+    expect(f.effectMock).not.toHaveBeenCalled();
+    release.resolve(undefined); await first;
+    expect(f.effectMock).toHaveBeenCalledOnce();
+  });
+
+  it('preserves independent held inspections and the pre-persistence conflict refusal', async () => {
+    const f = await fixture('held'), entered = barrier<void>(), release = barrier<void>();
+    let inspections = 0;
+    f.inspect.mockImplementation(async (_id: string): Promise<typeof target> => {
+      if (++inspections === 3) entered.resolve(undefined);
+      await release.promise; return target;
+    });
+    const first = f.invoke(), second = f.invoke();
+    const changed = f.invoke({ ...f.body, args: { ...f.body.args, message: 'different' } });
+    await entered.promise;
+    expect(f.store.get().inbox).toEqual([]);
+    release.resolve(undefined);
+    expect(JSON.stringify(await second)).toBe(JSON.stringify(await first));
+    expect(JSON.stringify(await changed)).toBe('{"status":403,"error":"held_message_unavailable","message":"This held message is unavailable or no longer authorized. Nothing was delivered."}');
+    await f.store.update((file: DeliveryFile) => { Object.assign(file.inbox[0], { state: 'indeterminate', result: ok('cleanup proof'), reason: 'synthetic_cleanup' }); });
+    expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, ok('cleanup proof'), 'indeterminate', 'synthetic_cleanup'));
+    expect(f.inspect).toHaveBeenCalledTimes(3); expect(f.effectMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the held queue-attempt receipt distinct from admission dedupe', async () => {
+    const entered = barrier<void>(), release = barrier<void>();
+    const f = await fixture('held', async () => { entered.resolve(undefined); await release.promise; return ok('receive café'); });
+    await f.invoke(); f.wakeHeld(); await entered.promise;
+    const result = ok(JSON.stringify({ status: 'held', delivery_id: f.body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' }));
+    expect(JSON.stringify(await f.invoke())).toBe(JSON.stringify({ result, delivery: { callId: f.body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: issuedAt } }));
+    release.resolve(undefined); await f.settled;
+    expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, ok('receive café'), 'delivered', 'held_message_delivered'));
+    expect(f.effectMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['regular', 'group', 'wake', 'dispatcher'] as const)('cleans %s registrations after a receiver error and never repeats uncertain effects', async (kind: Kind) => {
+    const f = await fixture(kind, async (): Promise<ToolResult> => { throw new Error('synthetic receiver interruption'); });
+    expect(await f.invoke()).toMatchObject({ delivery: { state: 'indeterminate' } });
+    expect(await f.invoke()).toMatchObject({ delivery: { state: 'indeterminate' } });
+    await f.store.update((file: DeliveryFile) => { Object.assign(file.inbox[0], { state: 'indeterminate', result: ok('error cleanup proof'), reason: 'synthetic_cleanup' }); });
+    expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, ok('error cleanup proof'), 'indeterminate', 'synthetic_cleanup'));
+    expect(f.effectMock).toHaveBeenCalledOnce();
+  });
+
+  it('cleans a failed held admission so its proven pre-effect refusal can be retried', async () => {
+    const f = await fixture('held');
+    f.inspect.mockRejectedValueOnce(new Error('synthetic inspection unavailable'));
+    expect(JSON.stringify(await f.invoke())).toBe('{"status":403,"error":"held_message_unavailable","message":"This held message is unavailable or no longer authorized. Nothing was delivered."}');
+    expect(f.store.get().inbox).toEqual([]);
+    expect(await f.invoke()).toMatchObject({ delivery: { state: 'retry_later', reason: 'sleeping_held' } });
+    expect(f.inspect).toHaveBeenCalledTimes(2); expect(f.effectMock).not.toHaveBeenCalled();
+  });
+});

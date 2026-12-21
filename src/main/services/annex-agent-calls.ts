@@ -2091,78 +2091,140 @@ export function forwardGroupAgentCall(callerId: string, targetId: string, group:
   });
 }
 
-async function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
-  const owner = groupReceiver, store = deliveries, generation = lifecycle;
-  const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This group call is unavailable or no longer authorized.' });
-  if (!owner || !authority?.key || !directEpoch(body.epoch)) return refuse('group_calls_unavailable');
-  const age = Date.now() - Date.parse(body.groupIssuedAt ?? '');
-  if (!Number.isFinite(age) || age < -CLOCK_SKEW_MS || age >= DELIVERY_MAX_AGE_MS) return refuse('group_call_expired');
-  const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
-  const check = () => { authority.assertRequest(); if (owner !== groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
-  try { check(); } catch { return refuse('authorization_revoked'); }
-  const saved = store.get().inbox.find(record => record.key === key);
-  if (saved && saved.groupCall?.authorityKey !== authority.key) return refuse('group_authority_changed');
-  if (saved && saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id names different content.' };
-  const seen = seenCalls.get(key);
-  if (seen) return seen.hash === hash
-    ? { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
-    : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' };
-  if (saved && saved.state !== 'retry_later') return replayReceipt(body, saved);
-  let held = pendingGroupCalls.get(key);
-  if (held && held.until <= Date.now()) { pendingGroupCalls.delete(key); held = undefined; }
-  if (saved && (!held || held.hash !== hash)) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_operation_retired' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } };
-  if (!hit(`group-rate:${machine}/${body.from.agentId}>${body.to}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' };
-  if (!held) {
-    for (const [id, item] of pendingGroupCalls) if (item.until <= Date.now()) pendingGroupCalls.delete(id);
-    if (pendingGroupCalls.size >= OUTBOX_MAX_TOTAL) return refuse('group_call_capacity');
-    try { held = { hash, admission: owner.capture(machine, body, authority.assertOperation), until: Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS }; held.admission.current(); }
-    catch { return refuse('authorization_revoked'); }
-    pendingGroupCalls.set(key, held);
-  }
-  const original = held;
-  authority.bindPublication?.(() => { check(); original.admission.current(); });
-  const running = (async (): Promise<AgentCallOutcome> => {
-    const current = () => { check(); original.admission.current(); };
-    const at = () => new Date().toISOString();
-    let claimed = false;
-    try {
-      current();
-      await store.update(file => {
-        let record = file.inbox.find(record => record.key === key);
-        if (!record) { record = { key, payloadHash: hash, state: 'claimed', createdAt: at(), updatedAt: at(), groupCall: { authorityKey: authority.key } }; file.inbox.push(record); }
-        else { record.state = 'claimed'; record.updatedAt = at(); delete record.result; delete record.reason; }
-      }, Date.now(), { prepare: async () => { current(); }, check: current });
-      claimed = true;
-      current();
-      const caller: RemoteCaller = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
-        machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 } };
-      const result = await remoteCallers.run(caller, () => withSettingsSurface('mcp', formatAgentAddress({ agentId: body.from.agentId, machine }),
-        () => original.admission.run(current, body.groupApproval)));
-      const pending = result.kind === 'pending';
-      if (pending) original.until = Math.min(original.until, Date.parse(result.expiresAt));
-      const answer = result.kind === 'completed' ? result.result : text(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
-        ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt,
-          message: 'A person must answer on the receiving host. After that answer, use the same target and arguments with group_call_id and approval_request_ids once.' } : { error: result.code }) }), true);
-      const state = pending ? 'retry_later' as const : result.kind === 'refused' || result.kind === 'completed' && result.refusedBeforeEffect
-        ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
-      // Keep only the disposition, never a native private answer for a later duplicate.
-      const retained = pending ? boundedDeliveryResult(answer) : text(JSON.stringify({ status: state, callId: body.callId, error: 'group_result_not_replayed' }), state !== 'delivered');
-      await store.update(file => Object.assign(file.inbox.find(record => record.key === key)!, { state, result: retained, updatedAt: at(), ...(pending && { reason: 'group_approval_pending' }) }));
-      return { result: answer, delivery: { callId: body.callId, state, receiptAt: at(), ...(pending && { reason: 'group_approval_pending' }) } };
-    } catch (error) {
-      // The durable claim never turns an interrupted native boundary into a replayable refusal.
-      if (claimed) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: at() } };
-      try { current(); } catch { return refuse('authorization_revoked'); }
-      return receiverStoreFailure(error);
-    } finally {
-      let pending = false;
-      try { pending = store.get().inbox.find(record => record.key === key)?.state === 'retry_later'; }
-      catch { /* telemetry-exempt: retain no runnable context after unreadable settlement. */ }
-      if (!pending) pendingGroupCalls.delete(key);
+/** Per-kind policy stays ordered: validation, saved authority/conflict, in-flight, admission.
+ * Only an admitted execution enters the shared running registry. Replays never claim again.
+ */
+interface IdempotentReceiveTemplate<Admission> {
+  key: string;
+  hash: string;
+  store: AnnexDeliveryStore;
+  /** Held admission historically races through inspect/enqueue; only its queue deduplicates input. */
+  shareInFlight?: false;
+  validate?(): AgentCallOutcome | undefined;
+  saved?(record: ReceiverDelivery): AgentCallOutcome | undefined;
+  seen(call: { hash: string; outcome: Promise<AgentCallOutcome> }): AgentCallOutcome | Promise<AgentCallOutcome>;
+  admit(record: ReceiverDelivery | undefined): { admission: Admission } | { outcome: AgentCallOutcome | Promise<AgentCallOutcome> }
+    | { replay(): Promise<void>; outcome(): AgentCallOutcome };
+  execute(admission: Admission): Promise<AgentCallOutcome>;
+  lookupFailure?(error: unknown): AgentCallOutcome;
+  failure?(error: unknown): AgentCallOutcome;
+}
+
+async function executeIdempotentReceive<Admission>(template: IdempotentReceiveTemplate<Admission>): Promise<AgentCallOutcome> {
+  try {
+    const invalid = template.validate?.();
+    if (invalid) return invalid;
+    const { key, hash, store } = template;
+    let saved: ReceiverDelivery | undefined;
+    try { saved = store.get().inbox.find(record => record.key === key); }
+    catch (error) {
+      // telemetry-exempt: the per-kind boundary reports or classifies store failures.
+      if (template.lookupFailure) return template.lookupFailure(error);
+      throw error;
     }
-  })();
-  seenCalls.set(key, { hash, outcome: running });
-  try { return await running; } finally { if (seenCalls.get(key)?.outcome === running) seenCalls.delete(key); }
+    const refused = saved && template.saved?.(saved);
+    if (refused) return refused;
+    const seen = seenCalls.get(key);
+    if (seen && seen.shareOutcome !== false) return template.seen(seen);
+    const admitted = template.admit(saved);
+    if ('replay' in admitted) { await admitted.replay(); return admitted.outcome(); }
+    if ('outcome' in admitted) return admitted.outcome;
+    const running = template.execute(admitted.admission);
+    seenCalls.set(key, { hash, outcome: running, ...(template.shareInFlight === false && { shareOutcome: false as const }) });
+    try { return await running; }
+    finally { if (seenCalls.get(key)?.outcome === running) seenCalls.delete(key); }
+  } catch (error) {
+    // telemetry-exempt: held receipt classification is owned by its receiving boundary.
+    if (template.failure) return template.failure(error);
+    throw error;
+  }
+}
+
+function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
+  try {
+    const owner = groupReceiver, store = deliveries, generation = lifecycle;
+    const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This group call is unavailable or no longer authorized.' });
+    if (!owner || !authority?.key || !directEpoch(body.epoch)) return Promise.resolve(refuse('group_calls_unavailable'));
+    const age = Date.now() - Date.parse(body.groupIssuedAt ?? '');
+    if (!Number.isFinite(age) || age < -CLOCK_SKEW_MS || age >= DELIVERY_MAX_AGE_MS) return Promise.resolve(refuse('group_call_expired'));
+    const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
+    const check = () => { authority.assertRequest(); if (owner !== groupReceiver || store !== deliveries || generation !== lifecycle) throw new Error('group_call_service_retired'); };
+    return executeIdempotentReceive<NonNullable<ReturnType<typeof pendingGroupCalls.get>>>({
+      key, hash, store,
+      validate: () => {
+        try { check(); } catch { /* telemetry-exempt: authority refusal before admission. */ return refuse('authorization_revoked'); }
+        return undefined;
+      },
+      saved: (saved) => {
+        if (saved.groupCall?.authorityKey !== authority.key) return refuse('group_authority_changed');
+        if (saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id names different content.' };
+        return undefined;
+      },
+      seen: (seen) => seen.hash === hash
+        ? { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_call_in_flight' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: new Date().toISOString() } }
+        : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' },
+      admit: (saved) => {
+        if (saved && saved.state !== 'retry_later') return { outcome: replayReceipt(body, saved) };
+        let held = pendingGroupCalls.get(key);
+        if (held && held.until <= Date.now()) { pendingGroupCalls.delete(key); held = undefined; }
+        if (saved && (!held || held.hash !== hash)) return { outcome: { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'group_operation_retired' }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } } };
+        if (!hit(`group-rate:${machine}/${body.from.agentId}>${body.to}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, Date.now())) return { outcome: { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' } };
+        if (!held) {
+          for (const [id, item] of pendingGroupCalls) if (item.until <= Date.now()) pendingGroupCalls.delete(id);
+          if (pendingGroupCalls.size >= OUTBOX_MAX_TOTAL) return { outcome: refuse('group_call_capacity') };
+          try { held = { hash, admission: owner.capture(machine, body, authority.assertOperation), until: Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS }; held.admission.current(); }
+          catch { /* telemetry-exempt: revoked authority is an explicit pre-effect refusal. */ return { outcome: refuse('authorization_revoked') }; }
+          pendingGroupCalls.set(key, held);
+        }
+        const original = held;
+        authority.bindPublication?.(() => { check(); original.admission.current(); });
+        return { admission: original };
+      },
+      execute: async (original) => {
+        const current = () => { check(); original.admission.current(); };
+        const at = () => new Date().toISOString();
+        let claimed = false;
+        try {
+          current();
+          await store.update(file => {
+            let record = file.inbox.find(record => record.key === key);
+            if (!record) { record = { key, payloadHash: hash, state: 'claimed', createdAt: at(), updatedAt: at(), groupCall: { authorityKey: authority.key } }; file.inbox.push(record); }
+            else { record.state = 'claimed'; record.updatedAt = at(); delete record.result; delete record.reason; }
+          }, Date.now(), { prepare: async () => { current(); }, check: current });
+          claimed = true;
+          current();
+          const caller: RemoteCaller = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+            machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 } };
+          const result = await remoteCallers.run(caller, () => withSettingsSurface('mcp', formatAgentAddress({ agentId: body.from.agentId, machine }),
+            () => original.admission.run(current, body.groupApproval)));
+          const pending = result.kind === 'pending';
+          if (pending) original.until = Math.min(original.until, Date.parse(result.expiresAt));
+          const answer = result.kind === 'completed' ? result.result : text(JSON.stringify({ status: pending ? 'needs_approval' : 'refused', callId: body.callId,
+            ...(pending ? { requestIds: result.requestIds, expiresAt: result.expiresAt,
+              message: 'A person must answer on the receiving host. After that answer, use the same target and arguments with group_call_id and approval_request_ids once.' } : { error: result.code }) }), true);
+          const state = pending ? 'retry_later' as const : result.kind === 'refused' || result.kind === 'completed' && result.refusedBeforeEffect
+            ? 'refused' as const : answer.isError ? 'indeterminate' as const : 'delivered' as const;
+          // Keep only the disposition, never a native private answer for a later duplicate.
+          const retained = pending ? boundedDeliveryResult(answer) : text(JSON.stringify({ status: state, callId: body.callId, error: 'group_result_not_replayed' }), state !== 'delivered');
+          await store.update(file => Object.assign(file.inbox.find(record => record.key === key)!, { state, result: retained, updatedAt: at(), ...(pending && { reason: 'group_approval_pending' }) }));
+          return { result: answer, delivery: { callId: body.callId, state, receiptAt: at(), ...(pending && { reason: 'group_approval_pending' }) } };
+        } catch (error) {
+          // The durable claim never turns an interrupted native boundary into a replayable refusal.
+          if (claimed) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId }), true), delivery: { callId: body.callId, state: 'indeterminate', receiptAt: at() } };
+          try { current(); } catch { /* telemetry-exempt: revoked authority is an explicit pre-effect refusal. */ return refuse('authorization_revoked'); }
+          return receiverStoreFailure(error);
+        } finally {
+          let pending = false;
+          try { pending = store.get().inbox.find(record => record.key === key)?.state === 'retry_later'; }
+          catch { /* telemetry-exempt: retain no runnable context after unreadable settlement. */ }
+          if (!pending) pendingGroupCalls.delete(key);
+        }
+      },
+    });
+  } catch (error) {
+    // telemetry-exempt: preserve the async entry point's rejected-promise contract.
+    return Promise.reject(error);
+  }
 }
 
 export type AgentCallRefusal = { status: 400 | 403 | 404 | 429 | 503; error: string; message: string; delivery?: AnnexDeliveryReceipt };
@@ -2170,157 +2232,182 @@ export type AgentCallOutcome = { result: McpToolResult; delivery?: AnnexDelivery
 
 /** Call ids run here lately, running or done, so a sender's retry after a lost answer isn't run twice. */
 let runtimeQueueSession = randomUUID();
-const seenCalls = new Map<string, { hash: string; outcome: Promise<AgentCallOutcome> }>();
+const seenCalls = new Map<string, { hash: string; outcome: Promise<AgentCallOutcome>; shareOutcome?: false }>();
 
 /** A known pending Ask alone can continue; a missing in-memory lease never rebinds it. */
-async function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
-  const owner = wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
-  const refusal = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This wake is unavailable or no longer authorized. Nothing was started.' });
-  if (!owner || !run || !self || !authority?.key) return refusal('wake_grants_unavailable');
-  const issuedAt = body.wake?.issuedAt ?? new Date().toISOString();
-  const until = Date.parse(issuedAt) + GRANT_REQUEST_TTL_MS;
-  if (Date.parse(issuedAt) - Date.now() > CLOCK_SKEW_MS || until <= Date.now()) return refusal('wake_call_expired');
-  const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
-  const saved = store.get().inbox.find(record => record.key === key);
-  if (saved && saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id names different content.' };
-  if (saved?.wakeCall?.authorityKey && saved.wakeCall.authorityKey !== authority.key) return refusal('wake_authority_changed');
-  const seen = seenCalls.get(key);
-  if (seen) return seen.hash === hash ? seen.outcome : refusal('wake_call_in_flight');
-  if (saved && saved.state !== 'retry_later') return replayReceipt(body, saved);
-  sweepWakeCalls();
-  let held = pendingWakeCalls.get(key);
-  if (saved && (!held || held.hash !== hash)) return { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'wake_operation_retired' }), true),
-    delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } };
-  if (!saved && body.wakeApproval) return refusal('unknown_wake_approval');
-  if (!held) {
-    if (pendingWakeCalls.size >= WAKE_CALL_LIMIT) return refusal('wake_call_capacity');
-    const network = receiveWakeAdmission(machine, body.from.agentId, body.to, body.args), pairing = wakePairings.capture(machine);
-    const original = () => {
-      authority.assertOperation();
-      if (owner !== wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
-    };
-    try {
-      const admission = owner.capture(machine, body, original);
-      const current = (location?: DurableAgentLocation) => { original(); admission.current(location); };
-      current(); held = { hash, admission, network, current, until, pending: false };
-    } catch { return refusal('authorization_revoked'); }
-    pendingWakeCalls.set(key, held);
+function receiveWakeAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
+  try {
+    const owner = wakeReceiver, store = deliveries, generation = lifecycle, run = runTool, self = selfFingerprint();
+    const refusal = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This wake is unavailable or no longer authorized. Nothing was started.' });
+    if (!owner || !run || !self || !authority?.key) return Promise.resolve(refusal('wake_grants_unavailable'));
+    const issuedAt = body.wake?.issuedAt ?? new Date().toISOString();
+    const until = Date.parse(issuedAt) + GRANT_REQUEST_TTL_MS;
+    if (Date.parse(issuedAt) - Date.now() > CLOCK_SKEW_MS || until <= Date.now()) return Promise.resolve(refusal('wake_call_expired'));
+    const key = `${machine}/${deliveryHash(outgoingEpoch(machine))}/${body.callId}`, hash = payloadHash(body);
+    return executeIdempotentReceive<NonNullable<ReturnType<typeof pendingWakeCalls.get>>>({
+      key, hash, store,
+      saved: (saved) => {
+        if (saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id names different content.' };
+        if (saved.wakeCall?.authorityKey && saved.wakeCall.authorityKey !== authority.key) return refusal('wake_authority_changed');
+        return undefined;
+      },
+      seen: (seen) => seen.hash === hash ? seen.outcome : refusal('wake_call_in_flight'),
+      admit: (saved) => {
+        if (saved && saved.state !== 'retry_later') return { outcome: replayReceipt(body, saved) };
+        sweepWakeCalls();
+        let held = pendingWakeCalls.get(key);
+        if (saved && (!held || held.hash !== hash)) return { outcome: { result: text(JSON.stringify({ status: 'unknown', callId: body.callId, error: 'wake_operation_retired' }), true),
+          delivery: { callId: body.callId, state: 'indeterminate', receiptAt: saved.updatedAt } } };
+        if (!saved && body.wakeApproval) return { outcome: refusal('unknown_wake_approval') };
+        if (!held) {
+          if (pendingWakeCalls.size >= WAKE_CALL_LIMIT) return { outcome: refusal('wake_call_capacity') };
+          const network = receiveWakeAdmission(machine, body.from.agentId, body.to, body.args), pairing = wakePairings.capture(machine);
+          const original = () => {
+            authority.assertOperation();
+            if (owner !== wakeReceiver || store !== deliveries || generation !== lifecycle || !pairing.current() || !isNetworkComputer(machine) || !network.current()) throw new Error('wake_authorization_retired');
+          };
+          try {
+            const admission = owner.capture(machine, body, original);
+            const current = (location?: DurableAgentLocation) => { original(); admission.current(location); };
+            current(); held = { hash, admission, network, current, until, pending: false };
+          } catch { /* telemetry-exempt: revoked authority is an explicit pre-effect refusal. */ return { outcome: refusal('authorization_revoked') }; }
+          pendingWakeCalls.set(key, held);
+        }
+        const original = held;
+        // The route's response fence retains the original human pairing and connection.
+        authority.bindPublication?.(() => { authority.assertOperation(); if (!original.network.current()) throw new Error('wake_authorization_retired'); });
+        return { admission: original };
+      },
+      execute: async (original) => {
+        let claimed = false, started = false, execution = false, keep = false;
+        const current = (location?: DurableAgentLocation) => { authority.assertRequest(); original.current(location); if (original.until <= Date.now()) throw new Error('wake_call_expired'); };
+        const at = () => new Date().toISOString();
+        let result: AgentToolRunResult, state: AnnexDeliveryReceipt['state'], reason: string | undefined;
+        try {
+          current();
+          await store.update(file => {
+            let record = file.inbox.find(record => record.key === key);
+            if (!record) {
+              const value: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at(), updatedAt: at(), wakeCall: { authorityKey: authority.key } };
+              if (directEpoch(body.epoch)) value.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: WAKE_TOOL, epoch: { ...body.epoch }, createdAt: at() };
+              record = value; file.inbox.push(record);
+            } else { record.state = 'claimed'; record.updatedAt = at(); delete record.result; delete record.reason; }
+          }, Date.now(), { prepare: async () => { current(); }, check: current });
+          claimed = true;
+          current();
+          const planned = await original.admission.prepare(body.wakeApproval);
+          current();
+          if (planned.kind === 'pending') {
+            original.until = Math.min(original.until, Date.parse(planned.expiresAt));
+            original.pending = true;
+            state = 'retry_later'; reason = 'wake_approval_pending';
+            result = text(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: planned.requestIds, expiresAt: new Date(original.until).toISOString(),
+              message: 'Only a human on the receiving computer can answer this Ask. After that answer, repeat the same wake arguments with wake_call_id and these approval_request_ids. Nothing has started; timeout never approves.' }));
+          } else if (planned.kind === 'refused') {
+            state = 'refused'; reason = planned.code;
+            result = text(JSON.stringify({ status: 'refused', callId: body.callId, error: planned.code,
+              message: planned.code === 'wake_grants_upgrade_required' ? 'Update the calling desktop, then start a new wake so the receiver can review that exact operation. Ask first has not been approved; nothing was started.' : `${planned.reason ?? 'The receiving host refused this wake.'} Nothing was started.`,
+            }), true);
+          } else {
+            current();
+            original.pending = false;
+            const target = await describe(body.to);
+            current();
+            execution = true; started = true;
+            const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
+              ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
+              machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
+              admission: { ...original.network,
+                ...(original.admission.locate && { locate: async (targetId: string) => {
+                  current(); if (!execution || targetId !== body.to) throw new Error('wake_authorization_retired');
+                  const location = await original.admission.locate!(targetId); current(location ?? undefined); return location;
+                } }),
+                current: (location) => { try { if (!execution) return false; current(location); return true; } catch { /* telemetry-exempt: a retired wake witness cannot authorize input. */ return false; } },
+              } };
+            result = await remoteCallers.run(caller, () => run(WAKE_TOOL, body.to, formatAgentAddress({ agentId: body.from.agentId, machine }), body.args));
+            execution = false;
+            state = result.annexDelivery?.state ?? (result.isError ? 'indeterminate' : 'delivered');
+            if (state === 'delivered' && result.isError) state = 'indeterminate';
+            // A native wake is never an automatically repeatable readiness operation.
+            if (state === 'retry_later') state = 'indeterminate';
+            reason = result.annexDelivery?.reason ?? (result.isError ? 'wake_effect_unconfirmed' : undefined);
+          }
+        } catch {
+          // telemetry-exempt: persist refusal before input or unknown after a possible effect.
+          execution = false;
+          state = started ? 'indeterminate' : 'refused'; reason = started ? 'wake_effect_unconfirmed' : 'authorization_revoked';
+          result = text(JSON.stringify({ status: state === 'indeterminate' ? 'unknown' : 'refused', callId: body.callId, error: reason,
+            message: started ? 'The wake outcome is unknown. Do not automatically resubmit it.' : 'The original wake authority changed. Nothing was started.' }), true);
+        }
+        try {
+          if (!claimed) return refusal('wake_admission_unavailable');
+          await store.update(file => {
+            const record = file.inbox.find(record => record.key === key)!;
+            Object.assign(record, { state, result: boundedDeliveryResult(result), updatedAt: at(), ...(reason && { reason }) });
+          }, Date.now(), state === 'retry_later' ? { prepare: async () => { current(); }, check: current } : undefined);
+          keep = state === 'retry_later' && reason === 'wake_approval_pending';
+          return replayReceipt(body, store.get().inbox.find(record => record.key === key)!);
+        } catch { /* telemetry-exempt: receiverStoreFailure reports the durable receipt failure. */ return receiverStoreFailure(new Error('wake_receipt_store_failed')); }
+        finally {
+          if (!keep || state !== 'retry_later') { pendingWakeCalls.delete(key); original.admission.dispose(); }
+          scheduleWakeExpiry();
+        }
+      },
+    });
+  } catch (error) {
+    // telemetry-exempt: preserve the async entry point's rejected-promise contract.
+    return Promise.reject(error);
   }
-  const original = held;
-  // The route's response fence retains the original human pairing and connection.
-  authority.bindPublication?.(() => { authority.assertOperation(); if (!original.network.current()) throw new Error('wake_authorization_retired'); });
-  const running = (async (): Promise<AgentCallOutcome> => {
-    let claimed = false, started = false, execution = false, keep = false;
-    const current = (location?: DurableAgentLocation) => { authority.assertRequest(); original.current(location); if (original.until <= Date.now()) throw new Error('wake_call_expired'); };
-    const at = () => new Date().toISOString();
-    let result: AgentToolRunResult, state: AnnexDeliveryReceipt['state'], reason: string | undefined;
-    try {
-      current();
-      await store.update(file => {
-        let record = file.inbox.find(record => record.key === key);
-        if (!record) {
-          const value: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at(), updatedAt: at(), wakeCall: { authorityKey: authority.key } };
-          if (directEpoch(body.epoch)) value.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: body.to, tool: WAKE_TOOL, epoch: { ...body.epoch }, createdAt: at() };
-          record = value; file.inbox.push(record);
-        } else { record.state = 'claimed'; record.updatedAt = at(); delete record.result; delete record.reason; }
-      }, Date.now(), { prepare: async () => { current(); }, check: current });
-      claimed = true;
-      current();
-      const planned = await original.admission.prepare(body.wakeApproval);
-      current();
-      if (planned.kind === 'pending') {
-        original.until = Math.min(original.until, Date.parse(planned.expiresAt));
-        original.pending = true;
-        state = 'retry_later'; reason = 'wake_approval_pending';
-        result = text(JSON.stringify({ status: 'needs_approval', callId: body.callId, requestIds: planned.requestIds, expiresAt: new Date(original.until).toISOString(),
-          message: 'Only a human on the receiving computer can answer this Ask. After that answer, repeat the same wake arguments with wake_call_id and these approval_request_ids. Nothing has started; timeout never approves.' }));
-      } else if (planned.kind === 'refused') {
-        state = 'refused'; reason = planned.code;
-        result = text(JSON.stringify({ status: 'refused', callId: body.callId, error: planned.code,
-          message: planned.code === 'wake_grants_upgrade_required' ? 'Update the calling desktop, then start a new wake so the receiver can review that exact operation. Ask first has not been approved; nothing was started.' : `${planned.reason ?? 'The receiving host refused this wake.'} Nothing was started.`,
-        }), true);
-      } else {
-        current();
-        original.pending = false;
-        const target = await describe(body.to);
-        current();
-        execution = true; started = true;
-        const caller: RemoteCaller & { admission: RemoteCallAdmission } = { name: body.from.name, machineName: annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine)?.alias ?? 'another computer',
-          ...(body.from.projectName && { projectName: body.from.projectName }), ...(target?.name && { targetName: target.name }),
-          machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
-          admission: { ...original.network,
-            ...(original.admission.locate && { locate: async (targetId: string) => {
-              current(); if (!execution || targetId !== body.to) throw new Error('wake_authorization_retired');
-              const location = await original.admission.locate!(targetId); current(location ?? undefined); return location;
-            } }),
-            current: (location) => { try { if (!execution) return false; current(location); return true; } catch { return false; } },
-          } };
-        result = await remoteCallers.run(caller, () => run(WAKE_TOOL, body.to, formatAgentAddress({ agentId: body.from.agentId, machine }), body.args));
-        execution = false;
-        state = result.annexDelivery?.state ?? (result.isError ? 'indeterminate' : 'delivered');
-        if (state === 'delivered' && result.isError) state = 'indeterminate';
-        // A native wake is never an automatically repeatable readiness operation.
-        if (state === 'retry_later') state = 'indeterminate';
-        reason = result.annexDelivery?.reason ?? (result.isError ? 'wake_effect_unconfirmed' : undefined);
-      }
-    } catch {
-      execution = false;
-      state = started ? 'indeterminate' : 'refused'; reason = started ? 'wake_effect_unconfirmed' : 'authorization_revoked';
-      result = text(JSON.stringify({ status: state === 'indeterminate' ? 'unknown' : 'refused', callId: body.callId, error: reason,
-        message: started ? 'The wake outcome is unknown. Do not automatically resubmit it.' : 'The original wake authority changed. Nothing was started.' }), true);
-    }
-    try {
-      if (!claimed) return refusal('wake_admission_unavailable');
-      await store.update(file => {
-        const record = file.inbox.find(record => record.key === key)!;
-        Object.assign(record, { state, result: boundedDeliveryResult(result), updatedAt: at(), ...(reason && { reason }) });
-      }, Date.now(), state === 'retry_later' ? { prepare: async () => { current(); }, check: current } : undefined);
-      keep = state === 'retry_later' && reason === 'wake_approval_pending';
-      return replayReceipt(body, store.get().inbox.find(record => record.key === key)!);
-    } catch { return receiverStoreFailure(new Error('wake_receipt_store_failed')); }
-    finally {
-      if (!keep || state !== 'retry_later') { pendingWakeCalls.delete(key); original.admission.dispose(); }
-      scheduleWakeExpiry();
-    }
-  })();
-  seenCalls.set(key, { hash, outcome: running });
-  try { return await running; } finally { seenCalls.delete(key); }
 }
 
-async function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
-  const queue = heldQueue, recipient = heldRecipient, store = deliveries, generation = lifecycle;
-  const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This held message is unavailable or no longer authorized. Nothing was delivered.' });
-  if (!queue || !recipient || !authority?.key || !body.heldMessage || !directEpoch(body.epoch)) return refuse('held_message_unavailable');
-  const epoch = outgoingEpoch(machine), direction = connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to });
-  const originalDirection = deliveryHash(direction), key = `${machine}/${deliveryHash(epoch)}/${body.callId}`;
-  let admittedTarget: import('./annex-held-recipient').HeldMessageTarget | undefined;
-  const current = () => {
-    authority.assertRequest();
-    if (generation !== lifecycle || queue !== heldQueue || recipient !== heldRecipient || store !== deliveries || !directMember(machine)
-      || deliveryHash(epoch) !== deliveryHash(outgoingEpoch(machine))
-      || admittedTarget && !recipient.current(body.to, admittedTarget)
-      || originalDirection !== deliveryHash(connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to }))) throw new Error('held_message_authority_retired');
-  };
+function receiveHeldMessage(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
   try {
-    current();
-    const saved = store.get().inbox.find(record => record.key === key);
-    if (saved) {
-      if (saved.payloadHash !== payloadHash(body)) return { status: 400, error: 'idempotency_conflict', message: 'This delivery id names different content.' };
-      if (saved.state === 'claimed' && queue.isInFlight(key)) return { result: text(JSON.stringify({ status: 'held', delivery_id: body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' })),
-        delivery: { callId: body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: saved.updatedAt } };
-      return replayReceipt(body, saved);
-    }
-    const expiresAt = Date.parse(body.heldMessage.issuedAt) + HELD_MESSAGE_TTL_MS;
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || Date.parse(body.heldMessage.issuedAt) > Date.now() + CLOCK_SKEW_MS) return refuse('held_message_expired');
-    const target = await recipient.inspect(body.to); current();
-    if (!target) return refuse('held_target_unavailable');
-    admittedTarget = target; current();
-    const record = await queue.enqueue(key, body, { version: 1, machine, body, target, authorityHash: originalDirection,
-      expiresAt: new Date(Math.min(expiresAt, Date.now() + HELD_MESSAGE_TTL_MS)).toISOString() }, current);
-    kickHeldMessages(); current(); return replayReceipt(body, record);
+    const queue = heldQueue, recipient = heldRecipient, store = deliveries, generation = lifecycle;
+    const refuse = (error: string): AgentCallRefusal => ({ status: 403, error, message: 'This held message is unavailable or no longer authorized. Nothing was delivered.' });
+    if (!queue || !recipient || !authority?.key || !body.heldMessage || !directEpoch(body.epoch)) return Promise.resolve(refuse('held_message_unavailable'));
+    const epoch = outgoingEpoch(machine), direction = connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to });
+    const originalDirection = deliveryHash(direction), key = `${machine}/${deliveryHash(epoch)}/${body.callId}`;
+    let admittedTarget: import('./annex-held-recipient').HeldMessageTarget | undefined;
+    const current = () => {
+      authority.assertRequest();
+      if (generation !== lifecycle || queue !== heldQueue || recipient !== heldRecipient || store !== deliveries || !directMember(machine)
+        || deliveryHash(epoch) !== deliveryHash(outgoingEpoch(machine))
+        || admittedTarget && !recipient.current(body.to, admittedTarget)
+        || originalDirection !== deliveryHash(connectionAuthority({ agentId: body.from.agentId, machineId: machine }, { agentId: body.to }))) throw new Error('held_message_authority_retired');
+    };
+    const hash = payloadHash(body);
+    return executeIdempotentReceive<number>({
+      key, hash, store, shareInFlight: false,
+      validate: () => { current(); return undefined; },
+      saved: (saved) => {
+        if (saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This delivery id names different content.' };
+        if (saved.state === 'claimed' && queue.isInFlight(key)) return { result: text(JSON.stringify({ status: 'held', delivery_id: body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' })),
+          delivery: { callId: body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: saved.updatedAt } };
+        return replayReceipt(body, saved);
+      },
+      seen: (seen) => seen.hash === hash ? seen.outcome
+        : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' },
+      admit: () => {
+        const expiresAt = Date.parse(body.heldMessage!.issuedAt) + HELD_MESSAGE_TTL_MS;
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || Date.parse(body.heldMessage!.issuedAt) > Date.now() + CLOCK_SKEW_MS) return { outcome: refuse('held_message_expired') };
+        return { admission: expiresAt };
+      },
+      execute: async (expiresAt) => {
+        const target = await recipient.inspect(body.to); current();
+        if (!target) return refuse('held_target_unavailable');
+        admittedTarget = target; current();
+        const record = await queue.enqueue(key, body, { version: 1, machine, body, target, authorityHash: originalDirection,
+          expiresAt: new Date(Math.min(expiresAt, Date.now() + HELD_MESSAGE_TTL_MS)).toISOString() }, current);
+        kickHeldMessages(); current(); return replayReceipt(body, record);
+      },
+      failure: (error) => {
+        if (error instanceof Error && error.message === 'held_message_capacity' || error instanceof DeliveryStoreError && error.code === 'delivery_store_full') return { status: 429, error: 'held_message_capacity', message: 'The held-message queue or its bounded storage is full (20 per recipient, 200 per host). No older message was dropped.' };
+        return refuse('held_message_unavailable');
+      },
+    });
   } catch (error) {
-    if (error instanceof Error && error.message === 'held_message_capacity' || error instanceof DeliveryStoreError && error.code === 'delivery_store_full') return { status: 429, error: 'held_message_capacity', message: 'The held-message queue or its bounded storage is full (20 per recipient, 200 per host). No older message was dropped.' };
-    return refuse('held_message_unavailable');
+    // telemetry-exempt: preserve the async entry point's rejected-promise contract.
+    return Promise.reject(error);
   }
 }
 
@@ -2513,155 +2600,165 @@ export async function receiveDispatcherRead(senderMachine: string, raw: unknown,
  * machine's store has the user's link for that direction and the tool isn't
  * turned off on it.
  */
-export async function receiveAgentCall(senderMachine: string, raw: unknown, now = Date.now(), groupAuthority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
-  const generation = lifecycle;
-  const store = deliveries;
-  const body = parseBody(raw);
-  if (!body) return { status: 400, error: 'invalid_call', message: 'The call was not in a form this computer reads.' };
-  const machine = senderMachine.toLowerCase();
-  const self = selfFingerprint();
-  if (!isNetworkComputer(machine)) return { status: 403, error: 'peer_revoked', message: 'That computer is not authorized in this Annex Network.' };
-  const currentEpoch = outgoingEpoch(machine);
-  if (body.epoch && (body.epoch.sender !== currentEpoch.receiver || body.epoch.receiver !== currentEpoch.sender)) {
-    return { status: 403, error: 'pairing_changed', message: 'That delivery belongs to an earlier network pairing.' };
-  }
-  const to = parseAgentAddress(body.to);
-  if (!self || !routeOf(to, self).local) return { status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' };
-  if (body.tool === 'list_actions') return { status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' };
-  if (FEDERATION_READ_TOOLS.has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' };
-  if (body.group && FEDERATION_MANAGEMENT_TOOLS.has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: 'Management calls are never group calls.' };
-  if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
-  if (body.tool === 'list_projects') return { status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' };
-  // Config reads use the same pinned member transport, but never the input/delivery ledger.
-  // Only an authenticated federated controller may read without a stored connection.
-  if (SETUP_READ_TOOLS.has(body.tool)) {
-    const memberReady = () => isNetworkComputer(machine) && !annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.networkPending;
-    if (!memberReady()) {
-      return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
+export function receiveAgentCall(senderMachine: string, raw: unknown, now = Date.now(), groupAuthority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {
+  try {
+    const generation = lifecycle;
+    const store = deliveries;
+    const body = parseBody(raw);
+    if (!body) return Promise.resolve({ status: 400, error: 'invalid_call', message: 'The call was not in a form this computer reads.' });
+    const machine = senderMachine.toLowerCase();
+    const self = selfFingerprint();
+    if (!isNetworkComputer(machine)) return Promise.resolve({ status: 403, error: 'peer_revoked', message: 'That computer is not authorized in this Annex Network.' });
+    const currentEpoch = outgoingEpoch(machine);
+    if (body.epoch && (body.epoch.sender !== currentEpoch.receiver || body.epoch.receiver !== currentEpoch.sender)) {
+      return Promise.resolve({ status: 403, error: 'pairing_changed', message: 'That delivery belongs to an earlier network pairing.' });
     }
-    if (!configReader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
+    const to = parseAgentAddress(body.to);
+    if (!self || !routeOf(to, self).local) return Promise.resolve({ status: 404, error: 'wrong_machine', message: 'That agent is not on this computer.' });
+    if (body.tool === 'list_actions') return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Actions inventories require the dedicated read route.' });
+    if (FEDERATION_READ_TOOLS.has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Dispatcher reads require the dedicated read route.' });
+    if (body.group && FEDERATION_MANAGEMENT_TOOLS.has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Management calls are never group calls.' });
+    if (body.group) return receiveGroupAgentCall(machine, body, groupAuthority);
+    if (body.tool === 'list_projects') return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Project catalogs require the dedicated read route.' });
+    // Config reads use the same pinned member transport, but never the input/delivery ledger.
+    // Only an authenticated federated controller may read without a stored connection.
+    if (SETUP_READ_TOOLS.has(body.tool)) return (async (): Promise<AgentCallOutcome> => {
+      const memberReady = () => isNetworkComputer(machine) && !annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.networkPending;
+      if (!memberReady()) {
+        return { status: 403, error: 'peer_revoked', message: 'That computer has not completed its Annex Network membership.' };
+      }
+      if (!configReader) return { status: 404, error: 'unavailable', message: 'Configuration reads are not available on this computer.' };
+      const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
+      const direction = connectionAuthority(from, { agentId: to.agentId });
+      const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
+      if (!connected && !configReader.isDispatcher(machine, body.from.agentId)) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
+      if (direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
+      if (!hit(`rate:${machine}/${body.from.agentId}>${to.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) return { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' };
+      const result = await configReader.read(machine, body.from.agentId, to.agentId, body.tool as 'read_agent_config' | 'list_settings' | 'read_settings', body.args);
+      if (generation !== lifecycle || !memberReady() || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))) return { status: 403, error: 'authorization_revoked', message: 'The member connection changed while reading configuration.' };
+      return { result };
+    })();
+    const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
+    if (!(dispatcher ? DISPATCHER_CALL_TOOLS : AGENT_CALL_TOOLS).has(body.tool)) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: `${body.tool} can't be used from another computer for that target.` });
+    if (dispatcher && !dispatcher.isAvailable(to.agentId)) return Promise.resolve({ status: 403, error: 'dispatcher_off', message: 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.' });
     const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
     const direction = connectionAuthority(from, { agentId: to.agentId });
-    const connected = !!(direction?.link || direction?.cardLink || activeAgentLinks(direction).length);
-    if (!connected && !configReader.isDispatcher(machine, body.from.agentId)) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
-    if (direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: 'Configuration reads are off on this connection.' };
-    if (!hit(`rate:${machine}/${body.from.agentId}>${to.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) return { status: 429, error: 'rate_limited', message: 'Too many calls. Try again in a minute.' };
-    const result = await configReader.read(machine, body.from.agentId, to.agentId, body.tool as 'read_agent_config' | 'list_settings' | 'read_settings', body.args);
-    if (generation !== lifecycle || !memberReady() || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))) return { status: 403, error: 'authorization_revoked', message: 'The member connection changed while reading configuration.' };
-    return { result };
-  }
-  const dispatcher = remoteDispatcher?.isTarget(to.agentId) ? remoteDispatcher : undefined;
-  if (!(dispatcher ? DISPATCHER_CALL_TOOLS : AGENT_CALL_TOOLS).has(body.tool)) return { status: 403, error: 'tool_not_allowed', message: `${body.tool} can't be used from another computer for that target.` };
-  if (dispatcher && !dispatcher.isAvailable(to.agentId)) return { status: 403, error: 'dispatcher_off', message: 'That computer\'s Dispatcher is off. A person turns it on there. Nothing ran.' };
-  const from: ConnectionEnd = { agentId: body.from.agentId, machineId: machine };
-  const direction = connectionAuthority(from, { agentId: to.agentId });
-  // The same answer whether or not the agent exists, as for local wires.
-  if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return { status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' };
-  if (!dispatcher && direction?.disabledTools.includes(body.tool)) return { status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` };
-  if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
-    return { status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' };
-  }
-  if (federationDirection(from, { agentId: to.agentId }) && !federationCallable(body.tool)) return { status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' };
-  if (FEDERATION_MANAGEMENT_TOOLS.has(body.tool) && (!dispatcher || !federationDirection(from, { agentId: to.agentId }))) return { status: 403, error: 'tool_not_allowed', message: 'Management runs only on this computer\'s Dispatcher, over its controller connection.' };
-  // Keep the admitted authority, rather than recapturing it in the handler after I/O.
-  const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
-  const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
-  const hash = payloadHash(body);
-  let saved: ReceiverDelivery | undefined;
-  try { saved = store.get().inbox.find((r) => r.key === key); }
-  catch (err) {
-    tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
-    return receiverStoreFailure(err);
-  }
-  if (saved && saved.payloadHash !== hash) return { status: 400, error: 'idempotency_conflict', message: 'This call id already names different content.' };
-  const seen = seenCalls.get(key);
-  if (seen) return seen.hash === hash ? seen.outcome : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' };
-  if (saved?.heldMessage && body.heldMessage) return receiveHeldMessage(machine, body, groupAuthority);
-  if (saved && saved.state !== 'retry_later') {
-    if (dispatcher?.duplicate) await dispatcher.duplicate({ machineId: machine, agentId: body.from.agentId }, body.args, body.tool);
-    return replayReceipt(body, saved);
-  }
-  if (!hit(`rate:${machine}/${body.from.agentId}>${to.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) {
-    return { status: 429, error: 'rate_limited', message: 'Too many calls on this connection. Wait a minute and try again.' };
-  }
-  if (LOOP_TOOLS.has(body.tool) && !hit(pairKey({ machine, agentId: body.from.agentId }, { machine: self, agentId: to.agentId }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) {
-    return { status: 429, error: 'loop_limited', message: LOOP_MESSAGE };
-  }
-  if (!dispatcher && body.tool === WAKE_TOOL) return receiveWakeAgentCall(machine, body, groupAuthority);
-  if (body.heldMessage) return dispatcher ? { status: 403, error: 'held_target_unavailable', message: 'Held messages never wake a Dispatcher.' } : receiveHeldMessage(machine, body, groupAuthority);
-  const run = runTool;
-  if (!run && !dispatcher) return { status: 404, error: 'unavailable', message: 'Agents on this computer can’t be reached yet.' };
-  const callerId = formatAgentAddress({ agentId: body.from.agentId, machine });
-  appLog('core:annex', 'info', 'Agent call from another machine', { meta: { tool: body.tool, targetAgent: to.agentId } });
-  const running = (async (): Promise<AgentCallOutcome> => {
-    const target = await describe(to.agentId);
-    const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
-      ...(admission && { admission }),
-      name: body.from.name,
-      machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
-      ...(body.from.projectName && { projectName: body.from.projectName }),
-      ...(target?.name && { targetName: target.name }),
-      machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
-    };
-    try {
-      await store.update((file) => {
-        const existing = file.inbox.find((r) => r.key === key);
-        const at = new Date().toISOString();
-        if (existing) { existing.state = 'claimed'; existing.updatedAt = at; delete existing.result; delete existing.reason; }
-        else {
-          const record: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at, updatedAt: at };
-          if (!QUEUED_TOOLS.has(body.tool) && !READ_TOOLS.has(body.tool) && directEpoch(body.epoch)) {
-            record.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: to.agentId, tool: body.tool,
-              epoch: { ...body.epoch }, createdAt: at };
-          }
-          file.inbox.push(record);
+    // The same answer whether or not the agent exists, as for local wires.
+    if (!dispatcher && !direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) return Promise.resolve({ status: 403, error: 'not_connected', message: 'That agent is not connected to you on its computer.' });
+    if (!dispatcher && direction?.disabledTools.includes(body.tool)) return Promise.resolve({ status: 403, error: 'tool_denied', message: `${body.tool} is turned off on this connection.` });
+    if (!dispatcher && body.tool === WAKE_TOOL && body.args.message !== undefined && body.args.message !== null && direction?.disabledTools.includes('send_message')) {
+      return Promise.resolve({ status: 403, error: 'tool_denied', message: 'Sending a first prompt is turned off on this connection.' });
+    }
+    if (federationDirection(from, { agentId: to.agentId }) && !federationCallable(body.tool)) return Promise.resolve({ status: 403, error: 'tool_denied', message: 'That tool is fixed off on controller connections.' });
+    if (FEDERATION_MANAGEMENT_TOOLS.has(body.tool) && (!dispatcher || !federationDirection(from, { agentId: to.agentId }))) return Promise.resolve({ status: 403, error: 'tool_not_allowed', message: 'Management runs only on this computer\'s Dispatcher, over its controller connection.' });
+    // Keep the admitted authority, rather than recapturing it in the handler after I/O.
+    const admission = !dispatcher && body.tool === WAKE_TOOL ? receiveWakeAdmission(machine, body.from.agentId, to.agentId, body.args) : undefined;
+    const key = `${machine}/${deliveryHash(currentEpoch)}/${body.callId}`;
+    const hash = payloadHash(body);
+    return executeIdempotentReceive<{ run: AgentToolRunner | null; callerId: string }>({
+      key, hash, store,
+      lookupFailure: (err) => {
+        tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
+        return receiverStoreFailure(err);
+      },
+      saved: (saved) => saved.payloadHash !== hash
+        ? { status: 400, error: 'idempotency_conflict', message: 'This call id already names different content.' } : undefined,
+      seen: (seen) => seen.hash === hash ? seen.outcome
+        : { status: 400, error: 'idempotency_conflict', message: 'This call id is already running with different content.' },
+      admit: (saved) => {
+        if (saved?.heldMessage && body.heldMessage) return { outcome: receiveHeldMessage(machine, body, groupAuthority) };
+        if (saved && saved.state !== 'retry_later') {
+          if (dispatcher?.duplicate) return {
+            replay: () => dispatcher.duplicate!({ machineId: machine, agentId: body.from.agentId }, body.args, body.tool),
+            outcome: () => replayReceipt(body, saved),
+          };
+          return { outcome: replayReceipt(body, saved) };
         }
-      });
-    } catch (err) {
-      tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      return receiverStoreFailure(err);
-    }
-    // Both the description lookup and the durable claim yielded: revocation
-    // during either must stop the side effect, even for an in-flight call.
-    const current = connectionAuthority(from, { agentId: to.agentId });
-    let result: AgentToolRunResult;
-    if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
-      || admission && !admission.current()
-      || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : (!current?.link && !current?.cardLink && !activeAgentLinks(current).length) || current.disabledTools.includes(body.tool))) {
-      result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
-    } else {
-      try {
-        result = await remoteCallers.run(caller, () => dispatcher
-          ? dispatcher.receive({ origin: { machineId: machine, machineName: caller.machineName, agentId: body.from.agentId, agentName: body.from.name }, targetId: to.agentId, deliveryId: body.callId, cause: caller.context, tool: body.tool, args: body.args })
-          : run!(body.tool, to.agentId, callerId, body.args));
-      }
-      catch (err) {
-        tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });
-        appLog('core:annex', 'error', 'A receiving agent tool failed after its durable claim', { meta: { callId: body.callId, error: err instanceof Error ? err.message : String(err) } });
-        result = { ...text('The receiving tool failed after starting. Its side effect is unknown; this call will not be run again.', true), annexDelivery: { state: 'indeterminate', reason: 'tool_interrupted' } };
-      }
-    }
-    // Unclassified errors may follow a partial side effect. Only an explicit
-    // safe-to-retry marker can release the claim for another execution.
-    const classified = result.annexDelivery?.state ?? (result.isError ? 'indeterminate' : 'delivered');
-    const state = classified === 'delivered' && result.isError ? 'indeterminate' : classified;
-    const reason = result.annexDelivery?.reason ?? (result.isError ? 'unclassified_tool_error' : undefined);
-    const retained = boundedDeliveryResult({ content: result.content, ...(result.isError && { isError: true }) });
-    try {
-      await store.update((file) => {
-        const record = file.inbox.find((r) => r.key === key)!;
-        Object.assign(record, { state, result: retained, ...(state === 'delivered' && reason === 'runtime_queued' && { runtimeQueueSession }), updatedAt: new Date().toISOString(), ...(reason && { reason }) });
-      });
-    } catch (err) {
-      tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
-      return receiverStoreFailure(err);
-    }
-    const outcome = replayReceipt(body, store.get().inbox.find((r) => r.key === key)!);
-    return !QUEUED_TOOLS.has(body.tool) && 'result' in outcome ? { ...outcome, result: { content: result.content, ...(result.isError && { isError: true }) } } : outcome;
-  })();
-  seenCalls.set(key, { hash, outcome: running });
-  try { return await running; }
-  finally { if (seenCalls.get(key)?.outcome === running) seenCalls.delete(key); }
+        if (!hit(`rate:${machine}/${body.from.agentId}>${to.agentId}`, RATE_LIMIT.windowMs, RATE_LIMIT.calls, now)) {
+          return { outcome: { status: 429, error: 'rate_limited', message: 'Too many calls on this connection. Wait a minute and try again.' } };
+        }
+        if (LOOP_TOOLS.has(body.tool) && !hit(pairKey({ machine, agentId: body.from.agentId }, { machine: self, agentId: to.agentId }), LOOP_LIMIT.windowMs, LOOP_LIMIT.messages, now)) {
+          return { outcome: { status: 429, error: 'loop_limited', message: LOOP_MESSAGE } };
+        }
+        if (!dispatcher && body.tool === WAKE_TOOL) return { outcome: receiveWakeAgentCall(machine, body, groupAuthority) };
+        if (body.heldMessage) return { outcome: dispatcher ? { status: 403, error: 'held_target_unavailable', message: 'Held messages never wake a Dispatcher.' } : receiveHeldMessage(machine, body, groupAuthority) };
+        const run = runTool;
+        if (!run && !dispatcher) return { outcome: { status: 404, error: 'unavailable', message: 'Agents on this computer can’t be reached yet.' } };
+        const callerId = formatAgentAddress({ agentId: body.from.agentId, machine });
+        appLog('core:annex', 'info', 'Agent call from another machine', { meta: { tool: body.tool, targetAgent: to.agentId } });
+        return { admission: { run, callerId } };
+      },
+      execute: async ({ run, callerId }) => {
+        const target = await describe(to.agentId);
+        const caller: RemoteCaller & { admission?: RemoteCallAdmission } = {
+          ...(admission && { admission }),
+          name: body.from.name,
+          machineName: annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias || 'another computer',
+          ...(body.from.projectName && { projectName: body.from.projectName }),
+          ...(target?.name && { targetName: target.name }),
+          machineId: machine, agentId: body.from.agentId, deliveryId: body.callId, context: body.context ?? { rootId: body.callId, depth: 0 },
+        };
+        try {
+          await store.update((file) => {
+            const existing = file.inbox.find((r) => r.key === key);
+            const at = new Date().toISOString();
+            if (existing) { existing.state = 'claimed'; existing.updatedAt = at; delete existing.result; delete existing.reason; }
+            else {
+              const record: DirectReceiverDelivery = { key, payloadHash: hash, state: 'claimed', createdAt: at, updatedAt: at };
+              if (!QUEUED_TOOLS.has(body.tool) && !READ_TOOLS.has(body.tool) && directEpoch(body.epoch)) {
+                record.directCall = { version: 1, localMachine: self, machine, callerId: body.from.agentId, targetId: to.agentId, tool: body.tool,
+                  epoch: { ...body.epoch }, createdAt: at };
+              }
+              file.inbox.push(record);
+            }
+          });
+        } catch (err) {
+          tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
+          return receiverStoreFailure(err);
+        }
+        // Both the description lookup and the durable claim yielded: revocation
+        // during either must stop the side effect, even for an in-flight call.
+        const current = connectionAuthority(from, { agentId: to.agentId });
+        let result: AgentToolRunResult;
+        if (generation !== lifecycle || !isNetworkComputer(machine) || deliveryHash(currentEpoch) !== deliveryHash(outgoingEpoch(machine))
+          || admission && !admission.current()
+          || (dispatcher ? !dispatcher.isTarget(to.agentId) || !dispatcher.isAvailable(to.agentId) : (!current?.link && !current?.cardLink && !activeAgentLinks(current).length) || current.disabledTools.includes(body.tool))) {
+          result = { ...text('The connection was revoked before this call ran.', true), annexDelivery: { state: 'refused', reason: 'authorization_revoked' } };
+        } else {
+          try {
+            result = await remoteCallers.run(caller, () => dispatcher
+              ? dispatcher.receive({ origin: { machineId: machine, machineName: caller.machineName, agentId: body.from.agentId, agentName: body.from.name }, targetId: to.agentId, deliveryId: body.callId, cause: caller.context, tool: body.tool, args: body.args })
+              : run!(body.tool, to.agentId, callerId, body.args));
+          }
+          catch (err) {
+            tel.exception(Object.assign(new Error('annex_delivery_receiver_tool_failed'), { stack: undefined }), { origin: 'main', handled: true });
+            appLog('core:annex', 'error', 'A receiving agent tool failed after its durable claim', { meta: { callId: body.callId, error: err instanceof Error ? err.message : String(err) } });
+            result = { ...text('The receiving tool failed after starting. Its side effect is unknown; this call will not be run again.', true), annexDelivery: { state: 'indeterminate', reason: 'tool_interrupted' } };
+          }
+        }
+        // Unclassified errors may follow a partial side effect. Only an explicit
+        // safe-to-retry marker can release the claim for another execution.
+        const classified = result.annexDelivery?.state ?? (result.isError ? 'indeterminate' : 'delivered');
+        const state = classified === 'delivered' && result.isError ? 'indeterminate' : classified;
+        const reason = result.annexDelivery?.reason ?? (result.isError ? 'unclassified_tool_error' : undefined);
+        const retained = boundedDeliveryResult({ content: result.content, ...(result.isError && { isError: true }) });
+        try {
+          await store.update((file) => {
+            const record = file.inbox.find((r) => r.key === key)!;
+            Object.assign(record, { state, result: retained, ...(state === 'delivered' && reason === 'runtime_queued' && { runtimeQueueSession }), updatedAt: new Date().toISOString(), ...(reason && { reason }) });
+          });
+        } catch (err) {
+          tel.exception(Object.assign(new Error('annex_delivery_receipt_store_failed'), { stack: undefined }), { origin: 'main', handled: true });
+          return receiverStoreFailure(err);
+        }
+        const outcome = replayReceipt(body, store.get().inbox.find((r) => r.key === key)!);
+        return !QUEUED_TOOLS.has(body.tool) && 'result' in outcome ? { ...outcome, result: { content: result.content, ...(result.isError && { isError: true }) } } : outcome;
+      },
+    });
+  } catch (error) {
+    // telemetry-exempt: preserve the async entry point's rejected-promise contract.
+    return Promise.reject(error);
+  }
 }
 
 function receiverStoreFailure(err: unknown): AgentCallRefusal {
