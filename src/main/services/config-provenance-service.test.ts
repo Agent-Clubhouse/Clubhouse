@@ -10,6 +10,7 @@ vi.mock('fs/promises', () => ({
   readFile: vi.fn(() => Promise.reject(new Error('ENOENT'))),
   writeFile: vi.fn(() => Promise.resolve(undefined)),
   mkdir: vi.fn(() => Promise.resolve(undefined)),
+  stat: vi.fn(async () => ({ mode: 0o600 })),
   lstat: vi.fn(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
   realpath: vi.fn(async (p: unknown) => path.resolve(String(p))),
   readdir: vi.fn(() => Promise.resolve([])),
@@ -33,13 +34,19 @@ vi.mock('fs', () => ({
   },
 }));
 
-vi.mock('./settings-store', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./settings-store')>(),
-  backupUnreadableFile: vi.fn(),
-  replaceFile: async (file: string, body: string) => {
+vi.mock('../util/atomic-file', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../util/atomic-file')>(),
+  replaceFile: async (file: string, body: string, _mode?: number, precondition?: import('../util/atomic-file').CommitPrecondition) => {
+    if (precondition) { await precondition.prepare(); precondition.check(); }
     const fs = await import('fs/promises');
     await fs.writeFile(file, body, 'utf-8');
   },
+}));
+
+vi.mock('./settings-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./settings-store')>(),
+  backupUnreadableFile: vi.fn(),
+  replaceFile: (await import('../util/atomic-file')).replaceFile,
 }));
 
 vi.mock('./fs-utils', () => ({
@@ -316,7 +323,7 @@ describe('config-provenance-service', () => {
 
       // Verify the write call stripped the block
       const writeCall = vi.mocked(fsp.writeFile).mock.calls.find(
-        (call) => (call[0] as string).includes('settings.json'),
+        (call) => (call[0] as string).endsWith('settings.json'),
       );
       expect(writeCall).toBeDefined();
       const written = JSON.parse(writeCall![1] as string);
@@ -337,7 +344,7 @@ describe('config-provenance-service', () => {
       expect(result).toBe(true);
 
       const writeCall = vi.mocked(fsp.writeFile).mock.calls.find(
-        (call) => (call[0] as string).includes('settings.json'),
+        (call) => (call[0] as string).endsWith('settings.json'),
       );
       expect(writeCall).toBeDefined();
       const written = JSON.parse(writeCall![1] as string);
@@ -381,7 +388,7 @@ describe('config-provenance-service', () => {
       expect(result).toBe(true);
 
       const writeCall = vi.mocked(fsp.writeFile).mock.calls.find(
-        (call) => (call[0] as string).includes('settings.json'),
+        (call) => (call[0] as string).endsWith('settings.json'),
       );
       expect(writeCall).toBeDefined();
       const written = JSON.parse(writeCall![1] as string);

@@ -190,14 +190,36 @@ describe('project settings persistence on disk', () => {
   it('creates a byte-for-byte backup and keeps it and the old file on rename failure', async () => {
     await writeDefaultMcps(state.dir, ['old']);
     const old = fs.readFileSync(projectFile(), 'utf-8');
-    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('rename failed'));
+    const publish = fs.promises.rename;
+    const publication = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === projectFile()) throw new Error('rename failed');
+      await publish(from, to);
+    });
     await expect(writeDefaultMcps(state.dir, ['new'])).rejects.toThrow('rename failed');
     expect(fs.readFileSync(projectFile(), 'utf-8')).toBe(old);
     expect(fs.readFileSync(`${projectFile()}.bak`, 'utf-8')).toBe(old);
     expect(fs.readdirSync(path.dirname(projectFile()))).toEqual(['settings.json', 'settings.json.bak']);
     // A rejected transaction must not poison the shared queue.
+    publication.mockRestore();
     await writeDefaultMcps(state.dir, ['next']);
     expect(JSON.parse(fs.readFileSync(projectFile(), 'utf-8'))).toMatchObject({ defaultMcps: ['next'] });
+  });
+
+  it('aborts the primary update and preserves both files when backup publication fails', async () => {
+    await writeDefaultMcps(state.dir, ['older']);
+    const older = fs.readFileSync(projectFile(), 'utf-8');
+    await writeDefaultMcps(state.dir, ['old']);
+    const old = fs.readFileSync(projectFile(), 'utf-8');
+    const publish = fs.promises.rename;
+    const publication = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === `${projectFile()}.bak`) throw new Error('backup rename failed');
+      await publish(from, to);
+    });
+    await expect(writeDefaultMcps(state.dir, ['new'])).rejects.toThrow('backup rename failed');
+    expect(publication).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(projectFile(), 'utf-8')).toBe(old);
+    expect(fs.readFileSync(`${projectFile()}.bak`, 'utf-8')).toBe(older);
+    expect(fs.readdirSync(path.dirname(projectFile()))).toEqual(['settings.json', 'settings.json.bak']);
   });
 });
 
