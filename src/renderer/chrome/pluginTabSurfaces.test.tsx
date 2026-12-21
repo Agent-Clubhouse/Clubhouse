@@ -22,7 +22,9 @@ vi.mock('../plugins/plugin-loader', () => ({ getActiveContext: () => ({}) }));
 vi.mock('../plugins/plugin-api-factory', () => ({ createPluginAPI: () => ({}) }));
 vi.mock('./AgentPanelFilesSurface', () => ({ AgentPanelFilesSurface: () => <div>Native files</div> }));
 vi.mock('./AgentPanelChangesSurface', () => ({ AgentPanelChangesSurface: () => null }));
-vi.mock('./agentPanelChatBridge', () => ({ useAgentPanelEditBridge: () => undefined }));
+vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => null }));
+vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => null }));
+vi.mock('./agentPanelChatBridge', () => ({ useAgentPanelEditBridge: () => undefined, usePanelTarget: () => null }));
 const scope = { hostId: 'local', projectId: 'p', agentId: 'a' };
 const manifest: PluginManifest = { id: 'legacy', name: 'Legacy', version: '1.0.0', engine: { api: 0.6 }, scope: 'project', main: 'main.js', contributes: { tab: { label: 'Legacy' } } };
 beforeEach(() => {
