@@ -4828,9 +4828,10 @@ describe('annex-client', () => {
 
       expect(annexClient.getSatellites()[0]?.state).toBe('connected');
 
-      // Spy on clearInterval AFTER connection is established so we only capture
+      // Wrap clearInterval AFTER connection is established so we only capture
       // the heartbeat-related call, not any setup calls.
-      const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+      const clearIntervalSpy = vi.fn(globalThis.clearInterval);
+      vi.stubGlobal('clearInterval', clearIntervalSpy);
       try {
         // Advance 30s: heartbeat fires, ping sent (no throw), pongTimeout armed
         vi.advanceTimersByTime(30_000);
@@ -4845,7 +4846,7 @@ describe('annex-client', () => {
         const satsAfter = annexClient.getSatellites();
         expect(satsAfter[0].state).toBe('disconnected');
         expect(satsAfter[0].problem?.code).toBe('stopped-answering');
-      } finally { clearIntervalSpy.mockRestore(); vi.useRealTimers(); }
+      } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
     });
   });
 
@@ -5601,8 +5602,10 @@ describe('annex-client', () => {
       });
 
       it('keeps the client interval and pong deadline referenced', async () => {
-        const intervals = vi.spyOn(globalThis, 'setInterval');
-        const timeouts = vi.spyOn(globalThis, 'setTimeout');
+        const intervals = vi.fn(globalThis.setInterval);
+        const timeouts = vi.fn(globalThis.setTimeout);
+        vi.stubGlobal('setInterval', intervals);
+        vi.stubGlobal('setTimeout', timeouts);
         try {
           await discover();
           sockets[0].handlers.open();
@@ -5611,7 +5614,7 @@ describe('annex-client', () => {
           const timeoutIndex = timeouts.mock.calls.findIndex(([, delay]) => delay === 10_000);
           expect(intervals.mock.results[intervalIndex].value.hasRef()).toBe(true);
           expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
-        } finally { intervals.mockRestore(); timeouts.mockRestore(); }
+        } finally { vi.unstubAllGlobals(); }
       });
 
       it('keeps the current socket pong effective', async () => {

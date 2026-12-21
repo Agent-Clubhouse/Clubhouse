@@ -729,12 +729,16 @@ describe('annex-server', () => {
 
     it('keeps the sweep, client interval and pong deadline referenced', async () => {
       const intervals = vi.spyOn(globalThis, 'setInterval');
-      await startAndPair();
-      const sweepIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
-      expect(intervals.mock.results[sweepIndex].value.hasRef()).toBe(true);
+      try {
+        await startAndPair();
+        const sweepIndex = intervals.mock.calls.findIndex(([, delay]) => delay === 30_000);
+        expect(intervals.mock.results[sweepIndex].value.hasRef()).toBe(true);
+      } finally { intervals.mockRestore(); }
       vi.useFakeTimers();
-      const fakeIntervals = vi.spyOn(globalThis, 'setInterval');
-      const timeouts = vi.spyOn(globalThis, 'setTimeout');
+      const fakeIntervals = vi.fn(globalThis.setInterval);
+      const timeouts = vi.fn(globalThis.setTimeout);
+      vi.stubGlobal('setInterval', fakeIntervals);
+      vi.stubGlobal('setTimeout', timeouts);
       try {
         await openHeartbeatSocket();
         vi.advanceTimersByTime(30_000);
@@ -744,8 +748,8 @@ describe('annex-server', () => {
         expect(timeouts.mock.results[timeoutIndex].value.hasRef()).toBe(true);
       } finally {
         annexServer.stop();
-        fakeIntervals.mockRestore(); timeouts.mockRestore();
-        vi.useRealTimers(); intervals.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
       }
     });
 
