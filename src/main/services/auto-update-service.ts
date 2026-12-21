@@ -1,3 +1,5 @@
+import { APP_UPDATE_CHECK_INTERVAL_MS as CHECK_INTERVAL_MS } from './update-check-intervals';
+import { every } from './timing';
 import { app, BrowserWindow, shell } from 'electron';
 import * as https from 'https';
 import * as http from 'http';
@@ -26,7 +28,6 @@ const UPDATE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/u
 const PREVIEW_UPDATE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/updates/v2/preview.json';
 const HISTORY_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/updates/v2/history.json';
 const SQUIRREL_BASE_URL = 'https://stclubhousereleases.blob.core.windows.net/releases/squirrel';
-const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const MAX_HISTORY_VERSIONS = 5;
 const MAX_HISTORY_MONTHS = 3;
 const RETRY_COUNT = 3;
@@ -162,7 +163,7 @@ let status: UpdateStatus = {
   applyAttempted: false,
 };
 
-let checkTimer: ReturnType<typeof setInterval> | null = null;
+let checkTimer: ReturnType<typeof every> | null = null;
 const statusListeners = new Set<() => void>();
 let linuxSelfUpdateSupported: boolean | undefined;
 // Which Squirrel feed holds the version the last check picked. A preview-channel
@@ -1918,19 +1919,20 @@ export async function startPeriodicChecks(): Promise<void> {
   }, 30_000); // 30 second delay after startup
 
   // Periodic checks
-  checkTimer = setInterval(() => {
+  checkTimer = every(() => {
     const currentSettings = getSettings();
     if (currentSettings.autoUpdate) {
       checkForUpdates().catch((err: unknown) => {
         appLog('update:check', 'error', `Periodic update check failed: ${err instanceof Error ? err.message : String(err)}`);
       });
     }
-  }, CHECK_INTERVAL_MS);
+  }, CHECK_INTERVAL_MS, { unref: false });
+  checkTimer.start();
 }
 
 export function stopPeriodicChecks(): void {
   if (checkTimer) {
-    clearInterval(checkTimer);
+    checkTimer.stop();
     checkTimer = null;
   }
 }

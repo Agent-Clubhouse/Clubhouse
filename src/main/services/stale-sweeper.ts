@@ -1,3 +1,7 @@
+import { every } from './timing';
+
+type IntervalHandle = ReturnType<typeof every>;
+
 /** Interval (ms) between stale session sweep checks. */
 const DEFAULT_SWEEP_INTERVAL = 30_000;
 
@@ -18,32 +22,31 @@ export interface StaleSweepCallbacks<T> {
  * start/stop/interval logic is shared across PTY and headless managers.
  */
 export class StaleSweeper<T> {
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly loop: IntervalHandle;
 
   constructor(
     private sessions: Map<string, T>,
     private callbacks: StaleSweepCallbacks<T>,
     private intervalMs: number = DEFAULT_SWEEP_INTERVAL,
-  ) {}
+  ) {
+    this.loop = every(() => this.sweep(), this.intervalMs);
+  }
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => {
-      for (const [agentId, session] of this.sessions) {
-        if (this.callbacks.isStale(agentId, session)) {
-          this.callbacks.onStale(agentId, session);
-        } else {
-          this.callbacks.onLive?.(agentId, session);
-        }
+    this.loop.start();
+  }
+
+  private sweep(): void {
+    for (const [agentId, session] of this.sessions) {
+      if (this.callbacks.isStale(agentId, session)) {
+        this.callbacks.onStale(agentId, session);
+      } else {
+        this.callbacks.onLive?.(agentId, session);
       }
-    }, this.intervalMs);
-    this.timer.unref();
+    }
   }
 
   stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.loop.stop();
   }
 }

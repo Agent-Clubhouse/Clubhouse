@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tel } from '../telemetry/facade';
+import { APP_UPDATE_CHECK_INTERVAL_MS, PLUGIN_UPDATE_CHECK_INTERVAL_MS } from './update-check-intervals';
+
+vi.mock('../telemetry/facade', () => ({ tel: { exception: vi.fn() } }));
+import { backoff, deadlineTimer, every, MAX_TIMEOUT_MS, socketLiveness, withTimeout } from './timing';
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0);
+  vi.mocked(tel.exception).mockImplementation(() => {}); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe('deadlineTimer', () => {
+  it('caps long deadlines and rearms until due', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    timer.schedule(MAX_TIMEOUT_MS + 50);
+    vi.advanceTimersByTime(MAX_TIMEOUT_MS);
+    expect(fire).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(50);
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('keeps earliest deadlines, supports clear, and permanently disposes', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    timer.schedule(100); timer.schedule(200); timer.schedule(50);
+    vi.advanceTimersByTime(50);
+    expect(fire).toHaveBeenCalledTimes(1);
+    timer.schedule(60); timer.clear();
+    vi.advanceTimersByTime(50);
+    expect(fire).toHaveBeenCalledTimes(1);
+    timer.schedule(200); timer.dispose(); timer.schedule(150);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('rejects invalid deadlines and schedules past deadlines immediately', () => {
+    const fire = vi.fn();
+    const timer = deadlineTimer(fire);
+    expect(() => timer.schedule(Infinity)).toThrow(RangeError);
+    timer.schedule(-1); vi.advanceTimersByTime(0);
+    expect(fire).toHaveBeenCalledOnce();
+  });
+});
+
+describe('withTimeout', () => {
+  it('clears resolved and rejected operation timers', async () => {
+    await expect(withTimeout(Promise.resolve(42), 100)).resolves.toBe(42);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(withTimeout(Promise.reject(new Error('operation')), 100)).rejects.toThrow('operation');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('rejects on timeout and clears its timer', async () => {
+    const result = withTimeout(new Promise<never>(() => {}), 100);
+    const assertion = expect(result).rejects.toThrow('Timed out after 100ms');
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('uses a custom rejection reason', async () => {
+    const result = withTimeout(new Promise<never>(() => {}), 1, () => 'custom');
+    const assertion = expect(result).rejects.toBe('custom');
+    await vi.advanceTimersByTimeAsync(1); await assertion;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('every', () => {
+  it('starts and stops idempotently and can restart', () => {
+    const fire = vi.fn(); const timer = every(fire, 10);
+    expect(timer.isRunning()).toBe(false);
+    timer.start(); timer.start();
+    expect(timer.isRunning()).toBe(true);
+    vi.advanceTimersByTime(20); expect(fire).toHaveBeenCalledTimes(2);
+    timer.stop(); timer.stop(); vi.advanceTimersByTime(20);
+    expect(fire).toHaveBeenCalledTimes(2);
+    expect(timer.isRunning()).toBe(false);
+    timer.start(); vi.advanceTimersByTime(10); timer.stop();
+    expect(fire).toHaveBeenCalledTimes(3);
+  });
+  it('unrefs by default and allows opting out', () => {
+    const set = vi.spyOn(globalThis, 'setInterval');
+    const timer = every(() => {}, 10); timer.start();
+    expect(set.mock.results[0].value.hasRef()).toBe(false); timer.stop();
+    const referenced = every(() => {}, 10, { unref: false }); referenced.start();
+    expect(set.mock.results[1].value.hasRef()).toBe(true); referenced.stop();
+  });
+  it('preserves native callback error propagation', () => {
+    const timer = every(() => { throw new Error('callback'); }, 10);
+    timer.start();
+    expect(() => vi.advanceTimersByTime(10)).toThrow('callback');
+    expect(timer.isRunning()).toBe(true); timer.stop();
+  });
+});
+
+describe('backoff', () => {
+  it('doubles from attempt zero and caps without overflow', () => {
+    const delay = backoff(10, 50);
+    expect([0, 1, 2, 3, 1024].map(delay)).toEqual([10, 20, 40, 50, 50]);
+    expect(backoff(0, 0)(1024)).toBe(0);
+  });
+  it('guarantees jitter bounds including RNG endpoints and capped attempts', () => {
+    expect(backoff(100, 1000, 0.25, () => 0)(0)).toBe(75);
+    expect(backoff(100, 1000, 0.25, () => 1)(0)).toBe(125);
+    expect(backoff(100, 1000, 0.25, () => 0.5)(0)).toBe(100);
+    expect(backoff(100, 1000, 1, () => 1)(10)).toBe(1000);
+    expect(backoff(100, 1000, 1, () => 0)(10)).toBe(0);
+    expect(() => backoff(1, 0)).toThrow(RangeError);
+    expect(() => backoff(1, 2)(-1)).toThrow(RangeError);
+    expect(() => backoff(1, 2, 1, () => 2)(0)).toThrow(RangeError);
+  });
+});
+
+describe('socketLiveness', () => {
+  it('accepts pongs, reports death once, and restarts', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 100, pongTimeoutMs: 20 });
+    socket.start(); socket.start(); vi.advanceTimersByTime(100);
+    expect(ping).toHaveBeenCalledOnce(); socket.markAlive();
+    vi.advanceTimersByTime(100); expect(onDead).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(20); expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    socket.start(); vi.advanceTimersByTime(100); socket.stop(); socket.stop();
+    vi.advanceTimersByTime(1000); expect(onDead).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not extend an outstanding pong deadline with another ping', () => {
+    const ping = vi.fn(); const onDead = vi.fn();
+    const socket = socketLiveness({ ping, onDead, intervalMs: 10, pongTimeoutMs: 25 });
+    socket.start(); vi.advanceTimersByTime(35);
+    expect(ping).toHaveBeenCalledOnce(); expect(onDead).toHaveBeenCalledOnce();
+  });
+});
+
+it('pins the four hour app and plugin update check intervals', () => {
+  expect(APP_UPDATE_CHECK_INTERVAL_MS).toBe(14_400_000);
+  expect(PLUGIN_UPDATE_CHECK_INTERVAL_MS).toBe(14_400_000);
+});
+
+it('routes async interval rejections to onError or telemetry', async () => {
+  const error = new Error('async callback');
+  const onError = vi.fn();
+  const custom = every(() => Promise.reject(error), 10, { onError });
+  custom.start(); await vi.advanceTimersByTimeAsync(10); custom.stop();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+  expect(tel.exception).not.toHaveBeenCalled();
+  const fallback = every(() => Promise.reject(error), 10);
+  fallback.start(); await vi.advanceTimersByTimeAsync(10); fallback.stop();
+  expect(tel.exception).toHaveBeenCalledExactlyOnceWith(error, { origin: 'main', handled: true });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('starts and stops when the timer handle has no unref method', () => {
+  const nativeSet = globalThis.setInterval;
+  const set = vi.spyOn(globalThis, 'setInterval');
+  set.mockImplementation((callback, delay) => {
+    const handle = nativeSet(callback, delay);
+    Object.defineProperty(handle, 'unref', { value: undefined });
+    return handle;
+  });
+  const callback = vi.fn(); const timer = every(callback, 10);
+  timer.start(); vi.advanceTimersByTime(10); timer.stop();
+  expect(callback).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([0, -10])('expires a pending operation with timeout %s', async (timeoutMs) => {
+  const result = withTimeout(new Promise<never>(() => {}), timeoutMs);
+  const assertion = expect(result).rejects.toThrow(`Timed out after ${timeoutMs}ms`);
+  await vi.advanceTimersByTimeAsync(0); await assertion;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('fires an exact zero deadline once', () => {
+  const callback = vi.fn(); const timer = deadlineTimer(callback);
+  timer.schedule(0); vi.advanceTimersByTime(0);
+  expect(callback).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([NaN, -1, Infinity, -Infinity])('rejects invalid backoff input %s', (value) => {
+  expect(() => backoff(value, 100)).toThrow(RangeError);
+  expect(() => backoff(1, value)).toThrow(RangeError);
+  expect(() => backoff(1, 100, value)).toThrow(RangeError);
+  expect(() => backoff(1, 100)(value)).toThrow(RangeError);
+  expect(() => backoff(1, 100, 1, () => value)(0)).toThrow(RangeError);
+});

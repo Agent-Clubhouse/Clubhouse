@@ -1,3 +1,4 @@
+import { every } from './timing';
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import { appLog } from './log-service';
 import type { HandoffOfferStage } from '../../shared/handoff-stage-diagnostics';
@@ -380,7 +381,7 @@ class HandoffSyncOwner implements HandoffSyncAdmission {
 
 interface Host { store: HandoffStore; commands: HandoffCommandStore; coordinator: HandoffCoordinator; machine: string; transfer: HandoffTransferSource; worker: HandoffWorker; ready: Promise<void>; reverseSyncs: Set<HandoffSyncOwner>; incoming: Set<HandoffSyncOwner>; producers: Set<HandoffProducerOwner>; stopping: boolean }
 let host: Host | undefined;
-let sweep: ReturnType<typeof setInterval> | undefined;
+let sweep: ReturnType<typeof every> | undefined;
 let offConnected: (() => void) | undefined;
 let flushWork: Promise<void> | undefined;
 
@@ -997,13 +998,13 @@ export function startHandoffs(): void {
     return flushWork;
   };
   offConnected = annexClient.onSatelliteConnected(() => { void flush(); });
-  sweep = setInterval(() => { void flush(); }, 30_000);
-  sweep.unref?.();
+  sweep = every(() => { void flush(); }, 30_000);
+  sweep.start();
   void flush();
 }
 
 export async function stopHandoffs(): Promise<void> {
-  if (sweep) clearInterval(sweep);
+  if (sweep) sweep.stop();
   sweep = undefined;
   offConnected?.();
   offConnected = undefined;
