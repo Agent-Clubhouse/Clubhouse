@@ -7,6 +7,9 @@ import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
 import { getBaseDirPath } from '../base-dir';
 import * as projectStore from '../project-store';
+import { isTrackedDispatcherChat } from '../clubhouse-mcp/dispatcher-gate';
+import { isDispatcherChatPath } from '../dispatcher/dispatcher-paths';
+import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-store';
 import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
 import { artifactOperation } from './validation';
@@ -61,7 +64,12 @@ export class AgentArtifactManager {
     const registration = agentRegistry.get(agentId);
     if (!registration?.cwd || !nonce || registration.nonce !== nonce) throw new Error('agent-artifact:denied');
     const current = () => { if (agentRegistry.get(agentId) !== registration || registration.nonce !== nonce) throw new Error('agent-artifact:denied'); };
-    const project = (await projectStore.list()).find(row => row.path === registration.projectPath); current();
+    // Only the authenticated chat in its exact app-owned workspace gets the synthetic project.
+    // Folder containment and foreign artifact ownership still go through the snapshot store.
+    const dispatcherChat = isTrackedDispatcherChat(agentId) && isDispatcherChatPath(registration.projectPath)
+      && isDispatcherChatPath(registration.cwd);
+    const project = dispatcherChat ? { id: DISPATCHER_PROJECT_ID }
+      : (await projectStore.list()).find(row => row.path === registration.projectPath); current();
     if (!project) throw new Error('agent-artifact:denied');
     const identity: AgentArtifactIdentity = { hostId: this.host, pairingIncarnation: 'local', projectId: project.id, agentId, artifactId };
     if (this.snapshots.identities().some(row => row.artifactId === artifactId && artifactIdentityKey(row) !== artifactIdentityKey(identity))) throw new Error('agent-artifact:denied');

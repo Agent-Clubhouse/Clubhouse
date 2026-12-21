@@ -7,7 +7,7 @@ export const PANEL_STORAGE_KEY = 'clubhouse_agent_panels_v1';
 /** Fixed slots, including on restricted rails such as the Dispatcher. */
 export const PANEL_SURFACES = ['files', 'changes', 'terminal', 'browser', 'artifacts'] as const;
 export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
-export interface AgentPanelScope { hostId: string; projectId: string; agentId: string }
+export interface AgentPanelScope { hostId: string; projectId: string; agentId: string; allowedSurfaces?: readonly PanelSurface[] }
 export interface ChangedLines { startLine: number; endLine: number }
 export interface PanelTab { artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
@@ -28,6 +28,13 @@ export interface AgentPanelState {
 export const DEFAULT_PANEL: AgentPanelState = {
   open: false, width: 420, surface: 'files', follow: true, expanded: false, sheet: false, innerTabs: {}, changed: {},
 };
+export const DISPATCHER_PANEL_SURFACES = ['browser', 'artifacts'] as const;
+export const panelSurfaceAllowed = (scope: AgentPanelScope | null, surface: PanelSurface): boolean =>
+  !scope?.allowedSurfaces || scope.allowedSurfaces.includes(surface);
+export function clampPanelSurface(scope: AgentPanelScope | null, surface: PanelSurface): PanelSurface {
+  return panelSurfaceAllowed(scope, surface) ? surface
+    : scope?.allowedSurfaces?.includes('artifacts') ? 'artifacts' : scope?.allowedSurfaces?.[0] ?? 'files';
+}
 export const panelScopeKey = (scope: AgentPanelScope): string => JSON.stringify([scope.hostId, scope.projectId, scope.agentId]);
 const RESERVED_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 const isSurface = (value: unknown): value is PanelSurface => {
@@ -93,12 +100,14 @@ export const useAgentPanelStore = create<PanelStore>((set, get) => ({
   setActiveScope: activeScope => set({ activeScope }),
   update: (scope, patch) => {
     const key = panelScopeKey(scope);
-    const panels = { ...get().panels, [key]: { ...(get().panels[key] ?? DEFAULT_PANEL), ...patch } };
+    const current = { ...(get().panels[key] ?? DEFAULT_PANEL), ...patch };
+    const panels = { ...get().panels, [key]: { ...current, surface: clampPanelSurface(scope, current.surface) } };
     set({ panels });
     try { localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify({ version: 1, panels })); }
     catch (err) { reportChromeActionFailed('chrome_state_save', err); }
   },
   toggle: (scope, surface) => {
+    if (surface && !panelSurfaceAllowed(scope, surface)) return;
     const current = get().panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
     const next = surface ?? current.surface;
     get().update(scope, { surface: next, open: surface ? !(current.open && current.surface === surface) : !current.open,

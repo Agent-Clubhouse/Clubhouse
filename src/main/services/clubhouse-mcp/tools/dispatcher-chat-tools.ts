@@ -24,7 +24,7 @@
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
-import { deliverToChat, handOffToDispatcher, type ChannelResult, type HandOffResult } from '../../dispatcher/dispatcher-channel';
+import { deliverToChat, handOffToDispatcher, presentToDispatcherChat, type ChannelResult, type HandOffResult } from '../../dispatcher/dispatcher-channel';
 import { MemoryReadError, readDispatcherMemory } from '../../dispatcher/dispatcher-memory-reader';
 import { writeDispatcherMemory } from '../../dispatcher/dispatcher-memory-writer';
 import { optionalString, requireString } from './validation';
@@ -85,6 +85,24 @@ function underWay(result: HandOffResult): string {
 }
 
 export function registerDispatcherChatTools(): void {
+  registerGlobalTool('present_to_dispatcher', {
+    description: 'Send the Dispatcher chat a presentation request with a URL or absolute artifact folder path and why it matters. The controller has no view. This sends only a message; the Dispatcher decides whether to show it, mention it, or drop it.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
+      url: { type: 'string', minLength: 1, maxLength: 8192 },
+      artifactPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      title: { type: 'string', minLength: 1, maxLength: 256 },
+      reason: { type: 'string', minLength: 1, maxLength: MAX_CHANNEL_TEXT },
+    }, required: ['reason'] },
+  }, async (agentId, args) => {
+    try {
+      const result = await presentToDispatcherChat(agentId, args);
+      return failure(result) ?? text('Presentation request sent to the Dispatcher chat for its decision.');
+    } catch (err) {
+      // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.
+      return text(`Presentation request refused: ${errorText(err)}`, true);
+    }
+  }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
+
   registerGlobalTool(
     'start_work',
     {

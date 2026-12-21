@@ -56,7 +56,7 @@ describe('tool grant declarations (#2967)', () => {
   it('every declaration names known actions and a known target', () => {
     for (const tool of registerAll()) {
       if (isToolGrantPassThrough(tool.grant)) continue;
-      if (tool.kind === 'global' && ['pane_state', 'pane_open', 'pane_close', 'artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set'].includes(tool.name)) {
+      if (tool.kind === 'global' && ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'].includes(tool.name)) {
         expect(tool.grant).toEqual([]);
         continue;
       }
@@ -137,229 +137,230 @@ describe('tool grant declarations (#2967)', () => {
   });
 
   it('the whole map: every tool and its declaration', () => {
-    const table = registerAll().map((t) => `${t.kind === 'global' ? '' : `${t.kind} `}${t.name}: ${describeToolGrant(t.grant)}`.trimEnd());
+    const table = registerAll().map((t) => `${t.kind === 'global' ? '' : `${t.kind} `}${t.name}: ${describeToolGrant(t.grant)}`.trimEnd()).sort();
     expect(table.join('\n')).toMatchInlineSnapshot(`
-      "agent preview_provider: agent.configure on bound
+      "action_history: action.read on app
+      add_group_project_member: group_project.admin on group_project_arg
+      add_project: project.add on project_arg
+      add_to_group_project: connection.manage on agent_arg
       agent change_provider: agent.configure on bound
-      agent send_message: agent.message on bound
-      agent get_status: agent.read on bound
-      agent read_output: agent.read on bound
       agent check_connectivity: agent.read on bound
-      agent send_file: agent.message on bound
       agent clear_agent: agent.reset on bound
       agent compact_agent: agent.reset on bound
-      agent wake_agent: agent.wake on bound; agent.message on bound if message
-      agent sleep_agent: agent.sleep on bound
+      agent get_status: agent.read on bound
       agent hand_off_request: agent.message on bound
+      agent preview_provider: agent.configure on bound
+      agent read_output: agent.read on bound
+      agent send_file: agent.message on bound
+      agent send_message: agent.message on bound
+      agent sleep_agent: agent.sleep on bound
+      agent wake_agent: agent.wake on bound; agent.message on bound if message
+      answer_group_project_auto_join_offer: group_project.admin on group_project_arg
+      answer_helper_question: agent.message on my_helpers
+      apply_mcp_install: agent.configure, agent.grant on agent_arg
+      artifact_data_get:
+      artifact_data_list:
+      artifact_data_set:
+      artifact_list:
+      artifact_show:
+      browser click: browser.act on bound
+      browser evaluate: browser.act on bound
+      browser get_accessibility_tree: browser.read on bound
+      browser get_console: browser.read on bound
+      browser get_page_content: browser.read on bound
       browser navigate: browser.act on bound
       browser screenshot: browser.read on bound
-      browser get_console: browser.read on bound
-      browser click: browser.act on bound
       browser type: browser.act on bound
-      browser evaluate: browser.act on bound
-      browser get_page_content: browser.read on bound
-      browser get_accessibility_tree: browser.read on bound
+      call_wire_tool: (called_tool)
+      cancel_delivery: agent.read on self
+      cancel_handoff: agent.read on self
+      cancel_repository_import: project.add on project_arg
+      change_remote_agent_provider: (called_tool)
+      check_app_update: app.update on app
+      check_handoff: agent.read on self
+      check_mcp_install_loaded: agent.read on agent_arg
+      clear_group_project_board: group_project.lead on group_project_arg
+      close_project: project.remove on project_arg
+      confirm_group_project_unlinked_members: group_project.admin on group_project_arg
+      connect_agents: connection.manage on agent_arg
+      connect_orchestrators: connection.manage on agent_arg
+      create_action: action.write on app; agent.watch on app if any-agent source; group_project.admin on group_project_arg if groupProjectId
+      create_agent_part: library.write on library
+      create_group_project: group_project.admin on app
+      create_managed_agent: agent.create on project_arg; agent.grant on project_arg if settings or templateId; connection.bootstrap on created_by_me if connectToDispatcher is true
+      delete_action: action.write on action_arg; group_project.admin on action_group_project
+      delete_agent: agent.dispose on agent_arg
+      delete_agent_part: library.write on library
+      delete_agent_template: template.write on library
+      delete_agents: agent.dispose on agent_arg
+      delete_group_project: group_project.admin on group_project_arg
+      disconnect_agents: connection.manage on agent_arg
+      disconnect_mcp_install: agent.configure, agent.grant on agent_arg
+      disconnect_orchestrators: connection.manage on agent_arg
+      discover_agent_assets: agent.read on agent_arg; agent.read on project_arg if source
+      dismiss_group_project_refusals: group_project.admin on group_project_arg
+      dispose_helper: agent.dispose on my_helpers
+      exclude_group_project_member: group_project.admin on group_project_arg
+      extend_scribe: agent.observe on app; agent.create on my_helpers
+      fetch_annex_peer_report: annex.read on app
+      fork_agent_part: library.write on library; agent.grant on agent_arg if agent
+      get_agent_activation: agent.read on agent_arg
+      get_agent_part: library.read on library
+      get_agent_setup: agent.read on agent_arg
+      get_annex_link_health: annex.read on app
+      get_annex_network_settings: settings.app.read on app
+      get_annex_peer: annex.read on app
+      get_annex_peer_report_cached: annex.read on app
+      get_annex_status: annex.read on app
+      get_annex_versions: annex.read on app
+      get_delivery: agent.read on self
+      get_group_project_management: group_project.admin on group_project_arg
+      get_handoff: agent.read on self
+      get_mcp_install_status: agent.read on agent_arg
+      get_repository_import: project.read on all_projects
+      get_telemetry_export: settings.app.read on app
+      get_voice_settings: settings.app.read on app
+      group-project clear_agent: group_project.lead on bound; agent.reset on group_members
+      group-project clear_topic: group_project.lead on bound
+      group-project compact_agent: group_project.lead on bound; agent.reset on group_members
+      group-project delete_messages: group_project.lead on bound
+      group-project get_project_info: group_project.read on bound
       group-project list_members: group_project.read on bound
       group-project post_bulletin: group_project.post on bound
       group-project read_bulletin: group_project.read on bound
+      group-project read_message: group_project.read on bound
       group-project read_topic: group_project.read on bound
-      group-project get_project_info: group_project.read on bound
-      group-project wake_agent: group_project.lead on bound; agent.wake on group_members; agent.message on group_members if message
+      group-project set_project_info: group_project.admin on bound
       group-project sleep_agent: group_project.lead on bound; agent.sleep on group_members
       group-project subscribe_topic: group_project.read on bound
-      group-project read_message: group_project.read on bound
-      group-project clear_topic: group_project.lead on bound
-      group-project clear_agent: group_project.lead on bound; agent.reset on group_members
-      group-project compact_agent: group_project.lead on bound; agent.reset on group_members
-      group-project delete_messages: group_project.lead on bound
-      group-project set_project_info: group_project.admin on bound
-      read_provider_usage: settings.app.read on app
-      set_agent_context_window: agent.configure on agent_arg
-      probe_capacity: device.read on app
-      check_handoff: agent.read on self
-      prepare_handoff: agent.read on self
-      offer_handoff: handoff.offer on handoff_peer
-      respond_to_handoff: handoff.accept on handoff_peer
-      get_handoff: agent.read on self
-      list_handoffs: agent.read on self
-      cancel_handoff: agent.read on self
-      send_file_to_computer: handoff.send_file on app
-      call_wire_tool: (called_tool)
-      read_agent_config: agent.read on agent_arg
-      list_remote_requests: agent.read on self
-      triage_remote_request: agent.message on self
-      report_remote_request: agent.message on self
-      message_remote_dispatcher: agent.message on remote_dispatcher
-      send_file_to_remote_dispatcher: agent.message on remote_dispatcher
-      sleep_remote_agent: (called_tool)
-      preview_remote_agent_provider: (called_tool)
-      change_remote_agent_provider: (called_tool)
-      offer_handoff_to_remote_dispatcher: (called_tool)
-      pane_state:
-      pane_open:
-      pane_close:
-      artifact_show:
-      artifact_list:
-      artifact_data_list:
-      artifact_data_get:
-      artifact_data_set:
-      list_group_projects: settings.app.read on app
-      open_group_project_directory: settings.app.read on app
-      notify_user: user.notify on app
+      group-project wake_agent: group_project.lead on bound; agent.wake on group_members; agent.message on group_members if message
       hand_off: agent.dispose on my_helpers
-      dispose_helper: agent.dispose on my_helpers
-      start_helper: agent.create on project_arg; agent.grant on project_arg if template or addParts or removeParts or access
-      list_helpers: agent.read on my_helpers
-      sleep_helper: agent.sleep on my_helpers
-      wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
-      list_projects: project.read on all_projects
-      message_parent: agent.message on parent
-      write_helper_closeout: agent.read on agent_arg
-      transfer_helper: connection.manage on agent_arg; agent.message on agent_arg
-      list_models: models.read on app
-      list_agents: agent.read on all_agents
+      import_agent_asset: agent.read on agent_arg; agent.read on project_arg if source; library.read, library.write on library
+      import_repository: project.add on project_arg
       inspect_helper: agent.read on agent_arg
-      start_work: agent.message on self
-      read_memory: agent.read on self
-      write_memory: memory.write on self
+      join_group_project: connection.manage on agent_arg; connection.manage on group_project_arg
+      keep_projects_separate: project.link on project_arg
+      leave_group_project: connection.manage on agent_arg; connection.manage on group_project_arg
+      link_projects: project.link on project_arg
       list_abilities: agent.read on self
-      tell_user: user.notify on app
-      voice_call_context: agent.message on self
-      voice_offer_floor: agent.message on self
-      search_memory: agent.read on self
-      update_project: project.display on project_arg
-      update_agent: agent.display on agent_arg
-      list_settings: agent.read on agent_arg if agent; settings.app.read on app
-      read_settings: agent.read on agent_arg; project.read on project_arg; settings.app.read on app
-      set_orchestrator_helpers: agent.configure on agent_arg
-      connect_orchestrators: connection.manage on agent_arg
-      disconnect_orchestrators: connection.manage on agent_arg
+      list_actions: action.read on app
+      list_agent_parts: library.read on library
+      list_agent_templates: library.read on library
+      list_agents: agent.read on all_agents
+      list_annex_discovered: annex.read on app
+      list_annex_links: annex.read on app
+      list_annex_peers: annex.read on app
+      list_connections: connection.read on agent_arg
+      list_devices: device.read on app
+      list_group_projects: settings.app.read on app
+      list_handoffs: agent.read on self
+      list_helpers: agent.read on my_helpers
+      list_mcp_installations: agent.read on agent_arg
+      list_models: models.read on app
       list_orchestrator_controls: agent.read on connected
       list_other_dispatchers: agent.read on self
-      delete_agents: agent.dispose on agent_arg
-      list_agent_parts: library.read on library
-      get_agent_part: library.read on library
-      discover_agent_assets: agent.read on agent_arg; agent.read on project_arg if source
-      import_agent_asset: agent.read on agent_arg; agent.read on project_arg if source; library.read, library.write on library
-      create_agent_part: library.write on library
-      update_agent_part: library.write on library
-      fork_agent_part: library.write on library; agent.grant on agent_arg if agent
-      delete_agent_part: library.write on library
-      get_agent_setup: agent.read on agent_arg
-      get_agent_activation: agent.read on agent_arg
-      set_agent_setup: agent.grant, agent.configure on agent_arg
-      switch_agent_to_managed: agent.grant on agent_arg; library.write on library
+      list_pending_approvals: agent.read on app
+      list_project_links: project.read on all_projects
+      list_projects: project.read on all_projects
+      list_remote_requests: agent.read on self
+      list_scribes: agent.observe on app
+      list_settings: agent.read on agent_arg if agent; settings.app.read on app
+      message_parent: agent.message on parent
+      message_remote_dispatcher: agent.message on remote_dispatcher
+      notify_user: user.notify on app
+      offer_handoff: handoff.offer on handoff_peer
+      offer_handoff_to_remote_dispatcher: (called_tool)
+      open_group_project_directory: settings.app.read on app
+      pane_close:
+      pane_open:
+      pane_state:
+      prepare_handoff: agent.read on self
+      present_to_dispatcher: agent.message on self
       preview_agent_setup: agent.read on agent_arg
-      list_agent_templates: library.read on library
-      save_agent_template: template.write on library
-      push_agent_template: template.write on library; template.push, agent.configure on agent_arg
-      delete_agent_template: template.write on library
-      create_managed_agent: agent.create on project_arg; agent.grant on project_arg if settings or templateId; connection.bootstrap on created_by_me if connectToDispatcher is true
-      restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
-      delete_agent: agent.dispose on agent_arg
-      list_mcp_installations: agent.read on agent_arg
-      get_mcp_install_status: agent.read on agent_arg
-      propose_mcp_install: agent.configure, agent.grant on agent_arg
-      apply_mcp_install: agent.configure, agent.grant on agent_arg
-      check_mcp_install_loaded: agent.read on agent_arg
-      verify_mcp_install: agent.read, agent.configure on agent_arg
-      disconnect_mcp_install: agent.configure, agent.grant on agent_arg
-      reload_mcp_install: agent.restart, agent.sleep on agent_arg
-      answer_helper_question: agent.message on my_helpers
-      preview_group_project_create: group_project.admin on app
-      create_group_project: group_project.admin on app
-      get_group_project_management: group_project.admin on group_project_arg
-      update_group_project: group_project.admin on group_project_arg
-      preview_group_project_scope: group_project.admin on group_project_arg
-      set_group_project_scope: group_project.admin on group_project_arg
-      add_group_project_member: group_project.admin on group_project_arg
-      exclude_group_project_member: group_project.admin on group_project_arg
-      set_group_project_automatic_membership: group_project.admin on group_project_arg
-      answer_group_project_auto_join_offer: group_project.admin on group_project_arg
-      confirm_group_project_unlinked_members: group_project.admin on group_project_arg
-      set_group_project_role: group_project.admin on group_project_arg
-      set_group_project_own_grant: group_project.admin on group_project_arg
-      set_group_project_default_tools: group_project.admin on group_project_arg
-      set_group_project_member_settings: group_project.admin on group_project_arg
-      set_group_project_topic_protection: group_project.lead on group_project_arg
-      preview_group_project_retention: group_project.lead on group_project_arg
-      set_group_project_retention: group_project.lead on group_project_arg
-      clear_group_project_board: group_project.lead on group_project_arg
-      dismiss_group_project_refusals: group_project.admin on group_project_arg
+      preview_close_project: project.read on project_arg
       preview_delete_group_project: group_project.admin on group_project_arg
-      delete_group_project: group_project.admin on group_project_arg
-      add_to_group_project: connection.manage on agent_arg
-      remove_from_group_project: connection.manage on agent_arg
-      join_group_project: connection.manage on agent_arg; connection.manage on group_project_arg
-      leave_group_project: connection.manage on agent_arg; connection.manage on group_project_arg
-      connect_agents: connection.manage on agent_arg
-      disconnect_agents: connection.manage on agent_arg
-      set_connection_tools: connection.manage on agent_arg
-      list_connections: connection.read on agent_arg
-      create_action: action.write on app; agent.watch on app if any-agent source; group_project.admin on group_project_arg if groupProjectId
-      list_actions: action.read on app
-      update_action: action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source
-      delete_action: action.write on action_arg; group_project.admin on action_group_project
-      run_action: action.run on action_arg; group_project.admin on action_group_project
-      action_history: action.read on app
-      subscribe: action.write on app; agent.watch on app if any-agent source
+      preview_group_project_create: group_project.admin on app
+      preview_group_project_retention: group_project.lead on group_project_arg
+      preview_group_project_scope: group_project.admin on group_project_arg
+      preview_remote_agent_provider: (called_tool)
+      preview_repository_import: project.add on project_arg
+      probe_capacity: device.read on app
+      propose_mcp_install: agent.configure, agent.grant on agent_arg
+      push_agent_template: template.write on library; template.push, agent.configure on agent_arg
+      read_agent_config: agent.read on agent_arg
       read_helper_auto_rules: settings.app.read on app
       read_helper_presets: settings.app.read on app
-      set_helper_presets: settings.app.write on app
-      request_grant: grant.request, grant.self.write on self
-      list_pending_approvals: agent.read on app
-      update_my_card: agent.display on self
-      list_devices: device.read on app
-      rename_device: device.manage on app
+      read_memory: agent.read on self
+      read_provider_usage: settings.app.read on app
+      read_settings: agent.read on agent_arg; project.read on project_arg; settings.app.read on app
       reconnect_device: device.manage on app
+      reload_mcp_install: agent.restart, agent.sleep on agent_arg
       remove_device: device.manage on app
-      start_adding_device: device.manage on app
-      add_project: project.add on project_arg
-      preview_close_project: project.read on project_arg
-      close_project: project.remove on project_arg
-      list_project_links: project.read on all_projects
-      link_projects: project.link on project_arg
-      unlink_project: project.link on project_arg
-      keep_projects_separate: project.link on project_arg
-      preview_repository_import: project.add on project_arg
-      import_repository: project.add on project_arg
-      get_repository_import: project.read on all_projects
-      cancel_repository_import: project.add on project_arg
-      check_app_update: app.update on app
+      remove_from_group_project: connection.manage on agent_arg
+      rename_device: device.manage on app
+      report_remote_request: agent.message on self
       request_app_update: app.update on app
-      cancel_delivery: agent.read on self
-      get_delivery: agent.read on self
-      get_annex_network_settings: settings.app.read on app
-      update_annex_network_settings: settings.app.write on app
-      get_annex_status: annex.read on app
-      list_annex_peers: annex.read on app
-      get_annex_peer: annex.read on app
-      list_annex_links: annex.read on app
-      get_annex_link_health: annex.read on app
-      get_annex_versions: annex.read on app
-      list_annex_discovered: annex.read on app
-      fetch_annex_peer_report: annex.read on app
-      get_annex_peer_report_cached: annex.read on app
-      set_theme: settings.app.write on app
-      get_voice_settings: settings.app.read on app
-      update_voice_settings: settings.app.write on app
-      get_telemetry_export: settings.app.read on app
-      update_telemetry_export: settings.app.write on app
-      scribe_record_episode: agent.observe on app
-      scribe_emit_finding: agent.observe on app
-      scribe_update_finding: agent.observe on app
-      scribe_search: agent.observe on app
-      scribe_read_raw: agent.observe on app
-      scribe_read_episodes: agent.observe on app
-      scribe_list_findings: agent.observe on app
-      start_scribe: agent.observe on app; agent.create on my_helpers
-      update_scribe: agent.observe on app; agent.create on my_helpers
-      extend_scribe: agent.observe on app; agent.create on my_helpers
-      stop_scribe: agent.observe on app
-      list_scribes: agent.observe on app
+      request_grant: grant.request, grant.self.write on self
+      respond_to_handoff: handoff.accept on handoff_peer
+      restart_agent: agent.restart on agent_arg; agent.sleep on agent_arg if now is true
+      run_action: action.run on action_arg; group_project.admin on action_group_project
+      save_agent_template: template.write on library
       scribe_calibration_summary: agent.observe on app
-      scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
+      scribe_emit_finding: agent.observe on app
+      scribe_list_findings: agent.observe on app
+      scribe_read_episodes: agent.observe on app
+      scribe_read_raw: agent.observe on app
+      scribe_record_episode: agent.observe on app
       scribe_run_shadow: agent.observe on app; agent.create on my_helpers
+      scribe_run_synthesis: agent.observe on app; agent.create on my_helpers
+      scribe_search: agent.observe on app
+      scribe_update_finding: agent.observe on app
+      search_memory: agent.read on self
+      send_file_to_computer: handoff.send_file on app
+      send_file_to_remote_dispatcher: agent.message on remote_dispatcher
+      set_agent_context_window: agent.configure on agent_arg
+      set_agent_setup: agent.grant, agent.configure on agent_arg
+      set_connection_tools: connection.manage on agent_arg
+      set_group_project_automatic_membership: group_project.admin on group_project_arg
+      set_group_project_default_tools: group_project.admin on group_project_arg
+      set_group_project_member_settings: group_project.admin on group_project_arg
+      set_group_project_own_grant: group_project.admin on group_project_arg
+      set_group_project_retention: group_project.lead on group_project_arg
+      set_group_project_role: group_project.admin on group_project_arg
+      set_group_project_scope: group_project.admin on group_project_arg
+      set_group_project_topic_protection: group_project.lead on group_project_arg
+      set_helper_presets: settings.app.write on app
+      set_orchestrator_helpers: agent.configure on agent_arg
+      set_theme: settings.app.write on app
+      sleep_helper: agent.sleep on my_helpers
+      sleep_remote_agent: (called_tool)
+      start_adding_device: device.manage on app
+      start_helper: agent.create on project_arg; agent.grant on project_arg if template or addParts or removeParts or access
+      start_scribe: agent.observe on app; agent.create on my_helpers
+      start_work: agent.message on self
+      stop_scribe: agent.observe on app
+      subscribe: action.write on app; agent.watch on app if any-agent source
+      switch_agent_to_managed: agent.grant on agent_arg; library.write on library
+      tell_user: user.notify on app
+      transfer_helper: connection.manage on agent_arg; agent.message on agent_arg
+      triage_remote_request: agent.message on self
+      unlink_project: project.link on project_arg
+      update_action: action.write on action_arg; group_project.admin on action_group_project; agent.watch on app if any-agent source
+      update_agent: agent.display on agent_arg
+      update_agent_part: library.write on library
+      update_annex_network_settings: settings.app.write on app
+      update_group_project: group_project.admin on group_project_arg
+      update_my_card: agent.display on self
+      update_project: project.display on project_arg
+      update_scribe: agent.observe on app; agent.create on my_helpers
+      update_telemetry_export: settings.app.write on app
+      update_voice_settings: settings.app.write on app
+      verify_mcp_install: agent.read, agent.configure on agent_arg
+      voice_call_context: agent.message on self
+      voice_offer_floor: agent.message on self
+      wake_helper: agent.wake on my_helpers; agent.message on my_helpers if message
+      write_helper_closeout: agent.read on agent_arg
+      write_memory: memory.write on self
       write_move_handoff: agent.read on self"
     `);
   });

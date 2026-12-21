@@ -5,7 +5,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { closeProjectFromUi } from '../projects/close-project';
 import { useAgentStore } from '../../stores/agentStore';
 import { usePanelStore } from '../../stores/panelStore';
-import { PANEL_SURFACES, toggleActiveAgentPanel, useAgentPanelStore } from '../../chrome/agentPanelStore';
+import { PANEL_SURFACES, panelSurfaceAllowed, toggleActiveAgentPanel, useAgentPanelStore } from '../../chrome/agentPanelStore';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { isNewChromeEnabled } from '../../chrome/chromeFlag';
 import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../agents/AgentTerminal';
@@ -141,8 +141,10 @@ export function getCommandActions(): CommandAction[] {
     });
   }
 
-  if (isNewChromeEnabled() && useAgentPanelStore.getState().activeScope) {
+  const panelScope = useAgentPanelStore.getState().activeScope;
+  if (isNewChromeEnabled() && panelScope) {
     for (const [index, surface] of PANEL_SURFACES.entries()) {
+      if (!panelSurfaceAllowed(panelScope, surface)) continue;
       actions.push({ id: `panel-surface-${index + 1}`, global: true,
         execute: () => toggleActiveAgentPanel(surface) });
     }

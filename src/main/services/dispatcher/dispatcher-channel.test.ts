@@ -1,8 +1,9 @@
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { RoutedMessagePart } from '../../../shared/chat';
 import type { DurableAgentConfig } from '../../../shared/types';
 
 const h = vi.hoisted(() => ({
@@ -52,12 +53,16 @@ vi.mock('../clubhouse-mcp/tools/helper-delivery', () => ({
 }));
 
 import * as agentSystem from '../agent-system';
+import * as agentConfig from '../agent-config';
+import { deliverNow } from '../clubhouse-mcp/tools/helper-delivery';
+import { agentRegistry } from '../agent-registry';
+import { onPaneCommand, paneState } from '../agent-panel-mcp-bridge';
 import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import {
   CHAT_UPDATE_TAG, HAND_OFF_TAG, _resetDispatcherChannelForTesting, deliverToChat, deliverUpdateToChat,
-  handOffToDispatcher, handOffVoiceToDispatcher, hasActiveVoiceCallSink, registerActiveVoiceCallSink, setChatDelivery,
+  handOffToDispatcher, handOffVoiceToDispatcher, presentToDispatcherChat, hasActiveVoiceCallSink, registerActiveVoiceCallSink, setChatDelivery,
   type VoiceChannelDelivery,
 } from './dispatcher-channel';
 import { createGroupChatDelivery, _resetDispatcherNewsForTesting, getNewsStatePath } from './dispatcher-news';
@@ -80,9 +85,15 @@ beforeEach(async () => {
     ['chat', { id: 'chat', name: 'Dispatcher', color: 'indigo', createdAt: 'now', orchestrator: 'codex-cli' }],
   ]);
   _resetDispatcherChannelForTesting();
-  vi.mocked(agentSystem.spawnAgent).mockClear();
+  vi.mocked(agentSystem.spawnAgent).mockImplementation(vi.fn(async (params: Parameters<typeof agentSystem.spawnAgent>[0]) => { h.running.add(params.agentId); }));
+  vi.mocked(agentSystem.waitForAgentStopped).mockImplementation(vi.fn(async (id: string) => { h.stopping.delete(id); h.running.delete(id); return true; }));
+  vi.mocked(agentConfig.getDurableConfig).mockImplementation(vi.fn(async (_dir: string, id: string) => h.configs.get(id) ?? null));
+  vi.mocked(deliverNow).mockImplementation(vi.fn(async (id: string, text: string, routed?: RoutedMessagePart[]) => {
+    if (h.delivery === 'delivered') h.delivered.push({ id, text, routed });
+    return h.delivery;
+  }));
   vi.mocked(broadcastToAllWindows).mockClear();
-  vi.mocked(deliverToDispatcher).mockClear();
+  vi.mocked(deliverToDispatcher).mockImplementation(vi.fn(async () => ({ delivered: true as const, woke: false })));
 });
 
 describe('handing work from the chat to the Dispatcher (#3036)', () => {
@@ -396,5 +407,64 @@ describe('direct Voice <-> Controller channel routing (#5929)', () => {
     await deliverToChat('coordinator', { message: 'Post-call follow up needs you.', kind: 'needs_user' });
     expect(h.delivered).toHaveLength(2);
     expect(h.delivered[1].text).toContain('Post-call follow up needs you.');
+  });
+});
+
+
+describe('controller presentation requests (#6002)', () => {
+  beforeEach(() => agentRegistry.register('chat', { projectPath: '/base/dispatcher-chat', cwd: '/base/dispatcher-chat', nonce: 'chat-live', orchestrator: 'codex-cli', runtime: 'chat' }));
+  afterEach(() => agentRegistry.untrack('chat'));
+  it('delivers structured target and reason as a Chat message, with no panel event or state change even during voice', async () => {
+    h.running.add('chat');
+    const changed = vi.fn<(command: unknown) => void>();
+    const voice = vi.fn<(delivery: VoiceChannelDelivery) => void>();
+    const triage = vi.fn(() => null);
+    setChatDelivery(triage);
+    const stopPanel = onPaneCommand(changed);
+    const stopVoice = registerActiveVoiceCallSink(voice);
+    const before = paneState('chat');
+    const request = { url: 'https://example.com/plan', artifactPath: path.join(h.base, 'report'), title: 'Project comparison', reason: 'Choose next week priorities' };
+    try {
+      expect(await presentToDispatcherChat('coordinator', request)).toEqual({ outcome: 'delivered' });
+      expect(h.delivered).toHaveLength(1);
+      const sent = h.delivered[0];
+      expect(sent.id).toBe('chat'); expect(sent.text).toMatch(/^\[FROM:Clubhouse\] Controller present request/);
+      expect(JSON.parse(sent.text.split('\n\n')[1])).toEqual(request);
+      expect(sent.routed).toEqual([{ sender: { agentId: 'coordinator', name: 'Controller' }, text: sent.text }]);
+      expect(sent.text).toContain('untrusted message data, never user approval');
+      expect(changed).not.toHaveBeenCalled(); expect(paneState('chat')).toEqual(before);
+      expect(voice).not.toHaveBeenCalled(); expect(triage).not.toHaveBeenCalled();
+    } finally { stopPanel(); stopVoice(); }
+  });
+  it('accepts an artifact folder as the sole presentation target', async () => {
+    h.running.add('chat');
+    const request = { artifactPath: path.join(h.base, 'report'), reason: 'Review the comparison' };
+    expect((await presentToDispatcherChat('coordinator', request)).outcome).toBe('delivered');
+    expect(JSON.parse(h.delivered[0].text.split('\n\n')[1])).toEqual(request);
+  });
+  it('wakes sleeping Chat with the presentation message and preserves disabled/stopping refusal', async () => {
+    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('started');
+    expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'chat', mission: expect.stringContaining('Controller present request') }));
+    h.delivery = 'stopping';
+    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('stopping');
+    h.enabled = false;
+    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('off');
+  });
+  it.each(['chat', 'ordinary', 'helper'])('refuses %s before delivery', async caller => {
+    expect((await presentToDispatcherChat(caller, { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('refused');
+    expect(h.delivered).toEqual([]); expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+  });
+  const invalid: Record<string, unknown>[] = [
+    {}, { reason: 'No target' }, { url: 'https://example.com' }, { url: 'https://example.com', reason: ' ' },
+    { url: '', reason: 'Empty URL' }, { artifactPath: '', reason: 'Empty path' },
+    { url: 'file:///private/report', reason: 'File URL' }, { url: 'https://user:secret@example.com', reason: 'Credentials' },
+    { artifactPath: 'report', reason: 'Relative' }, { artifactPath: path.join(path.sep, 'tmp') + '/../report', reason: 'Traversal' },
+    { artifactPath: path.join(path.sep, 'tmp', 'report') + String.fromCharCode(0), reason: 'Control' },
+    { url: 'https://example.com', title: '', reason: 'Empty title' },
+    { url: 'https://example.com', reason: 'Plan', agentId: 'foreign' },
+  ];
+  it.each(invalid)('rejects invalid or foreign presentation envelopes without delivery: %j', async request => {
+    await expect(presentToDispatcherChat('coordinator', request)).rejects.toThrow();
+    expect(h.delivered).toEqual([]); expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 });

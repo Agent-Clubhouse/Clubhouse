@@ -1,12 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { AgentArtifactSnapshotStore } from './snapshot-store';
+import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { WebContents } from 'electron';
 import { AgentArtifactDataStore } from './data-store';
 import { AgentArtifactComments, AgentArtifactConfirmations } from './comments';
-const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn(), base: 'unused' }));
 vi.mock('electron', () => ({ nativeTheme: {}, nativeImage: { createFromBuffer: mocks.image } }));
 vi.mock('../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
 vi.mock('../agent-runtime', () => ({ getAgentRuntime: mocks.runtime }));
-vi.mock('../base-dir', () => ({ getBaseDirPath: () => 'unused' }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => mocks.base }));
+vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isTrackedDispatcherChat: (id: string) => id === 'chat' }));
 vi.mock('../project-store', () => ({ list: mocks.projects }));
 vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() }));
 import { AgentArtifactManager } from './manager';
@@ -95,5 +102,47 @@ describe('artifact host presentation and confirmation boundary', () => {
     const unavailable = await f.manager.preview(f.owner, 'view'); mocks.runtime.mockReturnValue(undefined);
     await expect(f.manager.confirmations.consume(f.owner.id, unavailable.token)).rejects.toThrow('unavailable');
     expect(f.send).not.toHaveBeenCalled();
+  });
+});
+
+
+describe.skipIf(process.platform === 'win32')('Dispatcher Chat artifact workspace admission (#6002)', () => {
+  let root: string, workspace: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dispatcher-artifact-'));
+    mocks.base = root;
+    workspace = path.join(root, 'dispatcher-chat');
+    fs.mkdirSync(path.join(workspace, 'report'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'report/index.html'), '<h1>Project plan</h1>');
+    fs.mkdirSync(path.join(root, 'foreign'));
+    fs.writeFileSync(path.join(root, 'foreign/index.html'), 'Foreign project');
+    mocks.projects.mockImplementation(vi.fn(async () => []));
+    mocks.get.mockImplementation(vi.fn(() => ({ nonce: 'chat-live', projectPath: workspace, cwd: workspace })));
+    Object.assign(f.manager, { host: 'host', snapshots: new AgentArtifactSnapshotStore(path.join(root, 'private')) });
+  });
+  afterEach(() => { mocks.base = 'unused'; removeTestTempDirSync(root); });
+  it('publishes the authenticated chat folder under its synthetic project without a registered project', async () => {
+    const result = await f.manager.publish('chat', 'chat-live', 'report', 'Plan', 'summary');
+    expect(result).toMatchObject({ artifactId: 'summary', version: 1, title: 'Plan', fileCount: 1 });
+    expect(f.manager.list()).toEqual([expect.objectContaining({ projectId: DISPATCHER_PROJECT_ID, agentId: 'chat', artifactId: 'summary' })]);
+    expect(mocks.projects).not.toHaveBeenCalled();
+  });
+  it('refuses absolute, escaping and symlinked foreign sources and foreign artifact ownership', async () => {
+    const result = await f.manager.publish('chat', 'chat-live', 'report', 'Plan', 'summary');
+    for (const source of ['../foreign', path.join(root, 'foreign')]) await expect(f.manager.publish('chat', 'chat-live', source, 'Bad')).rejects.toThrow();
+    fs.symlinkSync(path.join(root, 'foreign'), path.join(workspace, 'link'));
+    await expect(f.manager.publish('chat', 'chat-live', 'link', 'Bad')).rejects.toThrow();
+    mocks.get.mockReturnValue({ nonce: 'other', cwd: workspace, projectPath: workspace });
+    mocks.projects.mockResolvedValue([{ id: 'other-project', path: workspace }]);
+    await expect(f.manager.publish('other', 'other', 'report', 'Bad', result.artifactId)).rejects.toThrow('denied');
+    expect(f.manager.list()).toHaveLength(1);
+  });
+  it('never gives another agent or a chat in another folder the synthetic project exception', async () => {
+    await expect(f.manager.publish('other', 'chat-live', 'report', 'Bad')).rejects.toThrow('denied');
+    mocks.get.mockReturnValue({ nonce: 'chat-live', projectPath: path.join(root, 'foreign'), cwd: path.join(root, 'foreign') });
+    await expect(f.manager.publish('chat', 'chat-live', 'report', 'Bad')).rejects.toThrow('denied');
+    mocks.get.mockReturnValue({ nonce: 'chat-live', projectPath: workspace, cwd: path.join(root, 'foreign') });
+    await expect(f.manager.publish('chat', 'chat-live', 'report', 'Bad')).rejects.toThrow('denied');
+    expect(f.manager.list()).toEqual([]);
   });
 });

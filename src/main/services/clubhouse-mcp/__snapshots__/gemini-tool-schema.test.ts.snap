@@ -213,6 +213,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:prepare_handoff": [
     "$.include.additionalProperties: unsupported keyword",
   ],
+  "global:present_to_dispatcher": [
+    "$.additionalProperties: unsupported keyword",
+  ],
   "global:preview_delete_group_project": [
     "$.additionalProperties: unsupported keyword",
   ],
