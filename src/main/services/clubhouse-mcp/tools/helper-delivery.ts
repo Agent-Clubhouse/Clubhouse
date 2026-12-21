@@ -1,5 +1,4 @@
-import { toHelperDelivery } from '../../agent-delivery-receipt';
-import { isChatAgentMidTurn, isChatAgentBusy } from '../../agent-runtime/chat-busy';
+import { isChatAgentBusy } from '../../agent-runtime/chat-busy';
 import { hasLocalCausalCall, localCausalInputs } from '../../dispatcher-federation-local-work';
 import { captureFederationInputs, hasFederationInputScope, withFederationInputs } from '../../dispatcher-federation-context';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
@@ -20,7 +19,7 @@ import type { FederatedRequest } from '../../../../shared/dispatcher-federation-
 
 import { coalesceUpdateTexts, parseRoutedText, type RoutedMessagePart } from '../../../../shared/chat';
 import { getAgentRuntime } from '../../agent-runtime';
-import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { deliverToAgent, type AgentDeliveryOutcome } from '../../deliver-to-agent';
 
 export type Delivery = 'delivered' | 'not_running' | 'stopping';
 
@@ -41,11 +40,6 @@ const batches = new Map<string, Batch>();
 
 type Runtime = NonNullable<ReturnType<typeof getAgentRuntime>>;
 
-/** Busy: a chat parent mid-turn, or any terminal parent. */
-function isBusy(runtime: Runtime): boolean {
-  return runtime.kind !== 'chat' || isChatAgentMidTurn(runtime.getState());
-}
-
 /** A chat runtime that holds mid-turn messages in its own queue, merging MCP ones. */
 function mergesItsQueue(runtime: Runtime): boolean {
   const caps = runtime.kind === 'chat' ? runtime.getCapabilities?.() : undefined;
@@ -59,16 +53,21 @@ function mergesItsQueue(runtime: Runtime): boolean {
  */
 export async function deliverNow(targetId: string, text: string, routed?: RoutedMessagePart[], taskId = `helper_${Date.now().toString(36)}`, beforeInput?: () => void): Promise<Delivery> {
   beforeInput?.();
-  const runtime = getAgentRuntime(targetId);
-  // A chat runtime that is ending is still registered for a moment.
-  if (!runtime?.isRunning()) return toHelperDelivery({ boundary: 'local', status: 'not_running' });
-  try {
-    await runtime.sendMessage(text, { source: 'mcp', taskId, ...(routed && { routed }), ...(beforeInput && { beforeInput }) });
-  } catch (err) {
-    if (isAgentStoppingError(err)) return toHelperDelivery({ boundary: 'local', status: 'stopping' });
-    throw err;
-  }
-  return toHelperDelivery({ boundary: 'local', status: 'delivered' });
+  const outcome = await deliverToAgent(targetId, text, {
+    asleep: 'refuse', busy: 'send',
+    options: { source: 'mcp', taskId, ...(routed && { routed }) },
+    ...(beforeInput && { beforeInput }),
+  });
+  return helperOutcome(outcome);
+}
+
+// Helper callers have always reported accepted sends as delivered, including
+// runtimes that accepted the update into their own queue.
+function helperOutcome(outcome: AgentDeliveryOutcome): Delivery {
+  if (outcome.outcome === 'sent') return 'delivered';
+  if (outcome.receipt.boundary !== 'local') return 'delivered';
+  const status = outcome.receipt.status;
+  return status === 'not_running' || status === 'stopping' ? status : 'delivered';
 }
 
 /** One update's display part; an update without one is parsed, so a batch stays in step. */
@@ -91,9 +90,7 @@ function enqueueHelperUpdate(targetId: string, text: string, part: RoutedMessage
   const runtime = getAgentRuntime(targetId);
   if (!runtime) return Promise.resolve('not_running');
   const pending = batches.get(targetId);
-  if (!pending && (!isBusy(runtime) || mergesItsQueue(runtime))) return withFederationInputs(inputs, () => deliverNow(targetId, text, routedFor(text, part)));
-
-  return new Promise<Delivery>((resolve, reject) => {
+  const coalesce = (): Promise<Delivery> => new Promise<Delivery>((resolve, reject) => {
     if (pending) {
       pending.inputs.push(...inputs);
       pending.texts.push(text);
@@ -117,6 +114,18 @@ function enqueueHelperUpdate(targetId: string, text: string, part: RoutedMessage
     }
     batches.set(targetId, batch);
   });
+  // An existing batch retains ordering even if the runtime now appears idle.
+  if (pending) return coalesce();
+  return withFederationInputs(inputs, async () => helperOutcome(await deliverToAgent(runtime, text, {
+    asleep: 'refuse',
+    busy: mergesItsQueue(runtime) ? 'send' : {
+      mode: 'coalesce',
+      coalesce: async () => ({ boundary: 'local', status: await coalesce() }),
+    },
+    busyRule: 'midTurn',
+    terminalBusy: true,
+    options: { source: 'mcp', taskId: `helper_${Date.now().toString(36)}`, routed: routedFor(text, part) },
+  })));
 }
 
 /** Send a parent's pending updates now, as one message. Never throws. */
