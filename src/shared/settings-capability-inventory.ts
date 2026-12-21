@@ -358,7 +358,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/managed-agents/app-blocks/artifacts.test.ts","sha256":"a2e3be7233ca70e5545bf70bb99d8fedc8be55cdfd771b14a1faccb4fb3f71fa"},
     {"file":"src/main/services/managed-agents/app-blocks/artifacts.ts","sha256":"5f50219bc0b8dad57e0480a2287fc3612e2a0307c82795db1ec82c855221b8c2"},
     {"file":"src/renderer/chrome/AgentPanelArtifactsSurface.test.tsx","sha256":"7e3ad9431b2a0a3a888a62940643ad73e73a4510d2c430d9bbe24db996246a15"},
-    {"file":"src/renderer/chrome/AgentPanelArtifactsSurface.tsx","sha256":"7e2f4a51bb412aeeec96f4bab2dc0fa8fe01ac27544fa0e93a3e6fd582fe5714"},
+    {"file":"src/renderer/chrome/AgentPanelArtifactsSurface.tsx","sha256":"e15fb2e44b73a31a4a259d90435b0b14d50a6799c90c86d474db5aeb94ce6c54"},
     {"file":"src/renderer/features/settings/ArtifactStorageSection.test.tsx","sha256":"04ecf97415d12c9c34849d1f496881767a38fcb173c8950e84fa000f78f481a5"},
     {"file":"scripts/agent-artifact-preload-plugin.test.ts","sha256":"fc73f1edcbae3e01da9a728142810ec79187ef7fb44f2968ce03621a58f03bc9"},
     {"file":"scripts/agent-artifact-preload-plugin.ts","sha256":"b2ad473d948ad06ff80c80d47e21c95f9e1b43ecc2280e804bb7281cff63368f"},

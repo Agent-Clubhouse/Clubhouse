@@ -39,7 +39,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
     if (!active || scope.hostId !== 'local') return;
     let cancelled = false;
     let pending = false;
-    const refresh = async () => {
+    const refresh = async (): Promise<void> => {
       if (pending) return;
       pending = true;
       try {
@@ -58,7 +58,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       } finally { pending = false; }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1500);
+    const timer: number = window.setInterval((): void => { void refresh(); }, 1500);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [api, active, scope.hostId, scope.projectId, scope.agentId, requested?.id, requested?.artifactId, requested?.version]);
 
@@ -86,8 +86,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
   useEffect(() => {
     if (!view || !active || observation || preview || busy || consentPending) return;
     let cancelled = false;
-    let timer: ReturnType<typeof window.setTimeout> | undefined;
-    const refresh = async () => {
+    let timer: number | undefined;
+    const refresh = async (): Promise<void> => {
       try {
         const bounds = viewport.current?.getBoundingClientRect();
         const width = Math.max(1, Math.min(1440, Math.floor(bounds?.width || 800)));
@@ -100,9 +100,9 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       } catch {
         // telemetry-exempt: bounded stale/capture failure; no native errors or content exposed.
         if (!cancelled) { setFrame(null); setPreview(null); setError('Artifact view is unavailable. Reopen its version to retry.'); cancelled = true; }
-      } finally { if (!cancelled) timer = window.setTimeout(() => void refresh(), 500); }
+      } finally { if (!cancelled) timer = window.setTimeout((): void => { void refresh(); }, 500); }
     };
-    timer = window.setTimeout(() => void refresh(), 250);
+    timer = window.setTimeout((): void => { void refresh(); }, 250);
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [api, view, active, observation, preview, busy, consentPending]);
 
