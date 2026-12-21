@@ -21,9 +21,21 @@ describe('remote selected-agent lookup context', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith(id, undefined, { strict: true });
   });
-  it.each([new AgentConfigTargetNotFoundError(), new Error('unreadable inventory')])('preserves typed rejection identity', async error => {
-    lookup.mockRejectedValue(error);
-    await expect(resolveRemoteAgentLookupContext('agent')).rejects.toBe(error);
+  it.each([
+    { kind: 'not-found', create: () => new AgentConfigTargetNotFoundError() },
+    { kind: 'unreadable', create: () => new Error('unreadable inventory') },
+  ])('preserves typed rejection identity for $kind', async ({ create }) => {
+    const error = create();
+    lookup.mockImplementation(async () => { throw error; });
+    let caught: unknown;
+    try {
+      await resolveRemoteAgentLookupContext('agent');
+    } catch (err) { /* telemetry-exempt: capture the expected test rejection for identity assertions. */
+      caught = err;
+    }
+    expect(caught).toBe(error);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledWith('agent', undefined, { strict: true });
   });
   it('requires the exact selected id and excludes disposed agents without modifying the snapshot', () => {
     const context = target('agent');
