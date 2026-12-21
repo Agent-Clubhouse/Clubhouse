@@ -1,8 +1,8 @@
 /**
- * The call-time grant check (#2968, part of #2921). callTool asks it after
- * the caller gate and the tool groups, for every tool, and the tool list is
- * filtered the same way. A call goes ahead only when a default grant covers
- * every action its tool declares (#2967), on the target the call reaches.
+ * The tool grant check (#2968, part of #2921). After the caller and tool group
+ * gates, a wire's off switch can refuse the tool before argument resolution.
+ * The tool list applies the same off switch and grant rules. A call needs a
+ * grant for every action it declares (#2967), on the target the call reaches.
  *
  * The old checks (tool groups, wires, per-handler checks) still run, so this
  * can only narrow what an agent could do. What it narrows now are the epic's
@@ -38,8 +38,11 @@ import type { McpBinding } from './types';
 /** One action a call needs that is set to Ask first, and where (in the caller's terms). */
 export interface AskedAction { action: GrantAction; where: string; requestTarget?: 'remote_dispatcher' }
 
+type WireToolRefusal = { ok: false; reason: 'tool_denied'; message: string };
+
 export type GrantCheck =
   | { ok: true }
+  | WireToolRefusal
   | { ok: false; reason: GrantRefusal; message: string; action?: GrantAction; targetKind?: GrantCallTarget['kind'] }
   /** Every action is allowed or Ask first, and at least one asks: the user decides (#2970). */
   | { ok: false; reason: 'ask_first'; message: string; asks: AskedAction[] };
@@ -53,11 +56,19 @@ const OK: GrantCheck = { ok: true };
 
 /** What the check needs about the call's wire, when it has one. */
 export interface GrantCheckWire {
-  binding: Pick<McpBinding, 'targetId' | 'targetKind'>;
+  binding: Pick<McpBinding, 'targetId' | 'targetKind'> & { disabledTools?: readonly string[] };
+  /** Supply the suffix when this check needs to apply the wire's switches. */
+  toolSuffix?: string;
   /** For a group project wire: the project's metadata, for its admins. */
   groupMetadata?: Record<string, unknown>;
   /** Hypothetical switch state for the editor catalog; calls use the saved state. */
   wakeOn?: boolean;
+}
+
+/** The switch can be checked before argument resolution and without caller grant evidence. */
+export function checkWireToolGrant(toolSuffix?: string, binding?: Pick<GrantCheckWire['binding'], 'disabledTools'>): WireToolRefusal | undefined {
+  if (toolSuffix === undefined || !binding?.disabledTools?.includes(toolSuffix)) return undefined;
+  return { ok: false, reason: 'tool_denied', message: `${toolSuffix} is turned off on this connection.` };
 }
 
 /** How the wire's target stands to the caller. The caller's orchestrator is its parent, not a connection. */
@@ -253,7 +264,7 @@ function hasAnyAgentSource(args: Record<string, unknown>): boolean {
  * localization; without it the own-read exception never applies.
  */
 export function checkToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
-  return checkToolGrantWithEvidence(agentId, grant, args, { caller: callerOf(agentId), grants: callerGrants(agentId) }, wire, argTargets, listing, originalArgs);
+  return checkToolGrantWithEvidence(agentId, grant, args, undefined, wire, argTargets, listing, originalArgs);
 }
 
 /** Shared viewing rule with the same saved evidence as the baseline own-read exception. */
@@ -268,14 +279,17 @@ export function hasConnectionRead(agentId: string, evidence?: { caller: GrantCal
 }
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
-export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] }, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
+export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] } | undefined, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
+  const wireRefusal = checkWireToolGrant(wire?.toolSuffix, wire?.binding);
+  if (wireRefusal) return wireRefusal;
+  const currentEvidence = evidence ?? { caller: callerOf(agentId), grants: callerGrants(agentId) };
   if (!grant) return OK;
   const declarations = toolGrantDeclarations(grant)
     .filter((d) => (!d.ifArgs || d.ifArgs.some((a) => args[a] !== undefined && args[a] !== null))
       && (!d.ifTrue || d.ifTrue.some((a) => args[a] === true)))
     .filter((d) => !d.ifAnyAgentSource || hasAnyAgentSource(args));
   if (declarations.length === 0) return OK;
-  const { caller, grants } = evidence;
+  const { caller, grants } = currentEvidence;
   // A refusal wins over an ask: there's no point asking the user for a call that would fail anyway.
   const asks: AskedAction[] = [];
   for (const d of declarations) {
@@ -310,7 +324,7 @@ export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | u
         return { ok: false, reason: 'no_grant', message: 'You must be a current member of this group project to manage its Actions.', action: 'group_project.admin', targetKind: 'group_project' };
       }
       for (const action of d.actions) {
-        const decision = action === 'connection.read' ? decideConnectionRead(connectionReadEvidence(agentId, evidence), target, originalArgs).decision : evaluateGrant({ caller, action, target }, grants);
+        const decision = action === 'connection.read' ? decideConnectionRead(connectionReadEvidence(agentId, currentEvidence), target, originalArgs).decision : evaluateGrant({ caller, action, target }, grants);
         if (decision.outcome === 'refuse') return { ok: false, reason: decision.reason, message: refusalMessage(decision.reason, action, target), action, targetKind: target.kind };
         if (decision.outcome === 'ask' && !d.askHandledByTool) asks.push({ action, where: whereText(target), ...(target.remoteDispatcher && { requestTarget: 'remote_dispatcher' as const }) });
       }

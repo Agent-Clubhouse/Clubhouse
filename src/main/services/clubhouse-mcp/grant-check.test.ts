@@ -9,14 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The stores it writes (connections, grants) go to a userData folder of each test's own,
 // not the one test files share, so files running in parallel can't race on them.
 const userData = vi.hoisted(() => ({ dir: '' }));
-vi.mock('electron', async (original) => {
-  const actual = await original<typeof import('electron')>();
+vi.mock('electron', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('electron')>();
   return { ...actual, app: { ...actual.app, getPath: (name: string) => (name === 'userData' && userData.dir ? userData.dir : actual.app.getPath(name)) } };
 });
 
-vi.mock('../plugin-manifest-registry', () => ({ getManifest: vi.fn(() => ({ permissions: ['mcp.tools'] })) }));
-vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
-  ...await original<typeof import('../dispatcher/dispatcher-settings')>(),
+vi.mock('../plugin-manifest-registry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../plugin-manifest-registry')>(),
+  getManifest: vi.fn(() => ({ permissions: ['mcp.tools'] })),
+}));
+vi.mock('../dispatcher/dispatcher-settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../dispatcher/dispatcher-settings')>(),
   isDispatcherEnabled: () => true,
 }));
 
@@ -63,8 +66,51 @@ const PROJECT = '/p';
 type Caller = 'plain' | 'orchestrator' | 'helper' | 'dispatcher';
 const CALLERS: Caller[] = ['plain', 'orchestrator', 'helper', 'dispatcher'];
 
+describe.each([
+  { kind: 'agent', toolSuffix: 'get_status', action: 'agent.read', target: { kind: 'connected' } },
+  { kind: 'group-project', toolSuffix: 'clear_topic', action: 'group_project.lead', target: { kind: 'group_project', id: 'peer' } },
+] as const)('$kind wire switches', ({ kind, toolSuffix, action, target }) => {
+  const binding = { targetKind: kind, targetId: 'peer' };
+  const grant: ToolGrant = { actions: [action], target: 'bound' };
+  const disabled = { binding: { ...binding, disabledTools: [toolSuffix] }, toolSuffix };
+  const refusal = { ok: false, reason: 'tool_denied', message: `${toolSuffix} is turned off on this connection.` };
+
+  it.each([
+    { mode: 'allow', expected: { ok: true } },
+    { mode: 'ask', expected: { ok: false, reason: 'ask_first' } },
+    { mode: 'off', expected: { ok: false, reason: 'no_grant' } },
+  ] as const)('applies a matching wire switch ahead of a grant set to $mode', ({ mode, expected }) => {
+    const evidence: { caller: GrantCaller; grants: Grant[] } = {
+      caller: { kind: 'agent', agentId: 'plain' },
+      grants: mode === 'off' ? [] : [{ action, target, mode, source: 'user' }],
+    };
+
+    expect(checkToolGrantWithEvidence('plain', grant, {}, evidence, disabled)).toEqual(refusal);
+    const listing = checkToolGrantWithEvidence('plain', grant, {}, evidence, disabled, undefined, true);
+    expect(listing).toEqual(refusal);
+    expect(isListable(listing)).toBe(false);
+
+    for (const wire of [
+      { binding, toolSuffix },
+      { binding: { ...binding, disabledTools: [] }, toolSuffix },
+      { binding: { ...binding, disabledTools: ['another_tool'] }, toolSuffix },
+      { binding: disabled.binding },
+    ]) {
+      expect(checkToolGrantWithEvidence('plain', grant, {}, evidence, wire)).toMatchObject(expected);
+      expect(isListable(checkToolGrantWithEvidence('plain', grant, {}, evidence, wire, undefined, true))).toBe(mode !== 'off');
+    }
+  });
+
+  it('applies the switch even when the tool needs no grant', () => {
+    expect(checkToolGrant('plain', undefined, {}, disabled)).toEqual(refusal);
+    expect(checkToolGrant('plain', undefined, {}, { binding, toolSuffix })).toEqual({ ok: true });
+  });
+});
+
 describe('host-resolved concrete group member targets', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   const grant: ToolGrantDeclaration = { actions: ['agent.sleep'], target: 'group_members' };
   const address = 'member@remote-machine';
   const args = { target_agent_id: address };
@@ -177,7 +223,9 @@ function allArgs(grant: ToolGrant | undefined): Record<string, unknown> {
 }
 
 describe('grant check parity (#2968)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   it('keeps all eight own-panel tools zero-grant', () => {
     const tools = registerAll();
     for (const name of ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state']) {
@@ -287,7 +335,9 @@ describe('grant check parity (#2968)', () => {
 });
 
 describe('everyday flows keep working (#2968)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   const byName = (kind: string, name: string) => registerAll().find((t) => t.kind === kind && t.name === name)!;
   const ok = (caller: string, kind: string, name: string, args: Record<string, unknown> = {}, targetId?: string, wireKind: 'agent' | 'browser' | 'group-project' = 'agent', groupMetadata?: Record<string, unknown>) => {
     const tool = byName(kind, name);
@@ -388,7 +438,9 @@ describe('everyday flows keep working (#2968)', () => {
 });
 
 describe('a refused call says what is missing (#2968)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
 
   it('names the permission and the target, and how to report instead', () => {
     const status = registerAll().find((t) => t.kind === 'agent' && t.name === 'get_status')!;
@@ -407,7 +459,9 @@ describe('a refused call says what is missing (#2968)', () => {
 });
 
 describe('a person\'s changes reach the next call (#2971)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
 
   it('Allow on app settings writes opens set_helper_presets; Off on reading connected agents closes get_status', async () => {
     const tools = registerAll();
@@ -477,7 +531,9 @@ describe('a person\'s changes reach the next call (#2971)', () => {
 });
 
 describe('waking the Dispatcher by messaging it (#3037)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   const dispatcher = { kind: 'agent' as const, relations: ['connected' as const], isDispatcher: true };
 
   it('every agent may by default; a person can set it to Ask first or Off', async () => {
@@ -496,7 +552,9 @@ describe('waking the Dispatcher by messaging it (#3037)', () => {
 });
 
 describe('own connection read evidence (#5859)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   const declaration: ToolGrantDeclaration = { actions: ['connection.read'], target: 'agent_arg' };
   const caller: GrantCaller = { kind: 'agent', agentId: 'plain', projectPath: PROJECT };
   const self: GrantCallTarget = { kind: 'agent', agentId: 'plain', relations: ['self'] };
@@ -711,7 +769,9 @@ describe('explicit view rows decide independently (#5861)', () => {
 });
 
 describe('Ask first (#2970)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   const wire = { binding: { targetKind: 'agent' as const, targetId: 'peer' } };
   const read = { actions: ['agent.read'] as const, target: 'connected' as const };
 
@@ -815,7 +875,9 @@ describe('Ask first (#2970)', () => {
 });
 
 describe('a helper template\'s permissions are capped by its orchestrator (#2971)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
 
   const childView = (template: ReturnType<typeof capToHolder>, target: GrantCallTarget) => {
     const saved = withTemplateGrants(undefined, template);
@@ -997,7 +1059,9 @@ describe('a helper template\'s permissions are capped by its orchestrator (#2971
 });
 
 describe('handoff agreement grants', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
   it.each(['handoff.offer', 'handoff.accept'] as const)('%s defaults Off for every non-Dispatcher and Ask for the Dispatcher', (action) => {
     const grant = { actions: [action], target: 'handoff_peer' as const };
     const targets = new Map([[grant, [{ kind: 'agent' as const, agentId: 'peer', relations: ['connected' as const] }]]]);
@@ -1038,7 +1102,9 @@ it('keeps remote Dispatcher default parity when the locally connected controller
 });
 
 describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', () => {
-  beforeEach(setupCallers);
+  beforeEach(() => {
+    setupCallers();
+  });
 
   it('allows the Dispatcher controller to capToHolder scoped agent.observe targets while ordinary agents cap to off', () => {
     const targets = [

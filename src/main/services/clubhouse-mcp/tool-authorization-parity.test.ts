@@ -86,8 +86,8 @@ import {
 } from '../dispatcher-federation-policy';
 
 /**
- * #5460 / #5443, Part 1: record the CURRENT layered policy, including differences
- * between tools/list and a stale tools/call. This is not a proposed unified policy.
+ * #5460 / #5443: preserve the Part 1 policy baseline, including differences
+ * between tools/list and a stale tools/call, as authorization layers move.
  *
  * Groups and grants have separate Cartesian matrices: group probes use the same
  * controllable agent.read/self declaration so an earlier group refusal cannot be
@@ -216,8 +216,8 @@ function setMode(action: GrantAction, target: GrantTarget, mode: Mode): void {
   setChanges([...changes, { action, target, mode }]);
 }
 
-type Layer = 'handler' | 'caller' | 'tool-group' | 'tool-catalog' | 'wire-ownership' | 'wire-disabledTools'
-  | 'group-project-disabledTools' | 'connection-switch' | 'grant-evaluator' | 'grant-ask';
+type Layer = 'handler' | 'caller' | 'tool-group' | 'tool-catalog' | 'wire-ownership' | 'wire-grant-check'
+  | 'connection-switch' | 'grant-evaluator' | 'grant-ask';
 interface Expected { listed: boolean; layer: Layer; reason?: ReturnType<typeof refusalReasonOf>; message?: string }
 const allowed = (listed = true): Expected => ({ listed, layer: 'handler' });
 const callerRefusal: Expected = { listed: false, layer: 'caller', reason: 'caller_unknown', message: MCP_CALLER_UNKNOWN_MESSAGE };
@@ -377,7 +377,7 @@ describe('caller × real wire declaration × connection state × grant mode', ()
       : state === 'unwired' || state === 'other-owner'
         ? { listed: false, layer: 'wire-ownership', reason: 'no_binding', message: `No connection found for target: ${key}` }
         : state === 'disabled' || state === 'disabled-and-off'
-          ? { listed: false, layer: tool.kind === 'group-project' ? 'group-project-disabledTools' : 'wire-disabledTools', reason: 'tool_denied', message: `${tool.suffix} is turned off on this connection.` }
+          ? { listed: false, layer: 'wire-grant-check', reason: 'tool_denied', message: `${tool.suffix} is turned off on this connection.` }
           : grantExpected(scribeWrite ? 'off' : mode, tool.action, tool.where);
     await assertParity(name, {}, expected, handler, tool.action, tool.where);
   });
@@ -424,7 +424,7 @@ describe('connection switches, target state and stale lists', () => {
     await connectionStore.setConnectionTools(from, to, [tool], []);
     expect(binding.disabledTools).toContain(tool);
     await assertParity(name, {}, { listed: false,
-      layer: tool === 'wake_agent' ? 'connection-switch' : 'wire-disabledTools', reason: 'tool_denied',
+      layer: tool === 'wake_agent' ? 'connection-switch' : 'wire-grant-check', reason: 'tool_denied',
       message: tool === 'wake_agent'
         ? 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.'
         : `${tool} is turned off on this connection.` }, handler);
@@ -463,7 +463,7 @@ describe('connection switches, target state and stale lists', () => {
     expect(getConnectionToolCatalog(CALLER, PEER, 'agent')).toEqual({ state: 'available', tools: [
       { suffix: 'read_output', description: DEFINITION.description, available: true },
     ] });
-    await assertParity(buildToolName(binding, 'read_output'), {}, { listed: false, layer: 'wire-disabledTools',
+    await assertParity(buildToolName(binding, 'read_output'), {}, { listed: false, layer: 'wire-grant-check',
       reason: 'tool_denied', message: 'read_output is turned off on this connection.' }, handler);
     bindingManager.setDisabledTools(CALLER, PEER, []);
     agentRegistry.untrack(PEER);
@@ -503,9 +503,12 @@ describe('ownership, group policy and handler boundaries', () => {
     await assertParity(name, {}, allowed(), handler);
     handler.mockClear();
     bindingManager.setDisabledTools(CALLER, PEER, ['clear_topic']);
-    await assertParity(name, {}, { listed: false, layer: 'group-project-disabledTools', reason: 'tool_denied',
+    await assertParity(name, {}, { listed: false, layer: 'wire-grant-check', reason: 'tool_denied',
       message: 'clear_topic is turned off on this connection.' }, handler);
     // Even an explicit lead grant does not bypass a per-wire group disable.
+    expect(checkToolGrant(CALLER, grant, {}, { binding, groupMetadata: metadata, toolSuffix: 'clear_topic' })).toEqual({
+      ok: false, reason: 'tool_denied', message: 'clear_topic is turned off on this connection.',
+    });
     expect(checkToolGrant(CALLER, grant, {}, { binding, groupMetadata: metadata })).toEqual({ ok: true });
   });
 
