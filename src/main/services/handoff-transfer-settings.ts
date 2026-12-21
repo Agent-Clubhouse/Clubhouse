@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { HANDOFF_TRANSFER_DEFAULTS, validateHandoffBounds, type HandoffTransferBounds } from '../../shared/handoff-manifest';
 import { createSettingsStore, type SettingsStore, type SettingsCommitPrecondition } from './settings-store';
@@ -21,7 +22,7 @@ class TransferStore {
   private readonly disk: SettingsStore<TransferSettings>;
   private committed?: TransferSettings;
   private unreadable = false;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly pending = serialQueue();
   constructor() {
     this.disk = createSettingsStore<TransferSettings>('handoff-transfer-settings.json', { v: 1, projects: {} } as TransferSettings, parse, {
       atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -52,7 +53,7 @@ class TransferStore {
       const checked = parse(next);
       await this.disk.save(checked, precondition); this.committed = checked;
     };
-    const result = this.pending.then(work, work); this.pending = result; return result;
+    return this.pending(work);
   }
 }
 let singleton: TransferStore | undefined;

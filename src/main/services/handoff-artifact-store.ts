@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 /** Private journal. Callers project offer only; the pairing owner never enters a wire/IPC DTO. */
 import { isDeepStrictEqual } from 'util';
 import { createHash } from 'crypto';
@@ -41,7 +42,7 @@ export class HandoffArtifactStore {
   private source?: { value: ArtifactFile | 'missing'; stamp?: string };
   private directory?: string;
   private blocked = false;
-  private lock: Promise<unknown> = Promise.resolve();
+  private readonly lock = serialQueue();
   private readonly listeners = new Set<(records: StoredHandoffArtifact[]) => void>();
   /** Called after each committed change with the committed records. A listener cannot affect the commit. */
   onCommit(listener: (records: StoredHandoffArtifact[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -118,7 +119,7 @@ export class HandoffArtifactStore {
       const updated: ArtifactFile = { v: 1, records: [...snapshot.records.filter(value => value.offer.id !== id), next] };
       await this.commit(updated, current); return structuredClone(next);
     };
-    const result = this.lock.then(work, work); this.lock = result; return result;
+    return this.lock(work);
   }
   prune(now: number, keep: ReadonlySet<string>, current: () => void): Promise<void> {
     const work = async () => {
@@ -127,6 +128,6 @@ export class HandoffArtifactStore {
       const records = snapshot.records.filter(value => value.offer.expiresAt > now || keep.has(value.offer.id));
       if (records.length !== snapshot.records.length) await this.commit({ v: 1, records }, current);
     };
-    const result = this.lock.then(work, work); this.lock = result; return result;
+    return this.lock(work);
   }
 }

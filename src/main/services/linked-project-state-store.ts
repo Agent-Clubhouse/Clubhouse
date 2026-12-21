@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 /**
  * The durable replica of linked project state (shared/linked-project-state.ts):
  * Pin and Mark inactive records for linked copies, shared by Annex Network
@@ -23,7 +24,7 @@ interface StoreOptions {
 export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateRecord> {
   private state: Saved | undefined;
   private indexed: { records: LinkedProjectStateRecord[]; index: LinkedStateIndex } | undefined;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly pending = serialQueue();
   private listeners = new Set<(change: ReplicaChange) => void>();
   constructor(private options: StoreOptions) {}
   private get(): Saved { return this.state ??= this.options.read(); }
@@ -68,9 +69,7 @@ export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateR
         }
       }
     };
-    const result = this.pending.then(work, work);
-    this.pending = result;
-    return result;
+    return this.pending(work);
   }
   /** This computer's own writes: explicit edits and clock-zero values from before sharing. */
   write(records: readonly LinkedProjectStateRecord[]): Promise<void> {
@@ -95,7 +94,7 @@ export class LinkedProjectStateStore implements ReplicaStore<LinkedProjectStateR
     return this.update((records) => mergeLinkedStateRecords(records, incoming), source, current);
   }
   /** Resolves once every queued change has been saved. */
-  settled(): Promise<void> { return this.pending.then((): void => undefined, (): void => undefined); }
+  settled(): Promise<void> { return this.pending.settled(); }
 }
 
 function parseSaved(raw: Record<string, unknown>): Saved {

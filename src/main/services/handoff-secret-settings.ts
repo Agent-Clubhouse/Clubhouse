@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { createHash, randomUUID } from 'crypto';
 import { isSafeHandoffPath } from '../../shared/handoff-manifest';
@@ -36,7 +37,7 @@ class PolicyStore {
   private readonly disk: SettingsStore<PolicyFile>;
   private committed?: PolicyFile;
   private unreadable = false;
-  private lock: Promise<unknown> = Promise.resolve();
+  private readonly lock = serialQueue();
   constructor() {
     this.disk = createSettingsStore<PolicyFile>('handoff-secret-settings.json', { v: 1, projects: {} }, parseFile, {
       atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -73,9 +74,7 @@ class PolicyStore {
       await this.disk.save(checked, precondition);
       this.committed = checked;
     };
-    const result = this.lock.then(work, work);
-    this.lock = result;
-    return result;
+    return this.lock(work);
   }
 }
 let singleton: PolicyStore | undefined;

@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { sharedHandoffProjectsLinked, inspectSharedHandoffProjectsLinked } from './project-links-store';
 import { recordActive, remotePeers } from './pairing-bindings';
 import { createSettingsStore, peekStoredSettingsSync, type SettingsStore } from './settings-store';
@@ -19,7 +20,7 @@ let disk: SettingsStore<{ groups: string[][] }> | undefined;
 let committed: string[][] | undefined;
 let unreadable = false;
 let unavailable = false;
-let pending: Promise<unknown> = Promise.resolve();
+let pending = serialQueue();
 function store() {
   return disk ??= createSettingsStore<{ groups: string[][] }>('handoff-project-links.json', { groups: [] }, (value) => ({ groups: parse(value.groups) }), {
     atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -71,6 +72,6 @@ export async function setHandoffProjectLinks(raw: unknown): Promise<void> {
     committed = groups; unavailable = false;
     await auditChanged('app', 'handoff.project_links');
   };
-  const result = pending.then(work, work); pending = result; return result;
+  return pending(work);
 }
-export function _resetHandoffProjectLinksForTesting(): void { disk = undefined; committed = undefined; unreadable = false; unavailable = false; pending = Promise.resolve(); }
+export function _resetHandoffProjectLinksForTesting(): void { disk = undefined; committed = undefined; unreadable = false; unavailable = false; pending = serialQueue(); }

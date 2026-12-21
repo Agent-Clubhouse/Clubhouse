@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
@@ -40,7 +41,7 @@ interface StoreOptions {
 export class ProjectLinksStore {
   private state: Saved | undefined;
   private revision = 0;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly pending = serialQueue();
   private pendingLegacy: unknown;
   private listeners = new Set<(change: ProjectLinksChange) => void>();
   private reportedFull = false;
@@ -130,9 +131,7 @@ export class ProjectLinksStore {
       }
       return this.view();
     };
-    const result = this.pending.then(work, work);
-    this.pending = result;
-    return result;
+    return this.pending(work);
   }
   /** Each computer imports each legacy source once, at clock zero, without rewriting it. */
   migrate(legacy?: unknown): Promise<ProjectLinksView> {
