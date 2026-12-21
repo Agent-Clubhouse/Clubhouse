@@ -110,3 +110,17 @@ describe('P6 bulk message parser', () => {
     expect(parseControlMessage(JSON.stringify({ ...base, ...fields }))).toMatchObject({ ok: false });
   });
 });
+
+describe('unified Annex contract range on control hello (#5475)', () => {
+  const hello = { v: 1, type: 'hello', features: ['request'] };
+  it('preserves a valid range and leaves legacy hello byte shape alone', () => {
+    expect(parseControlMessage(JSON.stringify({ ...hello, contractRange: { min: 1, max: 2 } }))).toEqual({
+      ok: true, message: { ...hello, contractRange: { min: 1, max: 2 } },
+    });
+    expect(parseControlMessage(JSON.stringify(hello))).toEqual({ ok: true, message: hello });
+  });
+  it.each([null, [], {}, 1, { min: 0, max: 1 }, { min: 1.5, max: 2 }, { min: 1, max: 1.5 },
+    { min: 3, max: 2 }, { min: 1, max: 10001 }, { min: '1', max: 2 }, { min: 1 }, { max: 1 }].map(contractRange => ({ contractRange })))('rejects malformed range $contractRange', ({ contractRange }) => {
+    expect(parseControlMessage(JSON.stringify({ ...hello, contractRange }))).toEqual({ ok: false, reason: 'shape', detail: 'hello' });
+  });
+});

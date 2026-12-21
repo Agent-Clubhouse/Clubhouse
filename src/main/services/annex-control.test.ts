@@ -19,6 +19,7 @@ vi.mock('./annex-tls', () => ({ extractPeerFingerprint: vi.fn(), extractPeerCert
 vi.mock('./annex-device-signal', () => ({ devicesChanged: vi.fn() }));
 
 import * as control from './annex-control';
+import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-operations-contract';
 import { annexLinkHealth } from './annex-link-status';
 import { devicesChanged } from './annex-device-signal';
 import { appLog } from './log-service';
@@ -849,7 +850,7 @@ describe('capability hello and mixed versions', () => {
     await expect(control.request(TARGET, { method: 'GET', path: '/api/v1/status' })).rejects.toMatchObject({ code: 'transport_unavailable', indeterminate: false });
     expect(ws.sent).toEqual([]);
     ws.deliver({ v: 1, type: 'hello', features: ['request', 'subscribe-from-the-future'] });
-    expect(ws.sent).toEqual([{ v: 1, type: 'hello', features: ['request'] }]);
+    expect(ws.sent).toEqual([{ v: 1, type: 'hello', features: ['request'], contractRange: ANNEX_CONTRACT_RANGE }]);
     expect(control.hasReverseLink(TARGET)).toBe(true);
   });
 
@@ -857,7 +858,7 @@ describe('capability hello and mixed versions', () => {
     const ws = new FakeSocket();
     control._attachForTesting(ws as never, TARGET, TARGET_PIN, 'in');
     ws.deliver({ v: 1, type: 'hello', features: ['something-newer'] });
-    expect(ws.sent).toEqual([{ v: 1, type: 'hello', features: [] }]);
+    expect(ws.sent).toEqual([{ v: 1, type: 'hello', features: [], contractRange: ANNEX_CONTRACT_RANGE }]);
     await expect(control.request(TARGET, { method: 'POST', path: '/api/v1/network/agent-call', body: '{}' })).rejects.toMatchObject({ code: 'not_supported', indeterminate: false });
     expect(control.hasReverseLink(TARGET)).toBe(false);
     expect(sentOfType(ws, 'request')).toEqual([]);

@@ -30,6 +30,7 @@ import {
   setupArtifactPreviewFixture,
   setupHostPickFixture,
 } from './__fixtures__/annex-server-host-setup';
+import { ANNEX_CONTRACT_RANGE } from '../../shared/annex-operations-contract';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type AgentRuntime } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
@@ -10278,7 +10279,7 @@ describe('annex-server', () => {
         expect(send).not.toHaveBeenCalled();
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(false);
         ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request'] })), false);
-        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'], client: localAnnexClientInfo() }), expect.any(Function));
+        expect(send).toHaveBeenCalledWith(JSON.stringify({ v: 1, type: 'hello', features: ['request'], contractRange: ANNEX_CONTRACT_RANGE, client: localAnnexClientInfo() }), expect.any(Function));
         expect(annexControl.hasReverseLink(MEMBER.fingerprint)).toBe(true);
       }, 15_000);
 

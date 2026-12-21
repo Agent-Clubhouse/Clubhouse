@@ -55,6 +55,7 @@ import {
   type ControlMessage,
   type ControlMethod,
 } from '../../shared/annex-control-protocol';
+import { ANNEX_CONTRACT_RANGE, negotiateAnnexContractVersion, type AnnexContractRange } from '../../shared/annex-operations-contract';
 import { isRefusal, type AnnexAuthResult, type AnnexCaller, type AnnexPrincipal } from './annex-authorizer';
 import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
@@ -317,6 +318,9 @@ interface Link {
   remoteAddress: string | undefined;
   /** Agreed features; null until the hellos are exchanged. */
   features: Set<ControlFeature> | null;
+  localContractRange: AnnexContractRange;
+  remoteContractRange?: AnnexContractRange;
+  negotiatedContractVersion: number | null;
   announcedReady: boolean;
   requestEpoch: number;
   /** What the opener offered in its hello (`out` only). */
@@ -568,6 +572,7 @@ function bulkMeta(kind: BulkKind, id: string, meta: Record<string, unknown>): Co
 let bulkTokenLimitForTests: number | undefined;
 /** Test-only: what the accepting side supports, to stand in for an older desktop. */
 let acceptedFeaturesForTests: readonly string[] | undefined;
+let contractRangeForTests: AnnexContractRange | undefined;
 
 function pruneCancelledRequests(link: Link): void {
   const cutoff = Date.now() - CANCELLED_REQUEST_TTL_MS;
@@ -749,7 +754,7 @@ function inboundStillAllowed(link: Link): boolean {
 
 function attach(ws: WebSocket, fingerprint: string, pin: string, direction: 'in' | 'out', remoteAddress: string | undefined, remotePort?: number): Link {
   const link = {
-    ws, fingerprint, pin, direction, remoteAddress, remotePort, connectedAt: new Date().toISOString(), features: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
+    ws, fingerprint, pin, direction, remoteAddress, remotePort, connectedAt: new Date().toISOString(), features: null, localContractRange: { ...(contractRangeForTests ?? ANNEX_CONTRACT_RANGE) }, negotiatedContractVersion: null, announcedReady: false, requestEpoch: ++nextLinkEpoch, offered: null, closed: false,
     helloTimer: null, heartbeat: null, pending: new Map(), cancelled: new Map(), replying: new Map(), subscriptions: new Map(), subscription: null,
   } as Link;
   link.bulk = makeBulkLane(link);
@@ -849,17 +854,22 @@ function informationalClient(): AnnexClientInfo | undefined {
 
 function sendOffer(link: Link, features: string[]): void {
   link.offered = new Set(features);
-  rawSend(link, { v: CONTROL_PROTOCOL_VERSION, type: 'hello', features, ...(target?.clientInfo && { client: informationalClient() }) });
+  rawSend(link, { v: CONTROL_PROTOCOL_VERSION, type: 'hello', features, contractRange: link.localContractRange, ...(target?.clientInfo && { client: informationalClient() }) });
 }
 
 function onHello(link: Link, message: ControlMessage): void {
   if (message.type !== 'hello') { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', `${message.type} before hello`); return; }
+  link.remoteContractRange = message.contractRange;
+  link.negotiatedContractVersion = negotiateAnnexContractVersion(link.localContractRange, message.contractRange);
+  if (message.contractRange && link.negotiatedContractVersion === null) {
+    refuseLink(link, CONTROL_CLOSE_VERSION, 'version', 'incompatible contract range'); return;
+  }
   const known = new Set<string>(CONTROL_FEATURES);
   if (link.direction === 'in') {
     // The opener's offer. Answer with what both support; nothing else is ever sent on this connection.
     const agreed = new Set(message.features.filter((f): f is ControlFeature => known.has(f) && (!acceptedFeaturesForTests || acceptedFeaturesForTests.includes(f))));
     link.features = agreed;
-    rawSend(link, { v: 1, type: 'hello', features: [...agreed], ...(target?.clientInfo && { client: informationalClient() }) });
+    rawSend(link, { v: 1, type: 'hello', features: [...agreed], contractRange: link.localContractRange, ...(target?.clientInfo && { client: informationalClient() }) });
   } else {
     // The answer may only narrow the offer.
     if (!link.offered || !message.features.every((f) => link.offered!.has(f) && known.has(f))) { refuseLink(link, CONTROL_CLOSE_PROTOCOL, 'protocol', 'hello beyond offer'); return; }
@@ -1343,7 +1353,7 @@ function requestReady(link: Link | undefined): boolean {
 }
 
 /** Fresh projection of live physical control sockets; never reconciles or dials. */
-export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
+export function getLiveStatusLinks(includeAddresses = false): Array<AnnexLiveLink & { negotiatedContractVersion: number | null }> {
   return [...links].filter((link) => !link.closed && link.ws.readyState === WebSocket.OPEN).map((link) => {
     const controlReady = link.features !== null;
     const negotiatedFeatures = [...(link.features ?? [])];
@@ -1352,11 +1362,21 @@ export function getLiveStatusLinks(includeAddresses = false): AnnexLiveLink[] {
       healthId: annexLinkId(link.fingerprint, 'control', link.direction), peerId: link.fingerprint,
       channel: 'control', direction: link.direction, transport: annexTransport(link.remoteAddress),
       ...(includeAddresses && link.remoteAddress && { endpoint: { host: link.remoteAddress, port: link.remotePort } }),
-      connectedAt: link.connectedAt, controlReady, negotiatedFeatures,
+      connectedAt: link.connectedAt, controlReady, negotiatedFeatures, negotiatedContractVersion: link.negotiatedContractVersion,
       reverseSubscriptionActive: link.subscriptions.size > 0 || !!link.subscription?.handle,
       duplex: controlReady && negotiatedFeatures.includes('request') && negotiatedFeatures.includes('subscribe'),
     };
   });
+}
+
+/** Connection-local only. Legacy, disconnected and not-yet-ready peers have no negotiated version. */
+export function getNegotiatedContractVersion(fingerprint: string): number | null {
+  for (const direction of ['in', 'out'] as const) {
+    const link = linkFor(fingerprint, direction);
+    if (link && !link.closed && link.ws.readyState === WebSocket.OPEN && link.features !== null
+      && link.negotiatedContractVersion !== null) return link.negotiatedContractVersion;
+  }
+  return null;
 }
 
 export interface ControlLinkReadiness {
@@ -1908,6 +1928,7 @@ export function resetControlForTests(): void {
   targetTimeoutMs = TARGET_TIMEOUT_MS;
   bulkTokenLimitForTests = undefined;
   acceptedFeaturesForTests = undefined;
+  contractRangeForTests = undefined;
   inboundAuthority = null;
   target = null;
   nextLinkEpoch = 0;
@@ -1954,3 +1975,6 @@ export function _activeRunsForTesting(fingerprint: string, pin: string): number 
 export function _setBulkTokenLimitForTesting(limit: number): void { bulkTokenLimitForTests = limit; }
 /** For testing only: answer future control hellos with at most `features`, as an older desktop would; undefined restores. */
 export function _setAcceptedFeaturesForTesting(features?: readonly string[]): void { acceptedFeaturesForTests = features; }
+
+/** For testing only: contract range captured by future links; undefined restores the production range. */
+export function _setContractRangeForTesting(range?: AnnexContractRange): void { contractRangeForTests = range; }

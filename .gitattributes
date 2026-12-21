@@ -24,3 +24,6 @@ src/main/services/managed-agents/builtin-text/** eol=lf
 # Vendored ACP stable-v1 schema (src/main/chat/acp/schema/PROVENANCE.md); keep LF so the pinned sha256 matches on Windows.
 src/main/chat/acp/schema/schema.v1.json linguist-generated=true eol=lf
 src/main/chat/acp/schema/LICENSE eol=lf
+
+# Canonical operation schema freshness is byte-for-byte on Linux and Windows (#5475).
+docs/contracts/annex-operations.schema.json linguist-generated=true eol=lf

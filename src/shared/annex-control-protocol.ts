@@ -1,3 +1,4 @@
+import { parseAnnexContractRange, type AnnexContractRange } from './annex-operations-contract';
 import { parseSnapshotVersions, type SnapshotVersions } from './annex-snapshot-protocol';
 import { parseAnnexClientInfo, type AnnexClientInfo } from './annex-client-info';
 /**
@@ -145,7 +146,7 @@ export interface ControlHttpResponse {
 
 export type ControlMessage =
   /** First frame each way: the opener's offer, then the accepter's answer (a subset of it). */
-  | { v: 1; type: 'hello'; features: string[]; client?: AnnexClientInfo | null }
+  | { v: 1; type: 'hello'; features: string[]; client?: AnnexClientInfo | null; contractRange?: AnnexContractRange }
   | { v: 1; type: 'bulk'; op: 'start' | 'credit' | 'finish' | 'cancel'; transfer: string; id: string; kind?: 'request' | 'response' | 'client'; size?: number; meta?: Record<string, unknown>; digest?: string }
   /** Accepter → opener. */
   | ({ v: 1; type: 'request'; id: string } & ControlHttpRequest)
@@ -222,11 +223,14 @@ export function parseControlMessage(text: string): ControlParse {
       if (raw.op === 'start' && (!['request', 'response', 'client'].includes(raw.kind as string) || !Number.isSafeInteger(raw.size) || (raw.size as number) < 0 || !isRecord(raw.meta))) return { ok: false, reason: 'shape', detail: 'bulk start' };
       if (raw.op === 'finish' && (typeof raw.digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.digest))) return { ok: false, reason: 'shape', detail: 'bulk digest' };
       return { ok: true, message: { v: 1, type: 'bulk', op: raw.op as 'start', transfer: raw.transfer, id: raw.id, kind: raw.kind as 'request', size: raw.size as number, meta: raw.meta as Record<string, unknown>, digest: raw.digest as string } };
-    case 'hello':
+    case 'hello': {
+      const contractRange = raw.contractRange === undefined ? undefined : parseAnnexContractRange(raw.contractRange);
+      if (contractRange === null) return { ok: false, reason: 'shape', detail: 'hello' };
       if (!Array.isArray(raw.features) || raw.features.length > 64 || !raw.features.every((f) => typeof f === 'string' && f.length <= 64)) {
         return { ok: false, reason: 'shape', detail: 'hello' };
       }
-      return { ok: true, message: { v: 1, type: 'hello', features: raw.features as string[], ...(raw.client !== undefined && { client: parseAnnexClientInfo(raw.client) }) } };
+      return { ok: true, message: { v: 1, type: 'hello', features: raw.features as string[], ...(contractRange && { contractRange }), ...(raw.client !== undefined && { client: parseAnnexClientInfo(raw.client) }) } };
+    }
     case 'request':
       if (!validId(raw.id)) return { ok: false, reason: 'shape', detail: 'id' };
       return parseRequest(raw);
