@@ -299,6 +299,7 @@ describe('marked and guided resumes', () => {
     'managed_platform_unsupported', 'managed_parts_missing', 'plugin_projection_blocked',
     'model_not_offered', 'effort_not_offered', 'resume_unverified',
     'stale_state', 'model_catalog_unavailable', 'model_catalog_fallback', 'model_catalog_stale',
+    'model_alias_unverified',
   ] as const)('carries the guard refusal %s', (refusal) => {
     const plan = resolveLaunchPlan(TRANSITION_RECORD, settings(), { managedAdmission: { admitted: false, refusal } });
     expect(plan.refusal).toBe(refusal);
