@@ -93,7 +93,7 @@ function validateEntries(entries, path, errors) {
       errors.push(`${at}.canonicalModelId must agree with modelFamily and modelVersion`);
     }
 
-    const tuple = JSON.stringify([provider, canonicalModelId, effort, harness]);
+    const tuple = JSON.stringify([provider, canonical?.modelBase, effort, harness]);
     if (tuples.has(tuple)) errors.push(`${at} duplicates a provider/model/effort/harness tuple`);
     tuples.add(tuple);
 
@@ -107,8 +107,11 @@ function validateEntries(entries, path, errors) {
       if (!identity || BARE_CLAUDE_ALIAS.test(identity.modelBase) || (identity.embeddedEffort && identity.embeddedEffort !== effort)) {
         errors.push(`${at}.aliases contains an invalid model alias`);
       }
-      if (seen.has(alias)) errors.push(`${at}.aliases contains a duplicate alias`);
-      seen.add(alias);
+      if (typeof alias === 'string') {
+        const spelling = alias.toLowerCase();
+        if (seen.has(spelling)) errors.push(`${at}.aliases contains a duplicate alias`);
+        seen.add(spelling);
+      }
     }
     if (!canonical || typeof canonicalModelId !== 'string') return;
     for (const alias of [canonicalModelId, ...entry.aliases]) {
@@ -116,8 +119,8 @@ function validateEntries(entries, path, errors) {
       if (!identity) continue;
       const key = JSON.stringify([provider, effort, identity.modelBase]);
       const previous = aliases.get(key);
-      if (previous !== undefined && previous !== canonicalModelId) errors.push(`${at} has a conflicting alias: ${alias}`);
-      aliases.set(key, canonicalModelId);
+      if (previous !== undefined && previous !== canonical.modelBase) errors.push(`${at} has a conflicting alias: ${alias}`);
+      aliases.set(key, canonical.modelBase);
     }
   });
 }

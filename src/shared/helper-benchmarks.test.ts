@@ -45,7 +45,7 @@ describe('benchmark catalog validation', () => {
     [{ sourceUrl: 'https:///' }, 'sourceUrl'],
     [{ provider: 'unregistered-cli' }, 'provider'],
     [{ aliases: ['opus'] }, 'aliases'],
-    [{ aliases: ['claude-opus-5.5', 'claude-opus-5.5'] }, 'aliases'],
+    [{ aliases: ['claude-opus-5.5', 'CLAUDE-OPUS-5.5'] }, 'duplicate alias'],
   ] as const)('rejects invalid entry fields %o', (change, field) => {
     const entries = [{ ...terminal.entries[0], ...change }, ...terminal.entries.slice(1)];
     const result = validateBenchmarkCatalog({ ...rawCatalog, benchmarks: [{ ...terminal, entries }] });
@@ -78,6 +78,16 @@ describe('benchmark catalog validation', () => {
       expect(result.ok).toBe(false);
       if (result.ok === false) expect(result.errors.join('\n')).toContain(error);
     }
+  });
+
+  it('rejects equivalent canonical IDs for the same provider, effort, and harness without aliases', () => {
+    const entry = { ...terminal.entries.find(({ canonicalModelId }) => canonicalModelId === 'claude-opus-5.5')!, aliases: [] };
+    const equivalent = { ...entry, canonicalModelId: 'CLAUDE_OPUS_5_5' };
+    const validate = (entries: BenchmarkEntry[]) => validateBenchmarkCatalog({ ...rawCatalog, benchmarks: [{ ...terminal, entries }] });
+    const result = validate([entry, equivalent]);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.errors.join('\n')).toContain('duplicates a provider/model/effort/harness tuple');
+    expect(validate([entry, { ...equivalent, harness: 'Another harness' }]).ok).toBe(true);
   });
 });
 
@@ -119,9 +129,17 @@ describe('structured benchmark matching', () => {
     [terminal, 'antigravity-cli', 'gemini-4-neon-xhigh', null, 'alias', 61.2],
     [terminal, 'antigravity-cli', 'gemini-4-carbon-high', null, 'alias', 64.5],
     [terminal, 'antigravity-cli', 'gemini-4-hydrogen-high', null, 'alias', 56.4],
-    [swe, 'claude-code', 'claude-opus-4.6', 'high', 'alias', 76.8],
   ] as const)('matches %s / %s / %s', (benchmark, provider, model, effort, kind, successRatePct) => {
     expect(matchPresetBenchmark({ provider, model, effort }, benchmark)).toMatchObject({ kind, entry: { successRatePct } });
+  });
+
+  it.each(['opus', 'sonnet'])('keeps the SWE-bench Claude %s 4.5 score on the matching version', (family) => {
+    const input = { provider: 'claude-code', model: `claude-${family}-4-5`, effort: 'high' };
+    expect(matchPresetBenchmark(input, swe)).toMatchObject({ kind: 'alias', entry: { canonicalModelId: `claude-${family}-4.5` } });
+    for (const version of ['4.6', '4-6']) {
+      expect(matchPresetBenchmark({ ...input, model: `claude-${family}-${version}` }, swe))
+        .toMatchObject({ kind: 'unbenchmarked', reason: 'model_not_in_benchmark' });
+    }
   });
 
   it.each(['opus', 'default'])('uses a live versioned resolution for %s', (model) => {
@@ -236,45 +254,64 @@ describe('Pareto preset analytics', () => {
   const gravity = provider('antigravity-cli', null, estimated, null);
 
   it('computes the cross-provider Medium gap from exact observations', () => {
-    const view = buildParetoView({ providers: [codex, claude], benchmark });
+    const view = buildParetoView({ providers: [codex, claude, gravity], benchmark });
     expect(tierComparisons(view, 'medium', 'codex-cli')).toEqual([
-      { provider: 'codex-cli', costRatio: 1, successDeltaPp: 0 },
-      { provider: 'claude-code', costRatio: 13.87 / 1.002, successDeltaPp: 76.3 - 60.001 },
+      { provider: 'codex-cli', costRatio: 1, successDeltaPp: 0, sameHarness: true, sameCostBasis: true },
+      { provider: 'claude-code', costRatio: 13.87 / 1.002, successDeltaPp: 76.3 - 60.001, sameHarness: false, sameCostBasis: true },
+      { provider: 'antigravity-cli', costRatio: 0.02 / 1.002, successDeltaPp: 99 - 60.001, sameHarness: true, sameCostBasis: false },
     ]);
-    expect(tierComparisons(view, 'hard', 'codex-cli')[1]).toEqual({ provider: 'claude-code', costRatio: null, successDeltaPp: null });
+    expect(tierComparisons(view, 'hard', 'codex-cli')[1]).toEqual({
+      provider: 'claude-code', costRatio: null, successDeltaPp: null, sameHarness: false, sameCostBasis: false,
+    });
     expect(view.scoreDomain).toEqual({ min: 0, max: 100 });
-    expect(view.costDomain).toEqual({ min: 1.001, max: 13.87, hasZeroCost: false });
+    expect(view.costDomain).toEqual({ min: 0.02, max: 13.87, hasZeroCost: false });
   });
 
   it('distinguishes flat and downward expensive steps before display rounding', () => {
     const [view] = buildParetoView({ providers: [codex], benchmark }).providers;
-    expect(view.segments.map(({ from, to, regression, regressionReason }) => [from.tier, to.tier, regression, regressionReason])).toEqual([
-      ['minimum', 'easy', false, null],
-      ['easy', 'medium', true, 'flat'],
-      ['medium', 'hard', true, 'downward'],
-      ['hard', 'maximum', false, null],
+    expect(view.segments.map(({ from, to, comparable, regression, regressionReason }) => [from.tier, to.tier, comparable, regression, regressionReason])).toEqual([
+      ['minimum', 'easy', true, false, null],
+      ['easy', 'medium', true, true, 'flat'],
+      ['medium', 'hard', true, true, 'downward'],
+      ['hard', 'maximum', true, false, null],
     ]);
   });
 
-  it('identifies strict domination and excludes incompatible cost bases', () => {
-    const view = buildParetoView({ providers: [codex, claude, gravity], benchmark });
+  it('identifies strict domination across compatible providers and within a provider', () => {
+    const slow = { ...expensive, harness: hard.harness, successRatePct: 60.0008, costUsdPerTask: 1.004 };
+    const view = buildParetoView({ providers: [codex, claude], benchmark: { ...benchmark, entries: [easy, medium, hard, slow] } });
     expect(view.dominations).toContainEqual({
       dominated: { provider: 'codex-cli', tier: 'hard' },
       dominating: { provider: 'codex-cli', tier: 'easy' },
       sameProvider: true,
       sameHarness: true,
     });
-    expect(view.dominations.some(({ dominating }) => dominating.provider === 'antigravity-cli')).toBe(false);
     expect(view.dominations.some(({ dominating, dominated }) => dominating.tier === 'easy' && dominated.tier === 'minimum')).toBe(false);
 
-    const slow = { ...expensive, successRatePct: 60, costUsdPerTask: 1.004 };
-    const cross = buildParetoView({ providers: [codex, claude], benchmark: { ...benchmark, entries: [easy, medium, hard, slow] } });
-    expect(cross.dominations).toContainEqual({
+    expect(view.dominations).toContainEqual({
       dominated: { provider: 'claude-code', tier: 'medium' },
       dominating: { provider: 'codex-cli', tier: 'hard' },
       sameProvider: false,
-      sameHarness: false,
+      sameHarness: true,
     });
+  });
+
+  it.each([
+    ['harness', { harness: 'Different harness' }],
+    ['cost basis', { costBasis: 'estimated-api-equivalent' }],
+  ] as const)('draws incompatible %s segments without flagging regression or domination', (_dimension, change) => {
+    const incompatible = { ...medium, ...change };
+    const crossProvider = { ...incompatible, provider: 'claude-code' as const };
+    const view = buildParetoView({
+      providers: [codex, provider('claude-code', null, crossProvider, null)],
+      benchmark: { ...benchmark, entries: [easy, incompatible, crossProvider] },
+    });
+    expect(view.providers[0].segments).toContainEqual(expect.objectContaining({
+      from: expect.objectContaining({ tier: 'easy' }),
+      to: expect.objectContaining({ tier: 'medium' }),
+      comparable: false, regression: false, regressionReason: null,
+    }));
+    expect(view.dominations).toEqual([]);
   });
 
   it('recognizes an undominated step with higher cost and higher success', () => {
@@ -314,6 +351,26 @@ describe('Pareto preset analytics', () => {
     expect(reset.points.slice(0, 2).map(({ effectiveModel, pending, stale }) => [effectiveModel, pending, stale]))
       .toEqual([[easy.canonicalModelId, true, false], [easy.canonicalModelId, true, false]]);
     expect(reset.points[0]).toMatchObject({ follows: 'easy', savedModel: higher.canonicalModelId });
+  });
+
+  it('propagates unavailable built-ins to both follow-linked tiers during reset previews', () => {
+    const cells = {
+      ...codex.cells,
+      easy: { ...codex.cells.easy, custom: codex.cells.easy.effective, builtinAvailable: false },
+      hard: { ...codex.cells.hard, custom: codex.cells.hard.effective, builtinAvailable: false },
+    };
+    const view = buildParetoView({
+      providers: [{ ...codex, cells }],
+      benchmark,
+      preview: { 'codex-cli': { easy: null, hard: null } },
+    }).providers[0];
+    expect(view.points.filter(({ tier }) => tier !== 'medium')).toMatchObject([
+      { tier: 'minimum', follows: 'easy', effectiveModel: null, stale: true, pending: true, plottable: false },
+      { tier: 'easy', effectiveModel: null, stale: true, pending: true, plottable: false },
+      { tier: 'hard', effectiveModel: null, stale: true, pending: true, plottable: false },
+      { tier: 'maximum', follows: 'hard', effectiveModel: null, stale: true, pending: true, plottable: false },
+    ]);
+    expect(view.points[2]).toMatchObject({ tier: 'medium', pending: false, plottable: true });
   });
 
   it('breaks segments at a missing cell and reports partial and empty coverage', () => {
@@ -359,10 +416,12 @@ describe('Pareto preset analytics', () => {
     const view = buildParetoView({ providers, benchmark: { ...benchmark, entries: [easy, zero, hard, noCost, noScore] } });
     expect(view.costDomain).toEqual({ min: 0, max: 1.003, hasZeroCost: true });
     expect(tierComparisons(view, 'medium', 'codex-cli')).toEqual([
-      { provider: 'codex-cli', costRatio: null, successDeltaPp: 0 },
-      { provider: 'copilot-cli', costRatio: null, successDeltaPp: 61 - 60.001 },
-      { provider: 'claude-code', costRatio: null, successDeltaPp: null },
+      { provider: 'codex-cli', costRatio: null, successDeltaPp: 0, sameHarness: true, sameCostBasis: true },
+      { provider: 'copilot-cli', costRatio: null, successDeltaPp: 61 - 60.001, sameHarness: true, sameCostBasis: false },
+      { provider: 'claude-code', costRatio: null, successDeltaPp: null, sameHarness: true, sameCostBasis: true },
     ]);
-    expect(tierComparisons(view, 'medium', 'claude-code')[0]).toEqual({ provider: 'codex-cli', costRatio: 0, successDeltaPp: null });
+    expect(tierComparisons(view, 'medium', 'claude-code')[0]).toEqual({
+      provider: 'codex-cli', costRatio: 0, successDeltaPp: null, sameHarness: true, sameCostBasis: true,
+    });
   });
 });

@@ -148,7 +148,7 @@ function validateEntries(entries: unknown[], path: string, errors: string[]): vo
       errors.push(`${at}.canonicalModelId must agree with modelFamily and modelVersion`);
     }
 
-    const tuple = JSON.stringify([provider, canonicalModelId, effort, harness]);
+    const tuple = JSON.stringify([provider, canonical?.modelBase, effort, harness]);
     if (tuples.has(tuple)) errors.push(`${at} duplicates a provider/model/effort/harness tuple`);
     tuples.add(tuple);
 
@@ -156,14 +156,17 @@ function validateEntries(entries: unknown[], path: string, errors: string[]): vo
       errors.push(`${at}.aliases must be an array`);
       return;
     }
-    const seen = new Set<unknown>();
+    const seen = new Set<string>();
     for (const alias of entry.aliases) {
       const identity = typeof alias === 'string' ? parseStructuredModelIdentity(alias) : null;
       if (!identity || BARE_CLAUDE_ALIAS.test(identity.modelBase) || (identity.embeddedEffort && identity.embeddedEffort !== effort)) {
         errors.push(`${at}.aliases contains an invalid model alias`);
       }
-      if (seen.has(alias)) errors.push(`${at}.aliases contains a duplicate alias`);
-      seen.add(alias);
+      if (typeof alias === 'string') {
+        const spelling = alias.toLowerCase();
+        if (seen.has(spelling)) errors.push(`${at}.aliases contains a duplicate alias`);
+        seen.add(spelling);
+      }
     }
     if (!canonical || typeof canonicalModelId !== 'string') return;
     for (const alias of [canonicalModelId, ...entry.aliases]) {
@@ -171,8 +174,8 @@ function validateEntries(entries: unknown[], path: string, errors: string[]): vo
       if (!identity) continue;
       const key = JSON.stringify([provider, effort, identity.modelBase]);
       const previous = aliases.get(key);
-      if (previous !== undefined && previous !== canonicalModelId) errors.push(`${at} has a conflicting alias: ${alias}`);
-      aliases.set(key, canonicalModelId);
+      if (previous !== undefined && previous !== canonical.modelBase) errors.push(`${at} has a conflicting alias: ${alias}`);
+      aliases.set(key, canonical.modelBase);
     }
   });
 }
@@ -239,10 +242,6 @@ export type BenchmarkMatchResult =
   | { kind: MatchKind; entry: BenchmarkEntry; plottable: false; unplottableReason: MissingObservation }
   | { kind: MatchKind; entry: PlottableEntry; plottable: true };
 
-function isPlottable(entry: BenchmarkEntry): entry is PlottableEntry {
-  return entry.costUsdPerTask !== null && entry.successRatePct !== null;
-}
-
 export function matchPresetBenchmark(input: BenchmarkMatchInput, benchmark: BenchmarkDataset): BenchmarkMatchResult {
   const unmatched = (reason: UnbenchmarkedReason): BenchmarkMatchResult => ({ kind: 'unbenchmarked', reason, entry: null, plottable: false });
   const provider = providerDescriptor(input.provider);
@@ -273,8 +272,11 @@ export function matchPresetBenchmark(input: BenchmarkMatchInput, benchmark: Benc
 
   const entry = effortMatches[0];
   const kind = effort === null ? 'effort-default' : selection === entry.canonicalModelId ? 'exact' : 'alias';
-  if (isPlottable(entry)) return { kind, entry, plottable: true };
-  return { kind, entry, plottable: false, unplottableReason: entry.successRatePct === null ? 'missing_metric' : 'missing_cost' };
+  const { successRatePct, costUsdPerTask } = entry;
+  if (successRatePct !== null && costUsdPerTask !== null) {
+    return { kind, entry: { ...entry, successRatePct, costUsdPerTask }, plottable: true };
+  }
+  return { kind, entry, plottable: false, unplottableReason: successRatePct === null ? 'missing_metric' : 'missing_cost' };
 }
 
 type ParetoPresetCell = PresetCell & { readonly resolvedId?: string | null };
@@ -283,6 +285,7 @@ export interface ParetoCellInput extends Pick<PresetCellView, 'state' | 'follows
   readonly effective: ParetoPresetCell | null;
   readonly custom: PresetCell | null;
   readonly builtin: ParetoPresetCell;
+  readonly builtinAvailable?: boolean;
 }
 
 export interface ParetoProviderInput {
@@ -321,6 +324,7 @@ interface TierReference {
 export interface ParetoSegment {
   from: ParetoPoint;
   to: ParetoPoint;
+  comparable: boolean;
   regression: boolean;
   regressionReason: 'flat' | 'downward' | null;
 }
@@ -385,12 +389,19 @@ function previewCell(
       effective: followed.effective,
       follows,
       pending: true,
-      stale: edit !== null && saved.custom ? saved.state === 'stale' : followed.stale,
+      stale: followed.stale || (edit !== null && saved.custom !== null && saved.state === 'stale'),
     };
   }
 
-  if (edit === null && saved.custom) return { effective: saved.builtin, follows, pending: true, stale: false };
+  if (edit === null && saved.custom) {
+    const stale = saved.builtinAvailable === false;
+    return { effective: stale ? null : saved.builtin, follows, pending: true, stale };
+  }
   return { effective: saved.effective, follows, pending: edit === null, stale: saved.state === 'stale' };
+}
+
+function areComparable(a: BenchmarkEntry, b: BenchmarkEntry): boolean {
+  return a.harness === b.harness && a.costBasis === b.costBasis;
 }
 
 function providerView(
@@ -434,9 +445,10 @@ function providerView(
     const from = points[index - 1];
     if (!from?.match.plottable) return;
     const previous = from.match.entry;
-    const regression = costUsdPerTask > previous.costUsdPerTask && successRatePct <= previous.successRatePct;
+    const comparable = areComparable(previous, point.match.entry);
+    const regression = comparable && costUsdPerTask > previous.costUsdPerTask && successRatePct <= previous.successRatePct;
     const regressionReason = regression ? (successRatePct === previous.successRatePct ? 'flat' : 'downward') : null;
-    segments.push({ from, to: point, regression, regressionReason });
+    segments.push({ from, to: point, comparable, regression, regressionReason });
   });
 
   return { provider, points, coverage, segments, coincidentGroups: [...groups.values()].filter((group) => group.tiers.length > 1) };
@@ -450,13 +462,13 @@ export function buildParetoView({ providers, benchmark, preview }: BuildParetoVi
   const dominations: ParetoDomination[] = [];
   for (const { ref: dominated, entry } of observations) {
     for (const { ref: dominating, entry: other } of observations) {
-      if (other.costBasis === entry.costBasis
+      if (areComparable(other, entry)
         && other.costUsdPerTask <= entry.costUsdPerTask && other.successRatePct >= entry.successRatePct
         && (other.costUsdPerTask < entry.costUsdPerTask || other.successRatePct > entry.successRatePct)) {
         dominations.push({
           dominated, dominating,
           sameProvider: dominated.provider === dominating.provider,
-          sameHarness: entry.harness === other.harness,
+          sameHarness: true,
         });
       }
     }
@@ -476,6 +488,8 @@ export interface ParetoTierComparison {
   provider: string;
   costRatio: number | null;
   successDeltaPp: number | null;
+  sameHarness: boolean;
+  sameCostBasis: boolean;
 }
 
 export function tierComparisons(view: ParetoView, tier: AutoLevel, baselineProvider: string): ParetoTierComparison[] {
@@ -491,6 +505,8 @@ export function tierComparisons(view: ParetoView, tier: AutoLevel, baselineProvi
       provider,
       costRatio: baseCost !== null && baseCost > 0 && cost !== null ? cost / baseCost : null,
       successDeltaPp: baseScore !== null && score !== null ? score - baseScore : null,
+      sameHarness: !!baseline && !!entry && baseline.harness === entry.harness,
+      sameCostBasis: !!baseline && !!entry && baseline.costBasis === entry.costBasis,
     };
   });
 }

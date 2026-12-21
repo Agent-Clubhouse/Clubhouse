@@ -19,9 +19,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gemini",
           "modelVersion": "4-neon",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher.",
           "provider": "antigravity-cli",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 46.2,
           "uncertaintyPct": null
         },
@@ -38,9 +38,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-fable",
           "modelVersion": "5.2",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher.",
           "provider": "claude-code",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 50.2,
           "uncertaintyPct": null
         },
@@ -57,9 +57,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-opus",
           "modelVersion": "5.5",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher.",
           "provider": "claude-code",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 47.3,
           "uncertaintyPct": null
         },
@@ -76,9 +76,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-opus",
           "modelVersion": "5.6",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher. The score comes from the Devin CLI reference harness.",
           "provider": "claude-code",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 57.6,
           "uncertaintyPct": null
         },
@@ -95,9 +95,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-sonnet",
           "modelVersion": "5.6",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher. The score comes from the Devin CLI reference harness.",
           "provider": "claude-code",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 52.1,
           "uncertaintyPct": null
         },
@@ -113,9 +113,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.2-sol",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher.",
           "provider": "codex-cli",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 43.8,
           "uncertaintyPct": null
         },
@@ -131,9 +131,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.3-astra",
-          "notes": "",
+          "notes": "Supplied FrontierCode 2.0 snapshot. The source URL identifies the publisher. API-equivalent cost is unavailable.",
           "provider": "codex-cli",
-          "sourceUrl": "https://cognition.ai",
+          "sourceUrl": "https://cognition.ai/",
           "successRatePct": 44.1,
           "uncertaintyPct": null
         }
@@ -147,11 +147,11 @@
       "sources": [
         {
           "label": "Cognition / Devin",
-          "url": "https://cognition.ai"
+          "url": "https://cognition.ai/"
         },
         {
           "label": "BenchLM",
-          "url": "https://benchlm.ai"
+          "url": "https://benchlm.ai/"
         }
       ],
       "taskCount": 132,
@@ -175,17 +175,15 @@
           "isDefaultEffort": false,
           "modelFamily": "gemini",
           "modelVersion": "3-flash",
-          "notes": "",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness.",
           "provider": "antigravity-cli",
-          "sourceUrl": "https://www.swebench.com",
+          "sourceUrl": "https://www.swebench.com/",
           "successRatePct": 75.8,
           "uncertaintyPct": null
         },
         {
           "aliases": [
-            "claude-opus-4-5",
-            "claude-opus-4-6",
-            "claude-opus-4.6"
+            "claude-opus-4-5"
           ],
           "canonicalModelId": "claude-opus-4.5",
           "costBasis": "estimated-api-equivalent",
@@ -195,17 +193,15 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-opus",
           "modelVersion": "4.5",
-          "notes": "The 4.6 aliases map to this 4.5 reference evaluation.",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness. API-equivalent cost is an estimate.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.swebench.com",
+          "sourceUrl": "https://www.swebench.com/",
           "successRatePct": 76.8,
           "uncertaintyPct": null
         },
         {
           "aliases": [
-            "claude-sonnet-4-5",
-            "claude-sonnet-4-6",
-            "claude-sonnet-4.6"
+            "claude-sonnet-4-5"
           ],
           "canonicalModelId": "claude-sonnet-4.5",
           "costBasis": "unavailable",
@@ -215,9 +211,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-sonnet",
           "modelVersion": "4.5",
-          "notes": "The 4.6 aliases map to this 4.5 reference evaluation.",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness. API-equivalent cost is unavailable.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.swebench.com",
+          "sourceUrl": "https://www.swebench.com/",
           "successRatePct": 71.4,
           "uncertaintyPct": null
         },
@@ -233,9 +229,9 @@
           "isDefaultEffort": true,
           "modelFamily": "gpt",
           "modelVersion": "5.2",
-          "notes": "",
+          "notes": "Supplied SWE-bench Verified leaderboard snapshot using the mini-SWE-agent bash-only reference harness.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.swebench.com",
+          "sourceUrl": "https://www.swebench.com/",
           "successRatePct": 72.8,
           "uncertaintyPct": null
         }
@@ -249,7 +245,7 @@
       "sources": [
         {
           "label": "SWE-bench Official Leaderboard",
-          "url": "https://www.swebench.com"
+          "url": "https://www.swebench.com/"
         }
       ],
       "taskCount": 500,
@@ -273,9 +269,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gemini",
           "modelVersion": "4-carbon",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot.",
           "provider": "antigravity-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 64.5,
           "uncertaintyPct": 3.2
         },
@@ -291,9 +287,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gemini",
           "modelVersion": "4-hydrogen",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot.",
           "provider": "antigravity-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 56.4,
           "uncertaintyPct": 3
         },
@@ -309,9 +305,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gemini",
           "modelVersion": "4-neon",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "antigravity-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 61.2,
           "uncertaintyPct": 2.8
         },
@@ -328,9 +324,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-fable",
           "modelVersion": "5.2",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 65.8,
           "uncertaintyPct": 2.8
         },
@@ -347,9 +343,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-haiku",
           "modelVersion": "5.5",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is unavailable.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 33.3,
           "uncertaintyPct": null
         },
@@ -366,9 +362,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-opus",
           "modelVersion": "5.5",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 65.8,
           "uncertaintyPct": 3.1
         },
@@ -385,9 +381,9 @@
           "isDefaultEffort": false,
           "modelFamily": "claude-sonnet",
           "modelVersion": "5.5",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot.",
           "provider": "claude-code",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 63.9,
           "uncertaintyPct": 3
         },
@@ -403,9 +399,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.1-sol",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 60.9,
           "uncertaintyPct": 3
         },
@@ -421,9 +417,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.1-terra",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 53.3,
           "uncertaintyPct": 3.1
         },
@@ -439,9 +435,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.2-astra",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 62.1,
           "uncertaintyPct": 2.3
         },
@@ -457,9 +453,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.2-sol",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 61.5,
           "uncertaintyPct": 2.8
         },
@@ -475,9 +471,9 @@
           "isDefaultEffort": false,
           "modelFamily": "gpt",
           "modelVersion": "6.3-astra",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is an estimate.",
           "provider": "codex-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 68.2,
           "uncertaintyPct": 2.1
         },
@@ -493,9 +489,9 @@
           "isDefaultEffort": false,
           "modelFamily": "copilot",
           "modelVersion": "fusion",
-          "notes": "",
+          "notes": "Supplied Terminal-Bench 4.1 leaderboard snapshot. API-equivalent cost is unavailable.",
           "provider": "copilot-cli",
-          "sourceUrl": "https://www.tbench.ai",
+          "sourceUrl": "https://www.tbench.ai/leaderboard",
           "successRatePct": 71.2,
           "uncertaintyPct": 2.9
         }
@@ -509,11 +505,11 @@
       "sources": [
         {
           "label": "Terminal-Bench Leaderboard",
-          "url": "https://www.tbench.ai"
+          "url": "https://www.tbench.ai/leaderboard"
         },
         {
           "label": "Vals AI Benchmark",
-          "url": "https://www.vals.ai"
+          "url": "https://www.vals.ai/"
         }
       ],
       "taskCount": 66,
