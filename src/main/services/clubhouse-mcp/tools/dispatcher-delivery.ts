@@ -27,6 +27,8 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
+import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { deliverToAgent } from '../../deliver-to-agent';
 import * as agentSystem from '../../agent-system';
 import { resolveRuntimeMode } from '../../chat-runtime-settings';
 import { resolveChatDriver } from '../../agent-runtime/chat-drivers';
@@ -365,14 +367,24 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     idleStarts.delete(inboxId);
     let queued = false;
     const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
-    const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
-      taskId: req.taskId, submit: req.submit, routed: req.routed,
-      ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
-      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
-      ...(req.queueRemoteNews && runtime.kind === 'chat' && { delivery: 'queued' }),
-      ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+    const outcome = await deliverToAgent(runtime, req.text, {
+      asleep: 'refuse', busy: 'send',
+      ...(!req.fromAction || req.admission ? { beforeInput } : {}),
+      options: {
+        taskId: req.taskId, submit: req.submit, routed: req.routed,
+        ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+        source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
+        ...(req.queueRemoteNews && runtime.kind === 'chat' && { delivery: 'queued' }),
+        ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+      },
     });
+    // Keep stopping at the caller's existing error boundary; admission/restart
+    // holds remain owned by this module, never by the shared delivery attempt.
+    if (outcome.outcome === 'stopping') throw new AgentStoppingError(inboxId);
+    if (outcome.outcome === 'refused') return { delivered: false, text: `${req.targetName}'s runtime does not support input.` };
+    if (outcome.outcome !== 'sent') throw new Error(`Unexpected Dispatcher delivery outcome: ${outcome.outcome}`);
     queued = true;
+    const sent = outcome.result;
     return {
       delivered: true,
       woke: false,
@@ -459,13 +471,23 @@ async function deliver(inboxId: string, req: DispatcherDeliveryRequest, heldForR
     idleStarts.delete(inboxId);
     let queued = false;
     const beforeInput = () => { if (heldForRestart || queued) releaseAdmission(); else if (req.admission && !req.admission()) throw new Error('The controller connection was revoked before delivery.'); };
-    const sent = await runtime.sendMessage(req.text, { ...(!req.fromAction || req.admission ? { beforeInput } : {}),
-      taskId: req.taskId, submit: req.submit, routed: req.routed,
-      ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
-      source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
-      ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+    const outcome = await deliverToAgent(runtime, req.text, {
+      asleep: 'refuse', busy: 'send',
+      ...(!req.fromAction || req.admission ? { beforeInput } : {}),
+      options: {
+        taskId: req.taskId, submit: req.submit, routed: req.routed,
+        ...(req.messageOptions && { delivery: 'queued', ...req.messageOptions }),
+        source: req.messageOptions?.source ?? (req.messageOptions ? 'action' : 'mcp'),
+        ...(heldForRestart && runtime.kind === 'chat' && { delivery: 'queued', clientQueue: true, restartQueue: true }),
+      },
     });
+    // Keep stopping at the caller's existing error boundary; admission/restart
+    // holds remain owned by this module, never by the shared delivery attempt.
+    if (outcome.outcome === 'stopping') throw new AgentStoppingError(inboxId);
+    if (outcome.outcome === 'refused') return { delivered: false, text: `${req.targetName}'s runtime does not support input.` };
+    if (outcome.outcome !== 'sent') throw new Error(`Unexpected Dispatcher delivery outcome: ${outcome.outcome}`);
     queued = true;
+    const sent = outcome.result;
     return {
       delivered: true,
       woke: coldStarted || status === 'running',
