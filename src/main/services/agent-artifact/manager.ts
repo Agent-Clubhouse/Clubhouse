@@ -144,9 +144,9 @@ export class AgentArtifactManager {
     for (const old of [...this.views.values()]) if (old.owner === owner && old.identity.artifactId === artifactId) await this.close(owner, old.id);
     const store = this.store(identity), mountedClear = store.clearGeneration, id = randomUUID(), entries: Array<{ name: string; bytes: Uint8Array }> = [];
     for (const entry of manifest.entries) {
-      const parts: Buffer[] = [];
-      for (let offset = 0; offset < entry.bytes; offset += CAPS.chunkBytes) parts.push(this.snapshots.read(identity, version, entry.name, offset));
-      entries.push({ name: entry.name, bytes: Buffer.concat(parts) });
+      const resource = this.snapshots.openResource(identity, version, entry.name);
+      try { entries.push({ name: entry.name, bytes: resource.read(0, CAPS.snapshotBytes) }); }
+      finally { resource.close(); }
     }
     const sandbox = await openAgentArtifactSandbox({ owner, binding: { ...identity, immutableVersion: String(version), clearGeneration: store.clearGeneration }, entries, preload: this.preload,
       operate: async operation => {

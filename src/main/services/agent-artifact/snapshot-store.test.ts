@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentArtifactSnapshotStore, artifactRelativeName } from './snapshot-store';
 import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity } from '../../../shared/agent-artifact-types';
 const identity: AgentArtifactIdentity = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'artifact' };
@@ -62,6 +62,20 @@ describe.skipIf(process.platform === 'win32')('sealed snapshots on POSIX', () =>
     const full = await store.snapshot(admit(), 'site', 'At cap'); expect(full.bytes).toBe(CAPS.snapshotBytes);
     fs.appendFileSync(file, 'x');
     await expect(store.snapshot(admit(), 'site', 'Over cap')).rejects.toThrow(); expect(store.versions(identity)).toHaveLength(1);
+  });
+  it('verifies a multi-chunk resource once and slices immutable bytes without more filesystem reads', async () => {
+    const body = Buffer.alloc(CAPS.chunkBytes * 3 + 7, 65);
+    fs.writeFileSync(path.join(worktree, 'site/body.json'), body);
+    await store.snapshot(admit(), 'site', 'Chunks');
+    const reads = vi.spyOn(fs, 'readSync');
+    try {
+      const resource = store.openResource(identity, 1, 'body.json'), verifiedReads = reads.mock.calls.length, chunks: Buffer[] = [];
+      expect(reads.mock.calls.filter(call => (call[1] as Buffer).length === body.length)).toHaveLength(1);
+      for (let offset = 0; offset < body.length; offset += CAPS.chunkBytes) chunks.push(resource.read(offset, CAPS.chunkBytes));
+      expect(Buffer.concat(chunks)).toEqual(body); expect(reads).toHaveBeenCalledTimes(verifiedReads);
+      chunks[0].fill(0); expect(resource.read(0, 1)[0]).toBe(65);
+      resource.close(); expect(() => resource.read(0, 1)).toThrow('retired');
+    } finally { reads.mockRestore(); }
   });
   it('aborts source mutations and ancestor swaps across copy awaits', async () => {
     let changed = false;

@@ -66,6 +66,14 @@ describe('helpers', () => {
 });
 
 describe('REST route templates', () => {
+  it.each(['capabilities', 'manifest', 'chunk', 'data', 'subscribe'])('catalogs the fixed artifact %s route without target identity', async operation => {
+    const { annexHttpRoutes } = await import('../services/annex-server');
+    const route = annexHttpRoutes().find(row => row.method === 'POST' && row.pattern.test(`/api/v1/agents/agent-private/agent-artifacts/artifact-private/${operation}`));
+    expect(route).toBeDefined();
+    const template = routeTemplate(route!.method, route!.pattern);
+    expect(template).toBe(`POST /api/v1/agents/:id/agent-artifacts/:id/${operation}`);
+    expect(getAttributeSpec('clubhouse.annex.route')?.values).toContain(template);
+  });
   it.each([
     ['GET', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))$/, 'GET /api/v1/projects/:id/agents/:id/managed-mcps/:part'],
     ['POST', /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-mcps\/(?:new|parts\/([^/?]+))\/reviews$/, 'POST /api/v1/projects/:id/agents/:id/managed-mcps/:part/reviews'],

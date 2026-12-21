@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'crypto';
 import { AgentArtifactAnnexHost, AgentArtifactAnnexProxy, AgentArtifactChunkReceiver, AGENT_ARTIFACTS_CAPABILITY, negotiateAgentArtifacts } from './annex';
 import { AgentArtifactDataStore } from './data-store';
@@ -7,13 +7,15 @@ import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactVersion } from '../../..
 const bytes = Buffer.from('hello');
 const manifest = (): AgentArtifactVersion => ({ hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'artifact', version: 1, title: 'Preview', createdAt: 1, bytes: bytes.length,
   digest: 'a'.repeat(64), entries: [{ name: 'index.html', blob: 'a.blob', bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
+let fixtureSequence = 0;
 function fixture() {
   let live = true; const store = new AgentArtifactDataStore(), version = manifest();
   const current = () => { if (!live) throw new Error('agent-artifact:retired'); };
-  const manager = { remoteIdentity: () => { current(); return version; }, remoteAdmission: () => ({ identity: version, current }), store: () => store, snapshots: { versions: () => [version], read: (_identity: unknown, _version: unknown, _name: unknown, offset: number, maximum: number) => bytes.subarray(offset, offset + maximum) } } as unknown as AgentArtifactManager;
-  const host = new AgentArtifactAnnexHost(manager), authority = { owner: 'peer:pair', current, leaseCurrent: current };
+  const openResource = vi.fn(() => ({ byteLength: bytes.length, read: (offset: number, maximum: number) => Buffer.from(bytes.subarray(offset, offset + maximum)), close: vi.fn() }));
+  const manager = { remoteIdentity: () => { current(); return version; }, remoteAdmission: () => ({ identity: version, current }), store: () => store, snapshots: { versions: () => [version], openResource } } as unknown as AgentArtifactManager;
+  const host = new AgentArtifactAnnexHost(manager), authority = { owner: `peer:pair:${++fixtureSequence}`, current, leaseCurrent: current, linkLive: () => live };
   const admission = (host.dispatch('agent', 'artifact', 'capabilities', {}, authority) as { admission: string }).admission;
-  return { host, admission, store, current, revoke: () => { live = false; }, authority };
+  return { host, admission, store, openResource, current, revoke: () => { live = false; }, authority };
 }
 describe('agentArtifacts v1', () => {
   it('fails closed for old peers and intersects all numeric caps', () => {
@@ -28,6 +30,64 @@ describe('agentArtifacts v1', () => {
     expect(Buffer.from(chunk.bytes, 'base64').toString()).toBe('hel'); expect(chunk.done).toBe(false);
     expect(() => host.dispatch('agent', 'artifact', 'chunk', { admission, transfer: begin.transfer, entry: 0, offset: 0 }, authority)).toThrow('chunk-order');
     expect(() => host.dispatch('agent', 'artifact', 'chunk', { admission, transfer: begin.transfer, entry: 0, offset: 3 }, authority)).toThrow('transfer');
+  });
+  it('reads/verifies each transfer resource once across multiple ordered chunks', () => {
+    const f = fixture(), capability = { ...AGENT_ARTIFACTS_CAPABILITY, caps: { ...CAPS, chunkBytes: 2 } };
+    const begin = f.host.dispatch('agent', 'artifact', 'manifest', { admission: f.admission, version: 1, capability }, f.authority) as { transfer: string };
+    const chunks: Buffer[] = [];
+    for (let offset = 0; offset < bytes.length; offset += 2) {
+      const chunk = f.host.dispatch('agent', 'artifact', 'chunk', { admission: f.admission, transfer: begin.transfer, entry: 0, offset }, f.authority) as { bytes: string };
+      chunks.push(Buffer.from(chunk.bytes, 'base64'));
+    }
+    expect(Buffer.concat(chunks)).toEqual(bytes); expect(f.openResource).toHaveBeenCalledTimes(1);
+    expect(f.openResource.mock.results[0].value.close).toHaveBeenCalledTimes(1);
+  });
+  it('binds subscriptions to their exact agent/artifact and admission without draining on mismatch', async () => {
+    const scopes = [
+      { agent: 'agent-a', artifact: 'artifact-a' },
+      { agent: 'agent-a', artifact: 'artifact-b' },
+      { agent: 'agent-b', artifact: 'artifact-a' },
+    ];
+    const stores = scopes.map(() => new AgentArtifactDataStore());
+    const scopeIndex = (agentId: string, artifactId: string) => scopes.findIndex(scope => scope.agent === agentId && scope.artifact === artifactId);
+    const manager = { remoteAdmission: (agentId: string, artifactId: string) => ({ identity: { ...manifest(), agentId, artifactId }, current: () => {} }),
+      store: (identity: AgentArtifactVersion) => stores[scopeIndex(identity.agentId, identity.artifactId)],
+    } as unknown as AgentArtifactManager;
+    const host = new AgentArtifactAnnexHost(manager), authority = { owner: `scoped-peer:${++fixtureSequence}`, current: () => {}, leaseCurrent: () => {}, linkLive: () => true };
+    const admissions = scopes.map(scope => (host.dispatch(scope.agent, scope.artifact, 'capabilities', {}, authority) as { admission: string }).admission);
+    const a = scopes[0];
+    const subscription = (host.dispatch(a.agent, a.artifact, 'subscribe', { admission: admissions[0], subscription: '', revision: 0 }, authority) as { subscription: string }).subscription;
+    // Keep revisions equal in every target so rejection must come from scope binding.
+    stores.forEach((store, index) => store.set(`key-${index}`, index)); await Promise.resolve();
+    for (let index = 1; index < scopes.length; index++) {
+      const scope = scopes[index];
+      expect(() => host.dispatch(scope.agent, scope.artifact, 'subscribe', { admission: admissions[index], subscription, revision: 0 }, authority)).toThrow('subscriber');
+    }
+    const secondAdmission = (host.dispatch(a.agent, a.artifact, 'capabilities', {}, authority) as { admission: string }).admission;
+    expect(() => host.dispatch(a.agent, a.artifact, 'subscribe', { admission: secondAdmission, subscription, revision: 0 }, authority)).toThrow('subscriber');
+    const poll = host.dispatch(a.agent, a.artifact, 'subscribe', { admission: admissions[0], subscription, revision: 0 }, authority) as { delta: { keys: Array<{ key: string }> } };
+    expect(poll.delta.keys.map(row => row.key)).toEqual(['key-0']);
+  });
+  it('retires L1 admissions, transfers and subscriptions on L2 while pairing/server/agent stay live', () => {
+    const f = fixture(); let generation = 1, requestLive = true;
+    const authority = (link: number) => ({ owner: f.authority.owner, leaseCurrent: () => {},
+      current: () => { if (!requestLive || generation !== link) throw new Error('agent-artifact:retired'); }, linkLive: () => generation === link,
+    });
+    const l1 = authority(1), admission = (f.host.dispatch('agent', 'artifact', 'capabilities', {}, l1) as { admission: string }).admission;
+    const transfer = (f.host.dispatch('agent', 'artifact', 'manifest', { admission, version: 1, capability: AGENT_ARTIFACTS_CAPABILITY }, l1) as { transfer: string }).transfer;
+    const subscription = (f.host.dispatch('agent', 'artifact', 'subscribe', { admission, subscription: '', revision: 0 }, l1) as { subscription: string }).subscription;
+    // Completing the original request must not retire the still-live L1 admission.
+    requestLive = false;
+    const completedL1 = { ...l1, current: () => {} };
+    expect(() => f.host.dispatch('agent', 'artifact', 'data', { admission, operation: { op: 'get', key: 'a' } }, completedL1)).not.toThrow();
+    generation = 2; requestLive = true; const l2 = authority(2);
+    expect(() => f.host.dispatch('agent', 'artifact', 'data', { admission, operation: { op: 'set', key: 'a', value: 1 } }, l2)).toThrow('retired');
+    expect(() => f.host.dispatch('agent', 'artifact', 'chunk', { admission, transfer, entry: 0, offset: 0 }, l2)).toThrow('retired');
+    expect(() => f.host.dispatch('agent', 'artifact', 'subscribe', { admission, subscription, revision: 0 }, l2)).toThrow('retired');
+    expect(f.store.get('a').exists).toBe(false);
+    const fresh = (f.host.dispatch('agent', 'artifact', 'capabilities', {}, l2) as { admission: string }).admission;
+    expect(() => f.host.dispatch('agent', 'artifact', 'chunk', { admission: fresh, transfer, entry: 0, offset: 0 }, l2)).toThrow('transfer');
+    expect(() => f.host.dispatch('agent', 'artifact', 'subscribe', { admission: fresh, subscription, revision: 0 }, l2)).toThrow('subscriber');
   });
   it('fences revocation and Clear across chunks and writes', () => {
     const f = fixture(), begin = f.host.dispatch('agent', 'artifact', 'manifest', { admission: f.admission, version: 1, capability: AGENT_ARTIFACTS_CAPABILITY }, f.authority) as { transfer: string };

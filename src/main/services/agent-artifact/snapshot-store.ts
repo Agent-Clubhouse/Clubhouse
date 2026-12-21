@@ -154,6 +154,13 @@ class SourceLease {
 }
 export interface AgentArtifactSourceAdmission { identity: AgentArtifactIdentity; worktree: string; current(): void }
 interface Sealed { directory: string; version: AgentArtifactVersion }
+/** Private verified bytes, owned by exactly one view load or transfer resource. Consumers receive
+ * copies of bounded slices and cannot mutate the retained buffer. close releases its memory. */
+export interface AgentArtifactVerifiedResource {
+  readonly byteLength: number;
+  read(offset: number, maximum: number): Buffer;
+  close(): void;
+}
 /** New private byte copies only. Publication is a single sealed-manifest rename. Only unpublished
  * temporary bytes may be discarded automatically; sealed user data requires human deletion. */
 export class AgentArtifactSnapshotStore {
@@ -312,23 +319,36 @@ export class AgentArtifactSnapshotStore {
     }
   }
   read(identity: AgentArtifactIdentity, version: number, name: string, offset = 0, maximum = CAPS.chunkBytes): Buffer {
-    artifactRelativeName(name);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > CAPS.chunkBytes) fail('chunk');
+    const resource = this.openResource(identity, version, name);
+    try { return resource.read(offset, maximum); } finally { resource.close(); }
+  }
+  /** One bounded full-resource read/hash per active reader, never per wire chunk. Fresh authority
+   * is checked by its view/transfer owner before opening and before each subsequent delivery. */
+  openResource(identity: AgentArtifactIdentity, version: number, name: string): AgentArtifactVerifiedResource {
+    artifactResourceName(name);
     const row = this.sealed.get(artifactIdentityKey(identity))?.find(item => item.version.version === version);
     const entry = row?.version.entries.find(item => item.name === name);
-    if (!row || !entry || offset > entry.bytes) return fail('unavailable');
+    if (!row || !entry || entry.bytes > CAPS.snapshotBytes) return fail('unavailable');
     const file = fs.openSync(path.join(row.directory, entry.blob), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     try {
-      const before = fs.fstatSync(file);
-      if (!before.isFile() || before.nlink !== 1 || before.size !== entry.bytes) fail('sealed-mutation');
-      // Independently verify the whole admitted resource before returning any chunk.
-      const body = Buffer.alloc(entry.bytes); let count = 0;
+      const before = fs.fstatSync(file, { bigint: true });
+      if (!before.isFile() || before.nlink !== BigInt(1) || before.size !== BigInt(entry.bytes)) fail('sealed-mutation');
+      let body: Buffer | undefined = Buffer.alloc(entry.bytes), count = 0;
       while (count < body.length) { const read = fs.readSync(file, body, count, body.length - count, count); if (!read) break; count += read; }
       const extra = Buffer.alloc(1);
       if (count !== entry.bytes || fs.readSync(file, extra, 0, 1, entry.bytes)) fail('sealed-mutation');
-      const after = fs.fstatSync(file);
-      if (body.length !== entry.bytes || body.length > CAPS.snapshotBytes || digest(body) !== entry.digest || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) fail('sealed-mutation');
-      return Buffer.from(body.subarray(offset, Math.min(offset + maximum, entry.bytes)));
+      const after = fs.fstatSync(file, { bigint: true });
+      if (body.length !== entry.bytes || digest(body) !== entry.digest || !after.isFile() || after.nlink !== BigInt(1) || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('sealed-mutation');
+      return Object.freeze({
+        byteLength: entry.bytes,
+        read: (offset: number, maximum: number): Buffer => {
+          if (!body) return fail('retired');
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.length || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > CAPS.snapshotBytes) return fail('chunk');
+          return Buffer.from(body.subarray(offset, Math.min(offset + maximum, body.length)));
+        },
+        close: () => { body = undefined; },
+      });
     } finally { fs.closeSync(file); }
   }
   get retainedBytes(): number { return this.diskBytes(); }
