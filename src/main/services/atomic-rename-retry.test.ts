@@ -45,7 +45,7 @@ describe('renameWithRetry', () => {
     expect(delays).toEqual([...RENAME_RETRY_DELAYS_MS]);
   });
 
-  it.each(['ENOENT', 'ENOSPC'])('does not retry %s', async (code) => {
+  it.each(['ENOENT', 'ENOSPC', 'EEXIST'])('does not retry %s', async (code) => {
     const spy = vi.spyOn(fs.promises, 'rename').mockRejectedValue(lockError(code));
     await expect(renameWithRetry('x', 'y')).rejects.toMatchObject({ code });
     expect(spy).toHaveBeenCalledTimes(1);
@@ -91,7 +91,7 @@ describe('renameSyncWithRetry', () => {
     expect(delays).toEqual([...RENAME_RETRY_DELAYS_MS]);
   });
 
-  it.each(['ENOENT', 'ENOSPC'])('does not retry synchronous %s', code => {
+  it.each(['ENOENT', 'ENOSPC', 'EEXIST'])('does not retry synchronous %s', code => {
     const rename = vi.fn<typeof fs.renameSync>().mockImplementation(() => { throw lockError(code); });
     expect(() => renameSyncWithRetry('from', 'to', rename)).toThrow(code);
     expect(rename).toHaveBeenCalledTimes(1);

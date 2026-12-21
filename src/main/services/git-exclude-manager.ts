@@ -1,5 +1,4 @@
 import * as fsp from 'fs/promises';
-import { randomUUID } from 'crypto';
 import * as path from 'path';
 import { replaceFile } from '../util/atomic-file';
 
@@ -103,35 +102,24 @@ function enqueueWrite(excludePath: string, operation: () => Promise<void>): Prom
   });
 }
 
-/** Preserve Git's copy fallback and recoverable content after sharing errors. */
+// Git historically retries EEXIST as well as transient sharing errors.
+const EXCLUDE_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST']);
+
+/** Preserve Git's copy fallback and the already-flushed candidate on failure. */
 async function replaceExcludeFile(filePath: string, content: string): Promise<void> {
-  let publicationAttempted = false;
-  try {
-    await replaceFile(filePath, content, undefined, {
-      prepare: async () => {},
-      check: () => {},
-      staged: () => { publicationAttempted = true; },
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (!publicationAttempted || !['EPERM', 'EACCES', 'EBUSY', 'EEXIST'].includes(code ?? '')) throw error;
-    // replaceFile has cleaned its staging file. Keep a separate recovery copy
-    // only for Git's historical non-atomic fallback; a failed copy leaves it
-    // beside exclude and reports the original publication failure.
-    const recoveryPath = `${filePath}.tmp.${randomUUID().slice(0, 8)}`;
-    try {
-      const handle = await fsp.open(recoveryPath, 'wx');
+  await replaceFile(filePath, content, undefined, undefined, {
+    retryCodes: EXCLUDE_RETRY_CODES,
+    onRenameError: async (error, tempPath) => {
+      if (!EXCLUDE_RETRY_CODES.has((error as NodeJS.ErrnoException)?.code ?? '')) return undefined;
       try {
-        await handle.writeFile(content, 'utf-8');
-        await handle.sync();
-      } finally { await handle.close(); }
-      await fsp.copyFile(recoveryPath, filePath);
-    } catch {
-      // telemetry-exempt: report the original rename failure; retain recovery content.
-      throw error;
-    }
-    await fsp.rm(recoveryPath, { force: true });
-  }
+        await fsp.copyFile(tempPath, filePath);
+        return 'recovered';
+      } catch {
+        // telemetry-exempt: retain the complete flushed candidate and report the original rename error.
+        return 'retain';
+      }
+    },
+  });
 }
 
 async function rewrite(projectPath: string, tag: string, patternsFor: (current: string[]) => string[]): Promise<void> {

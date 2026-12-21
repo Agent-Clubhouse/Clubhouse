@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('fs/promises', async () => {
@@ -16,16 +16,21 @@ vi.mock('fs/promises', async () => {
 
 import * as fsp from 'fs/promises';
 import { addExclusions, removeExclusions, replaceExclusions } from './git-exclude-manager';
+import { _setRenameSleepForTesting } from '../util/atomic-file';
 
 function normalizedPath(value: unknown): string {
   return String(value).replace(/\\/g, '/');
 }
 
 describe('git-exclude-manager', () => {
+  let restoreSleep: () => void;
   beforeEach(() => {
+    restoreSleep = _setRenameSleepForTesting(async () => {});
     vi.clearAllMocks();
     vi.mocked(fsp.stat).mockResolvedValue({ isFile: () => false, mode: 0o644 } as Awaited<ReturnType<typeof fsp.stat>>);
   });
+
+  afterEach(() => { restoreSleep(); });
 
   const written = (call = 0) => vi.mocked(fsp.writeFile).mock.calls[call][1] as string;
 
@@ -126,9 +131,9 @@ describe('git-exclude-manager', () => {
       expect(fsp.copyFile).toHaveBeenCalledTimes(1);
       const [from, to] = vi.mocked(fsp.copyFile).mock.calls[0];
       expect(normalizedPath(to)).toMatch(/\.git\/info\/exclude$/);
-      expect(normalizedPath(from)).toContain('.git/info/exclude.tmp.');
-      expect(fsp.rm).toHaveBeenCalledTimes(2);
-      expect(normalizedPath(vi.mocked(fsp.rm).mock.calls[1][0])).toBe(normalizedPath(from));
+      expect(normalizedPath(from)).toContain('.git/info/.exclude.tmp-');
+      expect(fsp.open).toHaveBeenCalledTimes(1); expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+      expect(fsp.rm).toHaveBeenCalledExactlyOnceWith(from, { force: true });
       vi.mocked(fsp.rename).mockResolvedValue(undefined);
     });
 
@@ -139,12 +144,12 @@ describe('git-exclude-manager', () => {
       vi.mocked(fsp.copyFile).mockRejectedValueOnce(Object.assign(new Error('copy refused'), { code: 'EACCES' }));
 
       await expect(addExclusions('/project', 'clubhouse-mode', ['CLAUDE.md'])).rejects.toBe(failure);
-      expect(written(1)).toBe('# >>> clubhouse-mode\nCLAUDE.md\n# <<< clubhouse-mode\n');
+      expect(written()).toBe('# >>> clubhouse-mode\nCLAUDE.md\n# <<< clubhouse-mode\n');
       const [recovery] = vi.mocked(fsp.copyFile).mock.calls[0];
       expect(fsp.rm).not.toHaveBeenCalledWith(recovery, expect.anything());
 
-      expect(fsp.rm).toHaveBeenCalledTimes(1);
-      expect(normalizedPath(vi.mocked(fsp.rm).mock.calls[0][0])).toContain('.exclude.tmp-');
+      expect(fsp.open).toHaveBeenCalledTimes(1); expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+      expect(fsp.rm).not.toHaveBeenCalled();
       vi.mocked(fsp.rename).mockResolvedValue(undefined);
     });
 

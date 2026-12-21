@@ -428,7 +428,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/clubhouse-mcp/__snapshots__/tool-annotations.test.ts.snap","sha256":"81637cb76c0b14ea40adf1eee170d9276b97826195ce1b2542f62145fccad146"},
     {"file":"src/renderer/chrome/useAgentPanelMcpSync.test.tsx","sha256":"8fa01f64af9bd56b0ece63cff9554c4dd4c4ffbb579f5722cf7fc134ef98a88c"},
     {"file":"src/main/services/clubhouse-mcp/tool-grants.test.ts","sha256":"9ee2ac8366b1f71b89ecc35345f1bd9e3a4982ec4a1f730e08249c3ff01114b0"},
-    {"file":"src/main/services/managed-agents/imports.test.ts","sha256":"9bc1fea06b239821d0ce9e720560b10e5363a56531787fe93d0a309abd268efc"},
+    {"file":"src/main/services/managed-agents/imports.test.ts","sha256":"be25ac5adc0382fac95f3ddf37415b0f4b8d69ae32f37336513d3ff365e9700a"},
     {"file":"src/main/services/managed-agents/plugin-mcp-host.ts","sha256":"920bd726cf621e99b64a4b75dd27875ab346833426c74140861f5664036e45d0"},
     {"file":"src/main/services/managed-agents/plugin-mcp-governance.ts","sha256":"f6e640a28b4864c08c267ca7dec6954c03f0bb7b9b8ae0d821dad87654fb60dc"},
     {"file":"src/main/services/managed-agents/plugin-mcp-governance.test.ts","sha256":"5fdb2ef1514a23eda36bbd459d69bf6f988de6d260bf330c90a89c845624f7dc"},
