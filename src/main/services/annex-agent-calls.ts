@@ -1097,6 +1097,7 @@ interface IdempotentForwardTemplate<Admission, Outcome> {
  * and outcome without reinterpretation: uncertainty never starts another attempt.
  * Wake/group adapters can retain their one-shot approval leases through release;
  * queued calls keep scheduling and durable-receipt handling in the outbox owner.
+ * Synchronous admission and settlement add no microtask hop of their own.
  */
 async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForwardTemplate<Admission, Outcome>): Promise<McpToolResult> {
   try {
@@ -1107,7 +1108,8 @@ async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForw
     const admitted = admission instanceof Promise ? await admission : admission;
     if ('result' in admitted) return admitted.result;
     const outcome = await plan.dispatch(admitted.admission);
-    return await plan.settle(outcome, admitted.admission);
+    const settled = plan.settle(outcome, admitted.admission);
+    return settled instanceof Promise ? await settled : settled;
   } finally { plan.release?.(); }
 }
 
@@ -1961,7 +1963,7 @@ interface GroupForwardAdmission {
 type GroupForwardOutcome = { result: McpToolResult } | { response: Awaited<ReturnType<AgentCallTransport['post']>> };
 
 /** Explicit one-shot group dispatch. Pending human follow-up is never an outbox retry. */
-export async function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
+export function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
   args: Record<string, unknown>, options: { authorize(): boolean | Promise<boolean>; current?(): boolean; dispose?(): void; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
   const callId = options.callId ?? randomUUID();
   const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
@@ -2047,30 +2049,32 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
         return { response };
       } catch { return { result: failure('unknown', 'group_outcome_unconfirmed') }; }
     },
-    settle: async (outcome, { original, body, store }) => {
+    settle: (outcome, { original, body, store }) => {
       if ('result' in outcome) return outcome.result;
       const { response } = outcome;
-      try {
-        const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
-        if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
-        const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
-        if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
-        if (pending) {
-          let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
-          try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
-          if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
-            || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
-            || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
-          original.requestIds = [...parsed.requestIds];
-          original.expiresAt = new Date(Math.min(Date.parse(parsed.expiresAt), Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS)).toISOString();
-        }
-        await store.update(file => {
-          const record = file.deliveries.find(record => record.callId === callId)!;
-          const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
-          Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
-        });
-        return result;
-      } catch { return failure('unknown', 'group_outcome_unconfirmed'); }
+      return (async () => {
+        try {
+          const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
+          if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
+          const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
+          if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
+          if (pending) {
+            let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
+            try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
+            if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
+              || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
+              || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
+            original.requestIds = [...parsed.requestIds];
+            original.expiresAt = new Date(Math.min(Date.parse(parsed.expiresAt), Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS)).toISOString();
+          }
+          await store.update(file => {
+            const record = file.deliveries.find(record => record.callId === callId)!;
+            const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
+            Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
+          });
+          return result;
+        } catch { /* telemetry-exempt: an unusable or unretained reply stays unknown and is never resent. */ return failure('unknown', 'group_outcome_unconfirmed'); }
+      })();
     },
     release: () => {
       try {
