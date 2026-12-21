@@ -13,6 +13,8 @@ export interface PanelTab { id: string; title: string; changed?: boolean; follow
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
+  backgroundOpen?: boolean;
+  selection?: { path: string; startLine: number; endLine: number } | null;
   open: boolean;
   width: number;
   surface: PanelSurface;

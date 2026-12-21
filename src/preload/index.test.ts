@@ -29,6 +29,7 @@ import { annex } from './annex';
 import { window as windowApi } from './window';
 import { log } from './log';
 import { mcpBinding } from './mcpBinding';
+import { agentPanel } from './agentPanel';
 import { panelBrowser } from './panelBrowser';
 import { hookServer } from './hookServer';
 import { goobers } from './goobers';
@@ -154,6 +155,7 @@ describe('preload IPC bridge', () => {
       groupProject,
       mcpBinding,
       panelBrowser,
+      agentPanel,
       canvas,
       hookServer,
       goobers,

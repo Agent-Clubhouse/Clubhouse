@@ -1001,6 +1001,7 @@ export function createBridgeMock() {
       remoteBoardRetentionSubmit: async () => undefined,
       remoteBoardRetentionOutcome: async () => undefined,
     },
+    agentPanel: { sync: vi.fn().mockResolvedValue([]), publish: vi.fn().mockResolvedValue(undefined), onCommand: vi.fn().mockReturnValue(() => {}) },
     panelBrowser: {
       registerTab: asyncNoop,
       unregisterTab: asyncNoop,
