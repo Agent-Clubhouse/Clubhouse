@@ -45,17 +45,20 @@ import { blindHelperEvalRollup, getHelperEvalRollup } from '../helper-evals-roll
 import type { HelperEvalsStore } from '../helper-evals-store';
 import * as agentConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
-import * as agentSystem from '../agent-system';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
-import * as grantCheck from '../clubhouse-mcp/grant-check';
+import {
+  checkControllerHelperAllowed,
+  createOneShotControllerHelper,
+  disposeOneShotControllerHelper,
+  runOneShotControllerHelper,
+} from '../dispatcher/one-shot-controller-helper';
 import { getDispatcherHelpersPath, getDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { resolveAutoLevel } from '../helper-routing';
 import { appLog } from '../log-service';
-import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import * as orchestratorSettings from '../orchestrator-settings';
 import { replaceFile } from '../settings-store';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
@@ -1929,18 +1932,6 @@ export class ScribeJudgeEngine {
 
 // ── Default Production Wiring ────────────────────────────────────────────────
 
-/** Serializes controller-helper cap check + durable creation so parallel launches cannot race past the cap. */
-let judgeCreationMutex: Promise<void> = Promise.resolve();
-
-/** Tracks in-flight `spawnAgent` promises by helperId so abort/stop disposal never races ahead of process launch. */
-const inFlightJudgeSpawns = new Map<string, Promise<void>>();
-
-function withJudgeCreationMutex<T>(fn: () => Promise<T>): Promise<T> {
-  const run = judgeCreationMutex.then(fn, fn);
-  judgeCreationMutex = run.then((): void => undefined, (): void => undefined);
-  return run;
-}
-
 function defaultEnabledProviders(): string[] {
   try {
     const enabled = orchestratorSettings.getSettings().enabled ?? [];
@@ -1963,37 +1954,16 @@ async function defaultResolveJudgeModel(
   return { ok: false, message: `No valid Auto level model available for provider ${provider}.` };
 }
 
-function decideJudgeHelperCreateGrant(callerAgentId: string): 'allow' | 'ask' | 'refuse' {
-  const grants = grantCheck.callerGrants(callerAgentId);
-  const myHelpersGrant = grants.find((g) => g.action === 'agent.create' && g.target.kind === 'my_helpers');
-  if (myHelpersGrant) return myHelpersGrant.mode;
-  if (isDispatcherAgent(callerAgentId)) return 'refuse';
-  return grantCheck.decideGrant(callerAgentId, 'agent.create', { kind: 'agent', relations: ['my_helper'] }).outcome;
-}
-
 export async function defaultCheckJudgeHelperAllowed(
   callerAgentId: string,
   pendingReservedSpawns = 0,
 ): Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }> {
-  const outcome = decideJudgeHelperCreateGrant(callerAgentId);
-  if (outcome !== 'allow') {
-    const message = outcome === 'ask'
-      ? "Scribe judge helpers require agent.create on my_helpers to be Allow (currently Ask first)."
-      : "You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.";
-    return { ok: false, code: 'not_allowed', message };
-  }
-  const limit = await checkControllerHelperLimitFor(callerAgentId, getDispatcherPath());
-  if (limit.ok === false) {
-    return { ok: false, code: 'controller_helper_cap', message: limit.message };
-  }
-  if (pendingReservedSpawns > 0 && limit.helperCount + pendingReservedSpawns >= limit.maxHelpers) {
-    return {
-      ok: false,
-      code: 'controller_helper_cap',
-      message: `Controller helper cap reached (${limit.helperCount + pendingReservedSpawns}/${limit.maxHelpers} including pending judge launches).`,
-    };
-  }
-  return { ok: true };
+  return checkControllerHelperAllowed(callerAgentId, {
+    askMessage: "Scribe judge helpers require agent.create on my_helpers to be Allow (currently Ask first).",
+    isController: () => isDispatcherAgent(callerAgentId),
+    pendingReservedSpawns,
+    pendingCapMessage: (count, max) => `Controller helper cap reached (${count}/${max} including pending judge launches).`,
+  });
 }
 
 /**
@@ -2066,7 +2036,7 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
   }
 
   // Serialize controller-helper cap check + durable creation so concurrent launches cannot bypass the cap.
-  const creationResult = await withJudgeCreationMutex(async (): Promise<
+  const creationResult = await createOneShotControllerHelper(helpersStorePath, async (create): Promise<
     { ok: true; helperId: string } | { ok: false; error: string }
   > => {
     if (req.signal.aborted) {
@@ -2078,7 +2048,7 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
     }
 
     // Always save and force read-only plan access + explicit sandbox/approvalPolicy + zero scribe_* surface.
-    const handle = await agentConfig.beginDurableCreation(helpersStorePath, {
+    const helperId = await create({
       name: `${SCRIBE_JUDGE_HELPER_NAME_PREFIX}${req.runId}`,
       color: 'violet',
       orchestrator: req.provider,
@@ -2094,9 +2064,8 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
       scribe: true,
       scribeJudge: true,
       scribeTargets: [],
-    }, { connectToDispatcher: false });
-    const created = await handle.done;
-    return { ok: true, helperId: created.id };
+    });
+    return { ok: true, helperId };
   });
 
   if (creationResult.ok === false) {
@@ -2112,37 +2081,26 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
 
   const collector = new JudgeMessageCollector(MAX_JUDGE_OUTPUT_BYTES);
 
-  return new Promise<ScribeJudgeLaunchResult>((resolve) => {
-    let settled = false;
-    const finish = (res: ScribeJudgeLaunchResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      req.signal.removeEventListener('abort', onAbort);
-      unsub();
-      resolve(res);
-    };
-
-    const onAbort = () => {
-      finish({ helperAgentId: helperId, completed: false, error: 'judge_aborted' });
-    };
-    req.signal.addEventListener('abort', onAbort, { once: true });
-
-    const finalizeWithText = (completedTurn: boolean, fallbackErr?: string) => {
-      if (!completedTurn) {
-        finish({ helperAgentId: helperId, completed: false, error: fallbackErr ?? 'judge_turn_incomplete' });
-        return;
-      }
-      const parsed = parseJudgeStructuredOutput(collector.text(), req.outputNonce, req.kind);
-      if (parsed.ok === false) {
-        finish({ helperAgentId: helperId, completed: false, error: parsed.reason });
-        return;
-      }
-      finish({ helperAgentId: helperId, completed: true, output: parsed.value });
-    };
-
-    const unsub = onChatEvent((event) => {
-      if (event.agentId !== helperId) return;
+  return runOneShotControllerHelper<ScribeJudgeLaunchResult>({
+    helperId,
+    subscribe: (listener) => onChatEvent(listener),
+    signal: req.signal,
+    abortResult: () => ({ helperAgentId: helperId, completed: false, error: 'judge_aborted' }),
+    timeoutMs: req.budget.maxDurationMs,
+    timeoutResult: () => ({ helperAgentId: helperId, completed: false, error: 'judge_timeout' }),
+    onEvent: (event, finish) => {
+      const finalizeWithText = (completedTurn: boolean, fallbackErr?: string) => {
+        if (!completedTurn) {
+          finish({ helperAgentId: helperId, completed: false, error: fallbackErr ?? 'judge_turn_incomplete' });
+          return;
+        }
+        const parsed = parseJudgeStructuredOutput(collector.text(), req.outputNonce, req.kind);
+        if (parsed.ok === false) {
+          finish({ helperAgentId: helperId, completed: false, error: parsed.reason });
+          return;
+        }
+        finish({ helperAgentId: helperId, completed: true, output: parsed.value });
+      };
       collector.onEvent(event);
       if (event.type === 'turn_ended') {
         const ok = event.data.stopReason === 'end_turn' || event.data.stopReason === 'max_tokens';
@@ -2151,13 +2109,8 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
         const ok = event.data.reason === 'stopped' || event.data.reason === 'process_exit';
         finalizeWithText(ok, ok ? undefined : `judge_session_${event.data.reason}`);
       }
-    });
-
-    const timeoutHandle = setTimeout(() => {
-      finish({ helperAgentId: helperId, completed: false, error: 'judge_timeout' });
-    }, req.budget.maxDurationMs);
-
-    const spawnTask = agentSystem.spawnAgent({
+    },
+    spawn: {
       agentId: helperId,
       projectPath: helpersStorePath,
       cwd: req.workDir,
@@ -2170,37 +2123,8 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
       sandbox: 'read-only',
       approvalPolicy: 'never',
       mission: req.prompt,
-    }).then(
-      async () => {
-        // If aborted while spawnAgent was awaiting, kill and dispose right here so no stray process survives.
-        if (req.signal.aborted) {
-          try {
-            await agentSystem.killAgent(helperId, helpersStorePath);
-          } catch {
-            // telemetry-exempt: best-effort kill of stray process after aborted spawn
-          }
-          try {
-            await agentConfig.disposeHelper(helpersStorePath, helperId);
-          } catch {
-            // telemetry-exempt: helper may already be disposed by engine cleanup
-          }
-        }
-      },
-      (err) => {
-        finish({
-          helperAgentId: helperId,
-          completed: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      },
-    );
-
-    const trackedSpawn = spawnTask.finally(() => {
-      if (inFlightJudgeSpawns.get(helperId) === trackedSpawn) {
-        inFlightJudgeSpawns.delete(helperId);
-      }
-    });
-    inFlightJudgeSpawns.set(helperId, trackedSpawn);
+    },
+    onSpawnError: (err) => ({ helperAgentId: helperId, completed: false, error: err instanceof Error ? err.message : String(err) }),
   });
 }
 
@@ -2211,52 +2135,23 @@ export async function defaultDisposeJudgeHelper(
     clock?: Pick<ScribeJudgeClock, 'setTimeout' | 'clearTimeout'>;
   } = {},
 ): Promise<void> {
-  // Wait for any in-flight spawnAgent call for a bounded duration before checking
-  // isAgentRunning so a stalled spawn cannot wedge run teardown or concurrency slots.
-  const pendingSpawn = inFlightJudgeSpawns.get(helperAgentId);
-  if (pendingSpawn) {
-    const waitMs = options.spawnWaitMs ?? DEFAULT_SPAWN_DISPOSE_WAIT_MS;
-    const timerClock = options.clock ?? {
-      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
-      clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    };
-    let waitHandle: unknown = null;
-    try {
-      await Promise.race([
-        pendingSpawn,
-        new Promise<void>((resolve) => {
-          waitHandle = timerClock.setTimeout(resolve, waitMs);
-        }),
-      ]);
-    } catch {
-      // telemetry-exempt: spawn rejection is already handled by the launcher
-    } finally {
-      if (waitHandle !== null) timerClock.clearTimeout(waitHandle);
-    }
-  }
-  // Defense in depth: refuse to dispose anything not verified as a Scribe judge helper.
-  const state = await defaultVerifyScribeJudgeHelperInStore(helperAgentId);
-  if (state !== 'scribe_judge') {
-    if (state === 'unknown') {
-      throw new Error(`Cannot verify Scribe judge helper "${helperAgentId}" before disposal.`);
-    }
-    return;
-  }
-  const helpersStorePath = getDispatcherHelpersPath();
-  try {
-    if (agentSystem.isAgentRunning(helperAgentId)) {
-      await agentSystem.killAgent(helperAgentId, helpersStorePath);
-    }
-  } catch {
-    // telemetry-exempt: best-effort stop before disposal
-  }
-  const disposeRes = await agentConfig.disposeHelper(helpersStorePath, helperAgentId);
-  if (disposeRes && disposeRes.ok === false) {
-    const msg = typeof disposeRes.message === 'string' ? disposeRes.message.trim() : '';
-    if (!/already deleted|not found/i.test(msg)) {
-      throw new Error(`Failed to dispose Scribe judge helper "${helperAgentId}": ${msg || 'dispose_failed'}`);
-    }
-  }
+  await disposeOneShotControllerHelper(helperAgentId, getDispatcherHelpersPath(), {
+    spawnWaitMs: options.spawnWaitMs ?? DEFAULT_SPAWN_DISPOSE_WAIT_MS,
+    clock: options.clock,
+    verify: async () => {
+      const state = await defaultVerifyScribeJudgeHelperInStore(helperAgentId);
+      if (state === 'unknown') throw new Error(`Cannot verify Scribe judge helper "${helperAgentId}" before disposal.`);
+      return state === 'scribe_judge';
+    },
+    onDisposeResult: (disposeRes) => {
+      if (disposeRes && disposeRes.ok === false) {
+        const msg = typeof disposeRes.message === 'string' ? disposeRes.message.trim() : '';
+        if (!/already deleted|not found/i.test(msg)) {
+          throw new Error(`Failed to dispose Scribe judge helper "${helperAgentId}": ${msg || 'dispose_failed'}`);
+        }
+      }
+    },
+  });
 }
 
 /**

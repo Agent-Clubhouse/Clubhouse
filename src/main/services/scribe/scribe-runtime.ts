@@ -28,16 +28,19 @@ import type { ActionTrigger } from '../../../shared/actions';
 import { RunUsageTracker, type UsageSample } from '../../telemetry/helper-usage-accounting';
 import { actionsReady, ensureAppAction, removeAppAction, setAppActionGate, type AppActionGate } from '../actions';
 import * as agentConfig from '../agent-config';
-import * as agentSystem from '../agent-system';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { accessAbove, callerRunningAccess } from '../clubhouse-mcp/access-ceiling';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
-import * as grantCheck from '../clubhouse-mcp/grant-check';
+import {
+  checkControllerHelperAllowed,
+  createOneShotControllerHelper,
+  disposeOneShotControllerHelper,
+  runOneShotControllerHelper,
+} from '../dispatcher/one-shot-controller-helper';
 import { getDispatcherHelpersPath, getDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { resolveAutoLevel } from '../helper-routing';
 import { appLog } from '../log-service';
-import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import * as orchestratorSettings from '../orchestrator-settings';
 import * as projectStore from '../project-store';
 import { deadlineTimer } from '../timing';
@@ -53,7 +56,7 @@ import {
 } from './inactivity-alerts';
 import { scribeUsageDriverFor, SCRIBE_FALLBACK_PROVIDER_IDS } from './scribe-provider-routing';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
-import { reapOrphanedScribeJudgeHelpers, stopScribeJudgeEngine } from './scribe-judge';
+import { DEFAULT_SPAWN_DISPOSE_WAIT_MS, reapOrphanedScribeJudgeHelpers, stopScribeJudgeEngine } from './scribe-judge';
 import { validateScribeId } from './scribe-paths';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
 import { isScribeEnabled } from './scribe-settings';
@@ -1269,34 +1272,15 @@ async function defaultResolveMinimumProvider(
   return { ok: false, message: reasons.join('; ') || 'No provider available for minimum Auto level.' };
 }
 
-function decideScribeHelperCreateGrant(callerAgentId: string): 'allow' | 'ask' | 'refuse' {
-  const grants = grantCheck.callerGrants(callerAgentId);
-  const myHelpersGrant = grants.find((g) => g.action === 'agent.create' && g.target.kind === 'my_helpers');
-  if (myHelpersGrant) return myHelpersGrant.mode;
-  // Dispatcher defaults include `agent.create` on `my_helpers`; if absent, the user explicitly
-  // set it to Off (do not let the broader `agent.create` on `any_project` grant bypass it).
-  if (isDispatcherAgent(callerAgentId)) return 'refuse';
-  return grantCheck.decideGrant(callerAgentId, 'agent.create', { kind: 'agent', relations: ['my_helper'] }).outcome;
-}
-
 async function defaultCheckHelperCreationAllowed(
   callerAgentId: string,
   options: { checkCap?: boolean } = {},
 ): Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }> {
-  const outcome = decideScribeHelperCreateGrant(callerAgentId);
-  if (outcome !== 'allow') {
-    const message = outcome === 'ask'
-      ? "Scribe helpers require agent.create on my_helpers to be Allow (currently Ask first). Update the Dispatcher's permissions in Clubhouse to run autonomous Scribe passes."
-      : "You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.";
-    return { ok: false, code: 'not_allowed', message };
-  }
-  if (options.checkCap !== false) {
-    const limit = await checkControllerHelperLimitFor(callerAgentId, getDispatcherPath());
-    if (limit.ok === false) {
-      return { ok: false, code: 'controller_helper_cap', message: limit.message };
-    }
-  }
-  return { ok: true };
+  return checkControllerHelperAllowed(callerAgentId, {
+    askMessage: "Scribe helpers require agent.create on my_helpers to be Allow (currently Ask first). Update the Dispatcher's permissions in Clubhouse to run autonomous Scribe passes.",
+    isController: () => isDispatcherAgent(callerAgentId),
+    checkCap: options.checkCap,
+  });
 }
 
 async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<ScribePassLaunchResult> {
@@ -1311,43 +1295,38 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
     return { helperAgentId: '', completed: false, error: 'Scribe is turned off in Settings.' };
   }
 
-  const allowed = await defaultCheckHelperCreationAllowed(dispatcherId, { checkCap: true });
-  if (allowed.ok === false) {
-    return { helperAgentId: '', completed: false, error: allowed.message };
-  }
-
-  const handle = await agentConfig.beginDurableCreation(helpersStorePath, {
-    name: `scribe-${req.scribeId}-p${req.passNumber}`,
-    color: 'cyan',
-    orchestrator: req.provider,
-    model: req.model,
-    ...(req.effort ? { effort: req.effort } : {}),
-    access: req.access,
-    ...(req.sandbox ? { sandbox: req.sandbox } : {}),
-    ...(req.approvalPolicy ? { approvalPolicy: req.approvalPolicy } : {}),
-    parentAgentId: dispatcherId,
-    parentProjectPath: dispatcherPath,
-    disposable: true,
-    controllerHelper: true,
-    scribe: true,
-    scribeTargets: req.scribeTargets,
-  }, { connectToDispatcher: false });
-  const created = await handle.done;
-  const helperId = created.id;
+  const creationResult = await createOneShotControllerHelper(helpersStorePath, async (create) => {
+    const allowed = await defaultCheckHelperCreationAllowed(dispatcherId, { checkCap: true });
+    if (allowed.ok === false) return { ok: false as const, error: allowed.message };
+    const helperId = await create({
+      name: `scribe-${req.scribeId}-p${req.passNumber}`,
+      color: 'cyan',
+      orchestrator: req.provider,
+      model: req.model,
+      ...(req.effort ? { effort: req.effort } : {}),
+      access: req.access,
+      ...(req.sandbox ? { sandbox: req.sandbox } : {}),
+      ...(req.approvalPolicy ? { approvalPolicy: req.approvalPolicy } : {}),
+      parentAgentId: dispatcherId,
+      parentProjectPath: dispatcherPath,
+      disposable: true,
+      controllerHelper: true,
+      scribe: true,
+      scribeTargets: req.scribeTargets,
+    });
+    return { ok: true as const, helperId };
+  });
+  if (creationResult.ok === false) return { helperAgentId: '', completed: false, error: creationResult.error };
+  const helperId = creationResult.helperId;
   req.onHelperSpawned?.(helperId);
 
-  return new Promise<ScribePassLaunchResult>((resolve) => {
-    let settled = false;
-    const finish = (res: ScribePassLaunchResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      unsub();
-      resolve(res);
-    };
-
-    const unsub = onChatEvent((event) => {
-      if (event.agentId !== helperId) return;
+  return runOneShotControllerHelper<ScribePassLaunchResult>({
+    helperId,
+    subscribe: (listener) => onChatEvent(listener),
+    timeoutMs: PASS_TIMEOUT_MS,
+    abortResult: () => ({ helperAgentId: helperId, completed: false }),
+    timeoutResult: () => ({ helperAgentId: helperId, completed: false, error: 'scribe_pass_timeout' }),
+    onEvent: (event, finish) => {
       if (event.type === 'turn_ended') {
         finish({ helperAgentId: helperId, completed: event.data.stopReason === 'end_turn' || event.data.stopReason === 'max_tokens' });
       } else if (event.type === 'session_ended') {
@@ -1356,13 +1335,8 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
           completed: event.data.reason === 'stopped' || event.data.reason === 'process_exit',
         });
       }
-    });
-
-    const timeoutHandle = setTimeout(() => {
-      finish({ helperAgentId: helperId, completed: false, error: 'scribe_pass_timeout' });
-    }, PASS_TIMEOUT_MS);
-
-    void agentSystem.spawnAgent({
+    },
+    spawn: {
       agentId: helperId,
       projectPath: helpersStorePath,
       cwd: req.workDir,
@@ -1375,13 +1349,8 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
       ...(req.sandbox ? { sandbox: req.sandbox } : {}),
       ...(req.approvalPolicy ? { approvalPolicy: req.approvalPolicy } : {}),
       mission: req.prompt,
-    }).catch((err) => {
-      finish({
-        helperAgentId: helperId,
-        completed: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
+    },
+    onSpawnError: (err) => ({ helperAgentId: helperId, completed: false, error: err instanceof Error ? err.message : String(err) }),
   });
 }
 
@@ -1396,26 +1365,18 @@ export async function defaultIsScribeHelperInStore(helperAgentId: string): Promi
 }
 
 export async function defaultDisposeScribeHelper(helperAgentId: string): Promise<void> {
-  const verdict = await defaultIsScribeHelperInStore(helperAgentId);
-  if (verdict !== 'scribe') {
-    appLog(NS, 'warn', 'Refusing to dispose helper not confirmed as a Scribe helper in dispatcher-helpers', {
-      meta: { helperAgentId, verdict },
-    });
-    return;
-  }
-  const helpersStorePath = getDispatcherHelpersPath();
-  try {
-    if (agentSystem.isAgentRunning(helperAgentId)) {
-      await agentSystem.killAgent(helperAgentId, helpersStorePath);
-    }
-  } catch {
-    // telemetry-exempt: best-effort stop before disposal
-  }
-  try {
-    await agentConfig.disposeHelper(helpersStorePath, helperAgentId);
-  } catch {
-    // telemetry-exempt: helper may already be disposed
-  }
+  await disposeOneShotControllerHelper(helperAgentId, getDispatcherHelpersPath(), {
+    spawnWaitMs: DEFAULT_SPAWN_DISPOSE_WAIT_MS,
+    ignoreDisposeErrors: true,
+    verify: async () => {
+      const verdict = await defaultIsScribeHelperInStore(helperAgentId);
+      if (verdict === 'scribe') return true;
+      appLog(NS, 'warn', 'Refusing to dispose helper not confirmed as a Scribe helper in dispatcher-helpers', {
+        meta: { helperAgentId, verdict },
+      });
+      return false;
+    },
+  });
 }
 
 export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {

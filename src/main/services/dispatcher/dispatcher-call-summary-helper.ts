@@ -1,4 +1,3 @@
-import { settleWithin } from '../timing';
 /**
  * The voice call summary helper: one short controller helper turn that reads
  * a redacted call transcript (given in its mission) and replies with a few
@@ -21,21 +20,24 @@ import * as fsp from 'fs/promises';
 import type { ChatEvent } from '../../../shared/chat';
 import { assertExecutionPolicy, type ExecutionPolicy } from '../../../shared/execution-policy';
 import type { OrchestratorId } from '../../orchestrators';
-import * as agentConfig from '../agent-config';
-import * as agentSystem from '../agent-system';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
-import * as grantCheck from '../clubhouse-mcp/grant-check';
-import { currentHelperLoad, withStartLock } from '../clubhouse-mcp/tools/helper-tools';
+import { currentHelperLoad } from '../clubhouse-mcp/tools/helper-tools';
 import { commitAutoDecision, settleAutoDecision } from '../helper-auto-state';
 import { AUTO_CLI, decideAutoPlan, planControllerHelperStart, startDecisionRecord, type StartPlan } from '../helper-routing';
 import { appLog } from '../log-service';
-import { checkControllerHelperLimitFor } from '../orchestration-policy';
 import { defaultCheckJudgeExecutionPolicy, VERIFIED_READ_ONLY_SANDBOX_PROVIDERS } from '../scribe/scribe-judge';
 import { recordHelperDecision, recordHelperSpawnResult } from '../../telemetry/helper-usage';
 import type { HelperDecisionRecord, HelperSpawnResult } from '../../../shared/telemetry/helper-usage-contract';
 import { getControllerHelperDir, getDispatcherHelpersPath, getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherAgentId } from './dispatcher-service';
 import type { CallSummaryOutcome } from './dispatcher-voice-call-log';
+import {
+  checkControllerHelperCap,
+  createOneShotControllerHelper,
+  decideControllerHelperCreateGrant,
+  disposeOneShotControllerHelper,
+  runOneShotControllerHelper,
+} from './one-shot-controller-helper';
 
 const NS = 'core:dispatcher';
 /** A summary is one short turn; a helper still going after this is stopped. */
@@ -79,12 +81,6 @@ function refused(reason: string): CallSummaryOutcome {
   return { ok: false, reason, ran: false };
 }
 
-function mayCreateHelpers(dispatcherId: string): boolean {
-  const grant = grantCheck.callerGrants(dispatcherId).find((g) => g.action === 'agent.create' && g.target.kind === 'my_helpers');
-  // The Dispatcher's defaults hold this grant; without it the user turned it off.
-  return grant?.mode === 'allow';
-}
-
 /** Whether this CLI is verified to enforce the read-only, never-asking policy here. */
 function enforcesReadOnly(provider: string | undefined): provider is string {
   if (!provider || !VERIFIED_READ_ONLY_SANDBOX_PROVIDERS.has(provider)) return false;
@@ -106,27 +102,14 @@ function readOnlyPlan(plan: StartPlan): StartPlan | null {
   return enforcesReadOnly(plan.provider) ? plan : null;
 }
 
-async function disposeSummaryHelper(helperId: string, storePath: string): Promise<void> {
-  try {
-    if (agentSystem.isAgentRunning(helperId)) await agentSystem.killAgent(helperId, storePath);
-  } catch {
-    // telemetry-exempt: best-effort stop before disposal
-  }
-  try {
-    await agentConfig.disposeHelper(storePath, helperId, { force: true });
-  } catch {
-    // telemetry-exempt: it may already be gone
-  }
-}
-
 type Created =
   | { ok: true; helperId: string; plan: StartPlan; provider: string; decision: HelperDecisionRecord }
   | { ok: false; outcome: CallSummaryOutcome };
 
 /** Under the start lock: the cap, Auto's choice and the creation, so concurrent starts count each other. */
 async function createUnderLock(dispatcherId: string, candidate: StartPlan, name: string): Promise<Created> {
-  return withStartLock(async (): Promise<Created> => {
-    const limit = await checkControllerHelperLimitFor(dispatcherId, getDispatcherPath());
+  return createOneShotControllerHelper(getDispatcherHelpersPath(), async (create): Promise<Created> => {
+    const limit = await checkControllerHelperCap(dispatcherId);
     if (limit.ok === false) return { ok: false, outcome: refused('controller_helper_cap') };
     let plan = candidate;
     if (plan.pendingAuto) {
@@ -152,7 +135,7 @@ async function createUnderLock(dispatcherId: string, candidate: StartPlan, name:
     if (!enforcesReadOnly(provider)) return refuse('sandbox_required', 'creation_refused');
     let helperId: string;
     try {
-      const handle = await agentConfig.beginDurableCreation(getDispatcherHelpersPath(), {
+      helperId = await create({
         name,
         color: 'gray',
         orchestrator: provider as OrchestratorId,
@@ -165,8 +148,7 @@ async function createUnderLock(dispatcherId: string, candidate: StartPlan, name:
         parentProjectPath: getDispatcherPath(),
         disposable: true,
         controllerHelper: true,
-      }, { connectToDispatcher: false });
-      helperId = (await handle.done).id;
+      });
     } catch (err) {
       // telemetry-exempt: returned as a refusal; the call log stays pending
       return refuse(err instanceof Error ? err.name : 'creation_failed', 'creation_refused');
@@ -180,7 +162,7 @@ async function createUnderLock(dispatcherId: string, candidate: StartPlan, name:
 export async function runCallSummaryHelper(request: { callId: string; prompt: string }): Promise<CallSummaryOutcome> {
   const dispatcherId = getDispatcherAgentId();
   if (!dispatcherId) return refused('dispatcher_off');
-  if (!mayCreateHelpers(dispatcherId)) return refused('not_allowed');
+  if (decideControllerHelperCreateGrant(dispatcherId, () => true) !== 'allow') return refused('not_allowed');
   // The controller's running Access ceiling and launch cap must allow a read-only, never-asking helper.
   if (defaultCheckJudgeExecutionPolicy(dispatcherId).ok === false) return refused('execution_policy');
 
@@ -205,24 +187,16 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
   };
 
   const collector = new ReplyCollector();
-  let timedOut = false;
-  let spawned = false;
-  let disposed = false;
-  let spawnTask: Promise<void> = Promise.resolve();
   try {
     const cwd = getControllerHelperDir(helperId);
     await fsp.mkdir(cwd, { recursive: true, mode: 0o700 });
-    return await new Promise<CallSummaryOutcome>((resolve) => {
-      let settled = false;
-      const finish = (outcome: CallSummaryOutcome) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        unsubscribe();
-        resolve(outcome);
-      };
-      const unsubscribe = onChatEvent((event) => {
-        if (event.agentId !== helperId) return;
+    return await runOneShotControllerHelper<CallSummaryOutcome>({
+      helperId,
+      subscribe: (listener) => onChatEvent(listener),
+      timeoutMs: CALL_SUMMARY_TIMEOUT_MS,
+      timeoutResult: () => ({ ok: false, reason: 'timeout', ran: true }),
+      lateSpawn: 'stop',
+      onEvent: (event, finish) => {
         collector.onEvent(event);
         if (event.type === 'turn_ended') {
           const ok = event.data.stopReason === 'end_turn' || event.data.stopReason === 'max_tokens';
@@ -231,12 +205,8 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
           const text = collector.text();
           finish(text ? { ok: true, text } : { ok: false, reason: `session_${event.data.reason}`, ran: true });
         }
-      });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        finish({ ok: false, reason: 'timeout', ran: true });
-      }, CALL_SUMMARY_TIMEOUT_MS);
-      spawnTask = agentSystem.spawnAgent({
+      },
+      spawn: {
         agentId: helperId,
         projectPath: storePath,
         cwd,
@@ -248,33 +218,21 @@ export async function runCallSummaryHelper(request: { callId: string; prompt: st
         freeAgentMode: false,
         ...SUMMARY_POLICY,
         mission: request.prompt,
-      }).then(() => {
-        spawned = true;
-        // A start that finished after the timeout is not a start: it is stopped below.
-        settle(timedOut ? 'cancelled' : 'started');
-        // Later still, after the bounded wait gave up and the helper was disposed: stop it now.
-        if (disposed) void agentSystem.killAgent(helperId, storePath).catch((): void => undefined);
-      }, (err: unknown) => {
-        settle(timedOut ? 'cancelled' : 'spawn_failed');
-        finish({ ok: false, reason: err instanceof Error ? err.name : 'spawn_failed', ran: false });
-      });
+      },
+      onSpawnSettled: (cancelled, failed) => { settle(cancelled ? 'cancelled' : failed ? 'spawn_failed' : 'started'); },
+      onSpawnError: (err) => ({ ok: false, reason: err instanceof Error ? err.name : 'spawn_failed', ran: false }),
     });
   } catch (err) {
     // telemetry-exempt: returned as a failure; the call log stays pending
     appLog(NS, 'warn', 'Voice call summary helper failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     return { ok: false, reason: 'error', ran: true };
   } finally {
-    // Never dispose under a spawn still in flight: wait for it (bounded), stop what started, then dispose.
-    await settleWithin(spawnTask, CALL_SUMMARY_SPAWN_SETTLE_MS);
-
-    if (spawned) {
-      try {
-        await agentSystem.killAgent(helperId, storePath);
-      } catch {
-        // telemetry-exempt: it may have exited already
-      }
-    }
-    disposed = true;
-    await disposeSummaryHelper(helperId, storePath);
+    await disposeOneShotControllerHelper(helperId, storePath, {
+      spawnWaitMs: CALL_SUMMARY_SPAWN_SETTLE_MS,
+      stopAfterSpawn: true,
+      recheckAfterStop: true,
+      disposeOptions: { force: true },
+      ignoreDisposeErrors: true,
+    });
   }
 }
