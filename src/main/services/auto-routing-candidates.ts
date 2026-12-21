@@ -11,7 +11,7 @@ export function autoCandidateProviders(registered: (provider: AutoCandidateProvi
 
 /** Preserve input order and concurrency, without caching or speculative probes. */
 export function collectAutoCandidates<P, C>(providers: readonly P[], collect: (provider: P) => Promise<C>): Promise<C[]> {
-  return Promise.all(providers.map(collect));
+  return Promise.all(providers.map((provider) => collect(provider)));
 }
 
 export async function probeAutoAvailability(
