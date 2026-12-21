@@ -1,3 +1,4 @@
+import { deliverWithRuntime } from '../deliver-with-runtime';
 import { replaceFileSync } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -274,9 +275,9 @@ export class AgentArtifactManager {
     const confirmation = this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
       const runtime = getAgentRuntime(view.identity.agentId);
       if (!runtime?.isRunning()) throw new Error('agent-artifact:unavailable');
-      await runtime.sendMessage(payload, { source: 'user', beforeInput: () => {
+      await deliverWithRuntime(runtime, payload, { asleep: 'refuse', busy: 'send', options: { source: 'user' }, beforeInput: () => {
         const live = current(); if (JSON.stringify(live.fence) !== JSON.stringify(fence) || live.revision !== revision) throw new Error('agent-artifact:stale');
-      } });
+      } }, () => new Error('agent-artifact:unavailable'));
       if (reviewedComment !== undefined && reviewedAnchor) this.commentStore(view.identity).add(view.version, reviewedAnchor, reviewedComment);
     });
     return { ...confirmation, ...(image ? { image } : {}) };

@@ -152,8 +152,8 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
     })),
     getAgentRegistration: vi.fn(async (agentId) => (agentId === 'a1' || agentId === 'a2' ? { orchestrator: 'claude-code', runtime: 'pty' } : null)),
     getAgentRuntime: vi.fn(async (agentId) => {
-      if (agentId === 'a1') return { kind: 'pty', sendMessage: vi.fn(async () => undefined) };
-      if (agentId === 'a2') return { kind: 'structured', sendMessage: vi.fn(async () => undefined) };
+      if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'pty', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
+      if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'chat', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const })) };
       return null;
     }),
     getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
@@ -294,14 +294,24 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     expect((await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 10, extra: true }, () => true)).status).toBe(400);
   });
 
+  it.each(['stopping', 'ordinary'] as const)('propagates injection failure: %s', async mode => {
+    const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
+    const { host } = makeDeps({ getAgentRuntime: vi.fn(async () => ({
+      agentId: 'a2', kind: 'chat', isRunning: () => true, getState: () => 'idle',
+      sendMessage: vi.fn(async () => { throw error; }),
+    })) });
+    await expect(host.injectMessage({ agentId: 'a2', message: 'hello' }, () => true)).rejects.toBe(error);
+  });
+
   it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects empty/spoofed inputs', async () => {
     const sendMessage = vi.fn(async (_msg: string, opts?: { source?: string; beforeInput?: () => void }) => {
       opts?.beforeInput?.();
+      return { delivery: 'prompt' as const };
     });
     const { host, deps } = makeDeps({
       getAgentRuntime: vi.fn(async (agentId) => {
-        if (agentId === 'a1') return { kind: 'pty', sendMessage };
-        if (agentId === 'a2') return { kind: 'structured', sendMessage };
+        if (agentId === 'a1') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'pty', sendMessage };
+        if (agentId === 'a2') return { agentId, isRunning: () => true, getState: () => 'idle', kind: 'chat', sendMessage };
         return null;
       }),
     });
@@ -346,11 +356,12 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     const chatSent: string[] = [];
     const { host: chatHost } = makeDeps({
       getAgentRuntime: vi.fn(async () => ({
-        kind: 'structured',
+        agentId: 'a2', isRunning: () => true, getState: () => 'idle', kind: 'chat',
         sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
           chatOk = false;
           opts?.beforeInput?.();
           chatSent.push(msg);
+          return { delivery: 'prompt' as const };
         }),
       })),
     });
@@ -364,7 +375,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     let wrappedOk = true;
     const { host: wrappedChatHost } = makeDeps({
       getAgentRuntime: vi.fn(async () => ({
-        kind: 'structured',
+        agentId: 'a2', isRunning: () => true, getState: () => 'idle', kind: 'chat',
         sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
           wrappedOk = false;
           try {
@@ -378,6 +389,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
             });
           }
           chatSent.push(msg);
+          return { delivery: 'prompt' as const };
         }),
       })),
     });

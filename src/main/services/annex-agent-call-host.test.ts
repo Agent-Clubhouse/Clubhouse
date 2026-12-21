@@ -210,6 +210,15 @@ describe('durable Annex host integration', () => {
     expect(record).not.toContain('SECRET_PAYLOAD');
   });
 
+  it.each(['stopping', 'ordinary'] as const)('propagates notice send errors: %s', async mode => {
+    const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
+    mocks.runtime = { kind: 'chat', isRunning: () => true, getState: () => 'idle',
+      readTranscript: vi.fn(async () => ({ events: [] })),
+      sendMessage: vi.fn(async () => { throw error; }),
+    };
+    await expect(reportAnnexDeliveryFailure(notice)).rejects.toBe(error);
+  });
+
   it('does not re-inject a native notice already persisted under its correlation after a restart', async () => {
     mocks.runtime = {
       kind: 'chat', isRunning: () => true, getState: () => 'idle',

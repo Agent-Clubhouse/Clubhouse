@@ -1,3 +1,4 @@
+import { deliverWithRuntime } from './deliver-with-runtime';
 import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 /**
  * Group project post notices (#3362): members hear about new posts when they
@@ -975,7 +976,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
           })
           .catch(logReceiptFailure);
       };
-      const result = await liveRuntime.sendMessage(text, {
+      const result = await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: {
         source: 'group_project',
         delivery: busyNow ? 'queued' : 'auto',
         attemptId,
@@ -986,7 +987,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
           attemptId,
           onSettled,
         },
-      });
+      } }, () => new Error('recipient_not_running'));
       // Settle strictly from the actual send result: a turn may have started during reservation fsync.
       if (result?.delivery === 'queued') {
         if (!settledByCallback) {
@@ -1004,7 +1005,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       state.queued = null;
       state.queuedAttemptId = undefined;
       state.queuedMessageId = undefined;
-      await liveRuntime.sendMessage(text, { source: 'group_project', attemptId, routed });
+      await deliverWithRuntime(liveRuntime, text, { asleep: 'refuse', busy: 'send', options: { source: 'group_project', attemptId, routed } }, () => new Error('recipient_not_running'));
       const settled = await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'confirmed' });
       if (settled.applied) await acknowledge(state, notice, identity);
     }
