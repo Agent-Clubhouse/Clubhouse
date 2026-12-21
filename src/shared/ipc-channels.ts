@@ -5,7 +5,7 @@ export const AGENT_ARTIFACT_IPC = {
 
 export const IPC = {
   AGENT_ARTIFACT: AGENT_ARTIFACT_IPC,
-  AGENT_PANEL: { PUBLISH: 'agent-panel:publish', COMMAND: 'agent-panel:command' },
+  AGENT_PANEL: { PUBLISH: 'agent-panel:publish', SYNC: 'agent-panel:sync', COMMAND: 'agent-panel:command' },
   PANEL_BROWSER: {
     REGISTER_TAB: 'panel-browser:register-tab', UNREGISTER_TAB: 'panel-browser:unregister-tab',
     UNREGISTER_AGENT: 'panel-browser:unregister-agent', SET_TAKE_OVER: 'panel-browser:set-take-over',

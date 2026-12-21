@@ -57,6 +57,9 @@ global:sleep_remote_agent readOnly=false destructive=false openWorld=false
 global:preview_remote_agent_provider readOnly=false destructive=false openWorld=false
 global:change_remote_agent_provider readOnly=false destructive=false openWorld=false
 global:offer_handoff_to_remote_dispatcher readOnly=false destructive=false openWorld=false
+global:pane_state readOnly=true destructive=false openWorld=false
+global:pane_open readOnly=false destructive=false openWorld=true
+global:pane_close readOnly=false destructive=false openWorld=false
 global:list_group_projects readOnly=true destructive=false openWorld=false
 global:open_group_project_directory readOnly=false destructive=false openWorld=false
 global:notify_user readOnly=false destructive=false openWorld=false

@@ -30,10 +30,16 @@ export function validatePaneOpen(args: Record<string, unknown>): PaneOpen {
 }
 export function openPane(current: PaneState, request: PaneOpen): PaneState {
  const existing = current.innerTabs[request.surface] ?? { tabs: [], activeTab: null };
- const id = request.path ?? request.url ?? existing.activeTab ?? request.surface;
+ const matchingBrowser = request.surface === 'browser' && request.url
+  ? existing.tabs.find(t => t.title === request.url) : undefined;
+ let nextBrowser = existing.tabs.length + 1;
+ while (existing.tabs.some(t => t.id === 'pane-browser-' + nextBrowser)) nextBrowser += 1;
+ const id = request.surface === 'browser' && request.url
+  ? matchingBrowser?.id ?? 'pane-browser-' + nextBrowser
+  : request.path ?? existing.activeTab ?? request.surface;
  const previous = existing.tabs.find(t => t.id === id);
  const follow = current.follow && previous?.follow !== false;
- const tab: PaneTab = { ...previous, id, title: id, changed: !follow };
+ const tab: PaneTab = { ...previous, id, title: request.url ?? previous?.title ?? (request.surface === 'browser' ? 'Browser 1' : id), changed: !follow };
  if (request.startLine !== undefined) tab.changedLines = [{ startLine: request.startLine, endLine: request.endLine ?? request.startLine }];
  return { ...current, open: true, backgroundOpen: !follow, surface: follow ? request.surface : current.surface, changesScope: request.scope ?? current.changesScope,
  innerTabs: { ...current.innerTabs, [request.surface]: { tabs: previous ? existing.tabs.map(t => t.id === id ? tab : t) : [...existing.tabs, tab], activeTab: follow ? id : existing.activeTab } },

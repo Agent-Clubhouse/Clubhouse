@@ -18,6 +18,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent-artifact:document": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Native registered-main-frame document handshake. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "agent-artifact:data": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Bounded data methods authorized by native guest/frame and document generation. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
   "agent-artifact:delta": { kind: 'host-only', reason: '#5998 proof-only local sandbox foundation: Generation-fenced revision-only notification to the authorized guest frame. Not registered from app startup; zero product, agent-tool, phone or Annex access.' },
+  "agent-panel:sync": {"kind":"host-only","reason":"Drains authenticated panel commands onto the native host renderer state; no paired route."},
   "agent-panel:publish": {"kind":"host-only","reason":"Publishes native host panel state; no paired route."},
   "agent-panel:command": {"kind":"host-only","reason":"Applies authenticated own-panel commands on this host."},
   "panel-browser:register-tab": {"kind":"host-only","reason":"Registers an owned panel tab using a native Electron webContents ID validated against this host's Browser webview session; no paired-host registration route exists."},

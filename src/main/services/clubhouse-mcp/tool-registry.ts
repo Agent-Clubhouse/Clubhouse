@@ -320,6 +320,9 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     set_project_info: INTERNAL_WRITE,
   },
   global: {
+    pane_state: INTERNAL_READ,
+    pane_open: OPEN_WRITE,
+    pane_close: INTERNAL_WRITE,
     // Can call browser/plugin tools or destructive wire tools, with their gates intact.
     call_wire_tool: OPEN_DESTRUCTIVE,
     notify_user: INTERNAL_WRITE,

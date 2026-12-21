@@ -19,3 +19,10 @@ it('delivers and removes command listeners', () => {
  stop();
  expect(mocks.removeListener).toHaveBeenCalledWith(IPC.AGENT_PANEL.COMMAND, mocks.on.mock.calls[0][1]);
 });
+
+it('returns queued hydration on the host sync channel', async () => {
+ const state = emptyPane();
+ mocks.invoke.mockResolvedValue({ ...state, open: true });
+ await expect(agentPanel.agentPanel.sync('caller', state)).resolves.toMatchObject({ open: true });
+ expect(mocks.invoke).toHaveBeenCalledWith(IPC.AGENT_PANEL.SYNC, 'caller', state);
+});

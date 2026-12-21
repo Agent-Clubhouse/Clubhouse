@@ -15,7 +15,9 @@ describe('own panel requests', () => {
  });
  it('supports Changes scope and browser URL', () => {
   expect(openPane(emptyPane(), validatePaneOpen({ surface: 'changes', scope: 'branch' })).changesScope).toBe('branch');
-  expect(openPane(emptyPane(), validatePaneOpen({ surface: 'browser', url: 'https://example.com' })).innerTabs.browser?.activeTab).toBe('https://example.com');
+  const browser = openPane(emptyPane(), validatePaneOpen({ surface: 'browser', url: 'https://example.com' })).innerTabs.browser;
+  expect(browser?.tabs[0]).toMatchObject({ id: 'pane-browser-1', title: 'https://example.com' });
+  expect(browser?.activeTab).toBe('pane-browser-1');
  });
  it.each(['../secret', '/absolute', 'a/../b', 'a:b', 'C:/secret', 'a' + String.fromCharCode(0), 'a' + String.fromCharCode(92) + 'b'])('refuses unsafe path %s', path => {
   expect(() => validatePaneOpen({ surface: 'files', path })).toThrow();
@@ -29,4 +31,13 @@ describe('own panel requests', () => {
  it.each(['agentId', 'target', 'targetId'])('refuses target argument %s', key => {
   expect(() => validatePaneOpen({ surface: 'terminal', [key]: 'victim' })).toThrow(/own panel/);
  });
+});
+
+it('uses a new short browser identity when a previous tab has navigated, and reuses matching URLs', () => {
+ const initial = openPane(emptyPane(), { surface: 'browser', url: 'https://example.com/first' });
+ const navigated = { ...initial, innerTabs: { browser: { activeTab: 'pane-browser-1', tabs: [{ id: 'pane-browser-1', title: 'https://example.com/other' }] } } };
+ const reopened = openPane(navigated, { surface: 'browser', url: 'https://example.com/first' });
+ expect(reopened.innerTabs.browser?.tabs).toHaveLength(2);
+ expect(reopened.innerTabs.browser?.activeTab).toBe('pane-browser-2');
+ expect(openPane(reopened, { surface: 'browser', url: 'https://example.com/first' }).innerTabs.browser?.tabs).toHaveLength(2);
 });
