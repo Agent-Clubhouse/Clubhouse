@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AutoLevel, HelperRoutingSettings } from '../../../shared/helper-routing';
+import { flushSync } from 'react-dom';
+import { isAutoLevel, type AutoLevel, type HelperRoutingSettings } from '../../../shared/helper-routing';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { Button } from '../../components/Button';
@@ -8,6 +9,8 @@ import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAct
 import { RemoteHelperQuota, useHelperQuotaObservation } from '../annex/RemoteHelperQuota';
 import { RemoteHelperRules } from '../annex/RemoteHelperRules';
 import { RemoteAutoBudget } from '../annex/RemoteAutoBudget';
+import { focusHelperPreset, HelperParetoChart } from './HelperParetoChart';
+import { orderedProviders } from './helper-auto-pick';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
 
@@ -54,6 +57,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   const [notice, setNotice] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const modelControl = useRef<HTMLSelectElement>(null);
 
   const takeRouting = (value: HelperRoutingSettings) => {
     setRouting(value);
@@ -89,6 +93,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
         if (!routingChanges.copilotAuto) setCopilotAuto(value.copilotAuto ?? true);
       }
     } catch (e) {
+      // telemetry-exempt: the remote read error is shown in Settings.
       observation.reject();
       if (attempt === attemptRef.current) {
         setReadError(messageOf(e));
@@ -110,6 +115,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
       await action();
       setNotice(label);
     } catch (e) {
+      // telemetry-exempt: the remote command error is shown in Settings.
       setError(messageOf(e));
     } finally {
       setBusy(false);
@@ -157,6 +163,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
   };
 
   const locked = busy || !connected;
+  const preview = cellDirty && selectedCell && isAutoLevel(level) ? { [provider]: { [level]: { model, effort: effort || null } } } : undefined;
 
   return (
     <SettingsPage
@@ -208,6 +215,17 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
             title="Difficulty presets"
             actions={<Button kind="ghost" disabled={locked} onClick={() => setConfirmReset(true)}>Reset helper presets</Button>}
           >
+            {!satellite?.needsPairing && (
+              <SettingsBlock>
+                <HelperParetoChart providers={orderedProviders(routing.providers)} preview={preview} remoteHostName={hostName}
+                  pendingLabel={preview ? 'Previewing unsaved change…' : null} copilotAuto={routing.copilotAuto}
+                  canJumpToPreset={!locked && !cellDirty}
+                  onJumpToPreset={(nextProvider, nextLevel) => {
+                    flushSync(() => chooseCell(nextProvider, nextLevel));
+                    focusHelperPreset(modelControl.current);
+                  }} />
+              </SettingsBlock>
+            )}
             <SettingsField label="CLI" htmlFor="remote-helper-cli">
               <select
                 id="remote-helper-cli"
@@ -243,6 +261,7 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
                 <SettingsField label="Model" htmlFor="remote-helper-model">
                   <select
                     id="remote-helper-model"
+                    ref={modelControl}
                     aria-label="Helper model"
                     disabled={locked || !selectedCell?.editable}
                     className={`${settingsInput} w-[220px]`}

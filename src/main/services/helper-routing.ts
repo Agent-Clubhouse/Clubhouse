@@ -1595,7 +1595,9 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
       if (list) {
         listSource = list.source;
         modelCount = list.models.length;
-        const models: PresetChoice[] = list.models.filter((m) => !m.hidden && !leavesModelToCli(provider, m.id)).map((m) => ({ id: m.id, label: m.label, efforts: m.efforts ?? [] }));
+        const models: PresetChoice[] = list.models.filter((m) => !m.hidden && !leavesModelToCli(provider, m.id)).map((m) => ({
+          id: m.id, label: m.label, efforts: m.efforts ?? [], ...(m.resolvedId && { resolvedId: m.resolvedId }),
+        }));
         choices = { source: list.source, asOf: new Date(list.fetchedAt).toISOString(), models };
       }
     } catch (err) {
@@ -1785,6 +1787,7 @@ async function writePresets(update: HelperRoutingUpdate, { surface, projectPath 
       throw invalid('App-wide, auto is true or false.');
     }
   } catch (err) {
+    // telemetry-exempt: validated input refusals are returned through refuse; unexpected errors propagate.
     if (err instanceof HelperRoutingError) return refuse(err);
     throw err;
   }

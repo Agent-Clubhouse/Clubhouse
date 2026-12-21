@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HELPER_ROUTING_LABELS, type HelperRoutingSettings, type PresetCellView, type QuotaView } from '../../../shared/helper-routing';
+import { HELPER_ROUTING_LABELS, type HelperRoutingSettings, type HelperRoutingUpdateResult, type PresetCellView, type QuotaView } from '../../../shared/helper-routing';
 import { HelperPresetsSection, orderedProviders } from './HelperPresetsSection';
 import { defaultAutoBudgetPolicy } from '../../../shared/helper-auto-budget';
 
@@ -608,6 +608,86 @@ describe('HelperPresetsSection (#2671)', () => {
     fireEvent.change(await screen.findByTestId('helper-preset-claude-code-hard-effort'), { target: { value: 'low' } });
     expect((await screen.findByTestId('helper-presets-error')).textContent).toContain('changed since this page loaded');
     await waitFor(() => expect((screen.getByTestId('helper-preset-claude-code-hard-model') as HTMLSelectElement).value).toBe('sonnet'));
+    expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Local preset benchmark preview (#6101)', () => {
+  it.each([true, false])('jumps to the preset without another read or write (reduced motion: %s)', async (reducedMotion) => {
+    const matchMedia = vi.fn<(query: string) => { matches: boolean }>().mockReturnValue({ matches: reducedMotion });
+    vi.stubGlobal('matchMedia', matchMedia);
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    try {
+      render(<HelperPresetsSection />);
+      const chart = within(await screen.findByTestId('helper-pareto-chart'));
+      expect(app().getHelperRouting).toHaveBeenCalledTimes(1);
+      expect(app().updateHelperRouting).not.toHaveBeenCalled();
+      fireEvent.change(chart.getByRole('combobox', { name: 'Benchmark' }), { target: { value: 'terminal-bench-4.1' } });
+      fireEvent.click(chart.getByRole('button', { name: 'Show data' }));
+      const row = within(chart.getByTestId('helper-pareto-row-claude-code-hard'));
+      fireEvent.click(row.getByRole('button', { name: 'Inspect Claude Code Hard' }));
+      const panel = within(chart.getByRole('region', { name: /^Preset inspection/ }));
+      fireEvent.click(panel.getByRole('button', { name: 'Go to preset: Claude Code Hard' }));
+      expect(screen.getByTestId('helper-preset-claude-code-hard-model')).toHaveFocus();
+      expect(matchMedia).toHaveBeenCalledWith('(prefers-reduced-motion: reduce)');
+      expect(scroll).toHaveBeenCalledWith({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
+      expect(app().getHelperRouting).toHaveBeenCalledTimes(1);
+      expect(app().updateHelperRouting).not.toHaveBeenCalled();
+    } finally {
+      scroll.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([['easy', 'minimum'], ['hard', 'maximum']] as const)('previews %s and its linked %s while saving and reconciles to the response', async (tier, linked) => {
+    let finish!: (result: HelperRoutingUpdateResult) => void;
+    app().updateHelperRouting.mockReturnValue(new Promise<HelperRoutingUpdateResult>((resolve) => { finish = resolve; }));
+    render(<HelperPresetsSection />);
+    fireEvent.click(within(await screen.findByTestId('helper-pareto-chart')).getByRole('button', { name: 'Show data' }));
+    fireEvent.change(screen.getByTestId(`helper-preset-claude-code-${tier}-model`), { target: { value: 'sonnet' } });
+    expect(screen.getByText('Previewing unsaved change…')).toBeVisible();
+    const editedRow = screen.getByTestId(`helper-pareto-row-claude-code-${tier}`);
+    const linkedRow = screen.getByTestId(`helper-pareto-row-claude-code-${linked}`);
+    for (const item of [editedRow, linkedRow]) {
+      expect(item).toHaveTextContent('Effective: sonnet');
+      expect(item).toHaveTextContent('Pending preview');
+    }
+    const response = settings({}, 'r2.0');
+    const claude = response.providers['claude-code'];
+    if (!claude.autoEligible) throw new Error('Expected Claude presets');
+    const saved = { model: 'sonnet', effort: 'medium' };
+    claude.cells[tier] = cell({ effective: saved, custom: saved, source: 'custom' });
+    claude.cells[linked] = cell({ effective: saved, follows: tier });
+    await act(async () => { finish({ ok: true, settings: response }); });
+    expect(editedRow).toHaveTextContent('Saved: sonnet · medium');
+    expect(linkedRow).toHaveTextContent('Effective: sonnet · medium');
+    expect(screen.queryByText('Previewing unsaved change…')).toBeNull();
+    expect(screen.queryAllByText('Pending preview')).toHaveLength(0);
+    expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
+    expect(app().getHelperRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['rejected', 'stale'])('removes a linked reset preview after a %s save', async (outcome) => {
+    let finish!: (result: HelperRoutingUpdateResult) => void;
+    let fail!: (error: Error) => void;
+    app().updateHelperRouting.mockReturnValue(new Promise<HelperRoutingUpdateResult>((resolve, reject) => { finish = resolve; fail = reject; }));
+    const custom = { model: 'sonnet', effort: 'medium' };
+    const maximum = cell({ custom, effective: custom, source: 'custom', follows: undefined });
+    app().getHelperRouting.mockResolvedValue(settings({}, 'r1.0', { maximum }));
+    render(<HelperPresetsSection />);
+    fireEvent.click(within(await screen.findByTestId('helper-pareto-chart')).getByRole('button', { name: 'Show data' }));
+    fireEvent.click(screen.getByTestId('helper-preset-claude-code-maximum-reset'));
+    const row = screen.getByTestId('helper-pareto-row-claude-code-maximum');
+    expect(row).toHaveTextContent('Saved: sonnet · medium');
+    expect(row).toHaveTextContent('Effective: opus · high');
+    expect(row).toHaveTextContent('Follows Hard');
+    await act(async () => {
+      if (outcome === 'rejected') fail(new Error('Save rejected'));
+      else finish({ ok: false, code: 'helper_routing_stale', message: 'Stale revision', settings: settings({}, 'r2.0') });
+    });
+    expect(screen.getByTestId('helper-presets-error')).toHaveTextContent(outcome === 'rejected' ? 'Save rejected' : 'Stale revision');
+    expect(row).not.toHaveTextContent('Pending preview');
+    expect(row).toHaveTextContent(outcome === 'rejected' ? 'Effective: sonnet · medium' : 'Effective: opus · high');
     expect(app().updateHelperRouting).toHaveBeenCalledTimes(1);
   });
 });
