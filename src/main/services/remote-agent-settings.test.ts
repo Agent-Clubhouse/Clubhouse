@@ -197,3 +197,12 @@ describe('host Settings summary', () => {
     expect(mocks.entries).not.toHaveBeenCalled();
   });
 });
+
+it('refuses a successful strict lookup completed after authorization revocation (#5527)', async () => {
+  let allowed = true;
+  mocks.resolve.mockImplementationOnce(async () => {
+    allowed = false;
+    return { agent: { id: 'a1' }, project: { id: 'p', path: '/host' } };
+  });
+  expect(await readRemoteAgentSettings('a1', () => allowed)).toEqual({ status: 403, body: { error: 'settings_read_refused' } });
+});

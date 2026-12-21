@@ -241,6 +241,28 @@ describe('annex-server', () => {
   });
 
   describe('one-to-one desktop display reads (#3993 REST-12)', () => {
+    it.each(['settings-details', 'details', 'changes?scope=branch'])('preserves unavailable reads for a legacy peer without projection substitution: %s (#5527)', async suffix => {
+      const missing = { status: 404, body: { error: 'agent_not_found' } };
+      vi.mocked(readRemoteAgentSettings).mockResolvedValue(missing);
+      vi.mocked(readRemoteAgentDetails).mockResolvedValue(missing);
+      vi.mocked(readRemoteAgentChanges).mockResolvedValue(missing);
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'desktop' });
+      const route = `/api/v1/agents/a1/${suffix}`;
+      const desktop = await request(port, 'GET', route);
+      expect(desktop.status).toBe(404);
+      expect(JSON.parse(desktop.body)).toEqual(missing.body);
+      for (const reader of [readRemoteAgentSettings, readRemoteAgentDetails, readRemoteAgentChanges]) vi.mocked(reader).mockClear();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' });
+      const phone = await request(port, 'GET', route);
+      expect(phone.status).toBe(suffix === 'details' ? 404 : 403);
+      if (suffix !== 'details') {
+        expect(readRemoteAgentSettings).not.toHaveBeenCalled();
+        expect(readRemoteAgentDetails).not.toHaveBeenCalled();
+        expect(readRemoteAgentChanges).not.toHaveBeenCalled();
+      }
+    });
+
     it.each([
       '/api/v1/agents/a1/settings-details',
       '/api/v1/agents/a1/details',

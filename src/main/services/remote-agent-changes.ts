@@ -1,8 +1,7 @@
 /** Selected-agent Changes under the existing Details read authority. No caller path/ref/session. */
 import type { RemoteAgentChanges, RemoteChangesQuery } from '../../shared/remote-agent-changes';
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES } from '../../shared/remote-agent-changes';
-import { isDisposedAgent } from '../../shared/agent-helpers';
-import { resolveAgentConfigTarget } from './agent-config-reader';
+import { resolveRemoteAgentLookupContext, isSelectedRemoteAgentTarget } from './remote-agent-lookup';
 import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
@@ -26,8 +25,8 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
   const checked = async <T>(work: Promise<T>): Promise<T> => { const value = await work; if (!authorized()) throw new Error('revoked'); return value; };
   try {
     const quick = await checked(resolveReadOnlyQuickTarget(agentId, authorized));
-    const target = quick ? null : await checked(resolveAgentConfigTarget(agentId, undefined, { strict: true }));
-    if (target && (target.agent.id !== agentId || isDisposedAgent(target.agent))) return { status: 404, body: { error: 'agent_not_found' } };
+    const target = quick ? null : await checked(resolveRemoteAgentLookupContext(agentId));
+    if (target && !isSelectedRemoteAgentTarget(target, agentId)) return { status: 404, body: { error: 'agent_not_found' } };
     const targetWitness = quick ? quick : isDispatcherIdentityAgentId(agentId) ? null : captureReadOnlyAgentTargetWitness(target!);
     const registration = agentRegistry.get(agentId);
     const nonce = registration?.nonce;
@@ -124,8 +123,8 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
     }
     if (!authorized()) return refused();
     if (target) {
-      const finalTarget = await checked(resolveAgentConfigTarget(agentId, undefined, { strict: true }));
-      if (finalTarget.agent.id !== agentId || isDisposedAgent(finalTarget.agent) || finalTarget.project.path !== target.project.path || finalTarget.agent.worktreePath !== target.agent.worktreePath) return { status: 409, body: { error: 'agent_target_changed' } };
+      const finalTarget = await checked(resolveRemoteAgentLookupContext(agentId));
+      if (!isSelectedRemoteAgentTarget(finalTarget, agentId) || finalTarget.project.path !== target.project.path || finalTarget.agent.worktreePath !== target.agent.worktreePath) return { status: 409, body: { error: 'agent_target_changed' } };
     }
     if (scope) {
       const finalScope = await checked(readOnlyRepositoryScope(cwd, projectPath));

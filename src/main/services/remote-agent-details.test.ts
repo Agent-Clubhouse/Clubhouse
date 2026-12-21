@@ -1463,3 +1463,12 @@ describe('selected board read (#13 preview, mixed-version safe)', () => {
     } finally { board.mockRestore(); }
   });
 });
+
+it('refuses a successful strict lookup completed after authorization revocation (#5527)', async () => {
+  let allowed = true;
+  m.target.mockImplementationOnce(async () => {
+    allowed = false;
+    return { agent: { id: 'a1' }, project: { id: 'p', path: '/host' } };
+  });
+  expect(await readRemoteAgentDetails('a1', () => allowed)).toEqual({ status: 403, body: { error: 'details_read_refused' } });
+});
