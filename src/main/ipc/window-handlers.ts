@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron';
+import { askWindow } from '../services/ask-window';
 import { popoutOpened } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
 import { getSettings as getThemeSettings } from '../services/theme-service';
@@ -118,34 +119,21 @@ function relayAgentState(): Promise<AgentStateSnapshot> {
   if (relayInProgress) return Promise.resolve(cachedAgentState ?? EMPTY_AGENT_STATE);
 
   relayInProgress = true;
-  pendingAgentRelay = new Promise<AgentStateSnapshot>((resolve) => {
-    const mainWindow = findMainWindow();
-    if (!mainWindow) {
-      resolve(EMPTY_AGENT_STATE);
-      return;
-    }
-
-    const requestId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
-    const channel = `${IPC.WINDOW.AGENT_STATE_RESPONSE}:${requestId}`;
-
-    // LB-IPC-001: use ipcMain.on + explicit removeListener in both paths so the
-    // same function reference is removed regardless of HMR or rapid popout cycles.
-    // ipcMain.once wraps the handler internally, making removeListener unreliable.
-    const handler = withHostListener((_e, state: AgentStateSnapshot) => {
-      ipcMain.removeListener(channel, handler);
-      clearTimeout(timeout);
-      cachedAgentState = state;
-      resolve(state);
-    }, channel);
-
-    const timeout = setTimeout(() => {
-      ipcMain.removeListener(channel, handler);
-      resolve(cachedAgentState ?? EMPTY_AGENT_STATE);
-    }, RELAY_TIMEOUT_MS);
-
-    ipcMain.on(channel as any, handler);
-    mainWindow.webContents.send(IPC.WINDOW.REQUEST_AGENT_STATE, requestId);
-  }).finally(() => {
+  const mainWindow = findMainWindow();
+  pendingAgentRelay = (mainWindow ? askWindow<AgentStateSnapshot>(mainWindow.webContents, {
+    makeRequestId: () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`,
+    timeoutMs: RELAY_TIMEOUT_MS,
+    unavailable: () => cachedAgentState ?? EMPTY_AGENT_STATE,
+    send: requestId => mainWindow.webContents.send(IPC.WINDOW.REQUEST_AGENT_STATE, requestId),
+    reply: {
+      channel: requestId => `${IPC.WINDOW.AGENT_STATE_RESPONSE}:${requestId}`,
+      receive: (_event, args) => {
+        const state = args[0] as AgentStateSnapshot;
+        cachedAgentState = state;
+        return { value: state };
+      },
+    },
+  }) : Promise.resolve(EMPTY_AGENT_STATE)).finally(() => {
     pendingAgentRelay = null;
     relayInProgress = false;
   });
@@ -445,29 +433,21 @@ export function registerWindowHandlers(): void {
     const cached = cachedCanvasState.get(canvasId);
     if (cached) return cached;
 
-    return new Promise((resolve) => {
-      const mainWindow = findMainWindow();
-      if (!mainWindow) {
-        resolve(null);
-        return;
-      }
-
-      const requestId = `canvas_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
-      const channel = `${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`;
-
-      const handler = withHostListener((_e, state: any) => {
-        clearTimeout(timeout);
-        if (state && state.canvasId) cachedCanvasState.set(state.canvasId, state);
-        resolve(state);
-      }, channel);
-
-      const timeout = setTimeout(() => {
-        ipcMain.removeListener(channel, handler);
-        resolve(null);
-      }, RELAY_TIMEOUT_MS);
-
-      ipcMain.once(channel as any, handler);
-      mainWindow.webContents.send(IPC.WINDOW.REQUEST_CANVAS_STATE, requestId, canvasId, scope, projectId);
+    const mainWindow = findMainWindow();
+    if (!mainWindow) return Promise.resolve(null);
+    return askWindow<CanvasStateSnapshot | null>(mainWindow.webContents, {
+      makeRequestId: () => `canvas_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`,
+      timeoutMs: RELAY_TIMEOUT_MS,
+      unavailable: () => null,
+      send: requestId => mainWindow.webContents.send(IPC.WINDOW.REQUEST_CANVAS_STATE, requestId, canvasId, scope, projectId),
+      reply: {
+        channel: requestId => `${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`,
+        receive: (_event, args) => {
+          const state = args[0] as CanvasStateSnapshot | null;
+          if (state && state.canvasId) cachedCanvasState.set(state.canvasId, state);
+          return { value: state };
+        },
+      },
     });
   }, IPC.WINDOW.GET_CANVAS_STATE));
 

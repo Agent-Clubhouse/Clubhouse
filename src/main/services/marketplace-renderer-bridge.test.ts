@@ -1,7 +1,7 @@
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 vi.mock('./plugin-manifest-registry', () => ({ refreshManifest: vi.fn(async (_id, current) => { current?.(); }) }));
 import { EventEmitter } from 'events';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { MarketplaceRendererBridge, publicMarketplaceRuntime } from './marketplace-renderer-bridge';
@@ -45,4 +45,27 @@ it.each(['install-refresh', 'update-refresh'] as const)('carries main-owned task
   await expect(bridge.refreshManifest(intended, task.id, task.operation)).rejects.toThrow('retired task');
   bridge.reply(intended, { id: task.id, operation: task.operation, refreshed: false, runtime });
   await expect(pending).rejects.toThrow('renderer_unavailable');
+});
+
+beforeEach(() => {
+  vi.mocked(pluginManifestRegistry.refreshManifest).mockImplementation(async (_id, current) => { current?.(); });
+});
+afterEach(() => { vi.useRealTimers(); });
+it('times out at 25 seconds and clears per-request destruction listeners', async () => {
+  vi.useFakeTimers();
+  const bridge = new MarketplaceRendererBridge(), intended = sender(1); bridge.register(intended);
+  const baseline = intended.listenerCount('destroyed');
+  const pending = bridge.request('operation-a', 'inspect');
+  const rejection = expect(pending).rejects.toThrow('renderer_unavailable');
+  await vi.advanceTimersByTimeAsync(25000); await rejection;
+  expect(intended.listenerCount('destroyed')).toBe(baseline);
+});
+
+it.each(['send-throws', 'already-destroyed'] as const)('refuses %s without request listeners', async path => {
+  const bridge = new MarketplaceRendererBridge(), intended = sender(1); bridge.register(intended);
+  const baseline = intended.listenerCount('destroyed');
+  if (path === 'already-destroyed') vi.spyOn(intended, 'isDestroyed').mockReturnValue(true);
+  else vi.mocked(intended.send).mockImplementation(() => { throw new Error('closed'); });
+  await expect(bridge.request('operation-a', 'inspect')).rejects.toThrow('renderer_unavailable');
+  expect(intended.listenerCount('destroyed')).toBe(baseline);
 });

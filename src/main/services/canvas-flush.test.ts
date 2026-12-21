@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
 
-const state = vi.hoisted(() => ({ windows: [] as Array<{ isDestroyed: () => boolean; webContents: { id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn> } }> }));
+const state = vi.hoisted(() => ({ windows: [] as Array<{ isDestroyed: () => boolean; webContents: EventEmitter & { id: number; isDestroyed: () => boolean; send: ReturnType<typeof vi.fn> } }> }));
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('events');
   return {
@@ -18,7 +18,7 @@ import { flushOpenCanvases } from './canvas-flush';
 import { createMockHostEvent, installTestHostEntryUrl } from '../ipc/__test-utils__/mock-host-event';
 
 function windowWithId(id: number) {
-  return { isDestroyed: () => false, webContents: { id, isDestroyed: () => false, send: vi.fn() } };
+  return { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { id, isDestroyed: () => false, send: vi.fn() }) };
 }
 
 beforeEach(() => { installTestHostEntryUrl(); });
@@ -35,6 +35,8 @@ describe('flushOpenCanvases', () => {
     (ipcMain as unknown as EventEmitter).emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 1 }), id, true);
     (ipcMain as unknown as EventEmitter).emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 2 }), id, true);
     await expect(result).resolves.toEqual({ complete: true });
+    expect(ipcMain.listenerCount(IPC.CANVAS_CMD.FLUSH_RESULT)).toBe(0);
+    for (const window of state.windows) expect(window.webContents.listenerCount('destroyed')).toBe(0);
   });
 
   it('reports an incomplete inventory if a window fails to answer', async () => {
@@ -44,4 +46,30 @@ describe('flushOpenCanvases', () => {
     await vi.advanceTimersByTimeAsync(2000);
     await expect(result).resolves.toEqual({ complete: false });
   });
+});
+
+it('ignores mismatched ids and releases listeners after timeout or destruction', async () => {
+  vi.useFakeTimers();
+  for (const closes of [false, true]) {
+    const window = windowWithId(1); state.windows = [window];
+    const pending = flushOpenCanvases();
+    ipcMain.emit(IPC.CANVAS_CMD.FLUSH_RESULT, createMockHostEvent({ id: 1 }), 'wrong', true);
+    if (closes) window.webContents.emit('destroyed');
+    else await vi.advanceTimersByTimeAsync(2000);
+    await expect(pending).resolves.toEqual({ complete: false });
+    expect(ipcMain.listenerCount(IPC.CANVAS_CMD.FLUSH_RESULT)).toBe(0);
+    expect(window.webContents.listenerCount('destroyed')).toBe(0);
+  }
+});
+
+it('skips already destroyed windows and handles send failure without listeners', async () => {
+  const closed = windowWithId(1); closed.webContents.isDestroyed = () => true;
+  state.windows = [closed];
+  await expect(flushOpenCanvases()).resolves.toEqual({ complete: true });
+  expect(closed.webContents.send).not.toHaveBeenCalled();
+  const failing = windowWithId(2); state.windows = [failing];
+  failing.webContents.send.mockImplementation(() => { throw new Error('closed'); });
+  await expect(flushOpenCanvases()).resolves.toEqual({ complete: false });
+  expect(ipcMain.listenerCount(IPC.CANVAS_CMD.FLUSH_RESULT)).toBe(0);
+  expect(failing.webContents.listenerCount('destroyed')).toBe(0);
 });
