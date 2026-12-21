@@ -5,7 +5,7 @@ import { isSelectedRemoteAgentTarget, resolveRemoteAgentLookupContext } from './
 
 const lookup = vi.hoisted(() => vi.fn());
 vi.mock('./agent-config-reader', () => ({ resolveAgentConfigTarget: lookup }));
-beforeEach(() => lookup.mockReset());
+beforeEach(() => { lookup.mockReset(); });
 const target = (id: string, disposedAt?: string): AgentConfigTarget => ({
   agent: { id, name: 'Selected', color: 'blue', ...(disposedAt && { disposedAt }) },
   project: { id: 'p', name: 'Project', path: '/host/project' },
