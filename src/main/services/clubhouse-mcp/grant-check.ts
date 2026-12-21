@@ -21,14 +21,17 @@
  */
 
 import { evaluateGrant, GRANT_REFUSAL_MESSAGES, widerOrSame, type Grant, type GrantAction, type GrantCallTarget, type GrantCaller, type GrantDecision, type GrantRefusal } from '../../../shared/agent-grants';
+import { parseAgentAddress, routeOf } from '../../../shared/agent-address';
+import { WAKE_TOOL } from '../../../shared/connection-grants';
 import { defaultGrants } from '../../../shared/default-grants';
 import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf } from '../../../shared/orchestration-policy';
 import { agentRegistry } from '../agent-registry';
+import { getIdentity as getAnnexIdentity } from '../annex-identity';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges, readAgentGrantChangesForDisplay } from '../agent-grants-store';
-import { localConnectionWakeOn } from '../connection-grants-store';
+import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges, connectionReadDecision as decideConnectionRead, connectionReadScope, hasConnectionRead as canViewConnections, type TemplateGrant } from '../../../shared/agent-grant-changes';
 import { isCrossProjectEnabled, isOrchestrationEnabled, orchestrationControl } from './orchestration-gate';
 import { toolGrantDeclarations, type ToolGrant, type ToolGrantDeclaration, type ToolGrantTarget } from './tool-grants';
@@ -38,7 +41,7 @@ import type { McpBinding } from './types';
 /** One action a call needs that is set to Ask first, and where (in the caller's terms). */
 export interface AskedAction { action: GrantAction; where: string; requestTarget?: 'remote_dispatcher' }
 
-type WireToolRefusal = { ok: false; reason: 'tool_denied'; message: string };
+type WireToolRefusal = { ok: false; reason: 'tool_denied'; message: string; action?: GrantAction };
 
 export type GrantCheck =
   | { ok: true }
@@ -61,14 +64,35 @@ export interface GrantCheckWire {
   toolSuffix?: string;
   /** For a group project wire: the project's metadata, for its admins. */
   groupMetadata?: Record<string, unknown>;
-  /** Hypothetical switch state for the editor catalog; calls use the saved state. */
+  /** Resolved remote switch state or a main-owned override for a preview or passive Dispatcher admission. */
   wakeOn?: boolean;
 }
 
-/** The switch can be checked before argument resolution and without caller grant evidence. */
-export function checkWireToolGrant(toolSuffix?: string, binding?: Pick<GrantCheckWire['binding'], 'disabledTools'>): WireToolRefusal | undefined {
-  if (toolSuffix === undefined || !binding?.disabledTools?.includes(toolSuffix)) return undefined;
-  return { ok: false, reason: 'tool_denied', message: `${toolSuffix} is turned off on this connection.` };
+/** Effective Wake switch state, also used for the tool-list cache key. */
+export function connectionWakeOn(agentId: string, binding: GrantCheckWire['binding']): boolean {
+  const address = parseAgentAddress(binding.targetId);
+  const route = routeOf(address, address.machine ? getAnnexIdentity()?.fingerprint : undefined);
+  if (!('machine' in route)) return localConnectionWakeOn(agentId, binding.targetId);
+  const direction = connectionAuthority({ agentId }, { agentId: address.agentId, machineId: route.machine });
+  // Remote directions express Wake it through disabledTools (D232), with the binding as a fallback.
+  return !(direction?.disabledTools ?? binding.disabledTools)?.includes(WAKE_TOOL);
+}
+
+function checkConnectionWakeGrant(agentId: string, wire?: GrantCheckWire): WireToolRefusal | undefined {
+  if (wire?.toolSuffix !== WAKE_TOOL || wire.binding.targetKind !== 'agent' || isDispatcherAgent(agentId)
+    || (wire.wakeOn ?? connectionWakeOn(agentId, wire.binding))) return undefined;
+  return { ok: false, reason: 'tool_denied', action: 'agent.wake',
+    message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' };
+}
+
+function checkDisabledWireToolGrant(wire?: GrantCheckWire): WireToolRefusal | undefined {
+  if (!wire || wire.toolSuffix === undefined || !wire.binding.disabledTools?.includes(wire.toolSuffix)) return undefined;
+  return { ok: false, reason: 'tool_denied', message: `${wire.toolSuffix} is turned off on this connection.` };
+}
+
+/** Calls check Wake it before disabledTools and before resolving arguments. */
+export function checkWireToolGrant(agentId: string, wire?: GrantCheckWire): WireToolRefusal | undefined {
+  return checkConnectionWakeGrant(agentId, wire) ?? checkDisabledWireToolGrant(wire);
 }
 
 /** How the wire's target stands to the caller. The caller's orchestrator is its parent, not a connection. */
@@ -280,9 +304,15 @@ export function hasConnectionRead(agentId: string, evidence?: { caller: GrantCal
 
 /** The same evaluator with main-owned caller evidence, for passive admission before a runtime exists. */
 export function checkToolGrantWithEvidence(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, evidence: { caller: GrantCaller; grants: Grant[] } | undefined, wire?: GrantCheckWire, argTargets?: ArgTargets, listing = false, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
-  const wireRefusal = checkWireToolGrant(wire?.toolSuffix, wire?.binding);
+  const wireRefusal = listing ? checkDisabledWireToolGrant(wire) : checkWireToolGrant(agentId, wire);
   if (wireRefusal) return wireRefusal;
   const currentEvidence = evidence ?? { caller: callerOf(agentId), grants: callerGrants(agentId) };
+  const check = checkDeclaredToolGrant(agentId, grant, args, currentEvidence, wire, argTargets, listing, originalArgs);
+  // The list checks Wake it once the wire and grants leave the tool eligible.
+  return listing && isListable(check) ? checkConnectionWakeGrant(agentId, wire) ?? check : check;
+}
+
+function checkDeclaredToolGrant(agentId: string, grant: ToolGrant | undefined, args: Record<string, unknown>, currentEvidence: { caller: GrantCaller; grants: Grant[] }, wire: GrantCheckWire | undefined, argTargets: ArgTargets | undefined, listing: boolean, originalArgs?: Readonly<Record<string, unknown>>): GrantCheck {
   if (!grant) return OK;
   const declarations = toolGrantDeclarations(grant)
     .filter((d) => (!d.ifArgs || d.ifArgs.some((a) => args[a] !== undefined && args[a] !== null))

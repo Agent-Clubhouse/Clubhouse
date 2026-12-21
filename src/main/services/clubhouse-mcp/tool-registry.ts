@@ -22,14 +22,14 @@ import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChang
 import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
 import { isMcpCallerScribe, mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
-import { callerGrants, hasConnectionRead, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
+import { callerGrants, hasConnectionRead, checkToolGrant, checkToolGrantWithEvidence, checkWireToolGrant, connectionWakeOn, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
 import { callKey, callApprovalVersion, type ConsumedCallApproval } from '../grant-requests';
 import { resolveArgTargets, resolveGroupProjectArgs, type ArgTargets } from './arg-targets';
 import { recordGrantDecision } from '../grant-telemetry';
 import { recordDispatcherControl } from '../../telemetry/dispatcher-telemetry';
 import { CONNECTION_TOOLS, WAKE_TOOL } from '../../../shared/connection-grants';
-import { connectionAuthority, localConnectionWakeOn } from '../connection-grants-store';
+import { connectionAuthority } from '../connection-grants-store';
 import { localizeAgentArgs } from './agent-addresses';
 import { forwardAgentCall, forwardDispatcherRead, forwardGroupAgentCall, groupCallFollowUpRefusal, forwardWakeAgentCall, wakeCallFollowUpRefusal, remoteMachineOf } from '../annex-agent-calls';
 import { FEDERATION_MANAGEMENT_TOOLS, FEDERATION_READ_TOOLS, federationDirection } from '../dispatcher-federation-policy';
@@ -589,23 +589,6 @@ function remoteDispatcherWireStatus(targetId: string): McpToolResult {
   }) }] };
 }
 
-/** The host-owned direction, with a remote target split into its actual agent and machine. */
-function connectionWakeOn(binding: McpBinding): boolean {
-  const machine = remoteMachineOf(binding.targetId);
-  if (!machine) return localConnectionWakeOn(binding.agentId, binding.targetId);
-  const address = parseAgentAddress(binding.targetId);
-  const direction = connectionAuthority({ agentId: binding.agentId }, { agentId: address.agentId, machineId: machine });
-  // Existing cross-computer directions express Wake it through disabledTools (D232).
-  // A binding is only a fallback when no saved direction exists; arbitrary wakeOn fields are never authority.
-  return !checkWireToolGrant(WAKE_TOOL, { disabledTools: direction?.disabledTools ?? binding.disabledTools });
-}
-
-/** The same Wake switch offer for local and remote ordinary agents; caller grants are checked separately. */
-function wakeOffered(agentId: string, binding: McpBinding): boolean {
-  if (isDispatcherAgent(agentId)) return true;
-  return connectionWakeOn(binding);
-}
-
 /**
  * Whether `agentId` can call wake_agent on its wire to `targetId` now: the
  * wire offers it and a grant covers it (or it can ask). For hints that point
@@ -614,16 +597,9 @@ function wakeOffered(agentId: string, binding: McpBinding): boolean {
 export function canCallWake(agentId: string, targetId: string): boolean {
   const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetKind === 'agent' && b.targetId === targetId);
   const template = toolTemplates.get('agent')?.find((t) => t.nameSuffix === WAKE_TOOL);
-  if (!binding || !template || checkWireToolGrant(WAKE_TOOL, binding) || !wakeOffered(agentId, binding)) return false;
+  if (!binding || !template || checkWireToolGrant(agentId, { binding, toolSuffix: WAKE_TOOL })) return false;
   return isListable(checkToolGrant(agentId, template.grant, {}, wireOf(binding), undefined, true));
 }
-
-/** wake_agent on an agent wire, which only some senders are offered. */
-function isAgentWake(binding: McpBinding, suffix: string): boolean {
-  return binding.targetKind === 'agent' && suffix === WAKE_TOOL;
-}
-
-const WAKE_OFF_MESSAGE = 'wake_agent isn\u2019t turned on for this connection. The user can turn on Wake it in the Connections card.';
 
 /**
  * Global tools — available to ALL agents regardless of bindings.
@@ -644,7 +620,8 @@ export async function preflightDispatcherTool(agentId: string, name: string, arg
   const state = getDispatcherState();
   if (!state.enabled || state.config?.id !== agentId || !state.path) return false;
   const tool = wire ? toolTemplates.get(wire.targetKind)?.find(t => t.nameSuffix === name) : globalTools.get(name);
-  if (!tool || checkWireToolGrant(name, wire)) return false;
+  // The validated Dispatcher can preflight before it has a running Dispatcher gate.
+  if (!tool || (wire && checkWireToolGrant(agentId, { binding: wire, toolSuffix: name, wakeOn: true }))) return false;
   const { grantsFromFacts } = await import('../agent-grants-service');
   const grants = grantsFromFacts(agentId, { dispatcher: true, helper: false, orchestrates: true, crossProject: true });
   const groups = tool.group && groupList(tool.group);
@@ -895,7 +872,7 @@ export function agentsWiredTo(targetId: string): string[] {
 
 /** Which agent targets are awake, one character per binding: part of the cache key (#2564). */
 function wakeKey(bindings: McpBinding[]): string {
-  return bindings.map((b) => b.targetKind !== 'agent' ? '-' : `${agentRegistry.get(b.targetId) ? '1' : '0'}${connectionWakeOn(b) ? 'w' : '-'}`).join('');
+  return bindings.map((b) => b.targetKind !== 'agent' ? '-' : `${agentRegistry.get(b.targetId) ? '1' : '0'}${connectionWakeOn(b.agentId, b) ? 'w' : '-'}`).join('');
 }
 
 function templateListable(
@@ -998,7 +975,6 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
       }
 
       if (!templateListable(binding, template)) continue;
-      if (isAgentWake(binding, template.nameSuffix) && !wakeOffered(agentId, binding)) continue;
 
       const description = buildBindingToolDescription(binding, template.nameSuffix, template.definition.description);
 
@@ -1228,17 +1204,12 @@ export async function callTool(
     return groupRefusal(template.group);
   }
 
-  if (isAgentWake(binding, parsed.suffix) && !wakeOffered(agentId, binding)) {
-    recordGrantDecision({ agentId, toolName, decision: 'refused', reason: 'no_grant', actions: ['agent.wake'], targetKind: 'connection' });
-    return refuse('tool_denied', WAKE_OFF_MESSAGE);
-  }
-
-  // Preserve the wire refusal ahead of argument validation and grant resolution, even with a stale list.
-  const wireRefusal = checkWireToolGrant(parsed.suffix, binding);
+  // Preserve switch refusals ahead of argument validation and grant resolution, even with a stale list.
+  const wireRefusal = checkWireToolGrant(agentId, { binding, toolSuffix: parsed.suffix });
   if (wireRefusal) {
     // A connection's permissions (D129) refused it: recorded like any grant refusal (#2973).
     if (binding.targetKind === 'agent') {
-      const action = CONNECTION_TOOLS.find((t) => t.tool === parsed.suffix)?.action;
+      const action = wireRefusal.action ?? CONNECTION_TOOLS.find((t) => t.tool === parsed.suffix)?.action;
       recordGrantDecision({ agentId, toolName, decision: 'refused', reason: 'no_grant', actions: action ? [action] : [], targetKind: 'connection' });
     }
     return refuse(wireRefusal.reason, wireRefusal.message);
@@ -1305,7 +1276,8 @@ export async function callTool(
   const currentWakeSource = () => !wakeBindingRetired && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce
     && canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]) === callerBasis
     && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed' && (!template.group || groupAllows(template.group, agentId))
-    && bindingManager.getBindingsForAgent(agentId).includes(binding) && bindingBasis() === wakeBindingBasis && wakeOffered(agentId, binding)
+    && bindingManager.getBindingsForAgent(agentId).includes(binding) && bindingBasis() === wakeBindingBasis
+    && !checkWireToolGrant(agentId, { binding, toolSuffix: WAKE_TOOL })
     && canonical(callerGrants(agentId)) === wakePolicy && getAgentGrantRevision(agentId) === wakeRevision && (!wakeUsesApproval || callApprovalVersion(agentId) === wakeApprovalVersion);
   const releaseGroupLifetime = remoteGroup ? bindingManager.onChange(changed => {
     if (changed === agentId && (!bindingManager.getBindingsForAgent(agentId).includes(binding) || bindingBasis() !== originalBinding)) bindingRetired = true;
@@ -1314,7 +1286,7 @@ export async function callTool(
     && canonical([originalGroup.id, originalGroup.host, originalGroup.scope, originalGroup.createdAt]) === groupBasis
     && agentRegistry.get(agentId) === originalCaller && originalCaller?.nonce === originalNonce && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
     && canonical([originalCaller?.projectPath, originalCaller?.orchestrator, originalCaller?.runtime, originalCaller?.launchAccess]) === callerBasis
-    && bindingManager.getBindingsForAgent(agentId).includes(binding) && !checkWireToolGrant(parsed.suffix, binding)
+    && bindingManager.getBindingsForAgent(agentId).includes(binding) && !checkWireToolGrant(agentId, { binding, toolSuffix: parsed.suffix })
     && canonical(callerGrants(agentId)) === originalPolicy && getAgentGrantRevision(agentId) === originalRevision;
   const groupFinalRefusal = () => currentGroupSource() && !groupCallFollowUpRefusal(agentId, args.group_call_id)
     ? undefined : { refuse: true as const, code: 'group_call_retired', message: 'The original group call is no longer current.' };
@@ -1389,8 +1361,8 @@ export async function callTool(
           const current = bindingManager.getBindingsForAgent(agentId).find(b => b.targetKind === 'agent' && b.targetId === binding.targetId);
           if (current !== binding || agentRegistry.get(agentId) !== originalCaller || originalCaller?.nonce !== originalNonce
             || mcpCallAccess(agentId, originalCaller?.projectPath) === 'closed'
-            || (template.group && !groupAllows(template.group, agentId)) || checkWireToolGrant(WAKE_TOOL, current)
-            || !wakeOffered(agentId, current)) return false;
+            || (template.group && !groupAllows(template.group, agentId))
+            || (!remoteWake && checkWireToolGrant(agentId, { binding: current, toolSuffix: WAKE_TOOL }))) return false;
           const check = checkToolGrant(agentId, template.grant, stableArgs, wireOf(current), targets);
           const context = grantApprovalContext(agentId, toolName, stableArgs, template.grant!, targets, wireOf(current));
           return approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval },
@@ -1412,7 +1384,7 @@ export async function callTool(
           && getAgentGrantRevision(agentId) === revision && canonical(callerGrants(agentId)) === policy
           && mcpCallAccess(agentId, originalCaller?.projectPath) !== 'closed'
           && bindingManager.getBindingsForAgent(agentId).find(value => value.targetKind === binding.targetKind && value.targetId === binding.targetId) === binding
-          && !checkWireToolGrant('send_message', binding)
+          && !checkWireToolGrant(agentId, { binding, toolSuffix: 'send_message' })
           && callApprovalVersion(agentId) === approvalVersion
           && canonical(connectionAuthority({ agentId }, { agentId: address.agentId, machineId: address.machine })) === connectionBasis
           && approvedCall.run({ key: callKey(agentId, toolName, stableArgs), approval: wireApproval }, () =>
@@ -1460,7 +1432,7 @@ export async function runAgentToolForRemoteCaller(tool: string, targetId: string
 function wireOf(binding: McpBinding): GrantCheckWire {
   return {
     binding,
-    ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && { wakeOn: connectionWakeOn(binding) }),
+    ...(binding.targetKind === 'agent' && remoteMachineOf(binding.targetId) && { wakeOn: connectionWakeOn(binding.agentId, binding) }),
     ...(binding.targetKind === 'group-project' && { groupMetadata: groupProjectRegistry.getSync(binding.targetId)?.metadata }),
   };
 }

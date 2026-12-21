@@ -30,6 +30,7 @@ import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
 import { capToHolder, checkToolGrant, checkToolGrantWithEvidence, decideGrant, isListable, registerActionOwnerLookup } from './grant-check';
 import { updateAgentGrantChanges } from '../agent-grants-store';
+import { setConnectionTools } from '../connection-grants-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
 import { setMcpCaller, _resetMcpCallGateForTesting } from './mcp-call-gate';
 import { setOrchestrationEnabled, isOrchestrationEnabled, isCrossProjectEnabled, _resetOrchestrationGateForTesting } from './orchestration-gate';
@@ -104,6 +105,62 @@ describe.each([
   it('applies the switch even when the tool needs no grant', () => {
     expect(checkToolGrant('plain', undefined, {}, disabled)).toEqual(refusal);
     expect(checkToolGrant('plain', undefined, {}, { binding, toolSuffix })).toEqual({ ok: true });
+  });
+});
+
+describe('agent wire Wake switch', () => {
+  const agentId = 'wake-caller';
+  const binding = { targetKind: 'agent', targetId: 'wake-peer' } as const;
+  const wire = { binding, toolSuffix: 'wake_agent' };
+  const grant: ToolGrant = { actions: ['agent.wake'], target: 'bound' };
+  const wakeOff = { ok: false, reason: 'tool_denied', action: 'agent.wake',
+    message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' };
+  const wireOff = { ok: false, reason: 'tool_denied', message: 'wake_agent is turned off on this connection.' };
+
+  it.each(['allow', 'ask', 'off'] as const)('checks the saved switch with an agent.wake grant set to %s', async mode => {
+    const evidence: { caller: GrantCaller; grants: Grant[] } = {
+      caller: { kind: 'agent', agentId },
+      grants: mode === 'off' ? [] : [{ action: 'agent.wake', target: { kind: 'connected', wakeOn: true }, mode, source: 'user' }],
+    };
+    const call = () => checkToolGrantWithEvidence(agentId, grant, {}, evidence, wire);
+    const list = () => checkToolGrantWithEvidence(agentId, grant, {}, evidence, wire, undefined, true);
+
+    expect(call()).toEqual(wakeOff);
+    if (mode === 'off') expect(list()).toMatchObject({ ok: false, reason: 'no_grant' });
+    else expect(list()).toEqual(wakeOff);
+    expect(isListable(list())).toBe(false);
+
+    await setConnectionTools({ agentId }, { agentId: binding.targetId }, [], ['wake_agent']);
+
+    if (mode === 'allow') expect(call()).toEqual({ ok: true });
+    if (mode === 'ask') expect(call()).toEqual({
+      ok: false, reason: 'ask_first', message: "This call needs the user's approval first.",
+      asks: [{ action: 'agent.wake', where: 'an agent you are connected to' }],
+    });
+    if (mode === 'off') expect(call()).toMatchObject({ ok: false, reason: 'no_grant' });
+    expect(list()).toEqual(call());
+    expect(isListable(list())).toBe(mode !== 'off');
+  });
+
+  it('uses the Wake refusal before the disabled wire refusal for calls', async () => {
+    const disabled = { ...wire, binding: { ...binding, disabledTools: ['wake_agent'] } };
+    expect(checkToolGrant(agentId, undefined, {}, disabled)).toEqual(wakeOff);
+    expect(checkToolGrant(agentId, undefined, {}, disabled, undefined, true)).toEqual(wireOff);
+
+    await setConnectionTools({ agentId }, { agentId: binding.targetId }, [], ['wake_agent']);
+    expect(checkToolGrant(agentId, undefined, {}, disabled)).toEqual(wireOff);
+  });
+
+  it('gives the Dispatcher the Wake exception while enforcing disabledTools', () => {
+    setDispatcherAgent(agentId, true);
+    try {
+      expect(checkToolGrant(agentId, undefined, {}, wire)).toEqual({ ok: true });
+      expect(checkToolGrant(agentId, undefined, {}, {
+        ...wire, binding: { ...binding, disabledTools: ['wake_agent'] },
+      })).toEqual(wireOff);
+    } finally {
+      setDispatcherAgent(agentId, false);
+    }
   });
 });
 
