@@ -88,7 +88,7 @@ export function remoteSourceRefusal(sender: string | undefined, target: string, 
   if (event === 'agent.deleted' && !deletionPairing(target)) return 'The saved pairing is unavailable for witnessing remote agent deletions.';
   const witnessed = event === 'agent.deleted' && sanitizeRemoteDeletionWitness(deletionWitness, target, Date.now());
   const deleted = witnessed && deletionSnapshotComplete(snapshot) && !snapshotContainsAgent(snapshot, agentId) && witnessed.pairing === deletionPairing(target);
-  if (!remoteActionAgent(target) && !deleted) return 'The remote target is unknown or is not an ordinary durable agent.';
+  if (deletionWitness !== undefined ? deleted !== true : !remoteActionAgent(target)) return 'The remote target is unknown or is not an ordinary durable agent.';
   if (sender) {
     if (parseAgentAddress(sender).machine || !remoteActionConnected(sender, target)) return 'This Action needs an active connection from its local owner to the remote agent.';
     const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });

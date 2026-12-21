@@ -1134,7 +1134,7 @@ describe('delayed remote deletion witnesses survive adapter and engine restart',
   const target = `worker@${machine}`;
   const device = { id: machine, name: 'Laptop', kind: 'computer' } as const;
   const input = { trigger: { kind: 'event', event: 'agent.deleted', source: { kind: 'agent', agentId: target }, delaySeconds: 300 }, steps: [{ kind: 'message', agentId: 'disp', text: 'Deleted' }] };
-  async function restoreDeletionWait() {
+  async function restoreDeletionWait(steps = input.steps) {
     stopActions();
     h.remote = { fingerprint: machine, alias: 'Laptop', state: 'connected', snapshotReceipt: 'before-deletion',
       snapshot: { agents: { p: [{ id: 'worker', name: 'Worker', kind: 'durable', projectId: 'p', status: 'running' }] }, quickAgents: {} },
@@ -1142,7 +1142,7 @@ describe('delayed remote deletion witnesses survive adapter and engine restart',
     h.remoteOnline = true;
     h.allowDispatcherSelf = true;
     await startActions();
-    const action = createAction(input, { kind: 'dispatcher' });
+    const action = createAction({ ...input, steps }, { kind: 'dispatcher' });
     const at = Date.now();
     h.remote.snapshot!.agents = {};
     h.remote.snapshotReceipt = 'witnessed-deletion';
@@ -1180,6 +1180,28 @@ describe('delayed remote deletion witnesses survive adapter and engine restart',
     expect(h.deliver).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(actionHistory(action.id))).not.toContain('deletionWitness');
     expect(JSON.stringify(actionHistory(action.id))).not.toContain('pairing');
+  });
+  it('refuses the second step when a re-paired computer restores the deleted durable agent while the first step is held', async () => {
+    const action = await restoreDeletionWait([
+      { kind: 'message', agentId: 'disp', text: 'First step' },
+      { kind: 'message', agentId: 'disp', text: 'Second step' },
+    ]);
+    let release!: () => void;
+    h.deliver.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ delivered: true, woke: false });
+    }));
+    await vi.advanceTimersByTimeAsync(290_000);
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    expect(actionHistory(action.id)).toMatchObject([{ outcome: 'running' }]);
+    h.peer = freshSavedPairing(h.peer!);
+    h.remote!.snapshot!.agents = { p: [{ id: 'worker', name: 'Worker', kind: 'durable', projectId: 'p', status: 'running' }] };
+    h.remote!.snapshotReceipt = 'fresh-repaired-snapshot';
+    publishRemoteAgentEvent(machine, 'connection');
+    publishRemoteAgentEvent(machine, 'snapshot');
+    release();
+    await flush();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    expect(actionHistory(action.id)).toMatchObject([{ outcome: 'failed', refusal: 'rights_refused', steps: [{ kind: 'message', outcome: 'done' }] }]);
   });
   it.each(['connection', 'grant', 'get_status', 'unpaired', 'new-pairing', 'different-host', 'quick', 'controller', 'truncated', 'missing-witness'] as const)('refuses a restored deletion after %s authority/evidence changes', async (change) => {
     const action = await restoreDeletionWait();

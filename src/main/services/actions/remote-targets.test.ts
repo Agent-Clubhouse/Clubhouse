@@ -250,3 +250,20 @@ it('does not witness deletion across a pairing change or for a quick/controller 
   expect(deliver).not.toHaveBeenCalled();
   unsubscribe();
 });
+
+
+it.each(['reappeared', 'new-pairing', 'incomplete'] as const)('never falls back to a present durable target for a %s deletion witness', (change) => {
+  const sat = mocks.satellite();
+  const worker = sat.snapshot.agents.p[0];
+  const deliver = vi.fn();
+  const unsubscribe = subscribeRemoteActionEvents(deliver, () => {});
+  sat.snapshot.agents = {};
+  publishRemoteAgentEvent(machine, 'snapshot');
+  const witness = deliver.mock.calls[0][1];
+  unsubscribe();
+  sat.snapshot.agents = { p: [worker] };
+  if (change === 'new-pairing') mocks.peer.mockReturnValue(freshSavedPairing(mocks.peer()));
+  if (change === 'incomplete') sat.snapshot.snapshotTruncated = { omitted: ['quickAgents'] };
+  expect(remoteSourceRefusal('owner', target, 'agent.deleted', witness)).not.toBeNull();
+  expect(remoteSourceRefusal('owner', target, 'agent.deleted')).toBeNull();
+});
