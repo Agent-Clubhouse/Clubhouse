@@ -1097,6 +1097,7 @@ interface IdempotentForwardTemplate<Admission, Outcome> {
  * and outcome without reinterpretation: uncertainty never starts another attempt.
  * Wake/group adapters can retain their one-shot approval leases through release;
  * queued calls keep scheduling and durable-receipt handling in the outbox owner.
+ * Synchronous admission and settlement add no microtask hop of their own.
  */
 async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForwardTemplate<Admission, Outcome>): Promise<McpToolResult> {
   try {
@@ -1107,7 +1108,8 @@ async function executeIdempotentForward<Admission, Outcome>(plan: IdempotentForw
     const admitted = admission instanceof Promise ? await admission : admission;
     if ('result' in admitted) return admitted.result;
     const outcome = await plan.dispatch(admitted.admission);
-    return await plan.settle(outcome, admitted.admission);
+    const settled = plan.settle(outcome, admitted.admission);
+    return settled instanceof Promise ? await settled : settled;
   } finally { plan.release?.(); }
 }
 
@@ -1945,60 +1947,83 @@ export function groupCallFollowUpRefusal(callerId: string, callId: unknown): { r
   return { refuse: true, code: 'group_follow_up_unavailable', message: 'This group follow-up is unavailable or no longer current.' };
 }
 
+/** A prepared group call holding its source lease for one forward attempt. */
+interface GroupForwardAdmission {
+  original: NonNullable<ReturnType<typeof sourceGroupCalls.get>>;
+  body: AgentCallBody;
+  hash: string;
+  machine: string;
+  owner: AgentCallTransport;
+  store: typeof deliveries;
+  current(): boolean;
+  authorized(): Promise<boolean>;
+}
+
+/** Either a settled local answer, or the peer's reply still to be interpreted. */
+type GroupForwardOutcome = { result: McpToolResult } | { response: Awaited<ReturnType<AgentCallTransport['post']>> };
+
 /** Explicit one-shot group dispatch. Pending human follow-up is never an outbox retry. */
-export async function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
+export function forwardGroupAgentCall(callerId: string, targetId: string, group: GroupAgentCallIntent, tool: string,
   args: Record<string, unknown>, options: { authorize(): boolean | Promise<boolean>; current?(): boolean; dispose?(): void; callId?: string; requestIds?: string[] }): Promise<McpToolResult> {
-  let retainedSourceLifetime = false;
-  try {
-    const callId = options.callId ?? randomUUID(), machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint();
-    const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
-      ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
-    }), true);
-    if (!self || !machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
-      || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return failure('not_sent', 'invalid_group_call');
-    if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
-      || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return failure('not_sent', 'invalid_group_approval');
-    const publication = captureControllerPublication(machine), generation = lifecycle;
-    if (!directEpoch(publication.epoch)) return failure('not_sent', 'pairing_unverified');
-    const pairing = groupPairings.capture(machine);
-    const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
-    const originalTrust = trust();
-    const previous = store.get().deliveries.find(record => record.callId === callId);
-    const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
-      && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine) && owner.connected(machine) && (options.current?.() ?? true);
-    const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? callerId },
-      to: parseAgentAddress(targetId).agentId, tool, args: structuredClone(args), group: structuredClone(group), epoch: { ...publication.epoch }, groupIssuedAt: previous?.queuedAt ?? new Date().toISOString() };
-    if (options.requestIds) body.groupApproval = [...options.requestIds];
-    const hash = payloadHash(body);
-    let held = sourceGroupCalls.get(callId);
-    if (previous) {
-      if (!previous.groupCall || previous.payloadHash !== hash || previous.callerId !== callerId || previous.groupCall.machine !== machine) return failure('not_sent', 'idempotency_conflict');
-      if (previous.state !== 'retry_later' || previous.reason !== 'group_approval_pending') return ['delivered', 'refused'].includes(previous.state) && previous.result ? previous.result : failure('unknown', 'group_call_not_replayed');
-      if (!held || held.hash !== hash || held.busy) return failure('unknown', 'group_operation_retired');
-      if (!options.requestIds?.length) return previous.result ?? failure('not_sent', 'approval_required');
-      if (groupCallFollowUpRefusal(callerId, callId) || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return failure('not_sent', 'group_follow_up_unavailable');
-    } else if (options.callId || options.requestIds) return failure('not_sent', 'unknown_group_call');
-    if (Buffer.byteLength(JSON.stringify(body)) > AGENT_CALL_MAX_BYTES) return failure('not_sent', 'too_large');
-    if (!held) {
-      for (const [id, item] of sourceGroupCalls) if (!item.busy && item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) { item.dispose?.(); sourceGroupCalls.delete(id); }
-      if (sourceGroupCalls.size >= OUTBOX_MAX_TOTAL) return failure('not_sent', 'group_call_capacity');
-      held = { hash, callerId, current: freshCurrent, authorize: options.authorize, dispose: options.dispose, busy: false };
-      sourceGroupCalls.set(callId, held);
-      retainedSourceLifetime = true;
-    }
-    const original = held;
-    original.busy = true;
-    const current = () => freshCurrent() && original.current();
-    const authorized = async () => {
-      try { return current() && await original.authorize() && (options.authorize === original.authorize || await options.authorize()) && current(); }
-      catch { return false; /* telemetry-exempt: unreadable current authorization never permits a send. */ }
-    };
-    try {
+  const callId = options.callId ?? randomUUID();
+  const failure = (status: string, error: string) => text(JSON.stringify({ status, error, callId,
+    ...(status === 'unknown' && { message: 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.' }),
+  }), true);
+  let admitted: GroupForwardAdmission | undefined, retainedSourceLifetime = false;
+  return executeIdempotentForward<GroupForwardAdmission, GroupForwardOutcome>({
+    // A persisted terminal replay is only trusted against the prepared envelope's
+    // hash, so it stays in admission behind the ordered validations.
+    replay: () => undefined,
+    admit: () => {
+      const machine = remoteMachineOf(targetId), owner = transport, store = deliveries, self = selfFingerprint();
+      if (!self || !machine || !owner || !validGroupAgentCallIntent(group) || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callId)
+        || !/^[A-Za-z0-9_.:-]{1,200}$/.test(callerId)) return { result: failure('not_sent', 'invalid_group_call') };
+      if (options.requestIds && (!Array.isArray(options.requestIds) || !options.requestIds.length || options.requestIds.length > 2
+        || options.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200))) return { result: failure('not_sent', 'invalid_group_approval') };
+      const publication = captureControllerPublication(machine), generation = lifecycle;
+      if (!directEpoch(publication.epoch)) return { result: failure('not_sent', 'pairing_unverified') };
+      const pairing = groupPairings.capture(machine);
+      const trust = () => { const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === machine); return peer && deliveryHash(annexPeers.trustOf(peer)); };
+      const originalTrust = trust();
+      const previous = store.get().deliveries.find(record => record.callId === callId);
+      const freshCurrent = () => self === selfFingerprint() && owner === transport && store === deliveries && generation === lifecycle && publication.current()
+        && pairing.current() && !!originalTrust && trust() === originalTrust && directMember(machine) && owner.connected(machine) && (options.current?.() ?? true);
+      const body: AgentCallBody = { v: AGENT_CALL_VERSION, callId, from: { agentId: callerId, name: nameOfLocalSender?.(callerId) ?? callerId },
+        to: parseAgentAddress(targetId).agentId, tool, args: structuredClone(args), group: structuredClone(group), epoch: { ...publication.epoch }, groupIssuedAt: previous?.queuedAt ?? new Date().toISOString() };
+      if (options.requestIds) body.groupApproval = [...options.requestIds];
+      const hash = payloadHash(body);
+      let held = sourceGroupCalls.get(callId);
+      if (previous) {
+        if (!previous.groupCall || previous.payloadHash !== hash || previous.callerId !== callerId || previous.groupCall.machine !== machine) return { result: failure('not_sent', 'idempotency_conflict') };
+        if (previous.state !== 'retry_later' || previous.reason !== 'group_approval_pending') return { result: ['delivered', 'refused'].includes(previous.state) && previous.result ? previous.result : failure('unknown', 'group_call_not_replayed') };
+        if (!held || held.hash !== hash || held.busy) return { result: failure('unknown', 'group_operation_retired') };
+        if (!options.requestIds?.length) return { result: previous.result ?? failure('not_sent', 'approval_required') };
+        if (groupCallFollowUpRefusal(callerId, callId) || deliveryHash([...options.requestIds].sort()) !== deliveryHash([...(held.requestIds ?? [])].sort())) return { result: failure('not_sent', 'group_follow_up_unavailable') };
+      } else if (options.callId || options.requestIds) return { result: failure('not_sent', 'unknown_group_call') };
+      if (Buffer.byteLength(JSON.stringify(body)) > AGENT_CALL_MAX_BYTES) return { result: failure('not_sent', 'too_large') };
+      if (!held) {
+        for (const [id, item] of sourceGroupCalls) if (!item.busy && item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) { item.dispose?.(); sourceGroupCalls.delete(id); }
+        if (sourceGroupCalls.size >= OUTBOX_MAX_TOTAL) return { result: failure('not_sent', 'group_call_capacity') };
+        held = { hash, callerId, current: freshCurrent, authorize: options.authorize, dispose: options.dispose, busy: false };
+        sourceGroupCalls.set(callId, held);
+        retainedSourceLifetime = true;
+      }
+      const original = held;
+      original.busy = true;
+      const current = () => freshCurrent() && original.current();
+      const authorized = async () => {
+        try { return current() && await original.authorize() && (options.authorize === original.authorize || await options.authorize()) && current(); }
+        catch { return false; /* telemetry-exempt: unreadable current authorization never permits a send. */ }
+      };
+      admitted = { original, body, hash, machine, owner, store, current, authorized };
+      return { admission: admitted };
+    },
+    dispatch: async ({ body, hash, machine, owner, store, current, authorized }) => {
       try {
-        if (!await authorized()) return failure('not_sent', 'authorization_changed');
-        if (!await owner.supportsGroupCalls?.(machine)) return failure('not_sent', 'group_calls_unsupported');
-        if (!await authorized()) return failure('not_sent', 'authorization_changed');
-      } catch { return failure('not_sent', 'group_negotiation_unavailable'); }
+        if (!await authorized()) return { result: failure('not_sent', 'authorization_changed') };
+        if (!await owner.supportsGroupCalls?.(machine)) return { result: failure('not_sent', 'group_calls_unsupported') };
+        if (!await authorized()) return { result: failure('not_sent', 'authorization_changed') };
+      } catch { return { result: failure('not_sent', 'group_negotiation_unavailable') }; }
       try {
         await store.update(file => {
           const existing = file.deliveries.find(record => record.callId === callId);
@@ -2007,7 +2032,7 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
           else file.deliveries.push({ callId, callerId, targetId, tool, state: 'indeterminate', queuedAt: body.groupIssuedAt!, updatedAt: at, attempts: 1, payloadHash: hash,
             groupCall: { intent: body.group!, machine } });
         }, Date.now(), { prepare: async () => { if (!await authorized()) throw new Error('group_call_retired'); }, check: () => { if (!current()) throw new Error('group_call_retired'); } });
-      } catch { return failure('not_sent', 'group_admission_unavailable'); }
+      } catch { return { result: failure('not_sent', 'group_admission_unavailable') }; }
       try {
         if (!await authorized()) {
           const result = failure('not_sent', 'authorization_changed');
@@ -2017,38 +2042,53 @@ export async function forwardGroupAgentCall(callerId: string, targetId: string, 
               if (record) Object.assign(record, { state: 'refused', reason: 'authorization_changed', result, updatedAt: new Date().toISOString() });
             });
           } catch { /* telemetry-exempt: failure to record a proven non-dispatch does not authorize retry. */ }
-          return result;
+          return { result };
         }
         const response = await owner.post(machine, '/api/v1/network/agent-call', body as unknown as Record<string, unknown>);
-        if (!current()) return failure('unknown', 'authorization_changed');
-        const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
-        if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
-        const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
-        if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
-        if (pending) {
-          let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
-          try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
-          if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
-            || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
-            || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
-          original.requestIds = [...parsed.requestIds];
-          original.expiresAt = new Date(Math.min(Date.parse(parsed.expiresAt), Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS)).toISOString();
+        if (!current()) return { result: failure('unknown', 'authorization_changed') };
+        return { response };
+      } catch { return { result: failure('unknown', 'group_outcome_unconfirmed') }; }
+    },
+    settle: (outcome, { original, body, store }) => {
+      if ('result' in outcome) return outcome.result;
+      const { response } = outcome;
+      return (async () => {
+        try {
+          const receipt = receiptOf(response.body, callId), result = (response.body as { result?: McpToolResult } | null)?.result;
+          if (response.status !== 200 || !receipt || !result || !Array.isArray(result.content)) return failure('unknown', 'group_outcome_unconfirmed');
+          const pending = receipt.state === 'retry_later' && receipt.reason === 'group_approval_pending';
+          if (!pending && receipt.state !== 'delivered' && receipt.state !== 'refused') return failure('unknown', 'group_outcome_unconfirmed');
+          if (pending) {
+            let parsed: { status?: unknown; callId?: unknown; requestIds?: unknown; expiresAt?: unknown };
+            try { parsed = JSON.parse((result.content[0] as { text: string }).text); } catch { return failure('unknown', 'invalid_group_approval_reply'); }
+            if (!parsed || parsed.status !== 'needs_approval' || parsed.callId !== callId || !Array.isArray(parsed.requestIds) || !parsed.requestIds.length || parsed.requestIds.length > 2
+              || parsed.requestIds.some(id => typeof id !== 'string' || !id || id.length > 200)
+              || typeof parsed.expiresAt !== 'string' || !(Date.parse(parsed.expiresAt) > Date.now())) return failure('unknown', 'invalid_group_approval_reply');
+            original.requestIds = [...parsed.requestIds];
+            original.expiresAt = new Date(Math.min(Date.parse(parsed.expiresAt), Date.parse(body.groupIssuedAt!) + DELIVERY_MAX_AGE_MS)).toISOString();
+          }
+          await store.update(file => {
+            const record = file.deliveries.find(record => record.callId === callId)!;
+            const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
+            Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
+          });
+          return result;
+        } catch { /* telemetry-exempt: an unusable or unretained reply stays unknown and is never resent. */ return failure('unknown', 'group_outcome_unconfirmed'); }
+      })();
+    },
+    release: () => {
+      try {
+        if (admitted) {
+          const { original, store } = admitted;
+          original.busy = false;
+          let state: SenderDelivery['state'] | undefined;
+          try { state = store.get().deliveries.find(record => record.callId === callId)?.state; }
+          catch { /* telemetry-exempt: unreadable settlement cannot turn uncertainty into another send. */ }
+          if (state !== 'retry_later') { original.dispose?.(); sourceGroupCalls.delete(callId); }
         }
-        await store.update(file => {
-          const record = file.deliveries.find(record => record.callId === callId)!;
-        const retained = pending ? boundedDeliveryResult(result) : text(JSON.stringify({ status: receipt.state, callId, error: 'group_result_not_replayed' }), receipt.state !== 'delivered');
-        Object.assign(record, { state: receipt.state, reason: receipt.reason, result: retained, updatedAt: receipt.receiptAt });
-        });
-        return result;
-      } catch { return failure('unknown', 'group_outcome_unconfirmed'); }
-    } finally {
-      original.busy = false;
-      let state: SenderDelivery['state'] | undefined;
-      try { state = store.get().deliveries.find(record => record.callId === callId)?.state; }
-      catch { /* telemetry-exempt: unreadable settlement cannot turn uncertainty into another send. */ }
-      if (state !== 'retry_later') { original.dispose?.(); sourceGroupCalls.delete(callId); }
-    }
-  } finally { if (!retainedSourceLifetime) options.dispose?.(); }
+      } finally { if (!retainedSourceLifetime) options.dispose?.(); }
+    },
+  });
 }
 
 async function receiveGroupAgentCall(machine: string, body: AgentCallBody, authority?: GroupCallRequestAuthority): Promise<AgentCallOutcome> {

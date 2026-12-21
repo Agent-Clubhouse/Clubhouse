@@ -4550,3 +4550,292 @@ describe('read-forward byte contracts (#5467 Part 1)', () => {
     }
   });
 });
+
+describe('group-forward characterization (#5467 Part 4)', () => {
+  const at = Date.parse('2026-12-21T12:00:00.000Z');
+  const issuedAt = '2026-12-21T12:00:00.000Z';
+  const target = `there@${OTHER}`;
+  const group = { version: 1 as const, id: 'gp_original', createdAt: 'original', host: SELF };
+  const epoch = { sender: 'self-epoch', receiver: 'peer-epoch' };
+  const unknownMessage = 'The original host outcome is unknown. Do not resubmit this call automatically; inspect the selected target before starting a new operation.';
+  type Options = Parameters<typeof forwardGroupAgentCall>[5];
+  let store: AnnexDeliveryStore;
+  const agentPosts = () => posts.filter(post => post.path === '/api/v1/network/agent-call');
+  const invoke = (options: Partial<Options> = {}, args: Record<string, unknown> = {}, intent = group) =>
+    forwardGroupAgentCall('here', target, intent, 'sleep_agent', args, { authorize: () => true, ...options });
+  const refused = (status: 'not_sent' | 'unknown', error: string, callId: string) => ({
+    content: [{ type: 'text', text: JSON.stringify({ status, error, callId, ...(status === 'unknown' && { message: unknownMessage }) }) }], isError: true,
+  });
+  const approvalReply = (body: Record<string, unknown>, requestIds = ['human-group'], expiresAt = '2026-12-21T12:01:00.000Z', callId: unknown = body.callId) => ({ status: 200, body: {
+    result: ok(JSON.stringify({ status: 'needs_approval', callId, requestIds, expiresAt })),
+    delivery: { callId: body.callId, state: 'retry_later', reason: 'group_approval_pending', receiptAt: new Date().toISOString() },
+  } });
+
+  beforeEach(() => {
+    store = useMemoryDeliveryStore();
+    vi.useFakeTimers(); vi.setSystemTime(at);
+  });
+  afterEach(() => { stop(); vi.useRealTimers(); });
+
+  it('pins the exact UTF-8 envelope order, cloning args and group before the first await', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    const args = { message: 'café "quoted"\nline', nested: { value: 'original' } };
+    const intent = { ...group };
+    const dispose = vi.fn();
+    const attempt = invoke({ dispose }, args, intent);
+    args.message = 'later mutation'; args.nested.value = 'later mutation'; intent.id = 'gp_later';
+    expect(await attempt).toEqual(ok('done there'));
+    expect(agentPosts()).toHaveLength(1);
+    expect(agentPosts()[0].machine).toBe(OTHER);
+    const callId = String(agentPosts()[0].body.callId);
+    expect(callId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const expected = `{"v":1,"callId":"${callId}","from":{"agentId":"here","name":"here"},"to":"there","tool":"sleep_agent","args":{"message":"café \\"quoted\\"\\nline","nested":{"value":"original"}},"group":{"version":1,"id":"gp_original","createdAt":"original","host":"${SELF}"},"epoch":{"sender":"self-epoch","receiver":"peer-epoch"},"groupIssuedAt":"${issuedAt}"}`;
+    expect(Buffer.from(JSON.stringify(agentPosts()[0].body))).toEqual(Buffer.from(expected));
+    expect(store.get().deliveries).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ callId, callerId: 'here', targetId: target, tool: 'sleep_agent', state: 'delivered', attempts: 1, queuedAt: issuedAt,
+      groupCall: { intent: group, machine: OTHER }, result: ok(JSON.stringify({ status: 'delivered', callId, error: 'group_result_not_replayed' })) });
+    expect(store.get().outbox).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('accepts exactly 512 KiB and refuses the next UTF-8 byte before negotiation, admission or POST', async () => {
+    const supports = vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    const template = { v: 1, callId: '00000000-0000-4000-8000-000000000000', from: { agentId: 'here', name: 'here' }, to: 'there', tool: 'sleep_agent',
+      args: { message: '' }, group, epoch, groupIssuedAt: issuedAt };
+    const message = 'x'.repeat(512 * 1024 - Buffer.byteLength(JSON.stringify(template)));
+    expect(await invoke({}, { message })).toEqual(ok('done there'));
+    expect(Buffer.byteLength(JSON.stringify(agentPosts()[0].body))).toBe(512 * 1024);
+    const dispose = vi.fn();
+    // Same character count, one more byte: the cap measures UTF-8 bytes.
+    const result = await invoke({ dispose }, { message: message.slice(1) + 'é' });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'too_large' });
+    expect(result.isError).toBe(true);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(supports).toHaveBeenCalledOnce();
+    expect(agentPosts()).toHaveLength(1); expect(store.get().deliveries).toHaveLength(1);
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['an invalid intent ahead of an invalid approval and pairing', 'invalid_group_call', { id: 'bad id' }, [], 'legacy'],
+    ['an invalid approval ahead of an unverified pairing', 'invalid_group_approval', {}, [], 'legacy'],
+    ['an unverified pairing ahead of an unknown call', 'pairing_unverified', {}, ['human-group'], 'legacy'],
+    ['an unknown call ahead of the size cap', 'unknown_group_call', {}, ['human-group'], 'self-epoch'],
+  ] as const)('refuses %s with exact bytes and one dispose', async (_name, error, change, requestIds, pairing) => {
+    const supports = vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    state.pairing = pairing;
+    const dispose = vi.fn(), authorize = vi.fn(() => true);
+    const result = await invoke({ authorize, dispose, callId: 'fixed-call', requestIds: [...requestIds] }, { message: 'x'.repeat(512 * 1024) }, { ...group, ...change });
+    expect(JSON.stringify(result)).toBe(JSON.stringify(refused('not_sent', error, 'fixed-call')));
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(authorize).not.toHaveBeenCalled(); expect(supports).not.toHaveBeenCalled();
+    expect(agentPosts()).toEqual([]); expect(store.get().deliveries).toEqual([]);
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['authorization refused before negotiation', 'authorization_changed', 0],
+    ['an unreadable authorization', 'authorization_changed', 0],
+    ['a closed connection', 'authorization_changed', 0],
+    ['authorization revoked during negotiation', 'authorization_changed', 1],
+    ['sender retirement during negotiation', 'authorization_changed', 1],
+    ['sender epoch replacement', 'authorization_changed', 1],
+    ['receiver epoch replacement', 'authorization_changed', 1],
+    ['trust replacement', 'authorization_changed', 1],
+    ['a receiver without group support', 'group_calls_unsupported', 1],
+    ['a failed negotiation', 'group_negotiation_unavailable', 1],
+  ] as const)('fences %s as %s before any durable or transport effect', async (change, error, negotiations) => {
+    let live = change !== 'authorization refused before negotiation', current = true;
+    if (change === 'a closed connection') connected = false;
+    const supports = vi.spyOn(transport, 'supportsGroupCalls').mockImplementation(async () => {
+      if (change === 'authorization revoked during negotiation') live = false;
+      if (change === 'sender retirement during negotiation') current = false;
+      if (change === 'sender epoch replacement') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch replacement') state.peerPairing = 'replacement-peer';
+      if (change === 'trust replacement') state.peerPin = 'replacement';
+      if (change === 'a failed negotiation') throw new Error('unavailable');
+      return change !== 'a receiver without group support';
+    });
+    const dispose = vi.fn();
+    const result = await invoke({ dispose, current: () => current, authorize: () => {
+      if (change === 'an unreadable authorization') throw new Error('unreadable');
+      return live;
+    } });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error });
+    expect(result.isError).toBe(true);
+    expect(supports).toHaveBeenCalledTimes(negotiations);
+    expect(agentPosts()).toEqual([]); expect(store.get().deliveries).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('records nothing when authorization retires inside the durable admission precondition', async () => {
+    vi.useRealTimers();
+    const durable = createAnnexDeliveryStore('group-p4-precondition.json');
+    stop(); stop = startFixture(durable);
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    const authorize = vi.fn<() => boolean>(() => false).mockReturnValueOnce(true).mockReturnValueOnce(true);
+    const dispose = vi.fn();
+    const result = await invoke({ authorize, dispose });
+    expect(JSON.parse(textOf(result))).toMatchObject({ status: 'not_sent', error: 'group_admission_unavailable' });
+    expect(authorize).toHaveBeenCalledTimes(3);
+    expect(durable.get().deliveries).toEqual([]); expect(agentPosts()).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each(['authorization', 'sender epoch', 'receiver epoch'] as const)('records a refusal and releases the lease when %s retires after admission', async change => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    let live = true;
+    const update = store.update;
+    const updates = vi.spyOn(store, 'update').mockImplementationOnce(async (apply, time, precondition) => {
+      await update(apply, time, precondition);
+      if (change === 'authorization') live = false;
+      if (change === 'sender epoch') state.pairing = 'replacement-self';
+      if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
+    });
+    const dispose = vi.fn();
+    const result = await invoke({ dispose, authorize: () => live });
+    const record = store.get().deliveries[0];
+    expect(JSON.stringify(result)).toBe(JSON.stringify(refused('not_sent', 'authorization_changed', record.callId)));
+    expect(record).toMatchObject({ state: 'refused', reason: 'authorization_changed', attempts: 1, result });
+    expect(updates).toHaveBeenCalledTimes(2);
+    expect(agentPosts()).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the original lease across pending continuations and settles the same callId once', async () => {
+    const supports = vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    respond = (_path, body) => approvalReply(body);
+    const original = vi.fn(), unanswered = vi.fn(), stillPending = vi.fn(), stale = vi.fn(), busy = vi.fn(), settling = vi.fn(), replayed = vi.fn();
+    const authorize = vi.fn(() => true), continuationAuthorize = vi.fn(() => true);
+    const first = await invoke({ authorize, dispose: original });
+    const callId = store.get().deliveries[0].callId;
+    const sent = JSON.stringify(agentPosts()[0].body);
+    expect(first).toEqual(approvalReply({ callId }).body.result);
+    expect(store.get().deliveries[0]).toMatchObject({ callId, state: 'retry_later', reason: 'group_approval_pending', attempts: 1, result: first });
+    expect(groupCallFollowUpRefusal('here', callId)).toBeUndefined();
+    vi.setSystemTime(at + 30_000);
+
+    // Without an answer the persisted pending reply is returned and nothing is sent.
+    expect(await invoke({ callId, dispose: unanswered })).toEqual(first);
+    expect(unanswered).toHaveBeenCalledOnce(); expect(original).not.toHaveBeenCalled(); expect(agentPosts()).toHaveLength(1);
+
+    respond = (_path, body) => approvalReply(body, ['human-again']);
+    await invoke({ callId, requestIds: ['human-group'], dispose: stillPending });
+    expect(Buffer.from(JSON.stringify(agentPosts()[1].body))).toEqual(Buffer.from(sent.slice(0, -1) + ',"groupApproval":["human-group"]}'));
+    expect(stillPending).toHaveBeenCalledOnce(); expect(original).not.toHaveBeenCalled();
+    expect(store.get().deliveries[0]).toMatchObject({ state: 'retry_later', reason: 'group_approval_pending', attempts: 2 });
+    expect(JSON.stringify(await invoke({ callId, requestIds: ['human-group'], dispose: stale })))
+      .toBe(JSON.stringify(refused('not_sent', 'group_follow_up_unavailable', callId)));
+    expect(stale).toHaveBeenCalledOnce(); expect(original).not.toHaveBeenCalled();
+
+    let finish: (supported: boolean) => void = () => {};
+    supports.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    respond = (_path, body) => delivered(body, 'slept café');
+    const attempt = invoke({ callId, requestIds: ['human-again'], authorize: continuationAuthorize, dispose: settling });
+    expect(JSON.stringify(await invoke({ callId, requestIds: ['human-again'], dispose: busy })))
+      .toBe(JSON.stringify(refused('unknown', 'group_operation_retired', callId)));
+    expect(busy).toHaveBeenCalledOnce(); expect(original).not.toHaveBeenCalled(); expect(settling).not.toHaveBeenCalled();
+    finish(true);
+    expect(await attempt).toEqual(ok('slept café'));
+    expect(settling).toHaveBeenCalledOnce(); expect(original).toHaveBeenCalledOnce();
+    // The original permission is rechecked on every continuation, alongside the fresh one.
+    expect(authorize).toHaveBeenCalledTimes(9); expect(continuationAuthorize).toHaveBeenCalledTimes(3);
+    expect(store.get().deliveries).toHaveLength(1);
+    expect(store.get().deliveries[0]).toMatchObject({ callId, state: 'delivered', attempts: 3 });
+
+    const persisted = ok(JSON.stringify({ status: 'delivered', callId, error: 'group_result_not_replayed' }));
+    expect(await invoke({ callId, dispose: replayed })).toEqual(persisted);
+    expect(await invoke({ callId, requestIds: ['human-again'] })).toEqual(persisted);
+    expect(JSON.parse(textOf(await invoke({ callId }, { changed: true })))).toMatchObject({ status: 'not_sent', error: 'idempotency_conflict' });
+    expect(agentPosts()).toHaveLength(3);
+    stop();
+    for (const dispose of [original, unanswered, stillPending, stale, busy, settling, replayed]) expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('clamps a pending approval to the original delivery age and sweeps the expired lease', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    respond = (_path, body) => approvalReply(body, ['human-group'], new Date(at + 2 * DELIVERY_MAX_AGE_MS).toISOString());
+    const dispose = vi.fn();
+    await invoke({ dispose });
+    const callId = store.get().deliveries[0].callId;
+    vi.setSystemTime(at + DELIVERY_MAX_AGE_MS - 1);
+    expect(groupCallFollowUpRefusal('here', callId)).toBeUndefined();
+    vi.setSystemTime(at + DELIVERY_MAX_AGE_MS);
+    expect(groupCallFollowUpRefusal('here', callId)).toMatchObject({ refuse: true });
+    expect(dispose).not.toHaveBeenCalled();
+    respond = (_path, body) => delivered(body);
+    await invoke();
+    expect(dispose).toHaveBeenCalledOnce();
+    stop(); expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a transport throw', 'group_outcome_unconfirmed'],
+    ['a non-200 reply', 'group_outcome_unconfirmed'],
+    ['a missing receipt', 'group_outcome_unconfirmed'],
+    ['an indeterminate receipt', 'group_outcome_unconfirmed'],
+    ['a settlement write failure', 'group_outcome_unconfirmed'],
+    ['authority loss after POST', 'authorization_changed'],
+    ['pairing replacement after POST', 'authorization_changed'],
+    ['an unparseable approval', 'invalid_group_approval_reply'],
+    ['an approval for another call', 'invalid_group_approval_reply'],
+    ['an expired approval', 'invalid_group_approval_reply'],
+  ] as const)('keeps %s UNKNOWN (%s) with one POST and a released lease', async (shape, error) => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    let live = true;
+    respond = (_path, body) => {
+      if (shape === 'a transport throw') throw new Error('lost reply');
+      if (shape === 'a non-200 reply') return { ...delivered(body), status: 503 };
+      if (shape === 'a missing receipt') return { status: 200, body: { result: ok('effect may have happened') } };
+      if (shape === 'an indeterminate receipt') return { status: 200, body: { result: ok('effect may have happened'),
+        delivery: { callId: body.callId, state: 'indeterminate', receiptAt: issuedAt } } };
+      if (shape === 'authority loss after POST') live = false;
+      if (shape === 'pairing replacement after POST') state.peerPairing = 'replacement-peer';
+      if (shape === 'an unparseable approval') return { status: 200, body: { ...approvalReply(body).body, result: ok('not json') } };
+      if (shape === 'an approval for another call') return approvalReply(body, ['human-group'], undefined, 'another-call');
+      if (shape === 'an expired approval') return approvalReply(body, ['human-group'], issuedAt);
+      return delivered(body);
+    };
+    if (shape === 'a settlement write failure') {
+      const update = store.update;
+      vi.spyOn(store, 'update').mockImplementationOnce(update).mockImplementationOnce(async () => { throw new Error('unwritable'); });
+    }
+    const dispose = vi.fn();
+    const result = await invoke({ dispose, authorize: () => live, current: () => live });
+    const record = store.get().deliveries[0], callId = record.callId;
+    expect(JSON.stringify(result)).toBe(JSON.stringify(refused('unknown', error, callId)));
+    expect(record).toMatchObject({ state: 'indeterminate', attempts: 1 });
+    expect(record.result).toBeUndefined();
+    expect(agentPosts()).toHaveLength(1);
+    expect(dispose).toHaveBeenCalledOnce();
+    state.peerPairing = 'peer-epoch';
+    stop(); stop = startFixture(store);
+    expect(JSON.stringify(await invoke({ callId }))).toBe(JSON.stringify(refused('unknown', 'group_call_not_replayed', callId)));
+    await flushOutbox(OTHER);
+    expect(agentPosts()).toHaveLength(1);
+    expect(store.get().deliveries).toEqual([record]); expect(store.get().outbox).toEqual([]);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('disposes both leases and never resends when an approved continuation loses its reply', async () => {
+    vi.spyOn(transport, 'supportsGroupCalls').mockResolvedValue(true);
+    respond = (_path, body) => approvalReply(body);
+    const original = vi.fn(), continuation = vi.fn();
+    await invoke({ dispose: original });
+    const callId = store.get().deliveries[0].callId;
+    respond = () => { throw new Error('lost reply'); };
+    const result = await invoke({ callId, requestIds: ['human-group'], dispose: continuation });
+    expect(JSON.stringify(result)).toBe(JSON.stringify(refused('unknown', 'group_outcome_unconfirmed', callId)));
+    expect(store.get().deliveries[0]).toMatchObject({ callId, state: 'indeterminate', reason: 'group_call_in_flight', attempts: 2 });
+    expect(original).toHaveBeenCalledOnce(); expect(continuation).toHaveBeenCalledOnce();
+    expect(JSON.stringify(await invoke({ callId, requestIds: ['human-group'] })))
+      .toBe(JSON.stringify(refused('unknown', 'group_call_not_replayed', callId)));
+    await flushOutbox(OTHER);
+    expect(agentPosts()).toHaveLength(2);
+    stop(); expect(original).toHaveBeenCalledOnce(); expect(continuation).toHaveBeenCalledOnce();
+  });
+});
