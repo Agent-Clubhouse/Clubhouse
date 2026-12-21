@@ -27,12 +27,13 @@
  */
 
 import { parseAgentAddress } from '../../../shared/agent-address';
-import { APP_EVENT_KINDS, QUICK_STEP_ACCESS, type ActionOwner, type ActionStep, type ActionTrigger } from '../../../shared/actions';
+import { APP_EVENT_KINDS, QUICK_STEP_ACCESS, type ActionEventKind, type ActionOwner, type ActionStep, type ActionTrigger } from '../../../shared/actions';
 import type { ActionRights } from './engine';
 import { accessLabel, type AccessLevel } from '../../../shared/agent-access';
 import { evaluateGrant, type Grant, type GrantAction, type GrantCallTarget } from '../../../shared/agent-grants';
 
 export interface RightsFacts {
+  remoteSourceRefusal?(sender: string | undefined, target: string, event: ActionEventKind): string | null;
   remoteMessageRefusal?(sender: string, target: string): string | null;
   agentName(agentId: string): string | undefined;
   /** The helper's orchestrator, for helpers. */
@@ -168,7 +169,11 @@ export function createGrantRights(facts: RightsFacts): ActionRights {
     },
 
     checkSource(owner: ActionOwner, trigger: ActionTrigger): string | null {
-      if (trigger.kind === 'event' && trigger.source.kind === 'agent' && parseAgentAddress(trigger.source.agentId).machine) return 'Remote event sources are unavailable in Actions.';
+      if (trigger.kind === 'event' && trigger.source.kind === 'agent' && parseAgentAddress(trigger.source.agentId).machine && owner.kind !== 'group_project') {
+        const refusal = facts.remoteSourceRefusal?.(ownerId(owner), trigger.source.agentId, trigger.event)
+          ?? (facts.remoteSourceRefusal ? null : 'Remote agent observation is unavailable.');
+        if (refusal) return refusal;
+      }
       // A member agent or the Dispatcher may watch its own board with group_project.read (#3672). A person may
       // watch a board as Settings shows it: a group project hosted on this computer. Its author must be a person
       // (the engine checks), and a group deleted or moved off this computer stops it here. Clubhouse never may.

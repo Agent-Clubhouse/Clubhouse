@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emitLocalQueueTransition } from '../message-queue-events';
 import type { AppEvent, AppEventInput } from '../app-event-bus';
 import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../../shared/chat';
+import type { SatelliteConnection } from '../annex-client';
+import { publishRemoteAgentEvent } from '../remote-agent-event-feed';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
 
 // The Actions service over a real engine and step runner; everything around it is faked.
@@ -12,6 +14,9 @@ const h = vi.hoisted(() => ({
   note: null as unknown as ReturnType<typeof vi.fn>,
   clear: null as unknown as ReturnType<typeof vi.fn>,
   events: new Set<(event: AppEvent) => void>(),
+  remote: null as SatelliteConnection | null,
+  remoteOnline: undefined as boolean | undefined,
+  remoteConnected: true,
   focused: true,
   idle: 0,
   sleepSeconds: 0,
@@ -46,18 +51,18 @@ vi.mock('electron', async () => {
   };
 });
 vi.mock('os', () => ({ uptime: () => performance.now() / 1000 + h.sleepSeconds }));
-// Remote message targets are covered by remote-targets.test.ts; keep this local
-// service suite isolated from Annex identity, settings and transport.
-vi.mock('./remote-targets', () => ({
-  canonicalActionReference: (id: string) => id,
-  remoteActionAgent: () => undefined,
-  remoteMessageRefusal: () => null,
-  sendRemoteActionMessage: vi.fn(async () => ({ outcome: 'failed', detail: 'Remote targets are not used in this suite.' })),
-  currentRemoteReceipt: (_owner: unknown, _dispatcher: unknown, receipt: unknown) => receipt,
+// Exercise the actual remote feed adapter, with only the host caches/transport faked.
+vi.mock('../annex-client', () => ({ getSatellite: () => h.remote, getSatellites: () => h.remote ? [h.remote] : [] }));
+vi.mock('../annex-identity', () => ({ getIdentity: () => undefined }));
+vi.mock('../dispatcher-federation', () => ({ remoteFederationController: () => undefined }));
+vi.mock('../annex-agent-calls', () => ({ isNetworkComputer: () => true, getDelivery: () => undefined, forwardPreparedAgentCall: vi.fn() }));
+vi.mock('../connection-grants-store', () => ({
+  localConnectionWakeOn: () => false,
+  connectionAuthority: () => h.remoteConnected ? { link: true, disabledTools: [] } : undefined,
 }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 vi.mock('../agent-system', () => ({ isAgentRunning: (id: string) => h.running.has(id) }));
-vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => undefined }));
+vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => h.remoteOnline }));
 vi.mock('../annex-devices', () => ({ listDevices: () => [] }));
 vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: (id: string) => (h.groups.has(id) ? { id, host: 'here', metadata: {} } : null) } }));
 vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () => true, list: async () => [], post: vi.fn() } }));
@@ -218,12 +223,15 @@ it('includes retained runs after an Action is deleted from the saved list', asyn
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  h.remote = null;
+  h.remoteOnline = undefined;
+  h.remoteConnected = true;
   h.saved = { actions: [], state: { nextAt: {}, waits: [] } };
   h.runs.clear();
   h.known.clear();
   h.dispatcherName = 'Rosie';
   h.allowDispatcherSelf = false;
-  h.deliver.mockClear();
+  h.deliver.mockReset().mockResolvedValue({ delivered: true, woke: false });
   h.note.mockClear();
   h.clear.mockClear();
   h.focused = true;
@@ -1030,5 +1038,80 @@ describe('live queued message wiring (#5500)', () => {
     stopActions();
     queueEvent('A');
     expect(h.saved.state).toMatchObject({ waits: [] });
+  });
+});
+
+describe('Actions consumes the shared remote agent feed (#5503)', () => {
+  const machine = 'aa:'.repeat(15) + 'aa';
+  const target = `worker@${machine}`;
+  const remote = () => ({
+    fingerprint: machine, alias: 'Laptop', state: 'connected', snapshotReceipt: 'accepted',
+    snapshot: { agents: { p: [{ id: 'worker', projectId: 'p', name: 'Worker', kind: 'durable', status: 'running', detailedStatus: { state: 'working' } }] }, quickAgents: {} },
+  } as unknown as SatelliteConnection);
+  const state = (value: string) => {
+    const snapshot = h.remote!.snapshot!;
+    const agent = snapshot.agents.p[0] as { status: string; detailedStatus?: { state: string } };
+    agent.status = value === 'sleeping' ? 'sleeping' : 'running';
+    agent.detailedStatus = value === 'sleeping' ? undefined : { state: value };
+    publishRemoteAgentEvent(machine, 'snapshot');
+  };
+  it('delivers accepted idle/waiting/wake states without another polling timer, and unsubscribes on stop', async () => {
+    stopActions();
+    h.remote = remote();
+    h.remoteOnline = true;
+    await startActions();
+    const action = createAction({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: target }, delaySeconds: 120 }, steps: [{ kind: 'message', agentId: 'disp', text: 'Idle' }] }, { kind: 'user' });
+    const wait = createAction({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: target } }, steps: [{ kind: 'message', agentId: 'disp', text: 'Waiting' }] }, { kind: 'user' });
+    const timers = vi.getTimerCount();
+    publishRemoteAgentEvent(machine, 'permission:request', { agentId: 'worker', rawInput: 'private' });
+    publishRemoteAgentEvent(machine, 'hook:event', { agentId: 'worker', kind: 'stop' });
+    expect(actionHistory(wait.id)).toEqual([]);
+    state('idle');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done' }]);
+    state('needs_permission');
+    await flush();
+    expect(actionHistory(wait.id)).toMatchObject([{ outcome: 'done' }]);
+    expect(h.deliver).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(timers + 1); // Engine countdown/change broadcast only.
+    stopActions();
+    const count = h.deliver.mock.calls.length;
+    state('working');
+    state('needs_permission');
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.deliver).toHaveBeenCalledTimes(count);
+  });
+  it('supports older snapshots honestly and enforces current remote connection/grants', async () => {
+    stopActions();
+    h.remote = remote();
+    const agent = h.remote.snapshot!.agents.p[0] as { status: string; detailedStatus?: { state: string } };
+    delete agent.detailedStatus;
+    agent.status = 'sleeping';
+    h.remoteOnline = true;
+    await startActions();
+    const input = { trigger: { kind: 'event', event: 'agent.woke', source: { kind: 'agent', agentId: target } }, steps: [{ kind: 'message', agentId: 'disp', text: 'Awake' }] };
+    const action = createAction(input, { kind: 'user' });
+    expect(() => createAction({ ...input, trigger: { ...input.trigger, event: 'agent.idle', delayMinutes: 5 } }, { kind: 'user' })).toThrow(/Older peers/);
+    expect(() => createAction({ ...input, trigger: { ...input.trigger, event: 'agent.turn_ended' } }, { kind: 'user' })).toThrow(/cannot supply/);
+    expect(() => createAction(input, { kind: 'dispatcher' })).toThrow(/agent.read/);
+    h.allowDispatcherSelf = true;
+    h.remoteConnected = false;
+    expect(() => createAction(input, { kind: 'dispatcher' })).toThrow(/connection/);
+    h.remoteConnected = true;
+    agent.status = 'running';
+    publishRemoteAgentEvent(machine, 'snapshot');
+    await flush();
+    expect(actionHistory(action.id)).toMatchObject([{ outcome: 'done' }]);
+    state('sleeping');
+    h.remoteConnected = false;
+    // The human's host read still works; the agent owner loses its connection.
+    const owned = createAction(input, { kind: 'user' });
+    h.remoteConnected = true;
+    const agentOwned = createAction(input, { kind: 'dispatcher' });
+    h.remoteConnected = false;
+    state('working');
+    await flush();
+    expect(actionHistory(owned.id)).toHaveLength(1);
+    expect(actionHistory(agentOwned.id)).toEqual([]);
   });
 });

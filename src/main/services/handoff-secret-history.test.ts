@@ -43,6 +43,9 @@ vi.mock('./agent-grants-service', () => ({ grantsFromFacts: () => [] }));
 vi.mock('./actions/quick-routing', () => ({ startActionQuickAgent: fixture.effect }));
 vi.mock('./actions/remote-targets', () => ({
   canonicalActionReference: (id: string) => id, remoteActionAgent: () => undefined,
+  remoteActionState: () => undefined, remoteSnapshotReady: () => false, remoteActionConnected: () => false,
+  remoteSourceRefusal: () => 'Remote observation is unavailable in this fixture.',
+  subscribeRemoteActionEvents: () => () => {},
   remoteMessageRefusal: () => null, sendRemoteActionMessage: fixture.effect,
   currentRemoteReceipt: (_owner: unknown, _dispatcher: unknown, receipt: unknown) => receipt,
 }));

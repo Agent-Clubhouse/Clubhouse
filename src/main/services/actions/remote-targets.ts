@@ -1,17 +1,128 @@
-/** Actions use Annex's public durable sender; no local runtime or inferred sender. */
+/** Actions observe pushed Annex snapshots and use its durable sender for remote messages. */
 import { createHash } from 'crypto';
 import { addressFromNamespacedId, formatAgentAddress, localizeAgentReference, parseAgentAddress } from '../../../shared/agent-address';
-import type { SatelliteSnapshot } from '../../../shared/types';
-import type { ActionStepResult } from '../../../shared/actions';
+import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
+import type { ActionEventKind, ActionStepResult } from '../../../shared/actions';
 import type { AnnexDeliveryStatus } from '../../../shared/annex-delivery';
 import { activeAgentLinks } from '../../../shared/connection-grants';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { remoteFederationController } from '../dispatcher-federation';
-import { getSatellite } from '../annex-client';
+import { getSatellite, getSatellites } from '../annex-client';
 import { getIdentity } from '../annex-identity';
 import { forwardPreparedAgentCall, getDelivery, isNetworkComputer } from '../annex-agent-calls';
 import { connectionAuthority } from '../connection-grants-store';
 import type { StepContext } from './engine';
+import type { AppEvent } from '../app-event-bus';
+import { subscribe as subscribeRemoteFeed } from '../remote-agent-event-feed';
+
+const deletedActionSources = new Set<string>();
+
+function ordinaryAgent(machine: string, snapshot: SatelliteSnapshot, agent: Agent, projectId: string): boolean {
+  return !!agent && typeof agent.id === 'string' && !!agent.id && typeof agent.name === 'string'
+    && agent.kind === 'durable' && !agent.id.includes('@') && projectId !== DISPATCHER_PROJECT_ID
+    && agent.projectId !== DISPATCHER_PROJECT_ID && !(agent as Agent & { isDispatcher?: boolean }).isDispatcher
+    && remoteFederationController(machine)?.agentId !== agent.id && snapshot.dispatcher?.agent?.id !== agent.id;
+}
+
+function snapshotAgents(machine: string, snapshot: SatelliteSnapshot): Agent[] {
+  return Object.entries(snapshot.agents).flatMap(([projectId, agents]) => agents.filter((agent) => ordinaryAgent(machine, snapshot, agent, projectId)));
+}
+
+export interface RemoteActionState {
+  status: Agent['status'];
+  /** Only a pushed detailed state supplies turn state; never infer idle from a live process. */
+  detailed?: AgentDetailedStatus['state'];
+}
+
+/** Receipt belongs to the current pinned stream, including snapshots from older peers. */
+export function remoteSnapshotReady(machine: string): boolean {
+  const satellite = getSatellite(machine);
+  return isNetworkComputer(machine) && satellite?.state === 'connected' && !!satellite.snapshot && !!satellite.snapshotReceipt && !satellite.snapshotUnavailable && !satellite.snapshot.snapshotTruncated?.omitted?.includes('agents');
+}
+
+export function remoteActionState(id: string): RemoteActionState | undefined {
+  const found = remoteActionAgent(id);
+  if (!found) return undefined;
+  const supplied = (found.agent as Agent & { detailedStatus?: AgentDetailedStatus }).detailedStatus?.state;
+  const detailed = supplied && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(supplied) ? supplied : undefined;
+  return { status: found.agent.status, ...(detailed && { detailed }) };
+}
+
+export function remoteActionConnected(sender: string, target: string): boolean {
+  const { agentId, machine } = parseAgentAddress(target);
+  if (!machine || parseAgentAddress(sender).machine) return false;
+  const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
+  return !!direction && !!(direction.link || direction.cardLink || activeAgentLinks(direction).length);
+}
+
+/** Same read switch as a bound get_status call, independent of send_message. */
+export function remoteSourceRefusal(sender: string | undefined, target: string, event: ActionEventKind): string | null {
+  const { agentId, machine } = parseAgentAddress(target);
+  if (!machine || !isNetworkComputer(machine)) return 'The target computer is unknown or no longer in the Annex Network.';
+  const satellite = getSatellite(machine);
+  if (!satellite || satellite.state !== 'connected' || !satellite.snapshot) return 'The target computer is offline. Reconnect it before starting this Action.';
+  if (!remoteSnapshotReady(machine)) return 'The paired computer has not supplied a fresh snapshot on this connection yet.';
+  const snapshot = satellite.snapshot as unknown as SatelliteSnapshot;
+  if (remoteFederationController(machine)?.agentId === agentId || snapshot.dispatcher?.agent?.id === agentId
+    || Object.entries(snapshot.agents).some(([projectId, agents]) => agents.some((agent) => agent.id === agentId && (projectId === DISPATCHER_PROJECT_ID || agent.projectId === DISPATCHER_PROJECT_ID || (agent as Agent & { isDispatcher?: boolean }).isDispatcher)))) return 'Remote Dispatcher or controller sources are unavailable for Actions.';
+  if (!remoteActionAgent(target) && !(event === 'agent.deleted' && deletedActionSources.has(target))) return 'The remote target is unknown or is not an ordinary durable agent.';
+  if (sender) {
+    if (parseAgentAddress(sender).machine || !remoteActionConnected(sender, target)) return 'This Action needs an active connection from its local owner to the remote agent.';
+    const direction = connectionAuthority({ agentId: sender }, { agentId, machineId: machine });
+    if (direction?.disabledTools.includes('get_status')) return 'Enable get_status on the owner’s connection to read the remote agent.';
+  }
+  if (!['agent.woke', 'agent.slept', 'agent.created', 'agent.deleted', 'agent.error', 'agent.idle', 'agent.waiting'].includes(event)) return `The paired computer’s pushed feed cannot supply ${event}. Choose a snapshot state event instead.`;
+  if ((event === 'agent.idle' || event === 'agent.waiting') && !remoteActionState(target)?.detailed) return `This paired computer does not supply ${event} in its pushed snapshots. Older peers may omit turn state.`;
+  return null;
+}
+
+/** No timers or remote calls: only accepted snapshot transitions from the shared feed. */
+export function subscribeRemoteActionEvents(deliver: (event: AppEvent) => void, state: (agentId: string, value: RemoteActionState) => void, refreshed: () => void = () => {}): () => void {
+  const previous = new Map<string, Map<string, RemoteActionState>>();
+  const accept = (machine: string, emit: boolean) => {
+    if (!isNetworkComputer(machine)) { previous.delete(machine); return; }
+    const satellite = getSatellite(machine);
+    if (!satellite || !remoteSnapshotReady(machine) || !satellite.snapshot) return;
+    const snapshot = satellite.snapshot as unknown as SatelliteSnapshot;
+    if (snapshot.snapshotTruncated?.omitted?.includes('agents')) return;
+    const before = previous.get(machine);
+    const next = new Map<string, RemoteActionState>();
+    for (const agent of snapshotAgents(machine, snapshot)) {
+      const id = `${agent.id}@${machine}`;
+      const value = remoteActionState(id);
+      if (!value) continue;
+      next.set(id, value);
+      deletedActionSources.delete(id);
+      const old = before?.get(id);
+      if (!emit || !before) continue; // Baseline and reconnect never invent activity.
+      if (!old) deliver({ type: 'agent.created', agentId: id, projectPath: '', at: Date.now() });
+      if (old && old.status !== value.status) {
+        if (value.status === 'running') deliver({ type: 'agent.awake', agentId: id, at: Date.now() });
+        else if (value.status === 'sleeping' || value.status === 'error') deliver({ type: 'agent.asleep', agentId: id, at: Date.now() });
+      }
+      if (value.status === 'error' && old?.status !== 'error') deliver({ type: 'agent.error', agentId: id, via: 'hook', message: 'The paired computer reports an agent error.', at: Date.now() });
+      if (old?.detailed !== value.detailed || old?.status !== value.status) state(id, value);
+    }
+    // Deletion needs catalog absence, never a disconnect or omitted section.
+    if (emit && before) for (const id of before.keys()) {
+      if (!next.has(id) && !Object.values(snapshot.agents).flat().some((agent) => `${agent.id}@${machine}` === id)) {
+        deletedActionSources.add(id);
+        const oldest = deletedActionSources.values().next().value;
+        if (deletedActionSources.size > 1000 && oldest) deletedActionSources.delete(oldest);
+        deliver({ type: 'agent.deleted', agentId: id, projectPath: '', at: Date.now() });
+      }
+    }
+    previous.set(machine, next);
+    if (emit) refreshed();
+  };
+  for (const satellite of getSatellites()) accept(satellite.fingerprint.toLowerCase(), false);
+  const unsubscribe = subscribeRemoteFeed((event) => {
+    if (event.kind === 'connection') { previous.delete(event.machineId); return; }
+    // Hook/approval frames carry no trustworthy turn state; do not interpret their raw payloads.
+    if (event.kind === 'snapshot') accept(event.machineId, true);
+  });
+  return () => { unsubscribe(); previous.clear(); deletedActionSources.clear(); };
+}
 
 export function canonicalActionReference(id: string): string {
   return localizeAgentReference(formatAgentAddress(addressFromNamespacedId(id) ?? parseAgentAddress(id)), getIdentity()?.fingerprint);
@@ -23,8 +134,8 @@ export function remoteActionAgent(id: string) {
   const satellite = getSatellite(address.machine);
   if (!satellite || satellite.state !== 'connected' || !satellite.snapshot) return undefined;
   const snapshot = satellite.snapshot as unknown as SatelliteSnapshot;
-  const agent = Object.values(snapshot.agents).flat().find((a) => a.id === address.agentId);
-  if (!agent || agent.kind !== 'durable' || agent.projectId === DISPATCHER_PROJECT_ID || remoteFederationController(address.machine)?.agentId === agent.id || (satellite.snapshot as unknown as SatelliteSnapshot).dispatcher?.agent?.id === agent.id) return undefined;
+  const agent = snapshotAgents(address.machine, snapshot).find((a) => a.id === address.agentId);
+  if (!agent) return undefined;
   return { agent, name: `${agent.name} on ${satellite.alias || snapshot.machine?.name || address.machine}` };
 }
 

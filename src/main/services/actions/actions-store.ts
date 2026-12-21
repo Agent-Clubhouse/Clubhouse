@@ -94,6 +94,13 @@ function sanitizeStarts(raw: Record<string, unknown>): Record<string, number[]> 
 function sanitizeState(raw: unknown): EngineState {
   const state: EngineState = { nextAt: {}, waits: [] };
   if (!isObject(raw)) return state;
+  if (isObject(raw.offlineDevices)) {
+    state.offlineDevices = {};
+    for (const [id, stretch] of Object.entries(raw.offlineDevices)) {
+      if (!isObject(stretch) || typeof stretch.since !== 'number' || !Number.isFinite(stretch.since) || stretch.since < 0 || !Array.isArray(stretch.notifiedActionIds)) continue;
+      state.offlineDevices[id.toLowerCase()] = { since: stretch.since, notifiedActionIds: [...new Set(stretch.notifiedActionIds.filter((value): value is string => typeof value === 'string'))] };
+    }
+  }
   if (typeof raw.lastUse === 'number' && Number.isFinite(raw.lastUse) && raw.lastUse >= 0) state.lastUse = raw.lastUse;
   if (isObject(raw.idleFiredAt)) state.idleFiredAt = Object.fromEntries(Object.entries(raw.idleFiredAt).filter(([, at]) => typeof at === 'number' && Number.isFinite(at) && at >= 0)) as Record<string, number>;
   if (isObject(raw.lastFiredDate)) {
@@ -118,6 +125,11 @@ function sanitizeState(raw: unknown): EngineState {
         actionId: w.actionId,
         startedAt: w.startedAt,
         dueAt: w.dueAt,
+        ...(typeof w.pausedAt === 'number' && Number.isFinite(w.pausedAt) && w.pausedAt >= 0 && {
+          pausedAt: w.pausedAt,
+          pausedRemainingMs: typeof w.pausedRemainingMs === 'number' && Number.isFinite(w.pausedRemainingMs) && w.pausedRemainingMs >= 0
+            ? w.pausedRemainingMs : Math.max(0, w.dueAt - w.pausedAt),
+        }),
         chain: Array.isArray(w.chain) ? w.chain.filter((c): c is string => typeof c === 'string') : [],
         detail: typeof w.detail === 'string' ? w.detail : '',
         ...(typeof w.agentId === 'string' && { agentId: w.agentId }),

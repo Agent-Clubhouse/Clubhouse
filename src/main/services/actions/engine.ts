@@ -100,6 +100,9 @@ export interface PersistedWait {
   branch?: string;
   startedAt: number;
   dueAt: number;
+  /** Remote computer downtime does not consume this countdown. */
+  pausedAt?: number;
+  pausedRemainingMs?: number;
   chain: string[];
   detail: string;
 }
@@ -107,6 +110,8 @@ export interface PersistedWait {
 export interface EngineState {
   /** The next schedule time per schedule action. */
   nextAt: Record<string, number>;
+  /** Consumed notices per current offline stretch, retained across restarts. */
+  offlineDevices?: Record<string, { since: number; notifiedActionIds: string[] }>;
   waits: PersistedWait[];
   /** Last observed app use. A relaunch never replays a return. */
   lastUse?: number;
@@ -140,6 +145,9 @@ export interface RunHistory {
 /** What the engine needs to know about agents and projects. Synchronous: answered from caches. */
 export interface EngineFacts {
   canonicalAgentReference?(id: string): string;
+  remoteSnapshotReady?(machine: string): boolean;
+  remoteSleeping?(id: string): boolean;
+  remoteIdle?(id: string): boolean;
   remoteMessageTarget?(id: string): boolean;
   remoteDelivery?(owner: ActionOwner | undefined, receipt: AnnexDeliveryStatus): AnnexDeliveryStatus | undefined;
   boardLatestActivity?(id: string): Promise<number | null>;
@@ -308,6 +316,8 @@ export interface EngineDeps {
 export const SCHEDULE_GRACE_MS = 2 * 60 * 1000;
 /** The longest single timer: also how soon a clock change is noticed. */
 export const MAX_TIMER_MS = 60 * 1000;
+/** Match Scribe’s bounded reconnect grace before trusting a fresh peer snapshot. */
+export const REMOTE_RECONNECT_GRACE_MS = 90_000;
 /** Match Scribe: ordinary timer lateness is not evidence of computer sleep. */
 export const CLOCK_JUMP_TOLERANCE_MS = 60 * 1000;
 const INACTIVITY_EVENTS: ReadonlySet<ActionEventKind> = new Set([
@@ -468,7 +478,8 @@ export class ActionsEngine {
     const loaded = this.deps.storage.load();
     for (const a of loaded.actions) this.actions.set(a.id, a);
     this.state = {
-      ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: [...loaded.state.waits],
+      ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: loaded.state.waits.map((wait) => ({ ...wait })),
+      ...(loaded.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(loaded.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
       ...(loaded.state.lastFiredDate && { lastFiredDate: { ...loaded.state.lastFiredDate } }),
       ...(loaded.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(loaded.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
       ...(loaded.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(loaded.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
@@ -502,6 +513,10 @@ export class ActionsEngine {
       const trigger = this.actions.get(wait.actionId)?.trigger;
       return trigger?.kind !== 'event' || trigger.event !== 'group_project.board_idle';
     });
+    for (const id of Object.keys(this.state.offlineDevices ?? {})) {
+      if (this.deps.facts.deviceOnline?.(id) === true) delete this.state.offlineDevices![id];
+    }
+    this.syncRemoteWaits();
     this.restoreWaits();
     for (const action of this.actions.values()) this.armBoardIdle(action);
     this.saveState();
@@ -566,6 +581,8 @@ export class ActionsEngine {
       this.timerExpectedWakeAt = null;
       for (const wait of [...this.state.waits]) {
         const action = this.actions.get(wait.actionId);
+        const machine = this.remoteWaitMachine(wait);
+        if (wait.pausedAt !== undefined || (machine && this.deps.facts.remoteSnapshotReady?.(machine) === false)) continue;
         if (!action || action.trigger.kind !== 'event' || !INACTIVITY_EVENTS.has(action.trigger.event)) continue;
         if (!this.canReadProjectWait(action, wait)) {
           this.settleWait(wait, false);
@@ -758,7 +775,6 @@ export class ActionsEngine {
     };
     if (trigger.kind === 'event') {
       // A "when X is deleted" trigger may name an agent that is about to go.
-      if (trigger.source.kind === 'agent' && parseAgentAddress(trigger.source.agentId).machine) throw new ActionError('invalid_input', 'Remote event sources are unavailable in Actions.');
       if (trigger.source.kind === 'agent' && trigger.event !== 'agent.deleted') agent(trigger.source.agentId);
       if (trigger.source.kind === 'project') project(trigger.source.projectId);
     }
@@ -1095,7 +1111,8 @@ export class ActionsEngine {
   private saveState(): void {
     this.trimHourlyStarts();
     this.deps.storage.saveState({
-      ...this.state, nextAt: { ...this.state.nextAt }, waits: [...this.state.waits],
+      ...this.state, nextAt: { ...this.state.nextAt }, waits: this.state.waits.map((wait) => ({ ...wait })),
+      ...(this.state.offlineDevices && { offlineDevices: Object.fromEntries(Object.entries(this.state.offlineDevices).map(([id, stretch]) => [id, { ...stretch, notifiedActionIds: [...stretch.notifiedActionIds] }])) }),
       ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
       ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
       ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
@@ -1136,7 +1153,7 @@ export class ActionsEngine {
       const at = this.state.nextAt[a.id];
       if (at !== undefined) earliest = Math.min(earliest, at);
     }
-    for (const w of this.state.waits) if (!this.branchChecks.has(w)) earliest = Math.min(earliest, w.dueAt);
+    for (const w of this.state.waits) if (w.pausedAt === undefined && !this.branchChecks.has(w)) earliest = Math.min(earliest, w.dueAt);
     for (const batch of this.turnBatches.values()) earliest = Math.min(earliest, batch.dueAt);
     if (earliest === Infinity) return;
     const delay = Math.max(0, Math.min(MAX_TIMER_MS, earliest - this.now()));
@@ -1175,8 +1192,9 @@ export class ActionsEngine {
       this.armSchedule(action);
       dirty = true;
     }
+    this.syncRemoteWaits();
     for (const wait of [...this.state.waits]) {
-      if (wait.dueAt <= now && !this.branchChecks.has(wait)) {
+      if (wait.pausedAt === undefined && wait.dueAt <= now && !this.branchChecks.has(wait)) {
         this.finishWait(wait);
         dirty = true;
       }
@@ -1224,6 +1242,18 @@ export class ActionsEngine {
   handleEvent(event: AppEvent): void {
     if (!this.started) return;
     this.reconcileClock();
+    if (event.type === 'device.offline' || event.type === 'device.online') {
+      const id = event.device.id.toLowerCase();
+      if (event.type === 'device.offline') (this.state.offlineDevices ??= {})[id] ??= { since: this.now(), notifiedActionIds: [] };
+      else {
+        if (this.state.offlineDevices) delete this.state.offlineDevices[id];
+        this.dropWaitsWhere((wait) => wait.device?.id.toLowerCase() === id && this.actions.get(wait.actionId)?.trigger.kind === 'event'
+          && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'device.offline', true);
+      }
+      if (event.device.kind === 'computer') this.syncRemoteWaits({ id, online: event.type === 'device.online' });
+      this.saveState();
+      this.armTimer();
+    }
     this.noteState(event);
     if ('agentId' in event && typeof event.agentId === 'string') {
       this.lastAgentEvent.set(event.agentId, event.type);
@@ -1261,6 +1291,55 @@ export class ActionsEngine {
       }
     }
     if (event.type === 'agent.deleted') this.agentDeleted(event.agentId, event.name);
+  }
+
+  /** Snapshot state is an observation, never a fabricated turn end or outcome. */
+  handleRemoteAgentState(agentId: string, value: { status: string; detailed?: string }): void {
+    if (!this.started || !parseAgentAddress(agentId).machine || !this.deps.facts.agentExists(agentId)) return;
+    if (value.status !== 'running' || value.detailed !== 'idle') this.dropWaitsWhere((wait) => wait.agentId === agentId && this.isIdleAction(wait.actionId), true);
+    if (value.status !== 'running' || !['needs_permission', 'waiting_input'].includes(value.detailed ?? '')) this.dropWaitsWhere((wait) => wait.agentId === agentId && this.actions.get(wait.actionId)?.trigger.kind === 'event'
+      && (this.actions.get(wait.actionId)?.trigger as EventTrigger).event === 'agent.waiting', true);
+    if (value.status !== 'running') return;
+    if (value.detailed === 'needs_permission' || value.detailed === 'waiting_input') {
+      this.handleEvent({ type: 'agent.waiting', agentId, via: 'hook', reason: value.detailed === 'needs_permission' ? 'permission' : 'question', at: this.now() });
+    } else if (value.detailed === 'idle') {
+      for (const action of this.list()) {
+        const trigger = action.trigger;
+        const occ: Occurrence = { kind: 'agent.idle', agentId, subject: this.agentSubject(agentId) };
+        if (action.enabled && trigger.kind === 'event' && trigger.event === occ.kind && this.matchesSource(trigger, occ)) this.onMatch(action, trigger, occ, []);
+      }
+    } else if (value.detailed === 'tool_error') {
+      this.handleEvent({ type: 'agent.error', agentId, via: 'hook', message: 'The paired computer reports a tool error.', at: this.now() });
+    }
+    this.armTimer();
+  }
+
+  private remoteWaitMachine(wait: PersistedWait): string | undefined {
+    const trigger = this.actions.get(wait.actionId)?.trigger;
+    const id = wait.agentId ?? wait.sourceAgentId ?? (trigger?.kind === 'event' && trigger.source.kind === 'agent' ? trigger.source.agentId : undefined);
+    return id ? parseAgentAddress(id).machine : undefined;
+  }
+
+  /** Also repairs legacy waits and startup with unknown presence, without another poller. */
+  private syncRemoteWaits(change?: { id: string; online: boolean }): void {
+    let changed = false;
+    for (const wait of this.state.waits) {
+      const machine = this.remoteWaitMachine(wait);
+      if (!machine) continue;
+      const present = change?.id === machine ? change.online : this.state.offlineDevices?.[machine] ? false : this.deps.facts.deviceOnline?.(machine);
+      const online = present === true && this.deps.facts.remoteSnapshotReady?.(machine) !== false;
+      if (online !== true && wait.pausedAt === undefined) {
+        wait.pausedAt = this.now();
+        wait.pausedRemainingMs = Math.max(0, wait.dueAt - this.now());
+        changed = true;
+      } else if (online === true && wait.pausedAt !== undefined) {
+        wait.dueAt = this.now() + (wait.pausedRemainingMs ?? Math.max(0, wait.dueAt - wait.pausedAt)) + REMOTE_RECONNECT_GRACE_MS;
+        delete wait.pausedAt;
+        delete wait.pausedRemainingMs;
+        changed = true;
+      }
+    }
+    if (changed) this.saveState();
   }
 
   /** Local queue facts carry identifiers and timing, never message bodies. */
@@ -1430,6 +1509,9 @@ export class ActionsEngine {
   }
 
   private onMatch(action: Action, trigger: EventTrigger, occ: Occurrence, chain: string[]): void {
+    const machine = occ.agentId ? parseAgentAddress(occ.agentId).machine : undefined;
+    if (machine && (this.state.offlineDevices?.[machine] || this.deps.facts.deviceOnline?.(machine) === false)) return;
+    if (machine && this.deps.rights.checkSource(action.owner, trigger)) return;
     // A post ends any quiet stretch being read, refused or not: a read begun earlier never arms later (#3672).
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
     // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
@@ -1441,6 +1523,11 @@ export class ActionsEngine {
     if (trigger.source.kind === 'device' && this.deps.rights.checkSource(action.owner, trigger)) return;
     if (this.enforceLifetime(action)) return;
     if (this.eventFilterReason(action, !trigger.throttle)) return;
+    if (trigger.event === 'device.offline' && occ.device) {
+      const stretch = this.state.offlineDevices?.[occ.device.id.toLowerCase()];
+      if (stretch?.notifiedActionIds.includes(action.id)) return;
+      if (stretch) { stretch.notifiedActionIds.push(action.id); this.saveState(); }
+    }
     if (trigger.source.kind === 'any' || trigger.coalesceSeconds !== undefined) {
       this.collectTurn(action, trigger, occ, chain);
       return;
@@ -1457,7 +1544,7 @@ export class ActionsEngine {
     }
     const now = this.now();
     const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.messageId === occ.messageId && w.device?.id === occ.device?.id);
-    if (existing && this.keepsFirstDeadline(action, existing, occ)) return;
+    if (existing && (existing.pausedAt !== undefined || this.keepsFirstDeadline(action, existing, occ))) return;
     const wait: PersistedWait = {
       actionId: action.id,
       ...(occ.agentId && { agentId: occ.agentId }),
@@ -1472,6 +1559,7 @@ export class ActionsEngine {
     };
     this.state.waits = this.state.waits.filter((w) => w !== existing);
     this.state.waits.push(wait);
+    this.syncRemoteWaits();
     this.observe(action, { type: 'wait', what: existing ? 'restarted' : 'started', event: trigger.event });
     this.saveState();
     this.armTimer();
@@ -1520,6 +1608,8 @@ export class ActionsEngine {
   /** Rebuild details from current rights, including after a queued handoff or an async step. */
   private readableTurnTrigger(action: Action, trigger: ActionRunTrigger): ActionRunTrigger | null {
     if (trigger.sourceAgentId && !this.canReadAgent(action.owner, trigger.sourceAgentId)) return null;
+    if (action.trigger.kind === 'event' && action.trigger.source.kind === 'agent' && parseAgentAddress(action.trigger.source.agentId).machine
+      && this.deps.rights.checkSource(action.owner, action.trigger)) return null;
     if (this.refusedBoardWatch(action)) return null;
     if (action.trigger.kind === 'event' && action.trigger.source.kind === 'device'
       && this.deps.rights.checkSource(action.owner, action.trigger)) return null;
@@ -1621,12 +1711,13 @@ export class ActionsEngine {
       case 'agent.message_queued': return !!agentId && !!wait.messageId && f.agentExists(agentId)
         && f.isMessageStillQueued?.(agentId, wait.messageId) === true;
       case 'agent.no_progress': return !!agentId && f.agentExists(agentId) && f.isRunning(agentId);
-      case 'agent.slept': return !!agentId && !f.isRunning(agentId);
+      case 'agent.slept': return !!agentId && (parseAgentAddress(agentId).machine && f.remoteSleeping ? f.remoteSleeping(agentId) : !f.isRunning(agentId));
       case 'agent.woke': return !!agentId && f.isRunning(agentId);
       // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
       // sleep keeps e.g. the Dispatcher's idle upkeep). A Stop, another agent's sleep, a crash, an
       // exit or a deletion ends it; so does a sleep whose reason isn't known, as after a restart (#5506).
       case 'agent.idle': return !!agentId && f.agentExists(agentId)
+        && (!parseAgentAddress(agentId).machine || f.remoteIdle?.(agentId) === true)
         && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt
         && (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle');
       case 'agent.created': return !!agentId && f.agentExists(agentId);
@@ -1695,6 +1786,8 @@ export class ActionsEngine {
   }
 
   private finishWait(wait: PersistedWait, atLaunch = false): void {
+    this.syncRemoteWaits();
+    if (wait.pausedAt !== undefined) return;
     const action = this.actions.get(wait.actionId);
     if (action && !this.canReadProjectWait(action, wait)) {
       this.settleWait(wait, atLaunch);
@@ -1850,11 +1943,12 @@ export class ActionsEngine {
   private agentStateHoldsNow(kind: ActionEventKind, agentId: string): boolean {
     const f = this.deps.facts;
     switch (kind) {
-      case 'agent.slept': return !f.isRunning(agentId);
+      case 'agent.slept': return parseAgentAddress(agentId).machine && f.remoteSleeping ? f.remoteSleeping(agentId) : !f.isRunning(agentId);
       case 'agent.woke':
       case 'agent.no_progress': return f.isRunning(agentId);
       case 'agent.waiting': return f.isWaiting?.(agentId) === true;
       case 'agent.idle': {
+        if (parseAgentAddress(agentId).machine) return f.remoteIdle?.(agentId) === true;
         // #5506's idle: running, or asleep only because it went idle. And only if a turn ended in this
         // session after the last one started, so an agent asleep since launch arms after its next turn.
         const ended = this.lastTurnEnd.get(agentId);
@@ -1893,7 +1987,7 @@ export class ActionsEngine {
         this.settleWait(wait, true);
       } else if (action && this.isQueuedMessageAction(wait.actionId) && !this.conditionHolds(action, wait)) {
         this.dropWaitsWhere((w) => w === wait, true);
-      } else if (wait.dueAt <= now) this.finishWait(wait, true);
+      } else if (wait.pausedAt === undefined && wait.dueAt <= now) this.finishWait(wait, true);
     }
   }
 
