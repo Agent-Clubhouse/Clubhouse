@@ -137,6 +137,7 @@ export function isSimpleWindowsBatchForwarder(file: string): boolean {
       || /%/.test(line.replace(/%\*$/, '').replace(/%(?:~dp0|dp0%)/gi, ''))) return false;
     return /^@?(?:"[^"\r\n]+"|[^\s"&|<>^()%!]+)(?:[ \t]+(?:"[^"\r\n]*"|[^\s"&|<>^()%!]+))*[ \t]+%\*$/.test(line);
   } catch {
+    // telemetry-exempt: unreadable batch files are treated as non-forwarders.
     return false;
   }
 }
@@ -154,6 +155,7 @@ export function resolveNodeShim(shim: string): { node: string; script: string } 
     if (fs.statSync(shim).size > MAX_SHIM_BYTES) return null;
     text = fs.readFileSync(shim, 'utf8');
   } catch {
+    // telemetry-exempt: unreadable shim candidates are treated as unrecognized.
     return null;
   }
   const match = NODE_SHIM_RE.exec(text);

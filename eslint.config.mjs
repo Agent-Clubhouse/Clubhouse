@@ -332,6 +332,7 @@ export default tseslint.config(
       'src/main/services/project-import/**/*.ts',
       'src/main/services/scribe/**/*.ts',
       'src/main/services/voice/**/*.ts',
+      'src/main/util/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
