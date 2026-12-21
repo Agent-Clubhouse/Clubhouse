@@ -116,7 +116,7 @@ describe('controller-only pinned desktop replica', () => {
     const a = desktop(A, B), b = desktop(B, A), epoch = b.owner.publication(A).epoch;
     expect(federationControllerCapabilities()).toEqual({ version: 1, maxRecords: 1 });
     expect(() => validateFederationControllerCapabilities({})).not.toThrow();
-    for (const raw of [null, [], { version: 2 }, { extra: true }]) expect(() => validateFederationControllerCapabilities(raw)).toThrow();
+    for (const raw of ([null, [], { version: 2 }, { extra: true }] as unknown[])) expect(() => validateFederationControllerCapabilities(raw)).toThrow();
     for (const body of [{ version: 2 }, { version: 1, extra: true }, { version: 1, records: Array(2).fill({}) },
       { version: 1, records: [{ machine: B, controller: { ...b.owner.local(), name: 'x'.repeat(200_001) } }] },
       { version: 1, after: 'x'.repeat(2301) }, { version: 1, read: 'yes' }]) {

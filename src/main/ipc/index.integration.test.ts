@@ -1,6 +1,9 @@
 vi.mock('../services/project-links-network', () => ({ startProjectLinksNetwork: vi.fn(() => () => {}) }));
 vi.mock('../services/linked-project-state-network', () => ({ startLinkedProjectStateNetwork: vi.fn(() => () => {}) }));
-vi.mock('../services/dispatcher-federation-network', () => ({ startFederationControllerNetwork: vi.fn(() => () => {}) }));
+vi.mock('../services/dispatcher-federation-network', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/dispatcher-federation-network')>(),
+  startFederationControllerNetwork: vi.fn(() => () => {}),
+}));
 /**
  * Integration tests for registerAllHandlers().
  *
