@@ -6753,8 +6753,12 @@ describe('annex-server', () => {
         const { port } = await startAndPair();
         const registration = vi.spyOn(agentRegistry, 'get').mockReturnValue({ agentId: 'a' } as unknown as ReturnType<typeof agentRegistry.get>);
         const failure = mode === 'stopping' ? new AgentStoppingError('a') : new Error('fixture send failure');
+        const originalGetPeer = vi.mocked(annexPeers.getPeer).getMockImplementation();
         const sendMessage = vi.fn(async (_content: unknown, options: { stillAllowed?: () => void }) => {
-          if (mode === 'revoked') { asUnpaired(); options.stillAllowed?.(); }
+          if (mode === 'revoked') {
+            vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+            options.stillAllowed?.();
+          }
           if (mode === 'stopping' || mode === 'error') throw failure;
           return { delivery: 'prompt' as const, messageId: 'm1' };
         });
@@ -6785,7 +6789,10 @@ describe('annex-server', () => {
               expect(sendMessage.mock.calls[0][1].stillAllowed).toBe(policy.options.stillAllowed);
             }
           }
-        } finally { registration.mockRestore(); lookup.mockRestore(); delivery.mockRestore(); inject.mockRestore(); }
+        } finally {
+          vi.mocked(annexPeers.getPeer).mockImplementation(originalGetPeer ?? (() => undefined));
+          registration.mockRestore(); lookup.mockRestore(); delivery.mockRestore(); inject.mockRestore();
+        }
       });
 
     it('answers a body read rejection with structured 400 and preserves read diagnostics', async () => {
