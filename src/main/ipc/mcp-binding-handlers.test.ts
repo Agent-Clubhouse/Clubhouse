@@ -256,7 +256,7 @@ import {
   receiveFederationController, startFederationControllerNetwork,
 } from '../services/dispatcher-federation-network';
 import {
-  CONNECTION_DIRECTIONS_REPLICA as directionReplica, connectionDirectionsCapabilities,
+  CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA as directionReplica, connectionDirectionsCapabilities,
 } from '../services/connection-directions-network';
 import { resetAllSettingsStoresForTests } from '../services/settings-store';
 import type { AnnexPeer } from '../../shared/types';
@@ -994,12 +994,14 @@ describe('restorePersistedBindings (#1544)', () => {
 
 describe('Dispatcher presence transport', () => {
   it.each([
-    { desktop: 'modern', modern: true, directions: true, pausedHere: false },
-    { desktop: 'modern with directions paused here', modern: true, directions: true, pausedHere: true },
-    { desktop: 'legacy', modern: false, directions: false, pausedHere: false },
-    { desktop: 'legacy with directions paused here', modern: false, directions: false, pausedHere: true },
-    { desktop: 'directions-only', modern: false, directions: true, pausedHere: false },
-  ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions, pausedHere }) => {
+    { desktop: 'modern', modern: true, directions: true, pausedHere: false, peerPause: undefined },
+    { desktop: 'modern with directions paused here', modern: true, directions: true, pausedHere: true, peerPause: undefined },
+    { desktop: 'legacy', modern: false, directions: false, pausedHere: false, peerPause: undefined },
+    { desktop: 'legacy with directions paused here', modern: false, directions: false, pausedHere: true, peerPause: undefined },
+    { desktop: 'directions-only', modern: false, directions: true, pausedHere: false, peerPause: undefined },
+    { desktop: 'older controller replica paused at startup', modern: true, directions: true, pausedHere: false, peerPause: 'startup' },
+    { desktop: 'older controller replica paused after negotiation', modern: true, directions: true, pausedHere: false, peerPause: 'later' },
+  ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions, pausedHere, peerPause }) => {
     const actualCalls = await vi.importActual<typeof import('../services/annex-agent-calls')>('../services/annex-agent-calls');
     const actualReplica = await vi.importActual<typeof import('../services/dispatcher-federation-network')>('../services/dispatcher-federation-network');
     const root = mkdtempSync(join(tmpdir(), 'mcp-federation-'));
@@ -1017,6 +1019,7 @@ describe('Dispatcher presence transport', () => {
     const reconnect = new Set<(machine: string) => void>();
     let reachable = true;
     let supportsControllerReplica = modern;
+    let pausedPeer = peerPause === 'startup';
     let legacyReply: FederationController = { ...remote, state: 'online' };
     const synced = vi.fn(), legacySynced = vi.fn();
     const spies = [
@@ -1036,6 +1039,12 @@ describe('Dispatcher presence transport', () => {
       }),
     ];
     const post = vi.spyOn(annexClient, 'postToMachine').mockImplementation(async (_machine, path, body) => {
+      if (pausedPeer) {
+        if (path === controllerReplica.capabilitiesPath || path === controllerReplica.syncPath) {
+          return { status: 403, body: { error: 'not_a_computer' } };
+        }
+        if (path === directionReplica.capabilitiesPath) return { status: 403, body: { error: CONNECTION_DIRECTIONS_PAUSED } };
+      }
       if (path === controllerReplica.capabilitiesPath) return { status: supportsControllerReplica ? 200 : 404, body: federationControllerCapabilities() };
       if (path === directionReplica.capabilitiesPath) return { status: directions ? 200 : 404, body: connectionDirectionsCapabilities() };
       if (path === controllerReplica.syncPath && body.read !== false) {
@@ -1044,7 +1053,7 @@ describe('Dispatcher presence transport', () => {
       if (path === directionReplica.syncPath || path === controllerReplica.syncPath) {
         return { status: 200, body: { version: 1, epoch, ...(body.read !== false && { records: [] }) } };
       }
-      if (path === legacyPath) return { status: 200, body: { directions: [], epoch, controller: legacyReply } };
+      if (path === legacyPath) return { status: 200, body: { directions: [], epoch, controller: legacyReply, ...(pausedPeer && { directionsPaused: true }) } };
       throw new Error(`Unexpected transport path ${path}`);
     });
     let stopCalls = () => {};
@@ -1072,33 +1081,38 @@ describe('Dispatcher presence transport', () => {
       await restorePersistedBindings();
       await vi.waitFor(() => {
         expect(post.mock.calls.map(([, path]) => path)).toContain(pausedHere ? legacyPath : directionReplica.capabilitiesPath);
-        if (modern) expect(synced).toHaveBeenCalledWith(peer, true);
+        if (modern && !pausedPeer) expect(synced).toHaveBeenCalledWith(peer, true);
         else expect(legacySynced).toHaveBeenCalledWith(peer);
       }, { timeout: 10_000 });
-      expect(await syncDirectionsWith(peer)).toBe(!pausedHere);
+      expect(await syncDirectionsWith(peer)).toBe(!pausedHere && !pausedPeer);
       post.mockClear();
       synced.mockClear();
       legacySynced.mockClear();
 
+      pausedPeer = peerPause !== undefined;
+      const useReplica = modern && !pausedPeer;
       local = { ...local, state: 'working' };
-      if (!modern) legacyReply = { ...remote, state: 'online', displayName: 'Learned from the legacy response' };
+      if (!useReplica) legacyReply = { ...remote, state: 'online', displayName: 'Learned from the legacy response' };
       for (const change of changes) change();
       await vi.waitFor(() => {
-        if (modern) expect(synced).toHaveBeenCalledWith(peer, true);
+        if (useReplica) expect(synced).toHaveBeenCalledWith(peer, true);
         else expect(legacySynced).toHaveBeenCalledWith(peer);
       }, { timeout: 10_000 });
-      expect(post.mock.calls.map(([, path]) => path)).toEqual(modern
-        ? [controllerReplica.syncPath, controllerReplica.syncPath]
-        : [legacyPath]);
+      const controllerPath = peerPause === 'startup' ? controllerReplica.capabilitiesPath : controllerReplica.syncPath;
+      const expectedPaths = pausedPeer
+        ? [controllerPath, directionReplica.capabilitiesPath, legacyPath]
+        : useReplica ? [controllerReplica.syncPath, controllerReplica.syncPath] : [legacyPath];
+      expect(post.mock.calls.map(([, path]) => path)).toEqual(expectedPaths);
       expect(post.mock.calls[0][0]).toBe(peer);
-      expect(post.mock.calls[0][2]).toMatchObject(modern
+      const publication = post.mock.calls.find(([, path]) => path === (useReplica ? controllerReplica.syncPath : legacyPath));
+      expect(publication?.[2]).toMatchObject(useReplica
         ? { records: [{ machine: self, controller: local }] }
-        : { directions: [], controller: local });
-      if (!modern) expect(remoteFederationController(peer)).toMatchObject(legacyReply);
+        : { directions: [], controller: local, epoch: { sender: epoch.receiver, receiver: epoch.sender } });
+      if (!useReplica) expect(remoteFederationController(peer)).toMatchObject(legacyReply);
 
       post.mockClear();
       vi.mocked(rebuildPersistedBindings).mockClear();
-      if (modern) {
+      if (useReplica) {
         await receiveFederationController(peer, { version: 1, read: false, epoch, records: [{ machine: peer, controller: remote }] }, () => true, host);
       } else {
         await expect(receiveDirections(peer, { v: 1, directions: [], epoch, controller: remote })).resolves.toMatchObject({ applied: 0 });
@@ -1108,6 +1122,16 @@ describe('Dispatcher presence transport', () => {
       await new Promise<void>(resolve => { setImmediate(resolve); });
       expect(post).not.toHaveBeenCalled();
 
+      if (pausedPeer) {
+        pausedPeer = false;
+        local = { ...local, state: 'online' };
+        for (const change of changes) change();
+        await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(peer, true), { timeout: 10_000 });
+        expect(post.mock.calls.map(([, path]) => path)).toEqual(peerPause === 'startup'
+          ? [controllerReplica.capabilitiesPath, controllerReplica.syncPath, controllerReplica.syncPath]
+          : [controllerReplica.syncPath, controllerReplica.syncPath]);
+        post.mockClear();
+      }
       reachable = false;
       local = { ...local, state: 'asleep' };
       for (const change of changes) change();

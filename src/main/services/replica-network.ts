@@ -36,10 +36,16 @@ export interface ReplicaSpec<R> {
   /** The record's sort key; page cursors are keys. */
   keyOf(record: R): string;
 }
+interface ReplicaTransportResponse {
+  status: number;
+  body: unknown;
+  /** A protocol-specific recovery can complete this pass without changing cached capability. */
+  handleRefusal?(current: () => boolean): Promise<boolean>;
+}
 export interface ReplicaNetworkOptions {
   transport: {
     connected(machine: string): boolean;
-    post(machine: string, path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }>;
+    post(machine: string, path: string, body: Record<string, unknown>): Promise<ReplicaTransportResponse>;
     onConnected(listener: (machine: string) => void): () => void;
   };
   members(): string[];
@@ -133,6 +139,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
   const generations = new Map<string, number>();
   const running = new Set<string>(), dirty = new Set<string>();
   const retries = new Map<string, ReturnType<typeof setTimeout>>();
+  const handledRefusal = Symbol();
   const setSynced = (machine: string, synced: boolean) => options.onSynced?.(machine.toLowerCase(), synced);
   const online = (machine: string) => !stopped && options.isMember(machine) && options.transport.connected(machine);
   const queue = (machine: string) => {
@@ -149,6 +156,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
       if (!current()) throw new Error(`${Noun} pairing changed.`);
       const response = await options.transport.post(machine, path, body);
       if (!current()) throw new Error(`${Noun} pairing changed.`);
+      if (response.handleRefusal && await response.handleRefusal(current)) throw handledRefusal;
       return response;
     };
     try {
@@ -175,6 +183,7 @@ export function startReplicaNetwork<R>(spec: ReplicaSpec<R>, store: ReplicaStore
       }
     } catch (error) { // telemetry-exempt: a failed sync is retried; no project paths or records are logged
       setSynced(machine, false);
+      if (error === handledRefusal) return;
       appLog('core:annex', 'warn', `${capital(spec.plural)} could not synchronize`, { meta: { machine, error: error instanceof Error ? error.message : String(error) } });
       if (current() && !retries.has(machine)) {
         const timer = setTimeout(() => { retries.delete(machine); queue(machine); }, 30_000);

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FederationController } from './dispatcher-federation';
+import { CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA } from './connection-directions-network';
 
 vi.mock('./log-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('./log-service')>(),
@@ -109,19 +110,24 @@ describe('controller-only pinned desktop replica', () => {
     expect(fallback).toHaveBeenCalledTimes(2);
   });
 
-  it('discards a delayed legacy probe from an earlier private pairing incarnation', async () => {
+  it.each([
+    { probePath: spec.capabilitiesPath, result: { status: 404, body: {} } },
+    { probePath: CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath, result: { status: 403, body: { error: CONNECTION_DIRECTIONS_PAUSED } } },
+  ])('discards a delayed reply to $probePath from an earlier private pairing incarnation', async ({ probePath, result }) => {
     const a = desktop(A, B), b = desktop(B, A), ab = options(a, b, false);
     let reply!: (response: { status: number; body: unknown }) => void;
     const response = new Promise<{ status: number; body: unknown }>(resolve => { reply = resolve; });
-    const probe = vi.fn(() => response);
+    const probe = vi.fn(async (_machine: string, path: string) => path === probePath
+      ? response
+      : { status: 403, body: { error: 'not_a_computer' } });
     const synced = vi.fn(), fallback = vi.fn(async () => {});
     ab.value.transport.post = probe;
     ab.value.onSynced = synced;
     ab.value.onLegacyPeer = fallback;
     stops.push(startFederationControllerNetwork(ab.value));
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledWith(B, spec.capabilitiesPath, {}));
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledWith(B, probePath, {}));
     a.repin();
-    reply({ status: 404, body: {} });
+    reply(result);
     await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(B, false));
     expect(fallback).not.toHaveBeenCalled();
   });
@@ -129,14 +135,17 @@ describe('controller-only pinned desktop replica', () => {
   it.each([spec.capabilitiesPath, spec.syncPath])('does not treat authorization refusal at %s as legacy support', async refusedPath => {
     const a = desktop(A, B), b = desktop(B, A), ab = options(a, b), synced = vi.fn();
     const post = ab.value.transport.post;
-    ab.value.transport.post = async (machine, path, body) => path === refusedPath
+    const transport = vi.fn(async (machine: string, path: string, body: Record<string, unknown>) =>
+      path === refusedPath || path === CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath
       ? { status: 403, body: { error: 'not_a_computer' } }
-      : post(machine, path, body);
+      : post(machine, path, body));
+    ab.value.transport.post = transport;
     const fallback = vi.fn(async () => {});
     ab.value.onLegacyPeer = fallback;
     ab.value.onSynced = synced;
     stops.push(startFederationControllerNetwork(ab.value));
     await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(B, false));
+    expect(transport).toHaveBeenLastCalledWith(B, CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath, {});
     expect(fallback).not.toHaveBeenCalled();
   });
 

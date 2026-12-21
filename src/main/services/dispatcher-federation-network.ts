@@ -8,6 +8,7 @@ import { isNetworkMachine } from '../../shared/project-links';
 import { captureControllerPublication } from './annex-agent-calls';
 import { getIdentity } from './annex-identity';
 import { capturePairing } from './pairing-bindings';
+import { CONNECTION_DIRECTIONS_PAUSED, CONNECTION_DIRECTIONS_REPLICA } from './connection-directions-network';
 import { learnFederationController, localFederationController, type FederationController } from './dispatcher-federation';
 import type { FederationPublicationGuard } from './dispatcher-federation-policy';
 import { onDispatcherChanged } from './dispatcher/dispatcher-service';
@@ -108,10 +109,11 @@ export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOpt
   onLegacyPeer?(machine: string, current: () => boolean): Promise<void>;
 }): () => void {
   const owner = options.host ?? host;
+  const legacy = options.onLegacyPeer;
   const publications = new Map<string, FederationPublicationGuard>();
   const stop = startReplicaNetwork(FEDERATION_CONTROLLER_REPLICA, controllerStore(owner, publications), {
     ...options,
-    onUnsupported: options.onLegacyPeer,
+    onUnsupported: legacy,
     // The generic transport fence must also invalidate pulls when OUR pairing changes.
     pairing: machine => JSON.stringify([options.pairing(machine), owner.publication(machine).epoch]),
     transport: {
@@ -122,6 +124,20 @@ export function startFederationControllerNetwork(options: Omit<ReplicaNetworkOpt
         const sync = path === FEDERATION_CONTROLLER_REPLICA.syncPath;
         const response = await options.transport.post(machine, path, sync ? { ...body, epoch: publication.epoch } : body);
         if (!publication.current()) throw new Error('Federation controller pairing changed.');
+        if (legacy && response.status === 403 && object(response.body) && response.body.error === 'not_a_computer') {
+          // Older controller routes use the same refusal for a direction pause and a missing pairing.
+          return {
+            ...response,
+            handleRefusal: async (current: () => boolean) => {
+              const active = () => current() && publication.current();
+              if (!active()) return false;
+              const probe = await options.transport.post(machine, CONNECTION_DIRECTIONS_REPLICA.capabilitiesPath, {});
+              if (!active() || probe.status !== 403 || !object(probe.body) || probe.body.error !== CONNECTION_DIRECTIONS_PAUSED) return false;
+              await legacy(machine, active);
+              return true;
+            },
+          };
+        }
         if (response.status !== 200) return response;
         const value = response.body;
         if (!object(value)) throw new Error('Invalid federation controller response.');
