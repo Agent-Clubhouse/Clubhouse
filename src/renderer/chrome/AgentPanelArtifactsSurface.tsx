@@ -24,6 +24,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
   const [comment, setComment] = useState('');
   const [preview, setPreview] = useState<AgentArtifactConfirmation | null>(null);
   const [consent, setConsent] = useState(false);
+  const [consentPending, setConsentPending] = useState<'enable' | 'revoke' | null>(null);
+  const consentRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const viewport = useRef<HTMLDivElement>(null);
@@ -61,6 +63,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
   }, [api, active, scope.hostId, scope.projectId, scope.agentId, requested?.id, requested?.artifactId, requested?.version]);
 
   useEffect(() => {
+    consentRequest.current += 1; setConsentPending(null);
     generation.current = ''; setBusy(false); setView(null); currentView.current = null; setFrame(null); setPins([]); setPreview(null); setObservation(null); setConsent(false); setComment(''); setError('');
     if (!selection || scope.hostId !== 'local') return;
     let cancelled = false;
@@ -74,14 +77,14 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       if (!cancelled) setError('Unable to open this artifact version.');
     });
     return () => {
-      cancelled = true;
+      cancelled = true; consentRequest.current += 1;
       lifecycle.current = lifecycle.current.then(async () => { if (owned) await api.close(owned); }).catch(report);
     };
   }, [api, scope.hostId, scope.projectId, scope.agentId, selection?.id, selection?.version, reload]);
 
   // Single in-flight capture, bounded viewport, and no capture work while hidden.
   useEffect(() => {
-    if (!view || !active || observation || preview || busy) return;
+    if (!view || !active || observation || preview || busy || consentPending) return;
     let cancelled = false;
     let timer: ReturnType<typeof window.setTimeout> | undefined;
     const refresh = async () => {
@@ -101,7 +104,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
     };
     timer = window.setTimeout(() => void refresh(), 250);
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [api, view, active, observation, preview, busy]);
+  }, [api, view, active, observation, preview, busy, consentPending]);
 
   useEffect(() => {
     if (!view || !showPins) return;
@@ -114,7 +117,7 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
   }, [api, view, showPins]);
 
   const run = async (action: (id: string) => Promise<void>) => {
-    if (!view || busy) return;
+    if (!view || busy || consentPending) return;
     const id = view; setBusy(true); setError('');
     try { await action(id); }
     catch {
@@ -122,7 +125,24 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       if (currentView.current === id) { setPreview(null); setError('This action could not complete. Review again; the artifact may have changed or its agent may be unavailable.'); }
     } finally { if (currentView.current === id) setBusy(false); }
   };
-  const input = (event: AgentArtifactInput) => { if (view && frame && active && !busy && !commentMode && !preview && !observation) void api.input(view, event).catch(() => {
+  // Revocation bypasses the general action lock and supersedes any pending enable.
+  const changeConsent = async (enabled: boolean) => {
+    if (!view || (enabled && (busy || consentPending))) return;
+    const id = view, request = ++consentRequest.current;
+    setConsentPending(enabled ? 'enable' : 'revoke');
+    if (!enabled) setConsent(false);
+    setPreview(null); setObservation(null); setFrame(null); setError('');
+    try {
+      const result = await api.consent(id, enabled);
+      if (currentView.current === id && consentRequest.current === request) setConsent(result.enabled);
+    } catch {
+      // telemetry-exempt: bounded consent failure; stale enable replies have no UI authority.
+      if (currentView.current === id && consentRequest.current === request) setError('Remote-content consent could not complete. Reopen the artifact to retry.');
+    } finally {
+      if (currentView.current === id && consentRequest.current === request) setConsentPending(null);
+    }
+  };
+  const input = (event: AgentArtifactInput) => { if (view && frame && active && !busy && !consentPending && !commentMode && !preview && !observation) void api.input(view, event).catch(() => {
     // telemetry-exempt: bounded input failure, with no private key or content logging.
     setError('Artifact input is unavailable.');
   }); };
@@ -162,7 +182,8 @@ export function AgentPanelArtifactsSurface({ scope, active = true }: { scope: Ag
       </header>
       <div className="px-2 text-xs border-y border-surface-1">
         <p>{AGENT_ARTIFACT_REMOTE_DISCLOSURE}</p>
-        <label><input type="checkbox" checked={consent} disabled={!view || busy} onChange={event => { const enabled = event.target.checked; void run(async id => { setPreview(null); setObservation(null); setFrame(null); const result = await api.consent(id, enabled); if (currentView.current === id) setConsent(result.enabled); }); }} /> Allow remote content for this version</label>
+        <label><input type="checkbox" checked={consent || consentPending === 'enable'} disabled={!view || consentPending === 'revoke' || (busy && !consent && consentPending !== 'enable')} onChange={event => void changeConsent(event.target.checked)} /> Allow remote content for this version</label>
+        {consentPending && <p role="status">{consentPending === 'enable' ? 'Enabling remote content… Uncheck to revoke immediately.' : 'Revoking remote content…'}</p>}
       </div>
       {showPins && <aside aria-label="Artifact pins" className="p-2 max-h-48 overflow-auto">
         {!pins.length && <p>No comments yet.</p>}

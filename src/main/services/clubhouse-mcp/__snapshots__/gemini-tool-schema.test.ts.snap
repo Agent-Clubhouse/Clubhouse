@@ -48,7 +48,6 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   ],
   "global:artifact_data_set": [
     "$.additionalProperties: unsupported keyword",
-    "$.value.type: needs one concrete type",
   ],
   "global:artifact_list": [
     "$.additionalProperties: unsupported keyword",

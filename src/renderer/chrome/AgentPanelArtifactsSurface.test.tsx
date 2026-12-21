@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { AgentArtifactApi, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
+import type { AgentArtifactApi, AgentArtifactConsent, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 const scope = { hostId: 'local', projectId: 'project', agentId: 'owner' };
@@ -59,6 +59,27 @@ describe('trusted artifact surface', () => {
     expect(screen.getByRole('button', { name: 'Previous version' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Next version' })); await settle();
     expect(api.open).toHaveBeenLastCalledWith('report', 2);
+  });
+  it('revokes immediately during a deferred enable and ignores its stale completion', async () => {
+    let resolveEnable: ((value: AgentArtifactConsent) => void) | undefined;
+    vi.mocked(api.consent).mockImplementation((_id, enabled) => enabled
+      ? new Promise<AgentArtifactConsent>(resolve => { resolveEnable = resolve; })
+      : Promise.resolve({ enabled: false, version: 2, disclosure: 'Revoked' }));
+    render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();
+    fireEvent.click(screen.getByRole('checkbox')); await settle();
+    expect(api.consent).toHaveBeenCalledExactlyOnceWith('owned-view', true);
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(screen.getByRole('checkbox')).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox')); await settle();
+    // The enable is still unresolved: revocation must already have reached the host.
+    expect(api.consent).toHaveBeenLastCalledWith('owned-view', false);
+    expect(api.consent).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    await act(async () => { resolveEnable!({ enabled: true, version: 2, disclosure: 'Stale enable' }); }); await settle();
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.consent).toHaveBeenCalledTimes(2);
   });
   it('shows Send changes only when the host dirty predicate is true and confirms only on human send', async () => {
     render(<AgentPanelArtifactsSurface scope={scope} />); await settle(); await capture();

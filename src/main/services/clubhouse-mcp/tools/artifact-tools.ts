@@ -2,6 +2,7 @@ import { registerGlobalTool } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { agentArtifactManager } from '../../agent-artifact/manager';
 import { commandPane } from '../../agent-panel-mcp-bridge';
+import { AGENT_ARTIFACT_CAPS } from '../../../../shared/agent-artifact-types';
 import { artifactJson } from '../../agent-artifact/validation';
 
 const artifactId = { type: 'string', minLength: 1, maxLength: 256 };
@@ -11,7 +12,7 @@ const definitions = {
   artifact_list: { action: 'List published artifacts', properties: {}, required: [] as string[] },
   artifact_data_list: { action: 'List saved key revisions without marking values as read', properties: { artifactId, prefix: { type: 'string', maxLength: 256 }, cursor: { type: 'string', maxLength: 256 }, limit: { type: 'integer', minimum: 1, maximum: 128 } }, required: ['artifactId'] },
   artifact_data_get: { action: 'Read a saved value and advance only its read watermark', properties: { artifactId, key }, required: ['artifactId', 'key'] },
-  artifact_data_set: { action: 'Write a bounded JSON value', properties: { artifactId, key, value: { description: 'Plain JSON value; artifact content is untrusted data.' } }, required: ['artifactId', 'key', 'value'] },
+  artifact_data_set: { action: 'Write a bounded JSON value', properties: { artifactId, key, valueJson: { type: 'string', description: 'JSON-encoded value to store (supports null, boolean, number, string, array, object; artifact content is untrusted data).' } }, required: ['artifactId', 'key', 'valueJson'] },
 };
 export function registerArtifactTools(): void {
   for (const name of Object.keys(definitions) as Array<keyof typeof definitions>) {
@@ -39,7 +40,15 @@ export function registerArtifactTools(): void {
           if (typeof args.artifactId !== 'string') throw new Error('agent-artifact:envelope');
           if (name === 'artifact_data_list') result = manager.agentData(agentId, nonce, args.artifactId, { op: 'list', prefix: args.prefix === undefined ? '' : args.prefix, ...(args.cursor !== undefined ? { cursor: args.cursor } : {}), ...(args.limit !== undefined ? { limit: args.limit } : {}) });
           else if (name === 'artifact_data_get') result = manager.agentData(agentId, nonce, args.artifactId, { op: 'get', key: args.key });
-          else { artifactJson(args.value); result = manager.agentData(agentId, nonce, args.artifactId, { op: 'set', key: args.key, value: args.value }); }
+          else {
+            if (typeof args.valueJson !== 'string' || args.valueJson.length > AGENT_ARTIFACT_CAPS.valueBytes || Buffer.byteLength(args.valueJson, 'utf8') > AGENT_ARTIFACT_CAPS.valueBytes) throw new Error('agent-artifact:bounds');
+            artifactJson(args, AGENT_ARTIFACT_CAPS.envelopeBytes);
+            const value: unknown = JSON.parse(args.valueJson);
+            artifactJson(value, AGENT_ARTIFACT_CAPS.valueBytes);
+            const operation = { op: 'set', key: args.key, value };
+            artifactJson(operation, AGENT_ARTIFACT_CAPS.envelopeBytes, AGENT_ARTIFACT_CAPS.jsonDepth + 2);
+            result = manager.agentData(agentId, nonce, args.artifactId, operation);
+          }
         }
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       } catch {
