@@ -25,6 +25,8 @@
  * delivered into the CLI's skills folder like any skill part. Like built-in
  * blocks they are read-only: people fork them in the library to make their own.
  */
+import { ARTIFACTS_BLOCK_ID, ARTIFACTS_BLOCK_TEXT } from './app-blocks/artifacts';
+export { ARTIFACTS_BLOCK_ID } from './app-blocks/artifacts';
 import manifestJson from './builtin-text/manifest.json';
 import { BUILTIN_SKILL_TEXT, BUILTIN_TEXT } from './builtin-text/index';
 import { PREPARE_HANDOFF_SKILL_MD, PREPARE_HANDOFF_SKILL_NAME } from './app-skills/prepare-handoff';
@@ -141,6 +143,9 @@ export function builtinParts(): BuiltinPart[] {
       description: 'Summarise the task, choose what to send, and offer it to another agent or computer. Given to agents allowed to offer handoffs.',
       payload: { skillName: PREPARE_HANDOFF_SKILL_NAME, files: [{ path: 'SKILL.md', content: PREPARE_HANDOFF_SKILL_MD }] },
     },
+    { id: ARTIFACTS_BLOCK_ID, kind: 'block', name: 'Artifacts',
+      description: 'Create interactive artifacts, preserve their data and support anchored human comments.',
+      payload: { content: ARTIFACTS_BLOCK_TEXT.trim() } },
   ];
 }
 

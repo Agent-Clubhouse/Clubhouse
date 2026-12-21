@@ -20,6 +20,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "agent-artifact:delta": { kind: 'remote', equivalent: { route: { method: 'POST', path: '/api/v1/agents/:agentId/agent-artifacts/:artifactId/subscribe' } }, reason: 'agentArtifacts v1 bounded coalesced revision subscription polling with reset on gaps; phone excluded.' },
   "agent-artifact:list": { kind: 'host-only', reason: 'Local host metadata listing; no cross-host catalog discovery route. Fixed artifact proxy admission is separate.' },
   "agent-artifact:open": { kind: 'host-only', reason: 'Creates a native isolated Electron guest on this viewing desktop; remote snapshot bytes use agentArtifacts v1 manifest/chunk routes.' },
+  "agent-artifact:frame": { kind: 'host-only', reason: 'Bounded native raster capture and dirty status for the owning trusted app document; no guest or Annex capability.' },
+  "agent-artifact:input": { kind: 'host-only', reason: 'Closed bounded human pointer/keyboard input forwarded only to an owned native view; no script execution or remote route.' },
   "agent-artifact:close": { kind: 'host-only', reason: 'Awaits native guest destruction and ephemeral session scrub on this desktop.' },
   "agent-artifact:consent": { kind: 'host-only', reason: 'Only the viewing desktop human app document can grant or revoke remote content; Annex and guests have no consent operation.' },
   "agent-artifact:observe": { kind: 'host-only', reason: 'Trusted host requests a bounded isolated-world observation in its own native guest; no page event can invoke it.' },

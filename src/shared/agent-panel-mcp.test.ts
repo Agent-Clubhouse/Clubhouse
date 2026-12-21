@@ -46,3 +46,21 @@ it.each([0, 10, 13, 9, 27, 127, 133, 155])('refuses path control character code 
  const path = 'src/a' + String.fromCharCode(code) + '.ts';
  expect(() => validatePaneOpen({ surface: 'files', path })).toThrow();
 });
+
+
+it('carries validated artifact selection and defers an active version change with Follow off', () => {
+ const first = openPane(emptyPane(), validatePaneOpen({ surface: 'artifacts', artifactId: 'report', version: 1 }));
+ expect(first.innerTabs.artifacts?.tabs[0]).toMatchObject({ artifactId: 'report', version: 1 });
+ const next = openPane({ ...first, follow: false }, { surface: 'artifacts', artifactId: 'report', version: 2 });
+ expect(next.innerTabs.artifacts?.activeTab).toBe('report');
+ expect(next.innerTabs.artifacts?.tabs[0]).toMatchObject({ artifactId: 'report', version: 1, pendingVersion: 2, changed: true });
+ expect(next.changed.artifacts).toBe(true);
+ const following = openPane(first, { surface: 'artifacts', artifactId: 'report', version: 2 });
+ expect(following.innerTabs.artifacts?.tabs[0]).toMatchObject({ version: 2, changed: false });
+});
+it.each([
+ { surface: 'files', path: 'index.html', artifactId: 'report' }, { surface: 'terminal', version: 1 },
+ { surface: 'artifacts', version: 1 }, { surface: 'artifacts', artifactId: '../foreign' },
+ { surface: 'artifacts', artifactId: 'report', version: 0 }, { surface: 'artifacts', artifactId: 'report', version: 1.5 },
+ { surface: 'artifacts', artifactId: 'report', version: Number.MAX_SAFE_INTEGER + 1 },
+])('refuses invalid artifact selection %#', args => { expect(() => validatePaneOpen(args)).toThrow(); });

@@ -1,0 +1,99 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import { AgentArtifactDataStore } from './data-store';
+import { AgentArtifactComments, AgentArtifactConfirmations } from './comments';
+const mocks = vi.hoisted(() => ({ get: vi.fn(), runtime: vi.fn(), image: vi.fn(), projects: vi.fn() }));
+vi.mock('electron', () => ({ nativeTheme: {}, nativeImage: { createFromBuffer: mocks.image } }));
+vi.mock('../agent-registry', () => ({ agentRegistry: { get: mocks.get } }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: mocks.runtime }));
+vi.mock('../base-dir', () => ({ getBaseDirPath: () => 'unused' }));
+vi.mock('../project-store', () => ({ list: mocks.projects }));
+vi.mock('../agent-artifact-sandbox', () => ({ openAgentArtifactSandbox: vi.fn() }));
+import { AgentArtifactManager } from './manager';
+interface Raster { isEmpty(): boolean; getSize(): { width: number; height: number }; resize(size: { width: number; height: number }): Raster; toPNG(): Buffer }
+const anchor = { selector: '#chart', textQuote: 'Chart', offset: 0, rect: { x: 10, y: 20, width: 40, height: 50 } };
+function fixture() {
+  const registration = { nonce: 'nonce', cwd: '/agent-worktree', projectPath: '/project' };
+  const owner = { id: 7, mainFrame: {}, isDestroyed: () => false } as unknown as WebContents;
+  const raster: Raster = { isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), resize: vi.fn<(size: { width: number; height: number }) => Raster>(), toPNG: vi.fn<() => Buffer>(() => Buffer.from('re-encoded-raster')) };
+  vi.mocked(raster.resize).mockReturnValue(raster);
+  const capture = vi.fn<() => Promise<Raster>>().mockResolvedValue(raster);
+  const sendInput = vi.fn<(event: unknown) => void>();
+  const size = vi.fn<(width: number, height: number) => void>();
+  const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const data = new AgentArtifactDataStore();
+  const comments = new AgentArtifactComments();
+  const view = { id: 'view', owner, ownerFrame: owner.mainFrame, sandbox: { documentGeneration: 'document', guest: { isDestroyed: () => false, setContentSize: size, webContents: { focus: vi.fn<() => void>(), capturePage: capture, sendInputEvent: sendInput, executeJavaScriptInIsolatedWorld: vi.fn<() => Promise<typeof anchor>>().mockResolvedValue(anchor) } }, close },
+    identity: { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'report' },
+    version: 1, data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
+  const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
+  Object.assign(manager, { views: new Map([['view', view]]), confirmations: new AgentArtifactConfirmations(), commentStore: () => comments });
+  const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<void>>().mockImplementation(async (_payload, options) => { options.beforeInput(); });
+  mocks.projects.mockResolvedValue([{ id: 'project', path: '/project' }]);
+  mocks.get.mockReturnValue(registration); mocks.runtime.mockReturnValue({ isRunning: () => true, sendMessage: send }); mocks.image.mockReturnValue(raster);
+  return { manager, owner, view, data, comments, raster, capture, sendInput, size, send };
+}
+let f: ReturnType<typeof fixture>;
+beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); f = fixture(); });
+afterEach(() => { vi.useRealTimers(); });
+describe('artifact host presentation and confirmation boundary', () => {
+  it('requires the current nonce and refuses foreign IDs including unpublished snapshots', async () => {
+    const snapshot = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    Object.assign(f.manager, { host: 'host', snapshots: { identities: () => [{ ...f.view.identity, agentId: 'foreign' }], snapshot } });
+    await expect(f.manager.show('agent', 'wrong', 'report', 'Report')).rejects.toThrow('denied');
+    await expect(f.manager.show('agent', 'nonce', 'report', 'Report', 'report')).rejects.toThrow('denied');
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+  it('captures only native bounded pixels and reads the exact dirty predicate without advancing watermarks', async () => {
+    f.data.operate({ op: 'set', key: 'saved', value: true }, false);
+    const result = await f.manager.frame(f.owner, 'view', 800, 600);
+    expect(result).toMatchObject({ dirty: true, width: 800, height: 600, dataRevision: 1, clearGeneration: 0, image: 'data:image/png;base64,' + Buffer.from('re-encoded-raster').toString('base64') });
+    expect(f.size).toHaveBeenCalledWith(800, 600); expect(f.raster.resize).toHaveBeenCalledWith({ width: 800, height: 600 });
+    expect(f.data.dirty).toBe(true);
+    f.data.get('saved', true); await vi.advanceTimersByTimeAsync(250);
+    expect((await f.manager.frame(f.owner, 'view', 800, 600)).dirty).toBe(false);
+  });
+  it('refuses foreign owners, oversized frames and overlapping capture before releasing pixels', async () => {
+    await expect(f.manager.frame({ ...f.owner } as WebContents, 'view', 800, 600)).rejects.toThrow('denied');
+    await expect(f.manager.frame(f.owner, 'view', 2048, 2048)).rejects.toThrow('bounds');
+    let resolve: ((value: Raster) => void) | undefined;
+    f.capture.mockImplementation(() => new Promise<Raster>(done => { resolve = done; }));
+    const pending = f.manager.frame(f.owner, 'view', 800, 600);
+    await expect(f.manager.frame(f.owner, 'view', 800, 600)).rejects.toThrow('busy');
+    resolve!(f.raster); await pending;
+  });
+  it('fences capture replies against guest document or owner retirement', async () => {
+    let resolve: ((value: Raster) => void) | undefined;
+    f.capture.mockImplementation(() => new Promise<Raster>(done => { resolve = done; }));
+    const pending = f.manager.frame(f.owner, 'view', 800, 600);
+    f.view.sandbox.documentGeneration = 'next'; resolve!(f.raster);
+    await expect(pending).rejects.toThrow('stale');
+  });
+  it('forwards only host input to an owned view, bounded by the displayed viewport', async () => {
+    await f.manager.frame(f.owner, 'view', 800, 600);
+    f.manager.input(f.owner, 'view', { type: 'click', x: 1, y: 2 });
+    expect(f.sendInput.mock.calls.map(call => call[0])).toEqual([{ type: 'mouseDown', x: 1, y: 2, button: 'left', clickCount: 1 }, { type: 'mouseUp', x: 1, y: 2, button: 'left', clickCount: 1 }]);
+    expect(() => f.manager.input(f.owner, 'view', { type: 'click', x: 801, y: 2 })).toThrow('bounds');
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it('captures a host-owned comment crop and sends exactly once through the owner runtime after confirmation', async () => {
+    const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+    const preview = await f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: 'Reviewed' });
+    expect(f.capture).toHaveBeenCalledWith(anchor.rect); expect(preview.image).toMatch(/^data:image\/png;base64,/);
+    expect(f.send).not.toHaveBeenCalled();
+    await f.manager.confirmations.consume(f.owner.id, preview.token);
+    expect(mocks.runtime).toHaveBeenCalledWith('agent');
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(preview.payload, { source: 'user', beforeInput: expect.any(Function) });
+    await expect(f.manager.confirmations.consume(f.owner.id, preview.token)).rejects.toThrow();
+    expect(f.comments.reanchor(2, [anchor])[0]).toMatchObject({ comment: 'Reviewed', version: 1 });
+  });
+  it('invalidates stale diffs and stopped runtimes without sending or retrying', async () => {
+    f.data.operate({ op: 'set', key: 'one', value: true }, false);
+    const stale = await f.manager.preview(f.owner, 'view');
+    f.data.operate({ op: 'set', key: 'two', value: true }, false);
+    await expect(f.manager.confirmations.consume(f.owner.id, stale.token)).rejects.toThrow('stale');
+    const unavailable = await f.manager.preview(f.owner, 'view'); mocks.runtime.mockReturnValue(undefined);
+    await expect(f.manager.confirmations.consume(f.owner.id, unavailable.token)).rejects.toThrow('unavailable');
+    expect(f.send).not.toHaveBeenCalled();
+  });
+});

@@ -1,4 +1,3 @@
-/* TODO(TC-CRIT-03): structural readFileSync tests pending behavioral conversion */
 /**
  * IPC Channel Sync Test — structural test verifying that every channel defined
  * in ipc-channels.ts is wired up in both handler registration (main process)
@@ -206,7 +205,7 @@ describe('IPC Channel Sync', () => {
       expect(trustedSource).not.toContain(IPC.AGENT_ARTIFACT[key]);
     }
     expect(Object.keys(api.agentArtifact).sort()).toEqual([
-      'clear', 'close', 'confirm', 'consent', 'deleteSnapshots', 'list', 'observe', 'open', 'pins', 'previewChanges', 'previewComment', 'storage',
+      'clear', 'close', 'confirm', 'consent', 'deleteSnapshots', 'frame', 'input', 'list', 'observe', 'open', 'pins', 'previewChanges', 'previewComment', 'storage',
     ]);
     expect(Object.values(api.agentArtifact).every(method => typeof method === 'function')).toBe(true);
     expect(api).not.toHaveProperty('agentArtifacts');

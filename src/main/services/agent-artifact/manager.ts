@@ -1,8 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { nativeTheme, type WebContents } from 'electron';
-import { AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
+import { nativeImage, nativeTheme, type WebContents } from 'electron';
+import { AGENT_ARTIFACT_REMOTE_DISCLOSURE, AGENT_ARTIFACT_CAPS as CAPS, type AgentArtifactFrame, type AgentArtifactInput, type AgentArtifactIdentity, type AgentArtifactMetadata, type AgentArtifactFence, type AgentArtifactAnchor, type AgentArtifactObservation, type AgentArtifactConsent, type AgentArtifactStorageRow, type AgentArtifactDataOperation, type AgentArtifactPin } from '../../../shared/agent-artifact-types';
 import { agentRegistry } from '../agent-registry';
 import { getAgentRuntime } from '../agent-runtime';
 import { getBaseDirPath } from '../base-dir';
@@ -10,10 +10,10 @@ import * as projectStore from '../project-store';
 import { AgentArtifactSnapshotStore, artifactIdentityKey } from './snapshot-store';
 import { AgentArtifactDataStore, agentArtifactRateBudget, type ArtifactDataCheckpoint } from './data-store';
 import { artifactOperation } from './validation';
-import { AgentArtifactComments, AgentArtifactConfirmations, artifactAnchor, frameArtifactContent, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
+import { AgentArtifactComments, AgentArtifactConfirmations, captureArtifactComment, artifactAnchor, frameArtifactContent, AGENT_ARTIFACT_ANCHOR_SCRIPT, AGENT_ARTIFACT_COMMENT_WORLD } from './comments';
 import { openAgentArtifactSandbox, type AgentArtifactSandbox } from '../agent-artifact-sandbox';
 
-export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
+export { AGENT_ARTIFACT_REMOTE_DISCLOSURE } from '../../../shared/agent-artifact-types';
 export function agentArtifactThemeCss(dark: boolean): string {
   return `:root { --ch-bg: ${dark ? '#16181d' : '#ffffff'}; --ch-surface: ${dark ? '#22252c' : '#f4f5f7'}; --ch-text: ${dark ? '#eef0f4' : '#20242c'}; --ch-muted: ${dark ? '#a6adbb' : '#616b7b'}; --ch-line: ${dark ? '#383e49' : '#d9dde5'}; --ch-accent: ${dark ? '#9b9bff' : '#5754d8'}; --ch-font: system-ui, sans-serif; --ch-font-mono: ui-monospace, monospace; color-scheme: ${dark ? 'dark' : 'light'}; }`;
 }
@@ -21,6 +21,7 @@ interface View {
   id: string; owner: WebContents; ownerFrame: Electron.WebFrameMain; sandbox: AgentArtifactSandbox;
   identity: AgentArtifactIdentity; version: number; data: AgentArtifactDataStore;
   registration: NonNullable<ReturnType<typeof agentRegistry.get>>; nonce: string | undefined; remote: boolean;
+  capturing?: boolean; capturedAt?: number; width?: number; height?: number;
   ready: boolean; observation?: AgentArtifactObservation;
   stop(): void; css?: string; theme(): void;
 }
@@ -55,16 +56,23 @@ export class AgentArtifactManager {
     return { hostId, pairingIncarnation, projectId, agentId, artifactId };
   }
   /** Called by authenticated agent tools, never a renderer-supplied worktree or guest identity. */
-  async show(agentId: string, nonce: string, relative: string, title: string, artifactId = randomUUID()): Promise<AgentArtifactMetadata> {
+  async show(agentId: string, nonce: string, relative: string, title: string, artifactId: string = randomUUID()): Promise<AgentArtifactMetadata> {
+    if (typeof artifactId !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(artifactId)) throw new Error('agent-artifact:envelope');
     const registration = agentRegistry.get(agentId);
     if (!registration?.cwd || !nonce || registration.nonce !== nonce) throw new Error('agent-artifact:denied');
     const current = () => { if (agentRegistry.get(agentId) !== registration || registration.nonce !== nonce) throw new Error('agent-artifact:denied'); };
     const project = (await projectStore.list()).find(row => row.path === registration.projectPath); current();
     if (!project) throw new Error('agent-artifact:denied');
     const identity: AgentArtifactIdentity = { hostId: this.host, pairingIncarnation: 'local', projectId: project.id, agentId, artifactId };
-    if (this.snapshots.all().some(row => row.artifactId === artifactId && artifactIdentityKey(row) !== artifactIdentityKey(identity))) throw new Error('agent-artifact:denied');
+    if (this.snapshots.identities().some(row => row.artifactId === artifactId && artifactIdentityKey(row) !== artifactIdentityKey(identity))) throw new Error('agent-artifact:denied');
     await this.snapshots.snapshot({ identity, worktree: registration.cwd, current }, relative, title);
     return this.list().find(row => row.artifactId === artifactId)!;
+  }
+  /** Publish only after the authenticated snapshot store has admitted the entire version. */
+  async publish(agentId: string, nonce: string, relative: string, title: string, artifactId?: string) {
+    const metadata = await this.show(agentId, nonce, relative, title, artifactId);
+    const manifest = this.snapshots.versions(metadata).find(row => row.version === metadata.latestVersion)!;
+    return { artifactId: metadata.artifactId, version: manifest.version, title: manifest.title, bytes: manifest.bytes, fileCount: manifest.entries.length };
   }
   list(): AgentArtifactMetadata[] {
     const result = new Map<string, AgentArtifactMetadata>();
@@ -180,6 +188,37 @@ export class AgentArtifactManager {
     catch (error) { await this.close(owner, id); throw error; }
     return { view: id, documentGeneration: sandbox.documentGeneration };
   }
+  /** Raster bytes come only from native capture, never from artifact HTML or guest IPC. */
+  async frame(owner: WebContents, id: string, width: number, height: number): Promise<AgentArtifactFrame> {
+    if (![width, height].every(n => Number.isSafeInteger(n) && n >= 1 && n <= 2048) || width * height > 2 * 1024 * 1024) throw new Error('agent-artifact:bounds');
+    const view = this.view(owner, id), fence = JSON.stringify(this.fence(view));
+    if (view.capturing || view.capturedAt !== undefined && Date.now() - view.capturedAt < 200) throw new Error('agent-artifact:busy');
+    view.capturing = true;
+    try {
+      if (view.width !== width || view.height !== height) {
+        view.sandbox.guest.setContentSize(width, height); view.width = width; view.height = height;
+      }
+      const image = await view.sandbox.guest.webContents.capturePage();
+      if (JSON.stringify(this.fence(view)) !== fence || image.isEmpty()) throw new Error('agent-artifact:stale');
+      const bytes = image.resize({ width, height }).toPNG();
+      if (bytes.length > 8 * 1024 * 1024) throw new Error('agent-artifact:capture');
+      return { image: 'data:image/png;base64,' + bytes.toString('base64'), width, height, dirty: view.data.dirty, dataRevision: view.data.dataRevision, clearGeneration: view.data.clearGeneration, documentGeneration: view.sandbox.documentGeneration };
+    } finally { view.capturing = false; view.capturedAt = Date.now(); }
+  }
+  input(owner: WebContents, id: string, input: AgentArtifactInput): void {
+    const view = this.view(owner, id), guest = view.sandbox.guest.webContents;
+    const release = agentArtifactRateBudget.enter(artifactIdentityKey(view.identity), `input:${owner.id}`);
+    try {
+      guest.focus();
+      if (input.type === 'click' || input.type === 'wheel') {
+        if (input.x >= (view.width ?? 0) || input.y >= (view.height ?? 0)) throw new Error('agent-artifact:bounds');
+        if (input.type === 'click') {
+          guest.sendInputEvent({ type: 'mouseDown', x: input.x, y: input.y, button: 'left', clickCount: 1 });
+          guest.sendInputEvent({ type: 'mouseUp', x: input.x, y: input.y, button: 'left', clickCount: 1 });
+        } else guest.sendInputEvent({ type: 'mouseWheel', x: input.x, y: input.y, deltaX: input.deltaX, deltaY: input.deltaY });
+      } else guest.sendInputEvent({ type: input.type, keyCode: input.keyCode, modifiers: input.modifiers });
+    } finally { release(); }
+  }
   async close(owner: WebContents, id: string): Promise<void> {
     const view = this.views.get(id);
     if (!view || view.owner !== owner) throw new Error('agent-artifact:denied');
@@ -210,17 +249,24 @@ export class AgentArtifactManager {
     const observation = { token: randomUUID(), anchor: artifactAnchor(anchor), documentGeneration: generation };
     view.observation = observation; return JSON.parse(JSON.stringify(observation)) as AgentArtifactObservation;
   }
-  preview(owner: WebContents, id: string, comment?: { observationToken: string; comment: string }) {
+  async preview(owner: WebContents, id: string, comment?: { observationToken: string; comment: string }) {
     const view = this.view(owner, id), fence = this.fence(view), revision = view.data.dataRevision;
     if (comment) {
       if (!view.observation || view.observation.token !== comment.observationToken || view.observation.documentGeneration !== fence.documentGeneration) throw new Error('agent-artifact:stale');
       if (typeof comment.comment !== 'string' || Buffer.byteLength(comment.comment) > 8192) throw new Error('agent-artifact:comment');
     } else if (!view.data.dirty) throw new Error('agent-artifact:clean');
-    const content = comment ? { observationToken: comment.observationToken, anchor: view.observation!.anchor, comment: comment.comment } : view.data.diff();
     const reviewedAnchor = comment ? artifactAnchor(view.observation!.anchor) : undefined;
     const reviewedComment = comment?.comment;
+    let image: string | undefined;
+    if (comment) {
+      const bytes = await captureArtifactComment(view.sandbox.guest.webContents, reviewedAnchor!.rect, () => {
+        if (JSON.stringify(this.fence(view)) !== JSON.stringify(fence) || view.data.dataRevision !== revision || view.observation?.token !== comment.observationToken) throw new Error('agent-artifact:stale');
+      });
+      image = 'data:image/png;base64,' + nativeImage.createFromBuffer(bytes).resize({ width: 240, height: 180 }).toPNG().toString('base64');
+    }
+    const content = comment ? { image, observationToken: comment.observationToken, anchor: reviewedAnchor, comment: reviewedComment } : view.data.diff();
     const current = () => ({ fence: this.fence(view), revision: view.data.dataRevision });
-    return this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
+    const confirmation = this.confirmations.preview(comment ? 'comment' : 'send-changes', fence, revision, content, current, async payload => {
       const runtime = getAgentRuntime(view.identity.agentId);
       if (!runtime?.isRunning()) throw new Error('agent-artifact:unavailable');
       await runtime.sendMessage(payload, { source: 'user', beforeInput: () => {
@@ -228,6 +274,7 @@ export class AgentArtifactManager {
       } });
       if (reviewedComment !== undefined && reviewedAnchor) this.commentStore(view.identity).add(view.version, reviewedAnchor, reviewedComment);
     });
+    return { ...confirmation, ...(image ? { image } : {}) };
   }
   async pins(owner: WebContents, id: string): Promise<AgentArtifactPin[]> {
     const view = this.view(owner, id), generation = view.sandbox.documentGeneration;

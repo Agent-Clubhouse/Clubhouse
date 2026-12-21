@@ -40,6 +40,23 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:answer_helper_question": [
     "$.answers.properties: empty object",
   ],
+  "global:artifact_data_get": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:artifact_data_list": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:artifact_data_set": [
+    "$.additionalProperties: unsupported keyword",
+    "$.value.type: needs one concrete type",
+  ],
+  "global:artifact_list": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:artifact_show": [
+    "$.additionalProperties: unsupported keyword",
+  ],
   "global:call_wire_tool": [
     "$.arguments.properties: empty object",
   ],

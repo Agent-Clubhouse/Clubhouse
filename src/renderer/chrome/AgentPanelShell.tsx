@@ -8,6 +8,7 @@ import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
 import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
 import { AgentPanelTerminalSurface } from './AgentPanelTerminalSurface';
+import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
 import { AgentPanelBrowserSurface } from './AgentPanelBrowserSurface';
 import { AgentPanelChangesSurface } from './AgentPanelChangesSurface';
 import { useAgentPanelEditBridge } from './agentPanelChatBridge';
@@ -182,11 +183,11 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
             const index = all.findIndex(t => t.id === tab.id);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length;
             if (state.surface === 'files') useAgentPanelStore.getState().openFile(scope!, all[next].id);
-            else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id } } });
+            else patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: all[next].id, tabs: tabs!.tabs.map(t => t.id === all[next].id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } });
             (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next])?.focus();
           }}
           onClick={() => state.surface === 'files' ? useAgentPanelStore.getState().openFile(scope!, tab.id)
-            : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id } } })}>
+            : patch({ innerTabs: { ...state.innerTabs, [state.surface]: { ...tabs!, activeTab: tab.id, tabs: tabs!.tabs.map(t => t.id === tab.id && state.surface === 'artifacts' ? { ...t, version: t.pendingVersion ?? t.version, pendingVersion: undefined, changed: false } : t) } } })}>
           {tab.title}{tab.changed && <span aria-label="New activity"> ●</span>}
         </button>)}
         {(state.surface === 'terminal' || state.surface === 'browser') && tabs?.tabs.map(tab => <button key={`close:${tab.id}`} aria-label={`Close ${tab.title}`} className={control} onClick={() => {
@@ -207,7 +208,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
         </div>) : scope ? <>
           <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>
           <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>
-          {state.surface === 'artifacts' && <p className="p-4 text-sm text-ctp-subtext0">{label} will appear here.</p>}
+          <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && state.surface === 'artifacts'} /></div>
           <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>
           <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} /></div>
         </> : null}

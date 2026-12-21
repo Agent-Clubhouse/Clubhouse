@@ -1,3 +1,4 @@
+import { builtinParts, ARTIFACTS_BLOCK_ID } from '../managed-agents/builtins';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -179,6 +180,14 @@ describe('saving unassigned assets', { timeout: REAL_IO_TIMEOUT_MS }, () => {
         });
       }
       expect(() => installBuiltinAsset({}, bridge)).toThrow('not an asset catalog store');
+    });
+
+    it('installs the app-owned Artifacts block read-only', async () => {
+      const part = builtinParts().find(item => item.id === ARTIFACTS_BLOCK_ID)!;
+      const made = await installBuiltinAsset(store, { assetId: part.id, builtinId: part.id, kind: part.kind, name: part.name, expectedRevision: 0, payload: part.payload });
+      expect(made).toMatchObject({ source: { kind: 'builtin', builtinId: ARTIFACTS_BLOCK_ID }, owner: { kind: 'library' }, name: 'Artifacts' });
+      expect(await code(store.saveRevision({ assetId: made.id, expectedRevision: 1, payload: doc('replace') }))).toBe('builtin_read_only');
+      expect(await code(store.deleteAsset({ assetId: made.id, expectedRevision: 1 }))).toBe('builtin_read_only');
     });
 
     it('takes no edits, renames or deletion through the general API: a person forks one', async () => {
