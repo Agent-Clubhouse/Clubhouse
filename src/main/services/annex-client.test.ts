@@ -1128,7 +1128,7 @@ describe('annex-client', () => {
       expect(JSON.stringify({ method: input.method, path: input.path, body: input.body, headers: input.headers })).toBe(JSON.stringify({ method: 'GET', path }));
       expect(input.body).toBeUndefined(); expect(input.headers).toBeUndefined();
       expect(Object.keys(input)).toEqual(['method', 'path', 'timeoutMs', 'signal', 'maxResponseBytes']);
-      expect(input.signal).toBe(signal);
+      expect((input as { signal?: AbortSignal }).signal).toBe(signal);
       expect(requestOptions).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 10_000, maxResponseBytes: 512 * 1024 });
       expect(JSON.stringify(result)).toBe('{"status":200,"body":' + responseBytes + '}');
       expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
