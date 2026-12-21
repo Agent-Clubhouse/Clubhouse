@@ -16,7 +16,7 @@ const key = panelScopeKey(scope);
 beforeEach(() => {
   localStorage.clear();
   useChromeFlagStore.setState({ enabled: true });
-  useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, projectExplorerTab: {}, dispatcherOpen: false });
+  useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, canvasNavigation: false, canvasNavigationProjectId: null, projectExplorerTab: {}, dispatcherOpen: false });
   useProjectStore.setState({ activeProjectId: 'p', projects: [{ id: 'p', name: 'Project', path: '/project' }] });
   useAgentStore.setState({ agents: { a: { id: 'a', projectId: 'p', name: 'Agent', kind: 'durable' } as never }, activeAgentId: 'a', projectActiveAgent: { p: 'a' }, agentSettingsOpenFor: null });
   usePluginStore.setState({ plugins: {}, pluginTitles: {} });
@@ -109,6 +109,26 @@ describe('Chrome retired title-tab recovery', () => {
     expect(useUIStore.getState().explorerTab).toBe('plugin:canvas');
     useUIStore.getState().restoreProjectView('p');
     expect(useUIStore.getState().explorerTab).toBe('agents');
+  });
+  it('scopes deliberate cross-project Canvas navigation and retires it on a later project switch', () => {
+    useUIStore.getState().setExplorerTab('plugin:canvas', 'p', { canvasNavigation: true });
+    useProjectStore.getState().setActiveProject('second');
+    useUIStore.getState().setExplorerTab('plugin:canvas', 'second', { canvasNavigation: true });
+    useUIStore.getState().normalizeChromeTabs();
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigation: true, canvasNavigationProjectId: 'second' });
+    useProjectStore.getState().setActiveProject('third');
+    useUIStore.getState().normalizeChromeTabs();
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
+  });
+  it('clears Canvas intent on explicit non-Canvas navigation and saved-view restoration', () => {
+    for (const next of ['agents', 'help', 'settings', 'plugin:app:group-projects']) {
+      useUIStore.getState().setExplorerTab('plugin:canvas', 'p', { canvasNavigation: true });
+      useUIStore.getState().setExplorerTab(next, 'p');
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: next, canvasNavigation: false, canvasNavigationProjectId: null });
+    }
+    useUIStore.getState().setExplorerTab('plugin:canvas', 'p', { canvasNavigation: true });
+    useUIStore.getState().restoreProjectView('p');
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
   });
   it('leaves Classic saved tabs, return routes and panel state intact', () => {
     useChromeFlagStore.setState({ enabled: false });

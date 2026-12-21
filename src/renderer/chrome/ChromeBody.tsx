@@ -90,9 +90,10 @@ export function ChromeBody() {
   const explorerTab = useUIStore((s) => s.explorerTab);
   const previousExplorerTab = useUIStore(s => s.previousExplorerTab);
   const canvasNavigation = useUIStore(s => s.canvasNavigation);
+  const canvasNavigationProjectId = useUIStore(s => s.canvasNavigationProjectId);
   const plugins = usePluginStore(s => s.plugins);
-  const retiredTitleTab = isRetiredTitleTab(explorerTab, plugins, canvasNavigation);
-  useLayoutEffect(() => useUIStore.getState().normalizeChromeTabs(), [explorerTab, previousExplorerTab, canvasNavigation, plugins]);
+  const retiredTitleTab = isRetiredTitleTab(explorerTab, plugins, canvasNavigation && canvasNavigationProjectId === activeProjectId);
+  useLayoutEffect(() => useUIStore.getState().normalizeChromeTabs(), [explorerTab, previousExplorerTab, canvasNavigation, canvasNavigationProjectId, activeProjectId, plugins]);
   const activeHostId = useUIStore((s) => s.activeHostId);
   const sidebarWidth = useChromeStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useChromeStore((s) => s.sidebarCollapsed);

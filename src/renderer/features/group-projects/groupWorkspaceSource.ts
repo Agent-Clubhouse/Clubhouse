@@ -43,7 +43,10 @@ export function currentViewSource(label: string): Pick<GroupWorkspaceSource, 'la
     label,
     restore: () => {
       if (dispatcherOpen) openDispatcher();
-      else useUIStore.getState().setExplorerTab(explorerTab, projectId, { canvasNavigation });
+      else {
+        if (canvasNavigation && explorerTab === 'plugin:canvas') useProjectStore.getState().setActiveProject(projectId ?? null);
+        useUIStore.getState().setExplorerTab(explorerTab, projectId, { canvasNavigation });
+      }
     },
   };
 }

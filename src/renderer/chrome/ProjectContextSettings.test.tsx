@@ -21,11 +21,12 @@ vi.mock('../plugins/plugin-loader', () => ({ handleProjectSwitch: async () => {}
 vi.mock('../features/agents/AgentTerminal', () => ({ AgentTerminal: () => null }));
 vi.mock('../features/agents/chat/AgentRuntimePane', () => ({ AgentRuntimePane: () => null }));
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
+vi.mock('../panels/PluginContentView', () => ({ PluginContentView: ({ pluginId }: { pluginId: string }) => <div data-testid="routed-plugin-view">{pluginId}</div> }));
 const projects = [{ id: 'p1', name: 'Alpha', path: '/synthetic/alpha' }, { id: 'p2', name: 'Beta', path: '/synthetic/beta' }];
 beforeEach(() => {
   useChromeFlagStore.setState({ enabled: true });
   useProjectStore.setState({ projects, projectsLoaded: true, activeProjectId: 'p1', gitStatus: { p1: true, p2: true }, projectIcons: {} });
-  useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null });
+  useUIStore.setState({ explorerTab: 'settings', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false, previousExplorerTab: 'agents', settingsContext: 'app', settingsSubPage: 'display', activeHostId: null });
   useAgentStore.setState({ agents: {}, activeAgentId: null, agentSettingsOpenFor: null, loadDurableAgents: vi.fn(async () => {}) });
   useQuickAgentStore.setState({ selectedCompletedId: null, completedAgents: {} });
   usePluginStore.setState({ plugins: {}, appEnabled: [] });
@@ -53,6 +54,21 @@ describe('project menu reaches the actual Settings destination', () => {
     expect(within(nav).getByTestId(`settings-nav-project-${target === 'p1' ? 'p2' : 'p1'}`)).toHaveAttribute('aria-expanded', 'false');
     await act(async () => {});
   });
+  it.each(['p1', 'p2'])('keeps an intentional cross-project Canvas open through App restore, then exits on header %s', async (target) => {
+    useUIStore.getState().setExplorerTab('agents', 'p1');
+    render(<App />);
+    await act(async () => {
+      useProjectStore.getState().setActiveProject('p2');
+      useUIStore.getState().setExplorerTab('plugin:canvas', 'p2', { canvasNavigation: true });
+    });
+    expect(await screen.findByTestId('routed-plugin-view')).toHaveTextContent('canvas');
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigationProjectId: 'p2' });
+    await act(async () => { fireEvent.click(screen.getByTestId(`project-${target}`)); });
+    expect(useProjectStore.getState().activeProjectId).toBe(target);
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
+    expect(screen.queryByTestId('routed-plugin-view')).toBeNull();
+  });
+
   it('keeps clicked scope after actual App/ChromeBody project-switch and display-refresh effects settle', async () => {
     useUIStore.setState({ settingsContext: 'app', settingsSubPage: 'orchestrators', projectExplorerTab: { p2: 'plugin:files' } });
     render(<App />);

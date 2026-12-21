@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { openGroupWorkspace } from './groupProjectsNav';
 import { useGroupProjectsNavStore } from './groupProjectsNavStore';
@@ -9,7 +10,8 @@ import { resolveGroupWorkspaceRoute } from './groupProjectRoute';
 
 beforeEach(() => {
   useGroupProjectsNavStore.setState({ route: null });
-  useUIStore.setState({ explorerTab: 'agents', dispatcherOpen: false });
+  useProjectStore.setState({ activeProjectId: null });
+  useUIStore.setState({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null, dispatcherOpen: false });
 });
 
 describe('group workspace route', () => {
@@ -40,11 +42,15 @@ describe('Back from a group workspace', () => {
     const enabled = useChromeFlagStore.getState().enabled;
     useChromeFlagStore.setState({ enabled: true });
     try {
+      useProjectStore.setState({ activeProjectId: 'project' });
       useUIStore.getState().setExplorerTab('plugin:canvas', 'project', { canvasNavigation: true });
       const source = currentViewSource('Canvas');
       useUIStore.getState().setExplorerTab('plugin:app:group-projects');
+      useProjectStore.setState({ activeProjectId: 'another-project' });
       source.restore();
-      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigation: true });
+      useUIStore.getState().normalizeChromeTabs();
+      expect(useProjectStore.getState().activeProjectId).toBe('project');
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigation: true, canvasNavigationProjectId: 'project' });
     } finally { useChromeFlagStore.setState({ enabled }); }
   });
 

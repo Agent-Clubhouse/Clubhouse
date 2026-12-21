@@ -76,7 +76,7 @@ beforeEach(() => {
   localStorage.clear();
   // The store outlives localStorage: a test that reveals a card would leave Agent details open for the rest.
   useAgentDetailsStore.setState({ open: false, focus: null });
-  useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: {} });
+  useUIStore.setState({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null, projectExplorerTab: {} });
   useProjectStore.setState({ projects: projects as never, activeProjectId: 'p1', projectIcons: {} });
   useAgentStore.setState({
     agents: {
@@ -731,6 +731,19 @@ describe('ChromeSidebar', () => {
       expect(screen.getByTestId('agent-item-a1').getAttribute('aria-current')).toBeNull();
       await act(async () => { fireEvent.click(screen.getByTestId('agent-item-a1')); });
       expect(useChromeStore.getState().projectScopeId).toBeNull();
+    });
+
+    it.each(['p2', 'p3'])('leaves an intentional project Canvas when header %s is clicked', async (target) => {
+      await renderSidebar(<ChromeSidebar />);
+      await act(async () => {
+        useProjectStore.getState().setActiveProject('p2');
+        useUIStore.getState().setExplorerTab('plugin:canvas', 'p2', { canvasNavigation: true });
+      });
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigationProjectId: 'p2' });
+      await act(async () => { fireEvent.click(screen.getByTestId(`project-${target}`)); });
+      expect(useProjectStore.getState().activeProjectId).toBe(target);
+      expect(useUIStore.getState()).toMatchObject({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null });
+      expect(useChromeStore.getState().projectScopeId).toBe(target);
     });
 
     it('keeps the project scope through the project-switch restore of a remembered agent', async () => {

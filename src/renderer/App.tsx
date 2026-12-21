@@ -145,8 +145,8 @@ export function App() {
     if (activeProjectId && activeProjectId !== prevId) {
       // Restore per-project navigation state, but skip if the user
       // intentionally navigated to settings (e.g. gear icon on Home dashboard)
-      const currentTab = useUIStore.getState().explorerTab;
-      const intentionalCanvas = isNewChrome && currentTab === 'plugin:canvas' && useUIStore.getState().canvasNavigation;
+      const { explorerTab: currentTab, canvasNavigation, canvasNavigationProjectId } = useUIStore.getState();
+      const intentionalCanvas = isNewChrome && currentTab === 'plugin:canvas' && canvasNavigation && canvasNavigationProjectId === activeProjectId;
       if (currentTab !== 'settings' && currentTab !== 'help' && !intentionalCanvas) {
         useUIStore.getState().restoreProjectView(activeProjectId);
       }

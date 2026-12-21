@@ -453,7 +453,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
 
     {"file":"src/renderer/features/command-palette/command-actions.ts","sha256":"cac7623c0f6875004b4ccb93d07cf213cbdac1153bee5ce4d572892f1a1d2c5a"},
     {"file":"src/renderer/chrome/ChromeTitleBar.tsx","sha256":"1a882b868316be59f6236c1710a21307ffeeff236db0669fd18259dd969e758e"},
-    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"1e2b2595a8b1bc749eb1c384b4176e87abca04b7380e862aed7ceac3130a3f5c"},
+    {"file":"src/renderer/chrome/ChromeBody.tsx","sha256":"dbe9a625692c160d3cf0519a18737aff5f3bf0c1c640869ae67e9f30a0934e96"},
     {"file":"src/renderer/chrome/agentPanelScope.ts","sha256":"85d170b21c19d9216fe4301ab71ea8bc04a520db7387bf059b55c6218ed47c9d"},
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"0541e7d293c40b5bbc2a31b893b7c8610316e87953a0bf96b96a57056359500a"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"d11618821cad08f7b87210a7c8805d8301c009c2d5b6d1e949004031d4a36e96"},
@@ -569,16 +569,16 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/panels/useProjectTabs.tsx","sha256":"90f3d0661f4eb441ec4de4815fb3a02d3ea0749b0f3d5932c97634d4f053d57f"},
     {"file":"src/renderer/panels/ExplorerRail.tsx","sha256":"0f4e70d260e948b8a1af579ce355f461169e27dd9422b277f83a929dee320ff4"},
     {"file":"src/renderer/chrome/retiredTitleTabs.ts","sha256":"621e36e57ace2a4a2027ba0b175e15d2b38e43fcb067104aaee254c51938c969"},
-    {"file":"src/renderer/stores/uiStore.ts","sha256":"6545e46e0609336b29c5270ce0e5bb3a2079f4c24aab642ff2f6940ffe866f8b"},
-    {"file":"src/renderer/chrome/ChromeSidebar.tsx","sha256":"57403c9610153be8b5b334b91b3c9ab1ee6638e26cf9b7c6ea132534d92b9810"},
+    {"file":"src/renderer/stores/uiStore.ts","sha256":"45c77aec68ae7f51bfd0d430c31f2f502bc9235be877050602611f9b8d7861f0"},
+    {"file":"src/renderer/chrome/ChromeSidebar.tsx","sha256":"e9f8adb470e5b973bc37f12c747b4acd31ff67a521e20f675c4425130c354ed8"},
     {"file":"src/renderer/chrome/sidebar/AgentRow.tsx","sha256":"2bd79f2ed89c9b3d98143589477759e270c062bed57421d39af574f73e97517b"},
     {"file":"src/renderer/chrome/CanvasHubView.tsx","sha256":"1accc348acf6615c293c5f1b77cbfb908ad3938730af5237460de18d0b622daf"},
     {"file":"src/renderer/chrome/chromeStore.ts","sha256":"af75d2cb49e6bbb199edf3340282fcb21a5a753e0ed283238a2839c495a21ecb"},
     {"file":"src/renderer/chrome/listTabs.ts","sha256":"3b6600089f82a6a4eaeab55f453c843ed7e4c893d7b3f9096c470ab04f8929c0"},
-    {"file":"src/renderer/App.tsx","sha256":"023abfd9a7f8a838b5b05e772656dbc2a08c50dbe6c1b948c64f2bfef609e246"},
+    {"file":"src/renderer/App.tsx","sha256":"b5f31555670ec36eeb4726a21f2901a950d4d06f07c4c63ed03eb82a8af2ee0c"},
     {"file":"src/renderer/features/command-palette/use-command-source.ts","sha256":"5c04869c312ea0ca86f7140a9ec4bea9bc403837e818e9c8411b54defe085804"},
     {"file":"src/renderer/features/agents/details/agent-canvases.ts","sha256":"782de9585f1347533ed32382dcadd84485f3860dde14c9c007b22b1b50588a2b"},
-    {"file":"src/renderer/features/group-projects/groupWorkspaceSource.ts","sha256":"67eaa70bfa62ba00fd6abae06cfc708e0ccf1d9ade49f3099a4482ed73e6c0a6"}
+    {"file":"src/renderer/features/group-projects/groupWorkspaceSource.ts","sha256":"f32f887a5d8a639c3665ff96f42fad2bdab845f5e5165f0a38e7467664011147"}
   ],
   "deferred": [
     "Per-control labels/backing fields and owner joins outside the generic read catalog and SettingsDefinition families.",

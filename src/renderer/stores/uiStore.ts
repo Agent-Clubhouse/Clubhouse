@@ -18,6 +18,8 @@ interface UIState {
   explorerTab: ExplorerTab;
   /** Session-only intent; restored project canvas title tabs still fall back. */
   canvasNavigation: boolean;
+  /** The explicit Canvas destination, never a saved title-tab preference. */
+  canvasNavigationProjectId: string | null;
   normalizeChromeTabs: () => void;
   previousExplorerTab: ExplorerTab | null;
   settingsSubPage: SettingsSubPage;
@@ -71,6 +73,10 @@ function resolveExplorerTab(tab: ExplorerTab, canvasNavigation = false): Explore
   return migrateRetiredExplorerTab(tab, (id) => id in plugins);
 }
 
+function hasCurrentCanvasNavigation(state: Pick<UIState, 'canvasNavigation' | 'canvasNavigationProjectId'>): boolean {
+  return state.canvasNavigation && state.canvasNavigationProjectId === useProjectStore.getState().activeProjectId;
+}
+
 /** Ignore retired navigation in memory only. Keep saved tabs, panel tabs and canvas data on disk. */
 function closeFallbackPanel(projectId = useProjectStore.getState().activeProjectId): void {
   if (!isNewChromeEnabled()) return;
@@ -106,13 +112,17 @@ function loadActiveHost(): string | null {
 export const useUIStore = create<UIState>((set, get) => ({
   explorerTab: 'agents',
   canvasNavigation: false,
+  canvasNavigationProjectId: null,
   normalizeChromeTabs: () => {
     if (!isNewChromeEnabled()) return;
     const state = get();
-    const explorerTab = resolveExplorerTab(state.explorerTab, state.canvasNavigation);
-    const previousExplorerTab = state.previousExplorerTab ? resolveExplorerTab(state.previousExplorerTab, state.canvasNavigation) : null;
-    if (explorerTab !== state.explorerTab || previousExplorerTab !== state.previousExplorerTab) closeFallbackPanel();
-    if (explorerTab !== state.explorerTab || previousExplorerTab !== state.previousExplorerTab) set({ explorerTab, previousExplorerTab });
+    const canvasNavigation = hasCurrentCanvasNavigation(state);
+    const explorerTab = resolveExplorerTab(state.explorerTab, canvasNavigation);
+    const previousExplorerTab = state.previousExplorerTab ? resolveExplorerTab(state.previousExplorerTab, canvasNavigation) : null;
+    if (explorerTab === state.explorerTab && previousExplorerTab === state.previousExplorerTab) return;
+    closeFallbackPanel();
+    set({ explorerTab, previousExplorerTab,
+      ...((explorerTab !== state.explorerTab || !canvasNavigation) && { canvasNavigation: false, canvasNavigationProjectId: null }) });
   },
   previousExplorerTab: null,
   // Initial section shown the first time settings is opened in a session.
@@ -149,11 +159,13 @@ export const useUIStore = create<UIState>((set, get) => ({
   // that change tabs ask first when it holds unsaved edits (#4509). Staying on
   // the current tab never asks.
   setExplorerTab: (requestedTab, projectId, options) => {
-    const canvasNavigation = options?.canvasNavigation === true;
+    const canvasNavigation = options?.canvasNavigation === true && (requestedTab === 'plugin:canvas' || requestedTab === 'plugin:app:canvas');
+    const canvasNavigationProjectId = canvasNavigation && requestedTab === 'plugin:canvas'
+      ? projectId ?? useProjectStore.getState().activeProjectId : null;
     const tab = resolveExplorerTab(requestedTab, canvasNavigation);
     const change = () => {
       if (tab !== requestedTab) closeFallbackPanel(projectId);
-      set({ explorerTab: tab, canvasNavigation });
+      set({ explorerTab: tab, canvasNavigation, canvasNavigationProjectId });
       if (projectId && (!isNewChromeEnabled() || !isRetiredTitleTab(requestedTab, usePluginStore.getState().plugins, canvasNavigation)) && tab !== 'settings' && tab !== 'help') {
         set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
       }
@@ -166,7 +178,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     const tab = saved ? resolveExplorerTab(saved) : 'agents';
     const change = () => {
       if (saved && tab !== saved) closeFallbackPanel(projectId);
-      set({ explorerTab: tab, canvasNavigation: false });
+      set({ explorerTab: tab, canvasNavigation: false, canvasNavigationProjectId: null });
     };
     guarded(change, () => get().explorerTab === tab);
   },
@@ -185,9 +197,10 @@ export const useUIStore = create<UIState>((set, get) => ({
       set({ previousExplorerTab: explorerTab, explorerTab: 'settings' });
     } else {
       const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, get().canvasNavigation) : previous;
+      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
       if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
-      set({ explorerTab: tab, previousExplorerTab: null });
+      set({ explorerTab: tab, previousExplorerTab: null,
+        ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
     }
   }),
   openProjectSettings: (projectId) => guarded(() => {
@@ -205,9 +218,10 @@ export const useUIStore = create<UIState>((set, get) => ({
       set({ previousExplorerTab: explorerTab, explorerTab: 'help', helpSectionId: 'general', helpTopicId: null, helpSearchQuery: '' });
     } else {
       const previous = previousExplorerTab || 'agents';
-      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, get().canvasNavigation) : previous;
+      const tab = isNewChromeEnabled() ? resolveExplorerTab(previous, hasCurrentCanvasNavigation(get())) : previous;
       if (previousExplorerTab && tab !== previousExplorerTab) closeFallbackPanel();
-      set({ explorerTab: tab, previousExplorerTab: null });
+      set({ explorerTab: tab, previousExplorerTab: null,
+        ...(tab !== previous && { canvasNavigation: false, canvasNavigationProjectId: null }) });
     }
   }),
   setHelpSection: (id) => set({ helpSectionId: id, helpTopicId: null }),

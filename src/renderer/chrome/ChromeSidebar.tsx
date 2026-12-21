@@ -651,9 +651,10 @@ export function ChromeSidebar() {
     setActiveAgent(null, projectId);
     setProjectScope(projectId);
     setProjectCollapsed(projectId, false);
-    if (!isProjectTab) useUIStore.getState().restoreProjectView(projectId);
+    // A header selects the project start page, including when its Canvas is already open.
+    setExplorerTab('agents', projectId);
     reportChromeFeature('project_select');
-  }, [setActiveProject, setActiveAgent, setProjectScope, setProjectCollapsed, isProjectTab]);
+  }, [setActiveProject, setActiveAgent, setProjectScope, setProjectCollapsed, setExplorerTab]);
 
   // Selecting an agent opens its chat and its own saved panel.
   // An agent on another host switches the host first (a remote Needs you row).

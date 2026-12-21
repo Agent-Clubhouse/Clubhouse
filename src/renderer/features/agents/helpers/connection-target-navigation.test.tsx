@@ -17,7 +17,7 @@ import { useGroupWorkspaceBack } from '../../group-projects/groupWorkspaceSource
 import { usePluginStore } from '../../../plugins/plugin-store';
 import { ConnectionOpenAction } from './ConnectionOpenAction';
 import { ConnectionsCard } from './ConnectionsCard';
-import { beginConnectionNavigationRequest, jumpToConnectionCanvas, mergeTargetCanvasHits, openConnectionAgent } from './connection-target-navigation';
+import { beginConnectionNavigationRequest, jumpToConnectionCanvas, mergeTargetCanvasHits, openConnectionAgent, openConnectionPlugin } from './connection-target-navigation';
 import { manifest as browserManifest } from '../../../plugins/builtin/browser/manifest';
 import { PopoutCanvasView } from '../../popout/PopoutCanvasView';
 import { ChromeBody } from '../../../chrome/ChromeBody';
@@ -113,7 +113,7 @@ function dragCanvasView(container: HTMLElement, viewId: string, dx: number, dy: 
 
 beforeEach(() => {
   useProjectStore.setState({ projects, activeProjectId: 'nav-one', projectsLoaded: true, gitStatus: { 'nav-one': false, 'nav-two': false } });
-  useUIStore.setState({ explorerTab: 'agents', activeHostId: null, dispatcherOpen: false });
+  useUIStore.setState({ explorerTab: 'agents', canvasNavigation: false, canvasNavigationProjectId: null, activeHostId: null, dispatcherOpen: false });
   useAgentStore.setState({ agents: { lead }, activeAgentId: lead.id });
   useMcpBindingStore.setState({ bindings: [] });
   useGroupProjectStore.setState({ projects: [], loaded: false, loadError: null });
@@ -511,6 +511,16 @@ describe('connection Open navigation', () => {
     expect(usePluginStore.getState().appEnabled).toBe(before);
   });
 
+  it('opens the enabled project Canvas plugin with scoped Chrome intent', () => {
+    useChromeFlagStore.setState({ enabled: true });
+    usePluginStore.getState().registerPlugin(canvasManifest, 'builtin', '/builtin/canvas', 'activated');
+    usePluginStore.getState().enableForProject('nav-two', 'canvas');
+    openConnectionPlugin('canvas', 'nav-two');
+    useUIStore.getState().normalizeChromeTabs();
+    expect(useProjectStore.getState().activeProjectId).toBe('nav-two');
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigation: true, canvasNavigationProjectId: 'nav-two' });
+  });
+
   it('opens Home and an enabled app plugin from the real Card through Chrome and the registered app context, without a project fallback', async () => {
     await registerNavigationPanels();
     useMcpBindingStore.setState({ bindings: [
@@ -618,11 +628,13 @@ describe('connection Open navigation', () => {
     await waitFor(() => expect(window.clubhouse.window.canvasPopoutRevealed).toHaveBeenCalledWith({
       requestId: delivered!.requestId, viewport: { panX: -4800, panY: -5850, zoom: 1 },
     }));
-    const result = vi.mocked(window.clubhouse.window.canvasPopoutRevealed).mock.calls.at(-1)![0];
+    const revealCalls = vi.mocked(window.clubhouse.window.canvasPopoutRevealed).mock.calls;
+    const result = revealCalls[revealCalls.length - 1][0];
     expect('error' in result).toBe(false);
     expect(useUIStore.getState().explorerTab).toBe('agents');
     await act(async () => { answer.resolve(result); });
     expect(await screen.findByTestId('popped-out-placeholder')).toBeInTheDocument();
+    expect(useUIStore.getState()).toMatchObject({ explorerTab: 'plugin:canvas', canvasNavigation: true, canvasNavigationProjectId: 'nav-two' });
     expect(screen.queryByTestId('agent-details')).not.toBeInTheDocument();
     expect(useProjectStore.getState().activeProjectId).toBe('nav-two');
     expect(JSON.stringify(useMcpBindingStore.getState().bindings)).toBe(bindingsBefore);
@@ -736,7 +748,8 @@ describe('connection Open navigation', () => {
     render(<MainPanel api={api} />);
     await waitFor(() => expect(within(screen.getByTestId('canvas-panel')).getByTestId('popped-out-placeholder')).toBeInTheDocument());
     expect(window.clubhouse.window.broadcastCanvasState).toHaveBeenCalled();
-    const broadcast = vi.mocked(window.clubhouse.window.broadcastCanvasState).mock.calls.at(-1)![0];
+    const broadcastCalls = vi.mocked(window.clubhouse.window.broadcastCanvasState).mock.calls;
+    const broadcast = broadcastCalls[broadcastCalls.length - 1][0];
     await act(async () => {
       receiveBroadcast?.(JSON.parse(JSON.stringify(broadcast)));
       receiveBroadcast?.({ ...broadcast, projectId: undefined, views: [groupView('home-node')], viewport: { panX: 123, panY: 456, zoom: 1 } });
