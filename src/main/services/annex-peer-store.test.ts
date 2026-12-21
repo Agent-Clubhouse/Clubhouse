@@ -297,7 +297,7 @@ describe('atomic Annex pairing trust', () => {
   it.each(['EMFILE', 'EACCES', 'EBUSY', 'EIO', 'EPERM'])('never overwrites a good main from an older backup after %s', (code) => {
     peers.addPeer(peer('a')); peers.addPeer(peer('b'));
     fs.writeFileSync(`${file}.bak`, JSON.stringify([peer('a')]), { mode: 0o600 });
-    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file);
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined);
     const rename = vi.mocked(fs.renameSync).mockClear();
     const reads = vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
       if (target === file) throw Object.assign(new Error('temporarily unavailable'), { code });
@@ -310,13 +310,13 @@ describe('atomic Annex pairing trust', () => {
     expect(reads.mock.calls.filter(([target]) => target === file)).toHaveLength(3);
     expect(reads.mock.calls.filter(([target]) => target === `${file}.bak`)).toHaveLength(0);
     expect(rename).not.toHaveBeenCalled();
-    expect(original(file)).toEqual(before);
+    expect(original(file, undefined)).toEqual(before);
   });
 
   it('retries a one-off EMFILE and retains the newer main unchanged', () => {
     peers.addPeer(freshSavedPairing(peer('a'))); peers.addPeer(freshSavedPairing(peer('b')));
     fs.writeFileSync(`${file}.bak`, JSON.stringify([peer('a')]));
-    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file); let failed = false;
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined); let failed = false;
     vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
       if (target === file && !failed) { failed = true; throw Object.assign(new Error('temporary'), { code: 'EMFILE' }); }
       return original(target, ...args);
@@ -324,7 +324,7 @@ describe('atomic Annex pairing trust', () => {
     const rename = vi.mocked(fs.renameSync).mockClear();
     peers.resetForTests();
     expect(peers.listPeers().map((row) => row.fingerprint)).toEqual(['a', 'b']);
-    expect(rename).not.toHaveBeenCalled(); expect(original(file)).toEqual(before);
+    expect(rename).not.toHaveBeenCalled(); expect(original(file, undefined)).toEqual(before);
   });
 
   const invalidSnapshots = [
@@ -482,7 +482,7 @@ describe('Reset keeps a recovery copy of unreadable pairing files', () => {
 
   it('refuses when a saved file cannot be read at all', () => {
     peers.addPeer(peer());
-    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file); const backup = original(`${file}.bak`);
+    const original = vi.mocked(fs.readFileSync).getMockImplementation()!; const before = original(file, undefined); const backup = original(`${file}.bak`, undefined);
     peers.resetForTests();
     resetKnownCertificatesForTests(memoryKnownCertificatesForTests());
     vi.mocked(fs.readFileSync).mockClear().mockImplementation((target, ...args) => {
@@ -493,8 +493,8 @@ describe('Reset keeps a recovery copy of unreadable pairing files', () => {
     vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
     expect(() => peers.resetPeerStore()).toThrow(/recovery copy/);
     expect(rename).not.toHaveBeenCalled();
-    expect(original(file)).toEqual(before);
-    expect(original(`${file}.bak`)).toEqual(backup);
+    expect(original(file, undefined)).toEqual(before);
+    expect(original(`${file}.bak`, undefined)).toEqual(backup);
   });
 
   it('never overwrites an earlier recovery copy', () => {
