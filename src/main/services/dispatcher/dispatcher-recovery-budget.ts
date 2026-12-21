@@ -1,7 +1,8 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
-import { writeFileAtomic } from './dispatcher-memory';
 
 /** Two automatic attempts per hour; exhausting it latches until a person's successful Restart. */
 export const AUTO_RESTART_WINDOW_MS = 60 * 60 * 1000;
@@ -92,5 +93,6 @@ export const dispatcherRecoveryBudget = createRecoveryBudget({
       throw err;
     }
   },
-  write: async (state) => { await writeFileAtomic(file(), JSON.stringify(state)); },
+  write: async (state) => { await fsp.mkdir(path.dirname(file()), { recursive: true });
+    await replaceFile(file(), JSON.stringify(state), undefined); },
 });

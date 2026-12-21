@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 /**
  * The owner inbox: what Clubhouse holds for an agent that owns helpers.
  *
@@ -16,7 +18,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { ChatQuestion, RoutedMessagePart } from '../../../shared/chat';
 import { getBaseDirPath } from '../base-dir';
-import { writeFileAtomic } from '../dispatcher/dispatcher-memory';
 import { appLog } from '../log-service';
 
 /** A helper question sent (or queued) to an owner and not answered by it yet. */
@@ -120,7 +121,8 @@ function load(): void {
 async function save(): Promise<void> {
   const body: InboxFile = { version: 1, routed: [...routed.values()], pending, reported: [...reported] };
   try {
-    await writeFileAtomic(inboxFile(), `${JSON.stringify(body, null, 2)}\n`);
+    await fsp.mkdir(path.dirname(inboxFile()), { recursive: true });
+    await replaceFile(inboxFile(), `${JSON.stringify(body, null, 2)}\n`, undefined);
   } catch (err) {
     // telemetry-exempt: logged; the inbox stays in memory and is written with the next change
     appLog('core:orchestration', 'warn', 'Could not save the helper owner inbox', { meta: { error: errorText(err) } });

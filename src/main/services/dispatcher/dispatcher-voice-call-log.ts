@@ -1,3 +1,4 @@
+import { replaceFile } from '../../util/atomic-file';
 /**
  * Keeps each voice call as Dispatcher memory (dispatcher-memory-calls.ts has
  * the page's shape). Voice hands over a finished call (voice/voice-call-log.ts)
@@ -26,7 +27,7 @@ import { VOICE_CALL_CARD_CODE, type CallLogRead, type VoiceCallCard } from '../.
 import type { VoiceCallContext } from '../agent-runtime/voice-call-transcript';
 import { appLog } from '../log-service';
 import { boundedMemoryText, resolveMemoryPage, MemoryReadError } from './dispatcher-memory-reader';
-import { memoryPaths, readIfExists, writeFileAtomic } from './dispatcher-memory';
+import { memoryPaths, readIfExists } from './dispatcher-memory';
 import { getRequests } from './dispatcher-requests';
 import { setVoiceCallJournal } from '../voice/voice-call-log';
 import { isVoiceEnabled } from '../voice/voice-credentials';
@@ -347,7 +348,8 @@ export function saveCallJournal(log: VoiceCallLog): Promise<void> {
   return queueJournal(async () => {
     if (!deps.enabled() || journalDone.has(log.callId)) return;
     const call = redactCallLog(boundForJournal(log));
-    await writeFileAtomic(callJournalPath(), `${JSON.stringify({ version: 1, call })}\n`);
+    await fsp.mkdir(path.dirname(callJournalPath()), { recursive: true });
+    await replaceFile(callJournalPath(), `${JSON.stringify({ version: 1, call })}\n`, undefined);
   });
 }
 

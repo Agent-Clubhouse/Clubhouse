@@ -331,3 +331,9 @@ it('keeps manual source eligibility unknown when saved switches permit it, and r
   expect(receipts.every((r) => r.current())).toBe(true); expect(await disk()).toEqual(before); expect(m.legacy).not.toHaveBeenCalled();
   m.ownOn = false; expect(receipts.some((r) => !r.current())).toBe(true);
 });
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const promises = await import('fs/promises');
+  return { ...actual, promises };
+});

@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AgentRuntime, ChatEvent } from '../../../shared/chat';
@@ -13,7 +15,6 @@ import { getDispatcherPath } from './dispatcher-paths';
 import { getDispatcherProcessLoss } from './dispatcher-process-exits';
 import { getRequests } from './dispatcher-requests';
 import { hasHeldDurableRestart, isRestartDeclined, RestartDeclined } from './dispatcher-restart-agent';
-import { writeFileAtomic } from './dispatcher-memory';
 import { getDispatcherAgentId } from './dispatcher-service';
 import { dispatcherRecoveryBudget } from './dispatcher-recovery-budget';
 
@@ -46,7 +47,10 @@ function saveActivity(): void {
   saveTimer = undefined;
   const next = activity;
   if (!next) return;
-  saving = saving.then(() => writeFileAtomic(file(), JSON.stringify(next))).catch(() => {
+  saving = saving.then(async () => {
+    await fsp.mkdir(path.dirname(file()), { recursive: true });
+    await replaceFile(file(), JSON.stringify(next), undefined);
+  }).catch(() => {
     // telemetry-exempt: cached activity still prevents premature rollover this run
   });
 }
@@ -134,7 +138,10 @@ export async function prepareWorkAfterInactivity(agentId: string, incomingTaskId
   try {
     if (deps.commitRollover) await deps.commitRollover(agentId, now);
     else {
-      const write = saving.then(() => writeFileAtomic(file(), JSON.stringify(next)));
+      const write = saving.then(async () => {
+    await fsp.mkdir(path.dirname(file()), { recursive: true });
+    await replaceFile(file(), JSON.stringify(next), undefined);
+  });
       saving = write.catch(() => {
         // telemetry-exempt: write rejection is handled below by keeping the existing conversation
       });

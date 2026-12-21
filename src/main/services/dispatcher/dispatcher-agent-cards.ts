@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 /**
  * Agent cards (#3041, part of #3034): each agent connected to the Dispatcher
  * keeps a short card about itself (what it's for, when to reach it, what it
@@ -49,7 +51,6 @@ import {
   readAgentCard,
   readIfExists,
   writeAgentCard,
-  writeFileAtomic,
 } from './dispatcher-memory';
 
 /** What the agent's Details card and the Dispatcher see for an agent with no card. */
@@ -260,7 +261,8 @@ export class AgentCards {
 
   private async save(): Promise<void> {
     if (!this.store) return;
-    await writeFileAtomic(this.deps.storePath(), `${JSON.stringify(this.store, null, 2)}\n`);
+    await fsp.mkdir(path.dirname(this.deps.storePath()), { recursive: true });
+    await replaceFile(this.deps.storePath(), `${JSON.stringify(this.store, null, 2)}\n`, undefined);
   }
 
   private pageRelative(page: string): string {

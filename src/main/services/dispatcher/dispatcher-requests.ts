@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 import { localCallInputs } from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 /**
@@ -28,7 +30,6 @@ import * as path from 'path';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { deadlineTimer } from '../timing';
-import { writeFileAtomic } from './dispatcher-memory';
 import type { ChatEvent, MessageDelivery, TurnStopReason } from '../../../shared/chat';
 import type { NewsKind } from './dispatcher-triage';
 
@@ -223,7 +224,8 @@ function save(): void {
   const file = getRequestsPath();
   saving = saving.then(async () => {
     try {
-      await writeFileAtomic(file, body);
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await replaceFile(file, body, undefined);
     } catch (err) {
       // telemetry-exempt: the requests stay in memory for this run; logged
       appLog(NS, 'warn', 'Dispatcher requests not saved', { meta: { error: err instanceof Error ? err.message : String(err) } });

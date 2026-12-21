@@ -1,3 +1,4 @@
+import { replaceFile } from '../../util/atomic-file';
 /**
  * The Dispatcher's memory (#3038): plain markdown under
  * `~/.clubhouse/dispatcher/memory/`, so any provider can read and write it and
@@ -74,20 +75,6 @@ export function memorySlug(name: string): string {
   return slug;
 }
 
-/** Write through a temporary file and a rename, so a reader never sees half a file. */
-export async function writeFileAtomic(file: string, content: string, timestamps?: { atimeMs: number; mtimeMs: number }): Promise<void> {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    await fsp.writeFile(tmp, content, 'utf-8');
-    // Stamp maintenance writes before publishing them, never over a later edit.
-    if (timestamps) await fsp.utimes(tmp, timestamps.atimeMs / 1000, timestamps.mtimeMs / 1000);
-    await fsp.rename(tmp, file);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true });
-    throw err;
-  }
-}
 
 /** A file's text, or null when it doesn't exist. */
 export async function readIfExists(file: string): Promise<string | null> {
@@ -585,7 +572,8 @@ async function updateMemoryAccess(page: string, update: (entry: MemoryAccess) =>
     pages[page] = update(pages[page] ?? { reads: 0, writes: 0 });
     const kept = Object.entries(pages).sort((a, b) => Math.max(b[1].lastRead ?? 0, b[1].lastWrite ?? 0)
       - Math.max(a[1].lastRead ?? 0, a[1].lastWrite ?? 0) || Number(b[0] === page) - Number(a[0] === page)).slice(0, MAX_MEMORY_ACCESS_PAGES);
-    await writeFileAtomic(file, `${JSON.stringify({ version: 1, pages: Object.fromEntries(kept) })}\n`);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await replaceFile(file, `${JSON.stringify({ version: 1, pages: Object.fromEntries(kept) })}\n`, undefined);
   });
 }
 
@@ -624,7 +612,8 @@ async function rememberVersion(page: string, text: string, root: string, now: nu
   const last = files[files.length - 1];
   if (!last || await readIfExists(path.join(dir, last)) !== text) {
     const at = Math.max(Math.floor(now), last ? Number(last.slice(0, 13)) + 1 : 0);
-    await writeFileAtomic(path.join(dir, `${String(at).padStart(13, '0')}-${randomBytes(8).toString('hex')}.md`), text);
+    await fsp.mkdir(dir, { recursive: true });
+    await replaceFile(path.join(dir, `${String(at).padStart(13, '0')}-${randomBytes(8).toString('hex')}.md`), text, undefined);
   }
   await prunePageHistory(dir, now);
 }
@@ -738,7 +727,12 @@ export async function memoryWrite(
       }
     } else next = boundConflictNotes(next);
     if (previous !== null) await rememberVersion(relative, previous, root, now);
-    if (next !== previous) await writeFileAtomic(file, next, options.timestamps ?? (options.preserveFreshness && stat ? stat : undefined));
+    if (next !== previous) {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await replaceFile(file, next, undefined);
+    }
+    const timestamps = options.timestamps ?? (options.preserveFreshness && stat ? stat : undefined);
+    if (next !== previous && timestamps) await fsp.utimes(file, timestamps.atimeMs / 1000, timestamps.mtimeMs / 1000);
     const written = await fsp.stat(file);
     const stamp = { mtimeMs: written.mtimeMs, hash: hashMemory(next) };
     await rememberVersion(relative, next, root, now + 1);

@@ -1,3 +1,5 @@
+import * as fsp from 'fs/promises';
+import { replaceFile } from '../../util/atomic-file';
 /**
  * The Dispatcher's usage, split into conversations and background work
  * (#3040). Counted from the chat events of its two agents: each finished turn
@@ -25,7 +27,6 @@ import { agentRegistry } from '../agent-registry';
 import { isKnownControllerHelper } from '../app-event-sources';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
-import { writeFileAtomic } from './dispatcher-memory';
 import { isDispatcherHelpersPath } from './dispatcher-paths';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
 import { dayKey } from './dispatcher-memory-timeline';
@@ -101,7 +102,8 @@ async function save(): Promise<void> {
   trim();
   const body = { days: Object.fromEntries([...days.entries()].sort(([a], [b]) => a.localeCompare(b))) };
   try {
-    await writeFileAtomic(usageFile(), `${JSON.stringify(body, null, 2)}\n`);
+    await fsp.mkdir(path.dirname(usageFile()), { recursive: true });
+    await replaceFile(usageFile(), `${JSON.stringify(body, null, 2)}\n`, undefined);
   } catch (err) {
     // telemetry-exempt: logged; the totals stay in memory and are written with the next turn
     appLog('core:dispatcher', 'warn', 'Could not save the Dispatcher usage totals', { meta: { error: err instanceof Error ? err.message : String(err) } });
