@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { ChatSessionState } from '../../../../shared/chat';
+import type { ChatSessionState, RuntimeSendOptions } from '../../../../shared/chat';
+import { captureFederationInputs, withFederationInputs } from '../../dispatcher-federation-context';
+import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 
 interface FakeRuntime {
@@ -10,6 +12,10 @@ interface FakeRuntime {
   sent: string[];
   routed: unknown[];
   refuse: boolean;
+  attempts: number;
+  options: RuntimeSendOptions[];
+  inputs: Array<readonly FederatedRequest[]>;
+  error?: Error;
   listeners: Set<(s: ChatSessionState) => void>;
   setState(s: ChatSessionState): void;
 }
@@ -18,7 +24,7 @@ const runtimes = new Map<string, FakeRuntime>();
 
 function addRuntime(id: string, kind: 'chat' | 'pty', state: ChatSessionState = 'idle'): FakeRuntime {
   const rt: FakeRuntime = {
-    kind, state, sent: [], routed: [], refuse: false, listeners: new Set(), running: true,
+    kind, state, attempts: 0, options: [], inputs: [], sent: [], routed: [], refuse: false, listeners: new Set(), running: true,
     setState(s) { rt.state = s; for (const l of [...rt.listeners]) l(s); },
   };
   runtimes.set(id, rt);
@@ -36,7 +42,11 @@ vi.mock('../../agent-runtime', () => ({
       getState: () => (rt.kind === 'chat' ? rt.state : 'idle'),
       getCapabilities: rt.kind === 'chat' ? () => rt.caps ?? { steer: true, queue: 'native' } : undefined,
       onStateChange: (l: (s: ChatSessionState) => void) => { rt.listeners.add(l); return () => { rt.listeners.delete(l); }; },
-      sendMessage: async (text: string, opts: { routed?: unknown }) => {
+      sendMessage: async (text: string, opts: RuntimeSendOptions) => {
+        rt.inputs.push(captureFederationInputs());
+        rt.attempts++;
+        rt.options.push(opts);
+        if (rt.error) throw rt.error;
         if (rt.refuse) throw new AgentStoppingError(id);
         rt.sent.push(text);
         rt.routed.push(opts.routed);
@@ -208,4 +218,112 @@ describe('deliverHelperUpdate (#2414)', () => {
     await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
     expect(rt.sent).toHaveLength(2);
   });
+});
+
+
+describe('helper delivery characterization (#5466)', () => {
+  it.each(['idle', 'starting'] as const)('sends %s chat updates immediately with exact metadata', async (state) => {
+    vi.setSystemTime(123456);
+    const rt = addRuntime('p', 'chat', state);
+    const part = { sender: { agentId: 'h', name: 'Helper' }, text: 'one' };
+    await expect(deliverHelperUpdate('p', 'one', part)).resolves.toBe('delivered');
+    expect(rt.options).toEqual([{ source: 'mcp', taskId: `helper_${(123456).toString(36)}`, routed: [part] }]);
+    expect(rt.listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
+    expect(rt.attempts).toBe(1);
+  });
+
+  it('preserves explicit direct-send options and the input fence', async () => {
+    const rt = addRuntime('p', 'chat');
+    const beforeInput = vi.fn();
+    await expect(deliverNow('p', 'one', [], 'task', beforeInput)).resolves.toBe('delivered');
+    expect(beforeInput).toHaveBeenCalledTimes(1);
+    expect(rt.options).toEqual([{ source: 'mcp', taskId: 'task', routed: [], beforeInput }]);
+    await deliverNow('p', 'two', undefined, 'plain');
+    expect(rt.options[1]).toEqual({ source: 'mcp', taskId: 'plain' });
+  });
+
+  it.each(['running', 'waiting_permission', 'waiting_input'] as const)('flushes %s on idle without replay', async (state) => {
+    const rt = addRuntime('p', 'chat', state);
+    const result = deliverHelperUpdate('p', 'one');
+    expect(rt.attempts).toBe(0);
+    rt.setState('idle');
+    await expect(result).resolves.toBe('delivered');
+    await flushHelperUpdates('p');
+    await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
+    expect(rt.sent).toEqual(['one']);
+    expect(rt.listeners.size).toBe(0);
+  });
+
+  it.each(['chat', 'pty'] as const)('explicitly flushes busy %s once', async (kind) => {
+    const rt = addRuntime('p', kind, 'waiting_input');
+    const result = deliverHelperUpdate('p', 'one');
+    await flushHelperUpdates('p');
+    await expect(result).resolves.toBe('delivered');
+    await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
+    expect(rt.sent).toEqual(['one']);
+  });
+
+  it.each(['chat', 'pty'] as const)('refuses an asleep %s without input', async (kind) => {
+    const rt = addRuntime('p', kind, 'sleeping');
+    rt.running = false;
+    await expect(deliverHelperUpdate('p', 'one')).resolves.toBe('not_running');
+    await expect(deliverNow('p', 'two')).resolves.toBe('not_running');
+    expect(rt.attempts).toBe(0);
+    expect(rt.listeners.size).toBe(0);
+  });
+
+  it('does not retry a stopping direct send against a replacement runtime', async () => {
+    const old = addRuntime('p', 'chat');
+    old.refuse = true;
+    const result = deliverNow('p', 'one');
+    const replacement = addRuntime('p', 'chat');
+    await expect(result).resolves.toBe('stopping');
+    expect(old.attempts).toBe(1);
+    expect(replacement.attempts).toBe(0);
+  });
+
+  it('selects the replacement once when a batch expires after restart', async () => {
+    const old = addRuntime('p', 'chat', 'running');
+    const result = deliverHelperUpdate('p', 'one');
+    const replacement = addRuntime('p', 'chat');
+    await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
+    await expect(result).resolves.toBe('delivered');
+    old.setState('idle');
+    await flushHelperUpdates('p');
+    expect(old.attempts).toBe(0);
+    expect(replacement.sent).toEqual(['one']);
+    expect(old.listeners.size).toBe(0);
+  });
+
+  it('reports ordinary direct errors and rejects all batch waiters while flush never throws', async () => {
+    const rt = addRuntime('p', 'chat', 'running');
+    const error = new Error('input lost');
+    rt.error = error;
+    await expect(deliverNow('p', 'direct')).rejects.toBe(error);
+    const results = [deliverHelperUpdate('p', 'one'), deliverHelperUpdate('p', 'two')];
+    const rejected = results.map(result => expect(result).rejects.toBe(error));
+    await expect(flushHelperUpdates('p')).resolves.toBeUndefined();
+    await Promise.all(rejected);
+    await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS);
+    expect(rt.attempts).toBe(2);
+    expect(rt.listeners.size).toBe(0);
+  });
+});
+
+
+it.each(['idle', 'running'] as const)('preserves federation inputs for %s delivery', async (state) => {
+  const rt = addRuntime('p', 'chat', state);
+  const request: FederatedRequest = {
+    id: 'request', direction: 'incoming', callerId: 'helper', targetId: 'p', machineId: 'other',
+    origin: { machineId: 'other', machineName: 'Other', agentId: 'remote', agentName: 'Remote' },
+    originRequestId: 'origin', localRequestId: 'local', text: 'work',
+    epoch: { sender: 'local-pair', receiver: 'remote-pair' }, cause: { rootId: 'root', depth: 1 },
+    createdAt: 0, expiresAt: 999999999, delivery: 'delivered', outcome: 'under_way',
+    revision: 0, receivedRevision: 0, duplicates: 0,
+  };
+  const result = withFederationInputs([request], () => deliverHelperUpdate('p', 'one'));
+  await flushHelperUpdates('p');
+  await expect(result).resolves.toBe('delivered');
+  expect(rt.inputs).toEqual([[request]]);
 });
