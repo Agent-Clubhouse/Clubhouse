@@ -118,9 +118,10 @@ describe('unified Annex contract range on control hello (#5475)', () => {
       ok: true, message: { ...hello, contractRange: { min: 1, max: 2 } },
     });
     expect(parseControlMessage(JSON.stringify(hello))).toEqual({ ok: true, message: hello });
+    expect(parseControlMessage(JSON.stringify({ ...hello, future: true }))).toEqual({ ok: true, message: hello });
   });
   it.each([null, [], {}, 1, { min: 0, max: 1 }, { min: 1.5, max: 2 }, { min: 1, max: 1.5 },
-    { min: 3, max: 2 }, { min: 1, max: 10001 }, { min: '1', max: 2 }, { min: 1 }, { max: 1 }].map(contractRange => ({ contractRange })))('rejects malformed range $contractRange', ({ contractRange }) => {
+    { min: 1, max: 1, future: true }, { min: 3, max: 2 }, { min: 1, max: 10001 }, { min: '1', max: 2 }, { min: 1 }, { max: 1 }].map(contractRange => ({ contractRange })))('rejects malformed range $contractRange', ({ contractRange }) => {
     expect(parseControlMessage(JSON.stringify({ ...hello, contractRange }))).toEqual({ ok: false, reason: 'shape', detail: 'hello' });
   });
 });

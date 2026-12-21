@@ -14,6 +14,9 @@ export const ANNEX_CONTRACT_RANGE: Readonly<AnnexContractRange> = {
 export function parseAnnexContractRange(raw: unknown): AnnexContractRange | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !Object.prototype.hasOwnProperty.call(value, 'min')
+    || !Object.prototype.hasOwnProperty.call(value, 'max')) return null;
   if (!Number.isInteger(value.min) || !Number.isInteger(value.max)
     || (value.min as number) < 1 || (value.max as number) < (value.min as number) || (value.max as number) > 10000) return null;
   return { min: value.min as number, max: value.max as number };
@@ -1171,6 +1174,10 @@ export const ANNEX_OPERATION_DEFINITIONS: readonly AnnexOperationDefinition[] = 
       {
         "status": 503,
         "code": "sound_pack_import_unavailable"
+      },
+      {
+        "status": 429,
+        "code": "sound_pack_import_busy"
       },
       {
         "status": 409,

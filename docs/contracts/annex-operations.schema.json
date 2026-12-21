@@ -925,6 +925,10 @@
           "status": 503
         },
         {
+          "code": "sound_pack_import_busy",
+          "status": 429
+        },
+        {
           "code": "invalid_sound_pack_clock",
           "status": 409
         },

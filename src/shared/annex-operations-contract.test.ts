@@ -110,7 +110,14 @@ describe('one Annex contract range (#4012)', () => {
   it.each([undefined, null, [], '1', {}, { min: 0, max: 1 }, { min: 1.5, max: 2 }, { min: 1, max: 2.5 }, { min: 2, max: 1 }, { min: 1, max: 10001 }, { min: '1', max: 1 }].map(raw => ({ raw })))('rejects invalid range $raw', ({ raw }) => {
     expect(parseAnnexContractRange(raw)).toBeNull();
   });
-  it('accepts the full bounded range and ignores future metadata keys', () => {
-    expect(parseAnnexContractRange({ min: 1, max: 10000, future: true })).toEqual({ min: 1, max: 10000 });
+  it('accepts the full bounded range', () => {
+    expect(parseAnnexContractRange({ min: 1, max: 10000 })).toEqual({ min: 1, max: 10000 });
+  });
+  it.each([
+    { min: 1, max: 1, future: true },
+    { min: Number.NaN, max: 1 },
+    { min: 1, max: Number.POSITIVE_INFINITY },
+  ])('rejects extra keys and non-finite bounds %j', raw => {
+    expect(parseAnnexContractRange(raw)).toBeNull();
   });
 });
