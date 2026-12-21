@@ -124,4 +124,14 @@ describe('unified Annex contract range on control hello (#5475)', () => {
     { min: 1, max: 1, future: true }, { min: 3, max: 2 }, { min: 1, max: 10001 }, { min: '1', max: 2 }, { min: 1 }, { max: 1 }].map(contractRange => ({ contractRange })))('rejects malformed range $contractRange', ({ contractRange }) => {
     expect(parseControlMessage(JSON.stringify({ ...hello, contractRange }))).toEqual({ ok: false, reason: 'shape', detail: 'hello' });
   });
+  it.each([
+    '{"v":1,"type":"hello","features":["request"],"contractRange":{"min":1,"max":1e999}}',
+    '{"v":1,"type":"hello","features":["request"],"contractRange":{"min":1e999,"max":1e999}}',
+  ])('rejects numeric overflow in a JSON contract range: %s', text => {
+    expect(parseControlMessage(text)).toEqual({ ok: false, reason: 'shape', detail: 'hello' });
+  });
+  it('rejects a non-JSON NaN literal before checking the hello shape', () => {
+    const text = '{"v":1,"type":"hello","features":["request"],"contractRange":{"min":NaN,"max":1}}';
+    expect(parseControlMessage(text)).toEqual({ ok: false, reason: 'json', detail: 'not JSON' });
+  });
 });
