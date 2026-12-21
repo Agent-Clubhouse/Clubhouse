@@ -1,3 +1,4 @@
+import { AgentStoppingError } from '../services/agent-runtime/agent-stopping';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -7,6 +8,9 @@ import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, type ChatPendingAsksSn
 const paths = vi.hoisted(() => ({ userData: '' }));
 const runtime = vi.hoisted(() => ({
   kind: 'chat' as const,
+  agentId: 'agent-1',
+  isRunning: vi.fn(() => true),
+  getState: () => 'idle',
   caps: undefined as unknown,
   sendMessage: vi.fn(async () => ({ delivery: 'prompt', messageId: 'm1' })),
   setModel: vi.fn(async () => {}),
@@ -608,5 +612,30 @@ describe('Dispatcher Chat mid-call voice lock (#5929)', () => {
     await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', 'back online', 'auto')).resolves.toEqual({ delivery: 'prompt', messageId: 'm1' });
     await expect(call(IPC.CHAT.SEND_MESSAGE, 'dispatcher-chat', '/clear', 'auto')).resolves.toEqual({ delivery: 'prompt' });
     expect(runtime.clearContext).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('local delivery outcomes', () => {
+  it('returns the exact accepted result and requested delivery', async () => {
+    const result = { delivery: 'queued', messageId: 'accepted' };
+    runtime.sendMessage.mockResolvedValueOnce(result);
+    expect(await call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hello', 'queued')).toBe(result);
+    expect(runtime.sendMessage).toHaveBeenLastCalledWith([{ type: 'text', text: 'hello' }], { source: 'user', delivery: 'queued' });
+  });
+  it('preserves stopping class, code and message', async () => {
+    const error = new AgentStoppingError('agent-1');
+    runtime.sendMessage.mockRejectedValueOnce(error);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hello')).rejects.toMatchObject({ name: error.name, code: error.code, message: error.message, agentId: 'agent-1' });
+  });
+  it('refuses a stopped session with the runtime error', async () => {
+    runtime.isRunning.mockReturnValueOnce(false);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hello')).rejects.toThrow('Chat session for agent-1 is not running');
+    expect(runtime.sendMessage).not.toHaveBeenCalled();
+  });
+  it('propagates ordinary errors by identity', async () => {
+    const error = new Error('send failed');
+    runtime.sendMessage.mockRejectedValueOnce(error);
+    await expect(call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hello')).rejects.toBe(error);
   });
 });

@@ -1,3 +1,5 @@
+import { deliverToAgent } from '../deliver-to-agent';
+import { AgentStoppingError } from '../agent-runtime/agent-stopping';
 /**
  * The only way voice reaches the Dispatcher. Its bounded operations are:
  *
@@ -219,7 +221,12 @@ export function createDispatcherPort(options: { stillAllowed?: () => void } = {}
         if (port.waitingOnPerson() === 'dispatcher') return { kind: 'unavailable' };
         // Always request a removable client queue: idle dispatch becomes a
         // prompt, while a racing turn can never steer or queue at the provider.
-        const result = await runtime.sendMessage([{ type: 'text', text }], { source: 'system', delivery: 'queued', clientQueue: true });
+        const outcome = await deliverToAgent(runtime, [{ type: 'text', text }], {
+          asleep: 'refuse', busy: 'send', options: { source: 'system', delivery: 'queued', clientQueue: true },
+        });
+        if (outcome.outcome === 'stopping') throw new AgentStoppingError(runtime.agentId);
+        if (outcome.outcome !== 'sent') throw new Error(`Chat session for ${runtime.agentId} is not running`);
+        const result = outcome.result;
         messageId = result.messageId;
         if (cancelled || result.delivery === 'queued') {
           remove();
