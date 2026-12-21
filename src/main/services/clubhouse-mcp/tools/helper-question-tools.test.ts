@@ -2,7 +2,7 @@ import { PendingChatRequestError } from '../../../../shared/chat';
 import * as path from 'path';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DurableAgentConfig } from '../../../../shared/types';
-import type { ChatEventDataMap, ChatQuestion } from '../../../../shared/chat';
+import type { ChatEventDataMap, ChatQuestion, RuntimeSendOptions } from '../../../../shared/chat';
 
 // ── Mocks: no CLI or disk is touched ───────────────────────────────────────
 
@@ -29,18 +29,23 @@ vi.mock('../../orchestration-policy', () => ({
 
 interface FakeRuntime {
   sent: string[];
+  attempts: Array<{ text: string; options: RuntimeSendOptions }>;
   pending: Set<string>;
   answers: Array<{ requestId: string; answers: unknown }>;
   escalated: Array<{ requestId: string; notice: string }>;
   exitListeners: Set<() => void>;
   refuse?: boolean;
+  running?: boolean;
+  kind?: 'chat' | 'pty';
+  sendError?: Error;
+  afterSend?: () => void;
   racedAnswer?: boolean;
   /** Sources of the messages its running turn carries. */
   turnSources?: string[];
 }
 const runtimes = new Map<string, FakeRuntime>();
 function fakeRuntime(id: string): FakeRuntime {
-  const rt: FakeRuntime = { sent: [], pending: new Set(), answers: [], escalated: [], exitListeners: new Set() };
+  const rt: FakeRuntime = { sent: [], attempts: [], pending: new Set(), answers: [], escalated: [], exitListeners: new Set() };
   runtimes.set(id, rt);
   return rt;
 }
@@ -49,10 +54,16 @@ vi.mock('../../agent-runtime', () => ({
     const rt = runtimes.get(id);
     if (!rt) return undefined;
     return {
-      isRunning: () => true,
-      sendMessage: async (text: string) => {
+      agentId: id,
+      kind: rt.kind ?? 'pty',
+      getState: () => 'idle',
+      isRunning: () => rt.running !== false,
+      sendMessage: async (text: string, options: RuntimeSendOptions) => {
+        rt.attempts.push({ text, options });
         if (rt.refuse) throw new AgentStoppingError(id);
+        if (rt.sendError) throw rt.sendError;
         rt.sent.push(text);
+        rt.afterSend?.();
         return { delivery: 'prompt' };
       },
       hasPendingQuestion: (requestId: string) => rt.pending.has(requestId),
@@ -93,16 +104,17 @@ vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
   ...await original<typeof import('../../dispatcher/dispatcher-settings')>(),
   isDispatcherEnabled: () => !!disp.id,
 }));
-vi.mock('../../dispatcher/dispatcher-channel', async (original) => ({
-  ...await original<typeof import('../../dispatcher/dispatcher-channel')>(),
-  deliverToChat: vi.fn(async (_caller: string, report: unknown) => { disp.chat.push(report); return { outcome: 'delivered' }; }),
+vi.mock('../../dispatcher/dispatcher-channel', () => ({
+  deliverToChat: vi.fn(),
 }));
-vi.mock('./dispatcher-delivery', async (original) => ({
-  ...await original<typeof import('./dispatcher-delivery')>(),
-  deliverToDispatcher: vi.fn(async (req: unknown) => { disp.woken.push(req); return { delivered: true, woke: true }; }),
+vi.mock('./dispatcher-delivery', () => ({
+  deliverToDispatcher: vi.fn(),
 }));
 
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
+import { appLog } from '../../log-service';
+import { deliverToChat } from '../../dispatcher/dispatcher-channel';
+import { deliverToDispatcher } from './dispatcher-delivery';
 import {
   formatHelperQuestion,
   parseHelperAnswers,
@@ -160,7 +172,7 @@ async function ask(helper: FakeRuntime, requestId: string, questions: ChatQuesti
   helper.pending.add(requestId);
   const route = await routeHelperQuestion('helper', question(requestId, questions));
   expect(route).toEqual({ agentId: 'orch', name: 'Orch' });
-  const id = /requestId "(hq_[a-z0-9]+)"/.exec(parent.sent.at(-1) ?? '')?.[1];
+  const id = /requestId "(hq_[a-z0-9]+)"/.exec(parent.sent[parent.sent.length - 1] ?? '')?.[1];
   expect(id).toBeDefined();
   return id!;
 }
@@ -174,6 +186,14 @@ beforeEach(() => {
   disp.id = null;
   disp.chat = [];
   disp.woken = [];
+  vi.mocked(deliverToDispatcher).mockImplementation(async (req: unknown) => {
+    disp.woken.push(req);
+    return { delivered: true, woke: true };
+  });
+  vi.mocked(deliverToChat).mockImplementation(async (_caller: string, report: unknown) => {
+    disp.chat.push(report);
+    return { outcome: 'delivered' };
+  });
   inboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-owner-inbox-'));
   _setOwnerInboxDepsForTesting({ file: () => path.join(inboxDir, 'inbox.json'), now: () => Date.now() });
   agents.clear();
@@ -202,6 +222,91 @@ afterEach(async () => {
 // ── Routing ────────────────────────────────────────────────────────────────
 
 describe('routeHelperQuestion', () => {
+  it('preserves runtime options, the routing record, the sent log and the parent exit watch', async () => {
+    const id = await ask(helper, 'q-options', [BRANCH], orch);
+    expect(orch.attempts).toEqual([{
+      text: formatHelperQuestion({ id: 'helper', name: 'Fixer' }, id, [BRANCH]),
+      options: {
+        source: 'mcp', taskId: `helper_question_${id}`,
+        routed: [{ sender: { agentId: 'helper', name: 'Fixer' }, text: [
+          '1. Branch. Which branch?', '   Options: "main" (The default); "dev"', '   Pick one. Your own text is fine too.',
+        ].join('\n') }],
+      },
+    }]);
+    expect(orch.exitListeners.size).toBe(1);
+    expect(listPending()).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({
+      id, helperId: 'helper', helperName: 'Fixer', ownerId: 'orch', requestId: 'q-options', questions: [BRANCH],
+    })]);
+    expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', 'Helper question sent to its owner', {
+      meta: { helperId: 'helper', ownerId: 'orch', questionId: id, questions: 1, outcome: 'sent' },
+    });
+  });
+
+  it.each([false, true])('delegates to deliverToOwner for the Dispatcher (running=%s)', async (running) => {
+    disp.id = 'disp';
+    addAgent({ id: 'helper', name: 'Fixer', parentAgentId: 'disp' });
+    const dispatcher = running ? run('disp', true) : undefined;
+    // An idle chat Dispatcher takes owner-delivery's helper update immediately.
+    if (dispatcher) dispatcher.kind = 'chat';
+    helper.pending.add('q-dispatcher');
+    expect(await routeHelperQuestion('helper', question('q-dispatcher', [BRANCH]))).toEqual({ agentId: 'disp', name: 'Dispatcher' });
+    const record = listRoutedQuestions()[0];
+    expect(record).toMatchObject({ helperId: 'helper', ownerId: 'disp', requestId: 'q-dispatcher' });
+    const text = formatHelperQuestion({ id: 'helper', name: 'Fixer' }, record.id, [BRANCH]);
+    expect(deliverToDispatcher).toHaveBeenCalledTimes(running ? 0 : 1);
+    expect(disp.woken).toHaveLength(running ? 0 : 1);
+    if (dispatcher) {
+      expect(dispatcher.attempts).toEqual([{ text, options: expect.objectContaining({ source: 'mcp', taskId: expect.stringMatching(/^helper_/) }) }]);
+      expect(dispatcher.attempts[0].options.taskId).not.toBe(`helper_question_${record.id}`);
+    } else {
+      expect(disp.woken[0]).toMatchObject({ text });
+    }
+    expect(dispatcher?.exitListeners.size ?? 0).toBe(0);
+    expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', 'Helper question sent to its owner', {
+      meta: { helperId: 'helper', ownerId: 'disp', questionId: record.id, questions: 1, outcome: 'sent' },
+    });
+  });
+
+  it('keeps a refused Dispatcher delivery queued through the owner delivery path', async () => {
+    disp.id = 'disp';
+    addAgent({ id: 'helper', name: 'Fixer', parentAgentId: 'disp' });
+    vi.mocked(deliverToDispatcher).mockResolvedValueOnce({ delivered: false, text: 'Dispatcher unavailable' });
+    helper.pending.add('q-dispatcher');
+    expect(await routeHelperQuestion('helper', question('q-dispatcher', [BRANCH]))).toEqual({ agentId: 'disp', name: 'Dispatcher' });
+    expect(deliverToDispatcher).toHaveBeenCalledTimes(1);
+    expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'disp', kind: 'question', helperId: 'helper' })]);
+    expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', 'Helper question sent to its owner', {
+      meta: { helperId: 'helper', ownerId: 'disp', questionId: listRoutedQuestions()[0].id, questions: 1, outcome: 'queued' },
+    });
+    expect(orch.attempts).toEqual([]);
+  });
+
+  it('holds a registered sleeping parent in the owner inbox without sending or watching it', async () => {
+    orch.running = false;
+    helper.pending.add('q-asleep');
+    expect(await routeHelperQuestion('helper', question('q-asleep', [BRANCH]))).toEqual({ agentId: 'orch', name: 'Orch' });
+    const record = listRoutedQuestions()[0];
+    expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', questionId: record.id, kind: 'question' })]);
+    expect(orch.attempts).toEqual([]);
+    expect(orch.exitListeners.size).toBe(0);
+    expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', 'Helper question sent to its owner', {
+      meta: { helperId: 'helper', ownerId: 'orch', questionId: record.id, questions: 1, outcome: 'queued' },
+    });
+  });
+
+  it('reports other runtime failures and leaves the question with the person without retrying', async () => {
+    orch.sendError = new Error('send failed');
+    helper.pending.add('q-failed');
+    expect(await routeHelperQuestion('helper', question('q-failed', [BRANCH]))).toBeNull();
+    expect(orch.attempts).toHaveLength(1);
+    expect(orch.sent).toEqual([]);
+    expect(orch.exitListeners.size).toBe(0);
+    expect(appLog).toHaveBeenCalledWith('core:mcp', 'warn', 'Could not send a helper question to its owner', {
+      meta: { helperId: 'helper', error: 'send failed' },
+    });
+  });
+
   it('sends a helper\'s question to its owner, not the user', async () => {
     const id = await ask(helper, 'q1', [BRANCH], orch);
     const text = orch.sent[0];
@@ -301,6 +406,13 @@ describe('routeHelperQuestion', () => {
     helper.pending.add('q1');
     expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'Lead' });
     expect(lead.sent).toHaveLength(1);
+    expect(orch.attempts).toHaveLength(1);
+    expect(orch.sent).toEqual([]);
+    expect(orch.exitListeners.size).toBe(0);
+    expect(lead.attempts).toHaveLength(1);
+    expect(lead.exitListeners.size).toBe(1);
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead', requestId: 'q1' })]);
+    expect(listPending()).toEqual([]);
   });
 });
 
@@ -338,7 +450,7 @@ describe('a question that waited for a sleeping owner', () => {
       expect(woken.sent).toEqual([]);
       expect(listPending().filter((i) => i.ownerId === 'orch')).toEqual([]);
       await flushHelperUpdates('lead');
-      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent[lead.sent.length - 1] ?? '')?.[1];
       expect(id).toBeDefined();
       expect(listRoutedQuestions()).toEqual([expect.objectContaining({ id, ownerId: 'lead' })]);
       expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'dev' })).isError).toBeFalsy();
@@ -364,7 +476,7 @@ describe('a question that waited for a sleeping owner', () => {
       for (const listener of [...woken.exitListeners]) listener();
       await vi.waitFor(() => expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead' })]));
       await flushHelperUpdates('lead');
-      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent[lead.sent.length - 1] ?? '')?.[1];
       expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
       expect(helper.escalated).toEqual([]);
     });
@@ -383,7 +495,7 @@ describe('a question that waited for a sleeping owner', () => {
     expect(lead.sent).toEqual([]);
     expect(listPending()).toEqual([]);
     expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'top' })]);
-    const id = /requestId "(hq_[a-z0-9]+)"/.exec(top.sent.at(-1) ?? '')?.[1];
+    const id = /requestId "(hq_[a-z0-9]+)"/.exec(top.sent[top.sent.length - 1] ?? '')?.[1];
     expect((await callTool('top', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
     expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'main' } }]);
     expect(helper.escalated).toEqual([]);
@@ -679,6 +791,46 @@ describe('formatHelperQuestion', () => {
 });
 
 describe('routeHelperQuestion with batched helper updates (#2414)', () => {
+  it.each(['ordinary', 'stopping'] as const)('preserves question custody when the owner has a %s failure during the update flush', async (kind) => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    const error = kind === 'stopping' ? new AgentStoppingError('orch') : new Error('session disappeared during flush');
+    // The update is accepted, then the pinned owner's session changes before
+    // flushHelperUpdates returns. The question's own send must decide custody.
+    orch.afterSend = () => { orch.running = false; orch.sendError = error; };
+    const updateText = '[FROM HELPER:Fixer (helper)] halfway';
+    const update = deliverHelperUpdate('orch', updateText);
+    expect(orch.sent).toEqual([]);
+    helper.pending.add('q-flush-race');
+    const route = await routeHelperQuestion('helper', question('q-flush-race', [BRANCH]));
+    await expect(update).resolves.toBe('delivered');
+    expect(orch.sent).toEqual([updateText]);
+    expect(orch.attempts).toHaveLength(2);
+    expect(orch.attempts[1].text).toMatch(/^\[QUESTION FROM HELPER:Fixer \(helper\)\]/);
+    const originalId = orch.attempts[1].options.taskId!.slice('helper_question_'.length);
+    expect(orch.exitListeners.size).toBe(0);
+    expect(listPending()).toEqual([]);
+    expect(helper.escalated).toEqual([]);
+    if (kind === 'stopping') {
+      expect(route).toEqual({ agentId: 'lead', name: 'Lead' });
+      expect(lead.sent).toHaveLength(1);
+      expect(lead.attempts).toHaveLength(1);
+      expect(lead.exitListeners.size).toBe(1);
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead', requestId: 'q-flush-race' })]);
+      expect(listRoutedQuestions().some((record) => record.id === originalId)).toBe(false);
+      expect(appLog).not.toHaveBeenCalledWith('core:mcp', 'warn', 'Could not send a helper question to its owner', expect.anything());
+    } else {
+      expect(route).toBeNull();
+      expect(lead.attempts).toEqual([]);
+      expect(lead.exitListeners.size).toBe(0);
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ id: originalId, ownerId: 'orch', requestId: 'q-flush-race' })]);
+      expect(appLog).toHaveBeenCalledWith('core:mcp', 'warn', 'Could not send a helper question to its owner', {
+        meta: { helperId: 'helper', error: error.message },
+      });
+    }
+  });
+
   it('sends the question at once, after the updates still in the delivery window', async () => {
     // The fake runtime isn't a chat runtime, so updates wait out the window, as for a terminal.
     const update = deliverHelperUpdate('orch', '[FROM HELPER:Fixer (helper)] halfway');
@@ -688,5 +840,9 @@ describe('routeHelperQuestion with batched helper updates (#2414)', () => {
     expect(orch.sent).toHaveLength(2);
     expect(orch.sent[0]).toBe('[FROM HELPER:Fixer (helper)] halfway');
     expect(orch.sent[1]).toMatch(/^\[QUESTION FROM HELPER:Fixer \(helper\)\]/);
+    expect(orch.attempts).toHaveLength(2);
+    expect(orch.attempts[0].options.taskId).toMatch(/^helper_/);
+    expect(orch.attempts[1].options.taskId).toBe(`helper_question_${listRoutedQuestions()[0].id}`);
+    expect(orch.exitListeners.size).toBe(1);
   });
 });
