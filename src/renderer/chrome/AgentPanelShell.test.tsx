@@ -3,13 +3,26 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { useEffect } from 'react';
 import { AgentPanelShell, panelGeometry } from './AgentPanelShell';
 import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { Modal } from '../components/Modal';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
-vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => null }));
-vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => null }));
+const lifecycle = vi.hoisted(() => ({ mount: vi.fn(), unmount: vi.fn() }));
+vi.mock('./pluginTabSurfaces', () => ({ useLegacyPluginTabs: vi.fn() }));
+vi.mock('./LegacyPluginSurface', () => ({ LegacyPluginSurface: ({ tab }: { tab: { id: string } }) => <div data-testid={`legacy-plugin-surface-${tab.id}`} /> }));
+vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => {
+  useEffect(() => { lifecycle.mount('terminal'); return () => lifecycle.unmount('terminal'); }, []);
+  return <div data-testid="persistent-terminal" />;
+} }));
+vi.mock('./AgentPanelBrowserSurface', () => ({ AgentPanelBrowserSurface: () => {
+  useEffect(() => { lifecycle.mount('browser'); return () => lifecycle.unmount('browser'); }, []);
+  return <div data-testid="persistent-browser" />;
+} }));
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 let available = 1000;
 beforeEach(() => {
+  vi.mocked(useLegacyPluginTabs).mockReturnValue([]);
+  lifecycle.mount.mockClear();
+  lifecycle.unmount.mockClear();
   localStorage.clear();
   available = 1000;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => available);
@@ -182,6 +195,28 @@ describe('agent panel shell', () => {
     fireEvent.keyDown(document, { key: 'Tab' });
     act(() => screen.getByRole('button', { name: /^Browser$/ }).focus());
     expect(screen.getByRole('tooltip')).toHaveTextContent('P');
+  });
+  it.each(['Terminal', 'Browser'])('preserves terminal and browser mounts across %s to legacy plugin switches', surface => {
+    vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'notes', label: 'Notes', mode: 'project', layout: 'sidebar-content' }]);
+    render(shell());
+    fireEvent.click(screen.getByRole('button', { name: surface }));
+    const terminal = screen.getByTestId('persistent-terminal');
+    const browser = screen.getByTestId('persistent-browser');
+    expect(screen.getByTestId(`persistent-${surface.toLowerCase()}`)).toBeVisible();
+    for (let index = 0; index < 2; index++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Notes' }));
+      expect(screen.getByTestId('legacy-plugin-surface-notes')).toBeVisible();
+      expect(terminal).not.toBeVisible();
+      expect(browser).not.toBeVisible();
+      expect(lifecycle.unmount).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: surface }));
+      expect(screen.queryByTestId('legacy-plugin-surface-notes')).toBeNull();
+      expect(screen.getByTestId('persistent-terminal')).toBe(terminal);
+      expect(screen.getByTestId('persistent-browser')).toBe(browser);
+      expect(screen.getByTestId(`persistent-${surface.toLowerCase()}`)).toBeVisible();
+    }
+    expect(lifecycle.mount.mock.calls).toEqual([['terminal'], ['browser']]);
+    expect(lifecycle.unmount).not.toHaveBeenCalled();
   });
   it('computes split bounds after the sidebar, not from the window', () => {
     expect(panelGeometry(1200 - 480, 600)).toMatchObject({ canSplit: true, width: 354 });

@@ -57,7 +57,7 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   closeRef.current = close;
 
   useLayoutEffect(() => {
-    if (!scope || !key || !visible || !renderSurface) return;
+    if (!scope || !key || !visible || !renderSurface || state.surface.startsWith('plugin:')) return;
     setMountedSurfaces(current => current.some(entry => entry.key === key && entry.surface === state.surface)
       ? current : [...current, { key, scope, surface: state.surface }]);
   }, [scope, key, visible, state.surface, renderSurface]);
@@ -198,7 +198,8 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
           }}>+</button>}
       </div>
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
-        {pluginTab ? <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} /> : renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
+        {pluginTab && <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} />}
+        {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
           hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
           {renderSurface(entry.surface, entry.scope)}
         </div>) : scope ? <>
