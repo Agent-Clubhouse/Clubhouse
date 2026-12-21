@@ -26,9 +26,9 @@ export interface AgentArtifactRemoteAuthority {
   /** Original transport link, independent of a completed/cancelled individual request. */
   linkLive(): boolean;
 }
-interface Transfer { owner: string; admissionId: string; identity: ReturnType<AgentArtifactManager['remoteIdentity']>; manifest: AgentArtifactVersion; entry: number; offset: number; expires: number; current(): void; chunkBytes: number; resource?: AgentArtifactVerifiedResource }
+interface Transfer { owner: string; admissionId: string; identity: ReturnType<AgentArtifactManager['remoteIdentity']>; manifest: AgentArtifactVersion; entry: number; offset: number; expires: number; expiryTimer: ReturnType<typeof setTimeout>; current(): void; chunkBytes: number; resource?: AgentArtifactVerifiedResource }
 interface Subscription { owner: string; artifact: string; admissionId: string; expires: number; current(): void; stop(): void; delta: AgentArtifactDelta | null }
-interface Admission { owner: string; artifact: string; expires: number; current(): void }
+interface Admission { owner: string; artifact: string; agentId: string; artifactId: string; expires: number; current(): void }
 const closed = (raw: unknown, fields: string[]): Record<string, unknown> => {
   artifactJson(raw, CAPS.envelopeBytes, 36);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length !== fields.length || fields.some(key => !Object.prototype.hasOwnProperty.call(raw, key))) throw new Error('agent-artifact:envelope');
@@ -42,7 +42,44 @@ export class AgentArtifactAnnexHost {
   constructor(private readonly manager: AgentArtifactManager, private readonly now: () => number = Date.now) {}
   private retireTransfer(token: string): void {
     const transfer = this.transfers.get(token);
-    if (transfer) { transfer.resource?.close(); transfer.resource = undefined; this.transfers.delete(token); }
+    if (transfer) {
+      this.transfers.delete(token); clearTimeout(transfer.expiryTimer);
+      const resource = transfer.resource; transfer.resource = undefined; resource?.close();
+    }
+  }
+  /** Retire only admissions whose stored owner and route scope have already been authenticated.
+   * Other admissions of that owner retire only when their own retained fence independently fails. */
+  private retireAdmissionScope(token: string): void {
+    const original = this.admissions.get(token);
+    if (!original) return;
+    const retired = new Set([token]);
+    for (const [id, admission] of this.admissions) if (id !== token && admission.owner === original.owner) {
+      try { admission.current(); }
+      catch { // telemetry-exempt: expired/revoked retained authority is expected; release private buffers without logging peer content.
+        retired.add(id);
+      }
+    }
+    for (const [id, transfer] of this.transfers) if (retired.has(transfer.admissionId)) this.retireTransfer(id);
+    for (const [id, subscription] of this.subscriptions) if (retired.has(subscription.admissionId)) { subscription.stop(); this.subscriptions.delete(id); }
+    for (const id of retired) this.admissions.delete(id);
+  }
+  private ownedAdmission(agentId: string, artifactId: string, raw: unknown, owner: string): string | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const field = Object.getOwnPropertyDescriptor(raw, 'admission');
+    const token: unknown = field && 'value' in field ? field.value : undefined;
+    if (typeof token !== 'string') return undefined;
+    const admission = this.admissions.get(token);
+    return admission?.owner === owner && admission.agentId === agentId && admission.artifactId === artifactId ? token : undefined;
+  }
+  private fence<T>(token: string | undefined, current: () => T): T {
+    try { return current(); }
+    catch (error) { if (token) this.retireAdmissionScope(token); throw error; }
+  }
+  /** Main-service/test teardown: no retained timer, subscriber or verified buffer survives reset. */
+  reset(): void {
+    for (const token of this.transfers.keys()) this.retireTransfer(token);
+    for (const subscription of this.subscriptions.values()) subscription.stop();
+    this.subscriptions.clear(); this.admissions.clear();
   }
   private sweep(): void {
     for (const [token, value] of this.transfers) if (value.expires <= this.now()) this.retireTransfer(token);
@@ -50,18 +87,20 @@ export class AgentArtifactAnnexHost {
     for (const [token, value] of this.subscriptions) if (value.expires <= this.now()) { value.stop(); this.subscriptions.delete(token); }
   }
   dispatch(agentId: string, artifactId: string, action: string, raw: unknown, authority: AgentArtifactRemoteAuthority): unknown {
-    this.sweep(); authority.current();
+    this.sweep();
+    const owned = this.ownedAdmission(agentId, artifactId, raw, authority.owner);
+    this.fence(owned, () => authority.current());
     const leaseCurrent = () => { authority.leaseCurrent(); if (!authority.linkLive()) throw new Error('agent-artifact:retired'); };
-    leaseCurrent();
-    const admission = this.manager.remoteAdmission(agentId, artifactId), identity = admission.identity, store = this.manager.store(identity);
-    admission.current();
+    this.fence(owned, leaseCurrent);
+    const admission = this.fence(owned, () => this.manager.remoteAdmission(agentId, artifactId)), identity = admission.identity, store = this.manager.store(identity);
+    this.fence(owned, () => admission.current());
     const release = agentArtifactRateBudget.enter(artifactIdentityKey(identity), `peer:${authority.owner}`);
     try {
       if (action === 'capabilities') {
         closed(raw, []);
         if (this.admissions.size >= 64) throw new Error('agent-artifact:budget');
         const token = randomUUID(), clear = store.clearGeneration;
-        this.admissions.set(token, { owner: authority.owner, artifact: artifactIdentityKey(identity), expires: this.now() + 60000, current: () => {
+        this.admissions.set(token, { owner: authority.owner, artifact: artifactIdentityKey(identity), agentId, artifactId, expires: this.now() + 60000, current: () => {
           leaseCurrent(); admission.current(); if (store.clearGeneration !== clear) throw new Error('agent-artifact:retired');
         } });
         return { agentArtifacts: AGENT_ARTIFACTS_CAPABILITY, admission: token };
@@ -69,16 +108,18 @@ export class AgentArtifactAnnexHost {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('agent-artifact:envelope');
       const admitted = this.admissions.get(String((raw as Record<string, unknown>).admission));
       if (!admitted || admitted.owner !== authority.owner || admitted.artifact !== artifactIdentityKey(identity)) throw new Error('agent-artifact:retired');
-      admitted.current();
-      const operationCurrent = () => { authority.current(); admission.current(); admitted.current(); };
+      this.fence(owned, () => admitted.current());
+      const operationCurrent = () => this.fence(owned, () => { authority.current(); admission.current(); admitted.current(); });
       if (action === 'manifest') {
         const input = closed(raw, ['admission', 'version', 'capability']), capability = negotiateAgentArtifacts(input.capability);
         if (!capability.snapshot || !Number.isSafeInteger(input.version)) throw new Error('agent-artifact:unavailable');
         const manifest = this.manager.snapshots.versions(identity).find(row => row.version === input.version);
         if (!manifest || manifest.bytes > capability.caps.snapshotBytes || manifest.entries.length > capability.caps.files || this.transfers.size >= 8 || [...this.transfers.values()].filter(row => row.owner === authority.owner).length >= 2) throw new Error('agent-artifact:budget');
-        const transfer = randomUUID(), clear = store.clearGeneration;
-        const current = () => { leaseCurrent(); admission.current(); admitted.current(); if (store.clearGeneration !== clear) throw new Error('agent-artifact:retired'); };
-        this.transfers.set(transfer, { owner: authority.owner, admissionId: String(input.admission), identity, manifest, entry: 0, offset: 0, expires: this.now() + 30000, current, chunkBytes: capability.caps.chunkBytes });
+        const transfer = randomUUID(), clear = store.clearGeneration, expires = this.now() + 30000;
+        const current = () => this.fence(owned, () => { leaseCurrent(); admission.current(); admitted.current(); if (store.clearGeneration !== clear) throw new Error('agent-artifact:retired'); });
+        const expiryTimer = setTimeout(() => this.retireTransfer(transfer), Math.max(0, expires - this.now()));
+        expiryTimer.unref();
+        this.transfers.set(transfer, { owner: authority.owner, admissionId: String(input.admission), identity, manifest, entry: 0, offset: 0, expires, expiryTimer, current, chunkBytes: capability.caps.chunkBytes });
         return { version: 1, transfer, manifest };
       }
       if (action === 'chunk') {
@@ -91,7 +132,7 @@ export class AgentArtifactAnnexHost {
           if (!entry) throw new Error('agent-artifact:chunk-order');
           if (!transfer.resource) transfer.resource = this.manager.snapshots.openResource(identity, transfer.manifest.version, entry.name);
           const bytes = transfer.resource.read(transfer.offset, transfer.chunkBytes);
-          authority.current(); transfer.current();
+          this.fence(owned, () => authority.current()); transfer.current();
           const result: AgentArtifactChunk = { version: 1, transfer: String(input.transfer), entry: transfer.entry, offset: transfer.offset, bytes: bytes.toString('base64'), done: transfer.offset + bytes.length === entry.bytes };
           transfer.offset += bytes.length;
           if (result.done) { transfer.resource.close(); transfer.resource = undefined; transfer.entry++; transfer.offset = 0; }
@@ -103,7 +144,7 @@ export class AgentArtifactAnnexHost {
         const input = closed(raw, ['admission', 'operation']); artifactOperation(input.operation);
         if (input.operation.op === 'subscribe' || input.operation.op === 'unsubscribe') throw new Error('agent-artifact:envelope');
         const result = store.operate(input.operation as AgentArtifactDataOperation, false, operationCurrent);
-        authority.current(); artifactJson(result, CAPS.envelopeBytes, 34); return result;
+        this.fence(owned, () => authority.current()); artifactJson(result, CAPS.envelopeBytes, 34); return result;
       }
       if (action === 'subscribe') {
         const input = closed(raw, ['admission', 'subscription', 'revision']);
@@ -118,7 +159,7 @@ export class AgentArtifactAnnexHost {
         }
         if (this.subscriptions.size >= CAPS.subscribers) throw new Error('agent-artifact:subscriber');
         const token = randomUUID(), clear = store.clearGeneration;
-        const state: Subscription = { owner: authority.owner, artifact: artifactIdentityKey(identity), admissionId: String(input.admission), expires: this.now() + 30000, current: () => { leaseCurrent(); admission.current(); admitted.current(); if (store.clearGeneration !== clear) throw new Error('agent-artifact:retired'); }, stop: () => {}, delta: null };
+        const state: Subscription = { owner: authority.owner, artifact: artifactIdentityKey(identity), admissionId: String(input.admission), expires: this.now() + 30000, current: () => this.fence(owned, () => { leaseCurrent(); admission.current(); admitted.current(); if (store.clearGeneration !== clear) throw new Error('agent-artifact:retired'); }), stop: () => {}, delta: null };
         state.stop = store.subscribe(delta => { state.current(); if (state.delta) { delta.reset = true; delta.keys = []; } state.delta = delta; }, Number(input.revision));
         this.subscriptions.set(token, state); return { subscription: token, delta: { fromRevision: Number(input.revision), dataRevision: store.dataRevision, clearGeneration: clear, reset: Number(input.revision) !== store.dataRevision, keys: [] } };
       }

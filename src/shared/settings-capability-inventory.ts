@@ -341,7 +341,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/ipc/agent-artifact-handlers.ts","sha256":"43b235e9191191ad81ade570810d75f7123509e3c4cbbb9eeb2f9a19bc07516a"},
     {"file":"src/main/ipc/index.ts","sha256":"dc49ae093768cb32d808da16c74452a14f33c3640979d9b583afa7a6dfb9925e"},
     {"file":"src/main/services/agent-artifact/annex.test.ts","sha256":"84416ac6fdf81b24546aa9f53bfe97feee34fed4308f73d4c99ea56ef729413e"},
-    {"file":"src/main/services/agent-artifact/annex.ts","sha256":"83f259e8a2826e053af9e3f49c5a2b6719a000ad97ea2b9e502a567db9a169f5"},
+    {"file":"src/main/services/agent-artifact/annex.ts","sha256":"9ca6656735ae4f68d8fe791cb7378312c233df7b10380aada16475fbf007ebc0"},
     {"file":"src/main/services/agent-artifact/comments.test.ts","sha256":"e1cac0f63ee40b34cfbf7577f2a446714ac42f0df9a688e1d52531aad8b761f5"},
     {"file":"src/main/services/agent-artifact/comments.ts","sha256":"a932f79e359ccf0d455b47e35a542918cafbb66f5dffab909379ba2f7d705df0"},
     {"file":"src/main/services/agent-artifact/data-store.test.ts","sha256":"bfd02a00ef40ac650f9d21082d9e332d4aaaedef9fff4ed30780defac4d5c350"},

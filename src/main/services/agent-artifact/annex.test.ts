@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'crypto';
 import { AgentArtifactAnnexHost, AgentArtifactAnnexProxy, AgentArtifactChunkReceiver, AGENT_ARTIFACTS_CAPABILITY, negotiateAgentArtifacts } from './annex';
 import { AgentArtifactDataStore } from './data-store';
@@ -8,16 +8,77 @@ const bytes = Buffer.from('hello');
 const manifest = (): AgentArtifactVersion => ({ hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'agent', artifactId: 'artifact', version: 1, title: 'Preview', createdAt: 1, bytes: bytes.length,
   digest: 'a'.repeat(64), entries: [{ name: 'index.html', blob: 'a.blob', bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') }] });
 let fixtureSequence = 0;
+const hosts: AgentArtifactAnnexHost[] = [];
+afterEach(() => { for (const host of hosts) host.reset(); hosts.length = 0; vi.useRealTimers(); });
 function fixture() {
   let live = true; const store = new AgentArtifactDataStore(), version = manifest();
   const current = () => { if (!live) throw new Error('agent-artifact:retired'); };
   const openResource = vi.fn(() => ({ byteLength: bytes.length, read: (offset: number, maximum: number) => Buffer.from(bytes.subarray(offset, offset + maximum)), close: vi.fn() }));
-  const manager = { remoteIdentity: () => { current(); return version; }, remoteAdmission: () => ({ identity: version, current }), store: () => store, snapshots: { versions: () => [version], openResource } } as unknown as AgentArtifactManager;
+  const manager = { remoteIdentity: () => { current(); return version; }, remoteAdmission: (agent: string, artifact: string) => {
+    if (agent !== version.agentId || artifact !== version.artifactId) throw new Error('agent-artifact:denied');
+    return { identity: version, current };
+  }, store: () => store, snapshots: { versions: () => [version], openResource } } as unknown as AgentArtifactManager;
   const host = new AgentArtifactAnnexHost(manager), authority = { owner: `peer:pair:${++fixtureSequence}`, current, leaseCurrent: current, linkLive: () => live };
+  hosts.push(host);
   const admission = (host.dispatch('agent', 'artifact', 'capabilities', {}, authority) as { admission: string }).admission;
   return { host, admission, store, openResource, current, revoke: () => { live = false; }, authority };
 }
+function partialTransfer(f = fixture()) {
+  const capability = { ...AGENT_ARTIFACTS_CAPABILITY, caps: { ...CAPS, chunkBytes: 2 } };
+  const transfer = (f.host.dispatch('agent', 'artifact', 'manifest', { admission: f.admission, version: 1, capability }, f.authority) as { transfer: string }).transfer;
+  f.host.dispatch('agent', 'artifact', 'chunk', { admission: f.admission, transfer, entry: 0, offset: 0 }, f.authority);
+  return { ...f, transfer, close: f.openResource.mock.results[f.openResource.mock.results.length - 1].value.close };
+}
 describe('agentArtifacts v1', () => {
+  it('expires a partial verified resource at its deadline without further dispatch traffic', () => {
+    vi.useFakeTimers();
+    const f = partialTransfer(); expect(f.close).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(29999); expect(f.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1); expect(f.close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['Clear', 'request', 'lease', 'link', 'retained-link'] as const)('releases a partial buffer immediately when its owned %s fence rejects', kind => {
+    vi.useFakeTimers(); const f = partialTransfer();
+    let incoming = f.authority;
+    if (kind === 'Clear') f.store.clear();
+    if (kind === 'request') incoming = { ...incoming, current: () => { throw new Error('agent-artifact:retired'); } };
+    if (kind === 'lease') incoming = { ...incoming, leaseCurrent: () => { throw new Error('agent-artifact:retired'); } };
+    if (kind === 'link') incoming = { ...incoming, linkLive: () => false };
+    if (kind === 'retained-link') {
+      incoming = { ...incoming, linkLive: () => true }; f.authority.linkLive = () => false;
+    }
+    expect(() => f.host.dispatch('agent', 'artifact', 'data', { admission: f.admission, operation: { op: 'get', key: 'a' } }, incoming)).toThrow('retired');
+    expect(f.close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(30000); expect(f.close).toHaveBeenCalledTimes(1);
+  });
+  it('does not close or consume a transfer on foreign owner, route or admission mismatches', () => {
+    vi.useFakeTimers(); const f = partialTransfer();
+    const input = { admission: f.admission, transfer: f.transfer, entry: 0, offset: 2 };
+    const denied = () => { throw new Error('agent-artifact:retired'); };
+    expect(() => f.host.dispatch('agent', 'artifact', 'chunk', input, { ...f.authority, owner: 'foreign', current: denied })).toThrow('retired');
+    expect(() => f.host.dispatch('agent', 'foreign-artifact', 'chunk', input, { ...f.authority, current: denied })).toThrow('retired');
+    expect(() => f.host.dispatch('foreign-agent', 'artifact', 'chunk', input, f.authority)).toThrow('denied');
+    const other = (f.host.dispatch('agent', 'artifact', 'capabilities', {}, f.authority) as { admission: string }).admission;
+    expect(() => f.host.dispatch('agent', 'artifact', 'chunk', { ...input, admission: other }, f.authority)).toThrow('transfer');
+    expect(f.close).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(1);
+    const next = f.host.dispatch('agent', 'artifact', 'chunk', input, f.authority) as { bytes: string };
+    expect(Buffer.from(next.bytes, 'base64').toString()).toBe('ll'); expect(f.close).not.toHaveBeenCalled();
+    f.host.dispatch('agent', 'artifact', 'chunk', { ...input, offset: 4 }, f.authority);
+    expect(f.close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  });
+  it('releases every invalid retained admission in the owned Clear scope', () => {
+    vi.useFakeTimers(); const first = partialTransfer();
+    const admission = (first.host.dispatch('agent', 'artifact', 'capabilities', {}, first.authority) as { admission: string }).admission;
+    const second = partialTransfer({ ...first, admission });
+    expect(vi.getTimerCount()).toBe(2);
+    first.store.clear();
+    expect(() => first.host.dispatch('agent', 'artifact', 'data', { admission: first.admission, operation: { op: 'get', key: 'a' } }, first.authority)).toThrow('retired');
+    expect(first.close).toHaveBeenCalledTimes(1); expect(second.close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  });
+  it('cancels expiry timers and releases buffers on explicit host reset', () => {
+    vi.useFakeTimers(); const f = partialTransfer();
+    f.host.reset(); expect(f.close).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(30000); expect(f.close).toHaveBeenCalledTimes(1);
+  });
   it('fails closed for old peers and intersects all numeric caps', () => {
     for (const peer of [null, {}, { receivedArtifacts: { version: 1 } }, { ...AGENT_ARTIFACTS_CAPABILITY, version: 2 }]) expect(() => negotiateAgentArtifacts(peer)).toThrow();
     const caps = { ...CAPS, chunkBytes: CAPS.chunkBytes * 2, files: 12 };
@@ -54,6 +115,7 @@ describe('agentArtifacts v1', () => {
       store: (identity: AgentArtifactVersion) => stores[scopeIndex(identity.agentId, identity.artifactId)],
     } as unknown as AgentArtifactManager;
     const host = new AgentArtifactAnnexHost(manager), authority = { owner: `scoped-peer:${++fixtureSequence}`, current: () => {}, leaseCurrent: () => {}, linkLive: () => true };
+    hosts.push(host);
     const admissions = scopes.map(scope => (host.dispatch(scope.agent, scope.artifact, 'capabilities', {}, authority) as { admission: string }).admission);
     const a = scopes[0];
     const subscription = (host.dispatch(a.agent, a.artifact, 'subscribe', { admission: admissions[0], subscription: '', revision: 0 }, authority) as { subscription: string }).subscription;
