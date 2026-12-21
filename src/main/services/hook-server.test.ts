@@ -638,10 +638,10 @@ describe('hook-server', () => {
       const off = onAppEvent(event => events.push(event));
       const admission = vi.spyOn(installationDelivery, 'require');
       try {
-        if (change === 'absent') realRegistry.untrack('agent-1');
         if (change === 'unknown') admission.mockImplementation(() => { throw new Error(canary); });
         mockResolveOrchestrator.mockImplementationOnce(async () => {
           await Promise.resolve();
+          if (change === 'absent') realRegistry.untrack('agent-1');
           if (change === 'replaced') realRegistry.register('agent-1', { ...realRegistry.get('agent-1')! });
           if (change === 'nonce') realRegistry.get('agent-1')!.nonce = 'new';
           if (change === 'missing nonce') delete realRegistry.get('agent-1')!.nonce;
@@ -654,6 +654,37 @@ describe('hook-server', () => {
         expect([telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission].map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
         expect(events).toEqual([]);
         expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
+      } finally {
+        off();
+        admission.mockRestore();
+        telemetry.mockRestore();
+        decisions.mockRestore();
+      }
+    });
+
+    it.each(['pty', 'headless'] as const)('rejects a %s agent untracked before the POST before resolving its provider', async runtime => {
+      realRegistry.setRuntime('agent-1', runtime);
+      realRegistry.untrack('agent-1');
+      const canary = 'synthetic-untracked-hook-prompt';
+      const telemetry = vi.spyOn(signals, 'recordHookEvent');
+      const decisions = vi.spyOn(signals, 'recordPermission');
+      const admission = vi.spyOn(installationDelivery, 'require');
+      const events: AppEvent[] = [];
+      const off = onAppEvent(event => events.push(event));
+      try {
+        const response = await postToServerWithBody(port, '/hook/agent-1', {
+          hook_event_name: 'PermissionRequest', tool_input: { command: canary },
+        }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        // The native hook transport acknowledges ignored requests; nonce refusal has no decision body.
+        expect(response).toEqual({ status: 200, body: '' });
+        expect([mockResolveOrchestrator, admission, telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission]
+          .map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+        expect(events).toEqual([]);
+        expect(mockAppLog.mock.calls).toEqual([[
+          'core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', { meta: { agentId: 'agent-1' } },
+        ]]);
+        expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
+        expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(VALID_NONCE);
       } finally {
         off();
         admission.mockRestore();
