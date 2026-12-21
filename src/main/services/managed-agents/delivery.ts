@@ -154,6 +154,13 @@ async function resolveSetup(
   const renderInstructions = opts?.projectPath && agent
     ? (raw: string) => withCodexHelperNote(replaceManagedWildcards(raw, wildcardContextFor(opts.projectPath!, agent)), agent, targetProvider)
     : undefined;
+  const conventions = opts?.provider?.conventions;
+  const completeProjectionConventions = conventions && typeof conventions.configDir === 'string'
+    && typeof conventions.legacyInstructionsFile === 'string'
+    && (typeof conventions.skillsRoot === 'string' || typeof conventions.skillsDir === 'string');
+  if (opts?.provider && !completeProjectionConventions && plugins.length > 0) {
+    throw new ManagedStartRefused('plugin_projection_blocked', 'Managed plugin delivery requires complete provider projection conventions.');
+  }
   const plan = planManagedPluginProjection({
     standaloneBlocks: out.blocks,
     standaloneSkills: out.skills,
@@ -163,7 +170,7 @@ async function resolveSetup(
     target: {
       provider: targetProvider,
       runtime: resolveRuntimeMode(targetProvider, agent?.runtimeMode).mode,
-      ...(opts?.provider && {
+      ...(opts?.provider && completeProjectionConventions && {
         conventions: {
           instructionsFile: instructionsFileRel(opts.provider),
           skillsRoot: skillsFolderOf(opts.provider.conventions),

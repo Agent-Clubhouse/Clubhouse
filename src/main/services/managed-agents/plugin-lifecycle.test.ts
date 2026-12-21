@@ -32,7 +32,7 @@ let running: Set<string>;
 let readable: boolean;
 let generation: number;
 let assignmentsFail: boolean;
-let changed: ReturnType<typeof vi.fn>;
+let changed: () => void;
 let pluginId: string;
 let original: ManagedPluginPayload;
 
@@ -41,9 +41,9 @@ beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-lifecycle-'));
   catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
   const core = builtinParts().find(part => part.id === CLUBHOUSE_MCP_PART_ID)!;
-  await user(() => installBuiltinAsset(catalog, { assetId: core.id, kind: core.kind, name: core.name, builtinId: core.id, expectedRevision: 0, payload: core.payload }));
+  await withSettingsSurface('system', undefined, () => installBuiltinAsset(catalog, { assetId: core.id, kind: core.kind, name: core.name, builtinId: core.id, expectedRevision: 0, payload: core.payload }));
   state = createManagedStateStore(path.join(root, 'managed'));
-  agents = []; running = new Set(); readable = true; generation = 0; assignmentsFail = false; changed = vi.fn();
+  agents = []; running = new Set(); readable = true; generation = 0; assignmentsFail = false; changed = vi.fn<() => void>();
   service = createManagedAgentsService({ catalog, state,
     listProjects: async () => [{ id: 'project', path: root, name: 'Project' }],
     listProjectsChecked: async () => ({ readable, projects: [{ id: 'project', path: root, name: 'Project' }] }),
@@ -59,7 +59,7 @@ beforeEach(async () => {
     isRunning: id => running.has(id), resolveProvider: async (_project, provider) => provider,
     onChanged: changed,
   });
-  const child = await user(() => catalog.createAsset({ kind: 'rule', name: 'Style', payload: { content: 'Old style', activation: 'always', originalTrigger: null } }));
+  const child = await user(() => catalog.createAsset({ kind: 'rule', name: 'Style', payload: { content: 'Old style', sourceLocation: 'style.md', activation: 'always', originalTrigger: null } }));
   const payload = await catalog.readRevision(child.id, 1);
   const entry = await user(() => catalog.createPluginBundle({ name: 'Shared', children: [], plugin: {
     schemaVersion: 1, description: '', scope: { kind: 'app' }, bundleSha256: canonicalHash('original'),
@@ -78,7 +78,7 @@ function addAgent(id: string, provider: string = BUILTIN_PROVIDER_IDS[0], templa
   agents.push(agent); return agent;
 }
 async function updated(content = 'New style'): Promise<ManagedPluginPayload> {
-  const rule = await user(() => catalog.createAsset({ kind: 'rule', name: 'Changed style', payload: { content, activation: 'always', originalTrigger: null } }));
+  const rule = await user(() => catalog.createAsset({ kind: 'rule', name: 'Changed style', payload: { content, sourceLocation: 'style.md', activation: 'always', originalTrigger: null } }));
   const payload = await catalog.readRevision(rule.id, 1);
   return { ...original, bundleSha256: canonicalHash(content), inventoryFiles: [{ path: 'style.md', content }],
     constituents: [{ key: 'style', kind: 'rule', assetId: rule.id, revision: 1, sha256: canonicalHash(payload) }] };
@@ -286,7 +286,7 @@ describe('shared managed plugin lifecycle', () => {
 
   it('keeps scoped rules inert and requires an explicit exclusion after an update', async () => {
     addAgent('consumer');
-    const rule = await user(() => catalog.createAsset({ kind: 'rule', name: 'Scoped', payload: { content: 'Scoped guard', activation: 'manual', originalTrigger: null } }));
+    const rule = await user(() => catalog.createAsset({ kind: 'rule', name: 'Scoped', payload: { content: 'Scoped guard', sourceLocation: 'style.md', activation: 'manual', originalTrigger: null } }));
     const payload = await catalog.readRevision(rule.id, 1);
     const preview = await service.previewPluginImpact(pluginId, { operation: 'update', payload: { ...original, constituents: [
       { key: 'style', kind: 'rule', assetId: rule.id, revision: 1, sha256: canonicalHash(payload) },
@@ -330,7 +330,7 @@ describe('shared managed plugin lifecycle', () => {
     const bundleRoot = path.join(root, 'source'); fs.mkdirSync(bundleRoot);
     const manifestPath = path.join(bundleRoot, 'plugin.json');
     const manifest = { schemaVersion: 1, id: 'fixture', name: 'Fixture', description: '', constituents: [
-      { key: 'style', kind: 'rule', payload: { content: 'Reimported style', activation: 'always', originalTrigger: null } },
+      { key: 'style', kind: 'rule', payload: { content: 'Reimported style', sourceLocation: 'plugin.json', activation: 'always', originalTrigger: null } },
     ] };
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
     fs.writeFileSync(path.join(bundleRoot, 'support.txt'), 'Original support bytes');
@@ -356,7 +356,7 @@ describe('shared managed plugin lifecycle', () => {
     addAgent('consumer');
     const bundleRoot = path.join(root, 'source'); fs.mkdirSync(bundleRoot);
     const manifest = { schemaVersion: 1, id: 'fixture', name: 'Fixture', description: '', constituents: [
-      { key: 'style', kind: 'rule', payload: { content: 'Reimported style', activation: 'always', originalTrigger: null } },
+      { key: 'style', kind: 'rule', payload: { content: 'Reimported style', sourceLocation: 'plugin.json', activation: 'always', originalTrigger: null } },
     ] };
     fs.writeFileSync(path.join(bundleRoot, 'plugin.json'), JSON.stringify(manifest));
     // A registered picker source confines the complete bundle before the lifecycle sees it.

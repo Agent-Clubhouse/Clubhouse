@@ -273,7 +273,7 @@ export async function previewAgentProvider(projectPath: string, agentId: string,
   }
   return {
     agentId, savedProvider: current.id, activeProvider, provider: providerId, state, expectedState,
-    ...(managedPlan && { compatibility: managedPlan.compatibility, sourceCompatibility: managedPlan.sourceCompatibility, carryOver: managedPlan.carryOver, preconditionDigest: expectedState }),
+    ...(managedPlan && { compatibility: managedPlan.compatibility, sourceCompatibility: managedPlan.sourceCompatibility, carryOver: managedPlan.carryOver }),
     available: availability.available, availabilityMeaning: 'local_cli_only' as const,
     instructions, instructionScope: intent && config.managed ? 'managed_composition' as const : 'native_primary_only' as const, targetRuntime: mode.mode, blocked, canSave: blocked === null,
     historyRetained: true, contextTransferred: false,

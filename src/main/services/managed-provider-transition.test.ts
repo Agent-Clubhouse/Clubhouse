@@ -168,7 +168,7 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('managed native 
     state.pluginBundle = { id: 'bundle', name: 'Bundle', revision: 1, payload: { schemaVersion: 1, description: '', scope: { kind: 'app' },
       bundleSha256: 'b'.repeat(64), inventoryFiles: [], constituents: [pin],
       provenance: { format: 'clubhouse', importerVersion: 1, sourceKey: 'fixture', manifestSha256: 'a'.repeat(64), sourceSnapshotSha256: 'd'.repeat(64) } },
-      children: [{ constituent: pin, kind: 'rule', name: 'Style', payload: { activation: 'always', content: 'Guard', originalTrigger: null } }] };
+      children: [{ constituent: pin, kind: 'rule', name: 'Style', payload: { activation: 'always', content: 'Guard', sourceLocation: 'style.md', originalTrigger: null } }] };
     agent.orchestrator = from;
     agent.managed!.plugins = [{ id: 'bundle', enabled: true, excludedConstituents: [] }];
     for (const id of ['bundle', 'pinned-rule']) {

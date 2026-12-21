@@ -1757,6 +1757,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         if (!agent?.managed || agent.managed.templateId !== id) continue;
         const { changes, before } = plan.forAgent(agent, target.projectPath);
         const applicable = changes.filter(change => pushApplies(change, agent, changes, next.settings, label, target.projectPath));
+        if (!applicable.some(change => change.kind === 'setting' && change.key === 'plugins')) continue;
         let projected = { ...agent.managed };
         for (const change of applicable) {
           if (change.kind === 'add') {
