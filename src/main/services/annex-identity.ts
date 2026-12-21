@@ -14,6 +14,8 @@ import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
 import { renameSyncWithRetry } from './atomic-rename-retry';
+import { readStateFileSync, readStateFileWithBackupSync, writeStateFileWithBackupSync } from '../util/state-file-backup';
+import type { StateFileRead } from '../util/state-file-backup';
 import { recordIdentityRegenerated } from '../telemetry/annex-telemetry';
 
 /** Set when deleteIdentity removed a real identity, so the next one counts as a regeneration. */
@@ -117,6 +119,10 @@ export function publishAnnexConfig(filePath: string, body: string, requireDirect
       }
     }
   }
+  syncAnnexDirectory(filePath, requireDirectorySync);
+}
+
+function syncAnnexDirectory(filePath: string, requireDirectorySync: boolean): void {
   // Rename committed the bytes. A directory-sync error must not make callers
   // believe the old value is still live; report reduced crash durability instead.
   if (process.platform !== 'win32') {
@@ -131,25 +137,46 @@ export function publishAnnexConfig(filePath: string, body: string, requireDirect
   }
 }
 
-export function readAnnexConfig<T>(filePath: string, valid: (value: unknown) => value is T): T | null {
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+function annexConfigParser<T>(filePath: string, valid: (value: unknown) => value is T): (raw: string) => T {
+  return (raw) => {
+    const parsed: unknown = JSON.parse(raw);
     if (valid(parsed)) return parsed;
     appLog('core:annex', 'warn', 'Annex configuration is invalid', { meta: { filePath } });
-  } catch (error) {
-    // telemetry-exempt: missing is normal; unreadable/corrupt state is logged here and recovery is attempted by the caller.
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      appLog('core:annex', 'error', 'Annex configuration is corrupted or unreadable', { meta: { filePath, error: String(error) } });
-    }
+    throw new InvalidAnnexConfig();
+  };
+}
+
+class InvalidAnnexConfig extends Error {}
+
+function reportAnnexRead<T>(filePath: string, result: StateFileRead<T>): T | null {
+  if (result.state === 'good') return result.value;
+  // telemetry-exempt: missing is normal and schema failures already have a warning.
+  if (result.state !== 'missing' && !(result.error instanceof InvalidAnnexConfig)) {
+    appLog('core:annex', 'error', 'Annex configuration is corrupted or unreadable', { meta: { filePath, error: String(result.error) } });
   }
   return null;
 }
 
+export function readAnnexConfig<T>(filePath: string, valid: (value: unknown) => value is T): T | null {
+  return reportAnnexRead(filePath, readStateFileSync(filePath, { parse: annexConfigParser(filePath, valid) }));
+}
+
 function saveIdentity(identity: AnnexIdentity): void {
   const filePath = getIdentityPath();
+  const backupPath = `${filePath}.bak`;
   const prior = readAnnexConfig(filePath, isValidAnnexIdentity);
-  publishAnnexConfig(`${filePath}.bak`, JSON.stringify(prior ?? identity, null, 2), true);
-  publishAnnexConfig(filePath, JSON.stringify(identity, null, 2));
+  // Never replace a valid backup with corrupt primary bytes or a fresh identity.
+  const preserve = !prior && readAnnexConfig(backupPath, isValidAnnexIdentity);
+  const mode = (file: string): number => fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
+  writeStateFileWithBackupSync(filePath, JSON.stringify(identity, null, 2), {
+    backupPath,
+    backup: preserve ? { kind: 'preserve' } : { kind: 'body', body: JSON.stringify(prior ?? identity, null, 2) },
+    mode: mode(filePath),
+    backupMode: mode(backupPath),
+    backupOptions: { syncDirectory: true },
+    // Primary publication remains successful even when directory fsync fails.
+    options: { onRenamed: () => syncAnnexDirectory(filePath, false) },
+  });
   recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
 }
 
@@ -175,9 +202,15 @@ function isValidAnnexIdentity(value: unknown): value is AnnexIdentity {
 /** Restore the exact saved identity before making it visible to caches. */
 function loadIdentity(): { status: 'missing' | 'corrupt' | 'valid'; identity: AnnexIdentity | null } {
   const filePath = getIdentityPath();
-  let identity = readAnnexConfig(filePath, isValidAnnexIdentity);
-  if (!identity) {
-    identity = readAnnexConfig(`${filePath}.bak`, isValidAnnexIdentity);
+  const backupPath = `${filePath}.bak`;
+  const result = readStateFileWithBackupSync(filePath, {
+    backupPath,
+    primary: { parse: annexConfigParser(filePath, isValidAnnexIdentity) },
+    backup: { parse: annexConfigParser(backupPath, isValidAnnexIdentity) },
+  });
+  let identity = reportAnnexRead(filePath, result.primary);
+  if (result.backup) {
+    identity = reportAnnexRead(backupPath, result.backup);
     if (identity) {
       publishAnnexConfig(filePath, JSON.stringify(identity, null, 2));
       appLog('core:annex', 'warn', 'Recovered Annex identity from last-valid backup');

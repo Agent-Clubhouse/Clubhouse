@@ -5,7 +5,7 @@ import * as os from 'os';
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
-  return { ...actual, chmodSync: vi.fn(actual.chmodSync) };
+  return { ...actual, chmodSync: vi.fn(actual.chmodSync), renameSync: vi.fn(actual.renameSync) };
 });
 
 // Mock electron before importing module
@@ -211,6 +211,33 @@ describe('annex-identity', () => {
       expect(fs.readdirSync(tmpDir)).toEqual(['annex-identity.json.bak']);
       vi.restoreAllMocks();
       expect(getOrCreateIdentity()).toEqual(backup);
+    });
+
+    it('regenerates when both saved copies are corrupt', () => {
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const previous = getOrCreateIdentity();
+      fs.writeFileSync(file, '{broken');
+      fs.writeFileSync(`${file}.bak`, '{}');
+      resetForTests();
+      const replacement = getOrCreateIdentity();
+      expect(replacement.publicKey).not.toBe(previous.publicKey);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(replacement);
+      expect(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'))).toEqual(replacement);
+      expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Your device identity was reset - re-pair your devices');
+    });
+
+    it('aborts primary publication when backup publication fails', () => {
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const rename = vi.mocked(fs.renameSync);
+      rename.mockImplementationOnce(() => { throw new Error('backup interrupted'); });
+      try {
+        expect(() => getOrCreateIdentity()).toThrow('backup interrupted');
+        expect(fs.existsSync(file)).toBe(false);
+        expect(fs.existsSync(`${file}.bak`)).toBe(false);
+        expect(peekStatusFingerprint()).toBeNull();
+      } finally {
+        rename.mockReset();
+      }
     });
 
     it('preserves an existing primary mode when restoring its last valid copy', () => {
