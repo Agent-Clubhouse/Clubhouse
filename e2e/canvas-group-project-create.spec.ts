@@ -8,7 +8,7 @@ import { test, expect, _electron as electron, type Page } from '@playwright/test
 import * as fs from 'fs';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertRunLayout, clickExplorerTab } from './smoke-helpers';
+import { addProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
 import { isNewLayout } from './layout';
 
 const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-group-project');
@@ -20,13 +20,13 @@ let window: Page;
 let userDataDir: string | undefined;
 
 async function navigateToCanvas(page: Page): Promise<void> {
-  // On the new layout the tab is in the title bar or its More menu, which
-  // clickExplorerTab opens when it has to.
+  // Chrome uses the Canvas left-nav hub; Classic retains its explorer tab.
   if (!(await isNewLayout(page))) {
     await expect(page.locator('[data-testid="explorer-tab-plugin:canvas"]')).toBeVisible({ timeout: 10_000 });
   }
   // On classic, addProject leaves the pointer on the rail, whose hover flyout covers the tab.
-  await clickExplorerTab(electronApp, page, 'explorer-tab-plugin:canvas');
+  if (await isNewLayout(page)) await openProjectCanvas(page);
+  else await clickExplorerTab(electronApp, page, 'explorer-tab-plugin:canvas');
   await expect(page.locator('[data-testid="canvas-panel"]')).toBeVisible({ timeout: 10_000 });
 }
 

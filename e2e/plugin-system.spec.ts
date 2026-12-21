@@ -7,9 +7,8 @@
  * parallel E2E test files.
  *
  * Runs on the new layout, and on classic in the Classic layout E2E job
- * (#2843). Project plugin tabs are explorer rail tabs on classic and title
- * bar tabs on the new layout, where a tab that doesn't fit is in the More
- * menu and has no element until that menu opens. The plugin settings page
+ * (#2843). Classic retains explorer tabs. Chrome uses the Canvas left-nav
+ * hub and per-agent panel rail. The plugin settings page
  * and the marketplace dialog are the same components on both.
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
@@ -23,6 +22,8 @@ import {
   assertNotBlankScreen,
   assertRunLayout,
   clickExplorerTab,
+  ensurePanelAgent,
+  expectProjectSurfaceActive,
   closeSettings,
   openSettings,
   openSettingsPage,
@@ -213,30 +214,22 @@ async function redirectMarketplaceFetch(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Assert a project tab is there, and has `label` when given. Classic shows
- * every tab in the explorer rail. The new layout shows it in the title bar or
- * in the More menu, which this opens when needed and closes again after.
- */
+/** Built-in project navigation uses Classic tabs or Chrome's left nav and rail. */
 async function expectProjectTab(tabId: string, label?: string) {
-  const tab = window.getByTestId(`explorer-tab-${tabId}`);
   if (!(await isNewLayout(window))) {
+    const tab = window.getByTestId(`explorer-tab-${tabId}`);
     await expect(tab).toBeVisible({ timeout: 10_000 });
     if (label) await expect(tab).toContainText(label);
     return;
   }
-  const more = window.getByTestId('title-more');
-  const moreOpen = async () => (await more.isVisible()) && (await more.getAttribute('aria-expanded')) === 'true';
-  // Tabs that finish loading later can push this one into More, so look and open together.
-  await expect(async () => {
-    if (!(await tab.isVisible()) && (await more.isVisible()) && !(await moreOpen())) await more.click({ timeout: 2_000 });
-    await expect(tab).toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  if (label) await expect(tab).toContainText(label);
-  if (await moreOpen()) await more.click();
+  await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+  if (tabId === 'plugin:canvas') { await expect(window.getByTestId('app-row-canvas')).toBeVisible(); return; }
+  await ensurePanelAgent(window);
+  const name = label ?? (tabId === 'plugin:files' ? 'Files' : 'Terminal');
+  await expect(window.getByTestId('agent-panel-rail').getByRole('button', { name, exact: true })).toBeVisible();
 }
 
-/** Click a project tab by test id (the rail's on classic, the title bar's on the new layout). */
+/** Follow each layout's navigation to the requested surface. */
 async function clickTab(testId: string) {
   await clickExplorerTab(electronApp, window, testId);
 }
@@ -324,7 +317,7 @@ test.describe('Built-in Plugin Loading', () => {
         return {
           pluginIds: Object.keys(store.plugins),
           plugins: Object.fromEntries(
-            Object.entries(store.plugins).map(([id, entry]: [string, any]) => [
+            Object.entries(store.plugins).map(([id, entry]: [string, { status: string; source: string; manifest?: { scope?: string } }]) => [
               id,
               { status: entry.status, source: entry.source, scope: entry.manifest?.scope },
             ]),
@@ -378,13 +371,10 @@ test.describe('Built-in Plugin Loading', () => {
     await expectProjectTab('plugin:files', 'Files');
   });
 
-  // The selected tab always stays in the new layout's title bar row, so after a
-  // click it has data-active there even when it came from the More menu.
   test('clicking Canvas tab activates it and renders content', async () => {
     await clickTab('explorer-tab-plugin:canvas');
 
-    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
-    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:canvas');
 
     // Canvas plugin should render its content view (not blank screen)
     await assertNotBlankScreen(window);
@@ -393,8 +383,7 @@ test.describe('Built-in Plugin Loading', () => {
   test('clicking Files tab activates it and renders content', async () => {
     await clickTab('explorer-tab-plugin:files');
 
-    const filesTab = window.locator('[data-testid="explorer-tab-plugin:files"]');
-    await expect(filesTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:files');
 
     await assertNotBlankScreen(window);
   });
@@ -402,8 +391,7 @@ test.describe('Built-in Plugin Loading', () => {
   test('clicking Terminal tab activates it and renders content', async () => {
     await clickTab('explorer-tab-plugin:terminal');
 
-    const terminalTab = window.locator('[data-testid="explorer-tab-plugin:terminal"]');
-    await expect(terminalTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:terminal');
 
     await assertNotBlankScreen(window);
   });
@@ -411,13 +399,11 @@ test.describe('Built-in Plugin Loading', () => {
   test('clicking Agents (core) tab deactivates plugin tabs', async () => {
     await clickTab('explorer-tab-agents');
 
-    const agentsTab = window.locator('[data-testid="explorer-tab-agents"]');
-    await expect(agentsTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'agents');
 
     if (await isNewLayout(window)) {
-      // Plugin tabs may be in the More menu, whose items carry no data-active,
-      // so check that Agents is the only active tab in the row.
-      await expect(window.locator('[data-testid^="explorer-tab-"][data-active="true"]')).toHaveCount(1, { timeout: 3_000 });
+      await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+      await expect(window.getByTestId('agent-panel')).toBeHidden();
       return;
     }
 
@@ -447,8 +433,8 @@ test.describe('Built-in Plugin Loading', () => {
     }
 
     // After rapid switching, the final tab (Files) should be active and mounted
-    await expect(window.getByTestId('explorer-tab-plugin:files')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    await expect(window.getByTestId('files-more-btn')).toBeVisible({ timeout: 10_000 });
+    await expectProjectSurfaceActive(window, 'plugin:files');
+    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
   });
 });
@@ -834,22 +820,27 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:canvas');
-    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
     const canvasPanel = window.getByTestId('canvas-panel');
-    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:canvas');
     await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 
     // Switch to project-b (defaults to Agents tab; Canvas panel unmounts)
     await selectProject(window, 'project-b');
     await assertActiveProject(window, 'project-b');
-    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'agents');
     await expect(canvasPanel).toBeHidden({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
     // Switch back to project-plugins — Canvas tab and panel should restore
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
-    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    if (await isNewLayout(window)) {
+      await expectProjectSurfaceActive(window, 'agents');
+      await expect(canvasPanel).toBeHidden();
+      await assertNotBlankScreen(window);
+      return;
+    }
+    await expectProjectSurfaceActive(window, 'plugin:canvas');
     await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
   });
@@ -859,22 +850,22 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:terminal');
-    const termTab = window.locator('[data-testid="explorer-tab-plugin:terminal"]');
-    const termPanel = window.getByTestId('terminal-main-panel');
-    await expect(termTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    const termPanel = window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-terminal' : 'terminal-main-panel');
+    await expectProjectSurfaceActive(window, 'plugin:terminal');
     await expect(termPanel).toBeVisible({ timeout: 10_000 });
 
     // Switch to project-b (defaults to Agents tab; Terminal panel unmounts)
     await selectProject(window, 'project-b');
     await assertActiveProject(window, 'project-b');
-    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'agents');
     await expect(termPanel).toBeHidden({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
     // Switch back to project-plugins — Terminal tab and panel should restore
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
-    await expect(termTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    if (await isNewLayout(window)) await ensurePanelAgent(window);
+    await expectProjectSurfaceActive(window, 'plugin:terminal');
     await expect(termPanel).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
   });
@@ -884,9 +875,8 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     await selectProject(window, 'project-plugins');
     await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:canvas');
-    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
     const canvasPanel = window.getByTestId('canvas-panel');
-    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:canvas');
     await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 
     // The sidebar buttons: rail icons on classic, tree rows on the new layout,
@@ -905,8 +895,13 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
     // no DOM event signals all superseded/final async switch effects have settled.
     await window.waitForTimeout(2_000);
     await assertActiveProject(window, 'project-plugins');
-    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
+    if (await isNewLayout(window)) {
+      await expectProjectSurfaceActive(window, 'agents');
+      await expect(canvasPanel).toBeHidden();
+    } else {
+      await expectProjectSurfaceActive(window, 'plugin:canvas');
+      await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
+    }
     await assertNotBlankScreen(window);
   });
 });
@@ -932,20 +927,20 @@ test.describe('Plugin System Console Errors (Part F)', () => {
 
     // Navigate through plugin tabs, waiting for each view to mount and run effects
     await clickTab('explorer-tab-plugin:canvas');
-    await expect(window.getByTestId('explorer-tab-plugin:canvas')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'plugin:canvas');
     await expect(window.getByTestId('canvas-panel')).toBeVisible({ timeout: 10_000 });
 
     await clickTab('explorer-tab-plugin:terminal');
-    await expect(window.getByTestId('explorer-tab-plugin:terminal')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    await expect(window.getByTestId('terminal-main-panel')).toBeVisible({ timeout: 10_000 });
+    await expectProjectSurfaceActive(window, 'plugin:terminal');
+    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-terminal' : 'terminal-main-panel')).toBeVisible({ timeout: 10_000 });
 
     await clickTab('explorer-tab-plugin:files');
-    await expect(window.getByTestId('explorer-tab-plugin:files')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    await expect(window.getByTestId('files-more-btn')).toBeVisible({ timeout: 10_000 });
+    await expectProjectSurfaceActive(window, 'plugin:files');
+    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeVisible({ timeout: 10_000 });
 
     await clickTab('explorer-tab-agents');
-    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-    await expect(window.getByTestId('files-more-btn')).toBeHidden({ timeout: 5_000 });
+    await expectProjectSurfaceActive(window, 'agents');
+    await expect(window.getByTestId(await isNewLayout(window) ? 'agent-panel-surface-files' : 'files-more-btn')).toBeHidden({ timeout: 5_000 });
 
     // Open and close marketplace
     await openSettings(window);

@@ -1,8 +1,10 @@
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { isRetiredTitleTab } from './retiredTitleTabs';
+import { usePluginStore } from '../plugins/plugin-store';
 import { CanvasHubView } from './CanvasHubView';
 import { CANVAS_HUB_VIEW_ID } from './coreAppItems';
 import { useDispatcherRestore } from '../features/dispatcher/useDispatcherRestore';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { useRemoteProjectStore, parseNamespacedId } from '../stores/remoteProjectStore';
@@ -81,12 +83,16 @@ export function ChromeBody() {
   const panelScope = useAgentPanelScope();
   const tabProjectId = useProjectStore(s => s.activeProjectId);
   const legacyTabs = useLegacyPluginTabs(tabProjectId);
-  // Follow-up (#5994): migrate saved title-bar routes only when their replacement surfaces land.
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projectsError = useProjectStore((s) => s.projectsError);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const explorerTab = useUIStore((s) => s.explorerTab);
+  const previousExplorerTab = useUIStore(s => s.previousExplorerTab);
+  const canvasNavigation = useUIStore(s => s.canvasNavigation);
+  const plugins = usePluginStore(s => s.plugins);
+  const retiredTitleTab = isRetiredTitleTab(explorerTab, plugins, canvasNavigation);
+  useLayoutEffect(() => useUIStore.getState().normalizeChromeTabs(), [explorerTab, previousExplorerTab, canvasNavigation, plugins]);
   const activeHostId = useUIStore((s) => s.activeHostId);
   const sidebarWidth = useChromeStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useChromeStore((s) => s.sidebarCollapsed);
@@ -205,6 +211,8 @@ export function ChromeBody() {
   }, [page, explorerTab, mode]);
 
   const content = useMemo(() => {
+    // Recover before painting, without mounting a retired plugin view even for one commit.
+    if (retiredTitleTab) return null;
     if (tourOpen) return <WelcomeTour />;
     if (showNewAgent && newAgent) return <NewAgentPage key={newAgent.seq} request={newAgent} />;
     // The settings navigator is in the sidebar; the pane shows the selected page.
@@ -223,9 +231,9 @@ export function ChromeBody() {
       return firstRun ? <FirstRun /> : null;
     }
     if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
-    // A tab's own list lives in the sidebar (spec §4.6), so the pane is just the tab's content.
+    // Agent chat and deliberate project Canvas navigation use the existing content host.
     return <MainContentView />;
-  }, [legacyTabs, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
+  }, [retiredTitleTab, legacyTabs, explorerTab, tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 
 
   return (

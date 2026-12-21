@@ -408,7 +408,7 @@ export const AgentRow = React.memo(function AgentRow({
           projectPath={projectPath}
           anchor={card}
           actions={actions}
-          onOpenTerminal={onOpenTerminal ? () => { setCard(null); onOpenTerminal(agent); reportChromeFeature('hover_card_action'); } : undefined}
+          onOpenTerminal={onOpenTerminal && agent.kind === 'durable' ? () => { setCard(null); onOpenTerminal(agent); reportChromeFeature('hover_card_action'); } : undefined}
           onAction={(action) => run(action, 'card')}
           onMouseEnter={keepOpen}
           onMouseLeave={scheduleClose}

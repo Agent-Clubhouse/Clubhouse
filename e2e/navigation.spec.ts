@@ -131,8 +131,8 @@ test.describe('Explorer Tabs', () => {
 
     await expectTitle('Agents');
     if (await isNewLayout(window)) {
-      // The active tab always stays in the title bar's row, never in More.
-      await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('aria-selected', 'true');
+      await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+      await expect(window.getByTestId('project-tree')).toBeVisible();
     }
   });
 
@@ -251,33 +251,22 @@ test.describe('Per-Project Tab Persistence', () => {
     await expectTitle('Agents');
   });
 
-  test('new layout: closing Settings returns to the project\'s tab', async () => {
-    test.skip(!(await isNewLayout(window)), 'The new layout\'s path back from Settings; classic clicks a rail project instead.');
-    const filesTab = window.getByTestId('explorer-tab-plugin:files');
-    const agentsTab = window.getByTestId('explorer-tab-agents');
-
-    // project-a on a tab other than Agents, so returning to it means something.
+  test('new layout: closing Settings returns to agent chat and its panel', async () => {
+    test.skip(!(await isNewLayout(window)), 'Chrome panel return path; Classic tab restoration is covered above.');
     await selectProject(window, 'project-a');
     await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:files');
-    await expect(filesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
-
+    await expect(window.getByTestId('agent-panel-surface-files')).toBeVisible();
     await window.getByTestId('nav-settings').click();
-    await expect(window.getByTestId('settings-nav')).toBeVisible({ timeout: 10_000 });
-    await expectTitle('Settings');
-
-    // Settings didn't replace the tab: closing it brings Files back, on project-a.
+    await expect(window.getByTestId('settings-nav')).toBeVisible();
+    await expect(window.getByTestId('agent-panel-rail')).toHaveCount(0);
     await window.getByTestId('nav-settings').click();
-    await expect(window.getByTestId('settings-nav')).toBeHidden({ timeout: 10_000 });
-    await expect(filesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
-    await expectTitleNot('Settings');
-
-    // The sidebar's tree is reached through Agents; later tests expect it.
+    await expect(window.getByTestId('settings-nav')).toBeHidden();
+    await expect(window.getByTestId('agent-panel-surface-files')).toBeVisible();
     await clickExplorerTab(electronApp, window, 'explorer-tab-agents');
-    await expect(agentsTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
-    await assertActiveProject(window, 'project-a');
+    await expect(window.getByTestId('agent-panel')).toBeHidden();
+    await expect(window.getByTestId('project-tree')).toBeVisible();
     await selectProject(window, 'project-b');
     await assertActiveProject(window, 'project-b');
-    await expect(agentsTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
   });
 });
 

@@ -27,7 +27,6 @@ beforeEach(() => {
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'Clubhouse', path: '/ch' }] as never, activeProjectId: 'p1' });
   useAgentStore.setState({ agents: {}, activeAgentId: null });
   usePluginStore.setState({ plugins: { files: { manifest: { id: 'files', contributes: { tab: { label: 'Files' } } } } } as never, projectEnabled: { p1: ['files'] } });
-  useChromeStore.setState({ titleTabs: [{ id: 'agents' }, { id: 'plugin:files' }] });
   useAnnexClientStore.setState({
     satellites: [{ id: 's1', alias: 'Studio', state: 'connected', fingerprint: 'fp', icon: '', color: 'blue', host: 'h', mainPort: 1, pairingPort: 2, snapshot: null, lastError: null }],
   });
@@ -87,15 +86,10 @@ describe('palette in the new shell', () => {
     expect(useChromeStore.getState().newAgent?.kind).toBe('durable');
   });
 
-  it('shows the ⌘N tab shortcut on tab commands', () => {
+  it('has no retired title-tab commands or tab shortcut on Agents', () => {
     const list = items();
-    expect(list.find((i) => i.id === 'nav:agents')?.shortcut).toBeTruthy();
-    expect(list.find((i) => i.id === 'nav:plugin:files')?.shortcut).toBeTruthy();
-  });
-
-  it('shows no shortcut on a disabled tab', () => {
-    useChromeStore.setState({ titleTabs: [{ id: 'agents' }, { id: 'plugin:files', disabled: true }] });
-    expect(items().find((i) => i.id === 'nav:plugin:files')?.shortcut).toBeUndefined();
+    expect(list.find(item => item.id === 'nav:agents')?.shortcut).toBeUndefined();
+    expect(list.find(item => item.id === 'nav:plugin:files')).toBeUndefined();
   });
 
   it('opens the Group Projects hub, and each group by its stable id with scope and host', () => {

@@ -4,7 +4,6 @@ import { buildShortcuts, CHROME_SHORTCUTS, LEGACY_SHORTCUTS, useKeyboardShortcut
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { useQuickPromptStore } from './quickPromptStore';
 import { useChromeFlagStore } from './chromeFlag';
-import { useChromeStore } from './chromeStore';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
@@ -18,7 +17,6 @@ beforeEach(() => {
   }, { resolveCollisions: true }), editingId: null });
   useProjectStore.setState({ activeProjectId: 'p' });
   useUIStore.setState({ explorerTab: 'agents' });
-  useChromeStore.setState({ titleTabs: [{ id: 'agents' }, { id: 'plugin:files' }, { id: 'plugin:git' }, { id: 'plugin:canvas' }] });
   useAgentPanelStore.setState({ panels: {}, activeScope: scope });
   useCommandPaletteStore.setState({ isOpen: false });
   useQuickPromptStore.setState({ open: false });
@@ -40,16 +38,31 @@ describe('panel shortcuts through the configurable dispatcher', () => {
     press('p', true);
     expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'files' });
   });
-  it('keeps number shortcuts on project tabs while panel surface defaults are unassigned', () => {
+  it('uses all five default number slots and closes the active surface', () => {
     useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}, { resolveCollisions: true }) });
-    press('4');
-    expect(useUIStore.getState().explorerTab).toBe('plugin:canvas');
-    expect(useAgentPanelStore.getState().panels).toEqual({});
-    press('1');
+    for (const [index, surface] of ['files', 'changes', 'terminal', 'browser', 'artifacts'].entries()) {
+      press(String(index + 1));
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface });
+      press(String(index + 1));
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: false, surface });
+    }
     expect(useUIStore.getState().explorerTab).toBe('agents');
-    expect(useKeyboardShortcutsStore.getState().shortcuts['panel-surface-4'].currentBinding).toBe('');
     press('\\');
-    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'files' });
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'artifacts' });
+  });
+  it('keeps Dispatcher slots fixed and makes hidden rails safe no-ops', () => {
+    useKeyboardShortcutsStore.setState({ shortcuts: buildShortcuts(CHROME_SHORTCUTS, {}, { resolveCollisions: true }) });
+    const dispatcher = { ...scope, allowedSurfaces: ['browser', 'artifacts'] as const };
+    useAgentPanelStore.setState({ activeScope: dispatcher });
+    for (const key of ['1', '2', '3']) press(key);
+    expect(useAgentPanelStore.getState().panels).toEqual({});
+    press('4');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'browser' });
+    press('5');
+    expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)]).toMatchObject({ open: true, surface: 'artifacts' });
+    useAgentPanelStore.setState({ panels: {}, activeScope: null });
+    for (const key of ['1', '2', '3', '4', '5', '\\']) press(key);
+    expect(useAgentPanelStore.getState().panels).toEqual({});
   });
   it('leaves panel actions unavailable off an agent, while recording, or under Quick Prompt', () => {
     useAgentPanelStore.getState().setActiveScope(null);

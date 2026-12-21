@@ -10,7 +10,7 @@
  *
  * Runs on the new layout, and on classic in the Classic layout E2E job
  * (#2843). Only opening the file differs: on the new layout the Files tab's
- * tree takes over the sidebar. The editor and its find widget are shared.
+ * tree lives inside the agent's panel. The editor and its find widget are shared.
  *
  * NOTE: Cmd+H is intercepted by macOS to hide the app, so replace mode
  * is tested via Cmd+Option+F and the Toggle Replace button instead.
@@ -144,18 +144,15 @@ test.afterAll(async () => {
 test.describe('Find Widget Activation', () => {
   test('navigate to Files tab and open sample.ts in editor', async () => {
     await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:files');
-    // The active tab is in the title bar's row on the new layout, never in More.
-    const filesTab = window.locator('[data-testid="explorer-tab-plugin:files"]');
-    await expect(filesTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
-
-    // The Files tree: the accessory column on classic. On the new layout it
-    // takes over the sidebar in place of the project tree.
+    const chrome = await isNewLayout(window);
     let fileTree = window.locator('[role="tree"]');
-    if (await isNewLayout(window)) {
-      await expect(window.getByTestId('project-tree')).toBeHidden({ timeout: 10_000 });
-      fileTree = window.getByTestId('sidebar-list').locator('[role="tree"]');
+    if (chrome) {
+      await expect(window.getByTestId('project-tree')).toBeVisible();
+      await expect(window.getByTestId('chrome-title-bar').locator('[data-testid^="explorer-tab-"]')).toHaveCount(0);
+      await window.getByRole('button', { name: 'Expand panel', exact: true }).click();
+      fileTree = window.getByTestId('agent-panel-surface-files');
     }
-    const fileNode = fileTree.locator('[role="treeitem"][data-path$="sample.ts"]');
+    const fileNode = chrome ? fileTree.locator('[title="sample.ts"]') : fileTree.locator('[role="treeitem"][data-path$="sample.ts"]');
     await expect(fileNode).toBeVisible({ timeout: 10_000 });
     await fileNode.click();
 

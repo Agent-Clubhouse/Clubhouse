@@ -17,6 +17,7 @@ vi.mock('../panels/AccessoryPanel', async (orig) => ({
 vi.mock('./sidebar/ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
 import { ChromeSidebar } from './ChromeSidebar';
+import { panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { TOOLTIP_DELAY_MS } from '../components/Tooltip';
 import { feedbackStatus, setFeedback } from '../features/feedback/feedback-test-utils';
 import { useToastStore } from '../stores/toastStore';
@@ -71,6 +72,7 @@ const agent = (id: string, projectId: string, over: Partial<Agent> = {}): Agent 
   ({ id, projectId, name: id, kind: 'durable', status: 'running', color: 'blue', ...over }) as Agent;
 
 beforeEach(() => {
+  useAgentPanelStore.setState({ panels: {}, activeScope: null });
   localStorage.clear();
   // The store outlives localStorage: a test that reveals a card would leave Agent details open for the rest.
   useAgentDetailsStore.setState({ open: false, focus: null });
@@ -710,8 +712,8 @@ describe('ChromeSidebar', () => {
   describe('scope and sidebar modes', () => {
     // ChromeBody starts this in the app.
     let stopSync: () => void;
-    beforeEach(() => { stopSync = syncProjectScopeWithActiveAgent(); });
-    afterEach(() => { cleanup(); stopSync(); });
+    beforeEach(() => { useChromeFlagStore.setState({ enabled: true }); stopSync = syncProjectScopeWithActiveAgent(); });
+    afterEach(() => { cleanup(); stopSync(); useChromeFlagStore.setState({ enabled: false }); });
 
     function registerTab(id: string, label: string, layout?: 'full' | 'sidebar-content') {
       usePluginStore.getState().registerPlugin(
@@ -759,40 +761,30 @@ describe('ChromeSidebar', () => {
       expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
-    it('returns to Agents on Esc from a list or Settings', async () => {
-      registerTab('files', 'Files');
-      act(() => { useUIStore.setState({ explorerTab: 'plugin:files' }); });
-      const { unmount } = await renderSidebar(<ChromeSidebar />);
-      await act(async () => { fireEvent.keyDown(screen.getByTestId('list-breadcrumb'), { key: 'Escape' }); });
-      expect(useUIStore.getState().explorerTab).toBe('agents');
-      unmount();
-
+    it('returns to Agents on Esc from Settings when the return tab was retired', async () => {
       act(() => { useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'plugin:git', settingsContext: 'app', settingsSubPage: 'about' }); });
       await renderSidebar(<ChromeSidebar />);
       await act(async () => { fireEvent.keyDown(screen.getByTestId('settings-nav-app-about'), { key: 'Escape' }); });
-      expect(useUIStore.getState().explorerTab).toBe('plugin:git');
+      expect(useUIStore.getState().explorerTab).toBe('agents');
     });
 
-    it('keeps a scope-following tab (Terminal) when an agent is selected', async () => {
+    it('returns to agent chat when selecting an agent from a retired Terminal route', async () => {
       act(() => { useUIStore.setState({ explorerTab: 'plugin:terminal' }); });
       await renderSidebar(<ChromeSidebar />);
       await act(async () => { fireEvent.click(screen.getByTestId('sleeping-fold-p1')); });
       await act(async () => { fireEvent.click(screen.getByTestId('agent-item-a2')); });
-      expect(useUIStore.getState().explorerTab).toBe('plugin:terminal');
+      expect(useUIStore.getState().explorerTab).toBe('agents');
       expect(useAgentStore.getState().activeAgentId).toBe('a2');
     });
 
-    it('swaps the tree for a tab list, with the breadcrumb and the Needs you strip', async () => {
+    it('keeps the tree and Needs you when a retired project tab is encountered', async () => {
       registerTab('files', 'Files');
       act(() => { useUIStore.setState({ explorerTab: 'plugin:files' }); });
       await renderSidebar(<ChromeSidebar />);
-      expect(screen.getByTestId('sidebar-list')).toBeTruthy();
-      expect(screen.getByTestId('accessory-panel')).toBeTruthy();
-      expect(screen.getByTestId('list-breadcrumb').textContent).toContain('Files');
-      expect(screen.getByTestId('needs-you-strip').textContent).toContain('1 needs you');
-      expect(screen.queryByTestId('needs-you')).toBeNull();
-      await act(async () => { fireEvent.click(screen.getByText('Agents')); });
-      expect(useUIStore.getState().explorerTab).toBe('agents');
+      expect(screen.getByTestId('project-tree')).toBeTruthy();
+      expect(screen.queryByTestId('sidebar-list')).toBeNull();
+      expect(screen.queryByTestId('accessory-panel')).toBeNull();
+      expect(screen.getByTestId('needs-you')).toBeTruthy();
     });
 
     it('keeps the tree for full-layout tabs', async () => {
@@ -890,7 +882,9 @@ describe('ChromeSidebar', () => {
         if (enabled) {
           await act(async () => { fireEvent.click(screen.getByText('Open terminal')); });
           expect(useUIStore.getState().activeHostId).toBe('s1');
-          expect(useUIStore.getState().explorerTab).toBe('plugin:terminal');
+          expect(useUIStore.getState().explorerTab).toBe('agents');
+          expect(useAgentPanelStore.getState().panels[panelScopeKey({ hostId: 'remote:fp1', projectId: 'site', agentId: 'bold-owl' })]).toMatchObject({ open: true, surface: 'terminal' });
+          expect(useAgentStore.getState().activeAgentId).toBe(ra);
           expect(useProjectStore.getState().activeProjectId).toBe(rp);
         } else expect(screen.queryByText('Open terminal')).toBeNull();
       } finally { vi.useRealTimers(); }

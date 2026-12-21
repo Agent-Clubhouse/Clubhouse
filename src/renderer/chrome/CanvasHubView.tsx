@@ -24,7 +24,7 @@ function openCanvas(projectId?: string, canvasId?: string) {
     else store.getState().addCanvas();
   }
   useProjectStore.getState().setActiveProject(projectId ?? null);
-  useUIStore.getState().setExplorerTab(route, projectId);
+  useUIStore.getState().setExplorerTab(route, projectId, { canvasNavigation: true });
   if (!sameView || !store.getState().loaded || store.getState().loadError) requestCanvasHubSelection(projectId, canvasId);
 }
 function useSections() {

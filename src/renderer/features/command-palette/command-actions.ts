@@ -128,19 +128,6 @@ export function getCommandActions(): CommandAction[] {
     });
   }
 
-  // Follow-up (#5994): retain shipped tab routing until every replacement panel surface is available.
-  for (let i = 1; i <= 9; i++) {
-    actions.push({
-      id: `tab-${i}`,
-      execute: () => {
-        const { activeProjectId } = useProjectStore.getState();
-        const tab = useChromeStore.getState().titleTabs[i - 1];
-        if (!activeProjectId || !tab || tab.disabled) return;
-        useUIStore.getState().setExplorerTab(tab.id, activeProjectId);
-      },
-    });
-  }
-
   const panelScope = useAgentPanelStore.getState().activeScope;
   if (isNewChromeEnabled() && panelScope) {
     for (const [index, surface] of PANEL_SURFACES.entries()) {

@@ -146,7 +146,8 @@ export function App() {
       // Restore per-project navigation state, but skip if the user
       // intentionally navigated to settings (e.g. gear icon on Home dashboard)
       const currentTab = useUIStore.getState().explorerTab;
-      if (currentTab !== 'settings' && currentTab !== 'help') {
+      const intentionalCanvas = isNewChrome && currentTab === 'plugin:canvas' && useUIStore.getState().canvasNavigation;
+      if (currentTab !== 'settings' && currentTab !== 'help' && !intentionalCanvas) {
         useUIStore.getState().restoreProjectView(activeProjectId);
       }
       useAgentStore.getState().restoreProjectAgent(activeProjectId);
@@ -242,7 +243,7 @@ export function App() {
       }
     }
     return () => { cancelled = true; };
-  }, [activeProjectId, projects]);
+  }, [activeProjectId, projects, isNewChrome]);
 
   // ── Lock overlay action handlers ─────────────────────────────────────────
   const handleLockDisconnect = () => {

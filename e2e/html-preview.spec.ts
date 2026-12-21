@@ -3,7 +3,8 @@ import { test, expect } from '@playwright/test';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { launchApp, type ElectronApp } from './launch';
-import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
+import { isNewLayout } from './layout';
+import { assertRunLayout, clickExplorerTab, openCanvasFilePreview } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
 import { installHtmlPreviewEvidence, collectHtmlPreviewEvidence, htmlPreviewSessionEvidenceFailures } from './html-preview-session-evidence';
 import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixtureEvidenceFailures, HTML_PREVIEW_RECORDING_CONTROL } from './html-preview-netlog';
@@ -23,11 +24,13 @@ async function start(): Promise<App> {
     path.resolve(__dirname, '../test/html-preview'),
   );
   await app.window.getByTestId('nav-add-project').click();
-  await clickExplorerTab(app.electronApp, app.window, 'explorer-tab-plugin:files');
+  if (await isNewLayout(app.window)) await openCanvasFilePreview(app.window);
+  else await clickExplorerTab(app.electronApp, app.window, 'explorer-tab-plugin:files');
   return app;
 }
 async function open(app: App, file: string) {
-  await app.window.locator(`[role="treeitem"][data-path$="${file}"]`).click();
+  if (await isNewLayout(app.window)) await app.window.locator(`[title="${file}"]`).click();
+  else await app.window.locator(`[role="treeitem"][data-path$="${file}"]`).click();
   await expect(app.window.getByTestId('html-preview')).toBeVisible();
 }
 async function guest(app: ElectronApp, expression: string) {
@@ -255,7 +258,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
   } catch (error) {
     failure = error;
   } finally {
-    const initialized = await app.electronApp.evaluate(() => !!(globalThis as any).__htmlEvidence);
+    const initialized = await app.electronApp.evaluate(() => !!(globalThis as { __htmlEvidence?: unknown }).__htmlEvidence);
     // An early setup error keeps its own diagnostic; absent evidence never passes.
     expect.soft(initialized, 'Preview evidence must be initialized').toBe(true);
     if (initialized) {

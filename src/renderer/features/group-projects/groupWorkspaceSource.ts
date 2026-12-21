@@ -37,13 +37,13 @@ export function openGroupWorkspaceFrom(route: GroupWorkspaceRoute, source: Pick<
 /** The view on screen now, as a source: Back puts the same tab, project and Dispatcher state back. */
 export function currentViewSource(label: string): Pick<GroupWorkspaceSource, 'label' | 'restore'> {
   const ui = useUIStore.getState();
-  const { explorerTab, dispatcherOpen } = ui;
+  const { explorerTab, dispatcherOpen, canvasNavigation } = ui;
   const projectId = useProjectStore.getState().activeProjectId ?? undefined;
   return {
     label,
     restore: () => {
       if (dispatcherOpen) openDispatcher();
-      else useUIStore.getState().setExplorerTab(explorerTab, projectId);
+      else useUIStore.getState().setExplorerTab(explorerTab, projectId, { canvasNavigation });
     },
   };
 }

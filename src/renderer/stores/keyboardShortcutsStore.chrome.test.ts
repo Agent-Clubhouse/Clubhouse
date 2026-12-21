@@ -23,12 +23,11 @@ beforeEach(() => localStorage.clear());
 afterEach(() => vi.resetModules());
 
 describe('new-shell shortcuts', () => {
-  it('retains shipped tab defaults with unassigned panel slots and a panel toggle', async () => {
+  it('assigns fixed panel slots and retires all title-tab shortcuts', async () => {
     await useShell(true);
     const { shortcuts } = store();
-    expect(shortcuts['tab-1']).toMatchObject({ currentBinding: 'Meta+1', label: 'Agents Tab' });
-    for (let i = 1; i <= 9; i++) expect(shortcuts[`tab-${i}`].currentBinding).toBe(`Meta+${i}`);
-    for (let i = 1; i <= 5; i++) expect(shortcuts[`panel-surface-${i}`]).toMatchObject({ defaultBinding: '', currentBinding: '' });
+    for (let i = 1; i <= 9; i++) expect(shortcuts[`tab-${i}`]).toBeUndefined();
+    for (let i = 1; i <= 5; i++) expect(shortcuts[`panel-surface-${i}`]).toMatchObject({ defaultBinding: `Meta+${i}`, currentBinding: `Meta+${i}` });
     expect(shortcuts['toggle-agent-panel'].currentBinding).toBe('Meta+\\');
     expect(shortcuts['switch-agent-1'].currentBinding).toBe('Meta+Alt+1');
     expect(shortcuts['command-palette'].currentBinding).toBe('Meta+K');
@@ -66,20 +65,18 @@ describe('new-shell shortcuts', () => {
     localStorage.setItem(LEGACY_KEY, JSON.stringify({ 'toggle-help': 'Meta+1' }));
     await useShell(true);
     expect(store().shortcuts['toggle-help'].currentBinding).toBe('Meta+1');
-    expect(store().shortcuts['tab-1']).toMatchObject({ currentBinding: '', conflictWith: 'toggle-help' });
-    expect(store().shortcuts['panel-surface-1'].currentBinding).toBe('');
+    expect(store().shortcuts['panel-surface-1']).toMatchObject({ currentBinding: '', conflictWith: 'toggle-help' });
     // Resetting the user binding gives the default back.
     store().resetBinding('toggle-help');
-    expect(store().shortcuts['tab-1']).toMatchObject({ currentBinding: 'Meta+1' });
-    expect(store().shortcuts['tab-1'].conflictWith).toBeUndefined();
+    expect(store().shortcuts['panel-surface-1']).toMatchObject({ currentBinding: 'Meta+1' });
+    expect(store().shortcuts['panel-surface-1'].conflictWith).toBeUndefined();
   });
 
   it('does not seed an override that only restates the legacy default', async () => {
     localStorage.setItem(LEGACY_KEY, JSON.stringify({ 'switch-agent-1': 'Meta+1', 'command-palette': 'Meta+K' }));
     await useShell(true);
     expect(store().overrides).toEqual({});
-    expect(store().shortcuts['tab-1'].currentBinding).toBe('Meta+1');
-    expect(store().shortcuts['panel-surface-1'].currentBinding).toBe('');
+    expect(store().shortcuts['panel-surface-1'].currentBinding).toBe('Meta+1');
     expect(store().shortcuts['switch-agent-1'].currentBinding).toBe('Meta+Alt+1');
   });
 
@@ -107,22 +104,22 @@ describe('new-shell shortcuts', () => {
     expect(localStorage.getItem(LEGACY_KEY)).toBeNull();
   });
 
-  it('preserves custom tab bindings alongside independently configured panel bindings', async () => {
-    localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ shortcuts: { version: 1, overrides: { 'tab-1': 'Meta+P', 'tab-4': 'Meta+4' } } }));
+  it('ignores retired Chrome tab overrides without deleting them or touching Classic storage', async () => {
+    const retired = { 'tab-1': 'Meta+1', 'tab-4': 'Meta+4', 'tab-9': 'Meta+P' };
+    const legacy = JSON.stringify({ 'switch-agent-1': 'Meta+Shift+1' });
+    localStorage.setItem(LEGACY_KEY, legacy);
+    localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ shortcuts: { version: 1, overrides: retired } }));
     await useShell(true);
-    expect(store().shortcuts['tab-1'].currentBinding).toBe('Meta+P');
-    expect(store().shortcuts['tab-4'].currentBinding).toBe('Meta+4');
-    expect(store().shortcuts['panel-surface-1'].currentBinding).toBe('');
-    expect(store().shortcuts['panel-surface-4'].currentBinding).toBe('');
+    for (const id of Object.keys(retired)) expect(store().shortcuts[id]).toBeUndefined();
+    expect(store().shortcuts['panel-surface-1'].currentBinding).toBe('Meta+1');
+    expect(store().shortcuts['panel-surface-4'].currentBinding).toBe('Meta+4');
     store().setBinding('panel-surface-2', 'Meta+J');
-    expect(chromeShortcuts().overrides['tab-1']).toBe('Meta+P');
     await useShell(true);
-    expect(store().shortcuts['tab-1'].currentBinding).toBe('Meta+P');
     expect(store().shortcuts['panel-surface-2'].currentBinding).toBe('Meta+J');
     store().resetAll();
-    expect(chromeShortcuts().overrides).toEqual({});
-    expect(store().shortcuts['tab-1'].currentBinding).toBe('Meta+1');
-    expect(store().shortcuts['panel-surface-2'].currentBinding).toBe('');
+    expect(chromeShortcuts().overrides).toEqual(retired);
+    expect(localStorage.getItem(LEGACY_KEY)).toBe(legacy);
+    expect(store().shortcuts['panel-surface-2'].currentBinding).toBe('Meta+2');
   });
 
   it('round-trips with the flag off: the legacy bindings are unchanged', async () => {

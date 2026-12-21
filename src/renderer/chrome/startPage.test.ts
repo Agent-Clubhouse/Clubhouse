@@ -7,7 +7,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 
 beforeEach(() => {
-  useUIStore.setState({ explorerTab: 'plugin:files', activeHostId: null, quickAgentDialogOpen: false, projectExplorerTab: {} });
+  useUIStore.setState({ explorerTab: 'agents', activeHostId: null, quickAgentDialogOpen: false, projectExplorerTab: {} });
   useProjectStore.setState({ projects: [{ id: 'p1', name: 'a', path: '/a' }, { id: 'p2', name: 'b', path: '/b' }] as never, activeProjectId: 'p2' });
   useChromeStore.setState({ projectScopeId: null, lastProjectId: null, newAgent: null });
   useQuickAgentStore.setState({ selectedCompletedId: 'q1' });

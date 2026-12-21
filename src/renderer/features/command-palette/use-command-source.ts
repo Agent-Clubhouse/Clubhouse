@@ -81,7 +81,6 @@ export function useCommandSource(): CommandItem[] {
     () => JSON.parse(settingsCategoriesKey) as ReturnType<typeof useSettingsCategories>,
     [settingsCategoriesKey],
   );
-  const titleTabs = useChromeStore((s) => s.titleTabs);
   const annexStatus = useAnnexStore((s) => s.status);
   const currentCanvasStore = getProjectCanvasStore(activeProjectId);
   const projectCanvases = useStore(currentCanvasStore, (s) => s.canvases);
@@ -261,7 +260,7 @@ export function useCommandSource(): CommandItem[] {
             detail: canvas.id === projectActiveCanvasId ? `${activeProjectLabel ?? 'Project'}, open` : activeProjectLabel,
             execute: () => {
               setActiveProject(activeProjectId);
-              setExplorerTab(CANVAS_TAB, activeProjectId);
+              setExplorerTab(CANVAS_TAB, activeProjectId, { canvasNavigation: true });
               getProjectCanvasStore(activeProjectId).getState().setActiveCanvas(canvas.id);
             },
           });
@@ -284,7 +283,7 @@ export function useCommandSource(): CommandItem[] {
               projectPath: entry.projectPath,
             });
             setActiveProject(entry.projectId);
-            setExplorerTab(CANVAS_TAB, entry.projectId);
+            setExplorerTab(CANVAS_TAB, entry.projectId, { canvasNavigation: true });
           },
         });
       }
@@ -298,7 +297,7 @@ export function useCommandSource(): CommandItem[] {
           detail: canvas.id === appActiveCanvasId && !activeProjectId ? 'App canvas, open' : 'App canvas',
           execute: () => {
             setActiveProject(null);
-            setExplorerTab(CANVAS_TAB);
+            setExplorerTab(isNewChromeEnabled() ? 'plugin:app:canvas' : CANVAS_TAB, undefined, { canvasNavigation: true });
             useAppCanvasStore.getState().setActiveCanvas(canvas.id);
           },
         });
@@ -312,14 +311,6 @@ export function useCommandSource(): CommandItem[] {
     setActiveProject, setExplorerTab,
   ]);
 
-  // The new shell's ⌘1–9 select title-bar tabs in order (spec §5.3).
-  const tabShortcut = (tabId: string) => {
-    if (!isNewChromeEnabled()) return undefined;
-    const i = titleTabs.findIndex((t) => t.id === tabId);
-    // ⌘N skips a disabled tab, so don't advertise it there.
-    return i >= 0 && i < 9 && !titleTabs[i].disabled ? getShortcut(shortcuts, `tab-${i + 1}`) : undefined;
-  };
-
   const navigationItems = useMemo((): CommandItem[] => {
     const items: CommandItem[] = [];
 
@@ -328,13 +319,12 @@ export function useCommandSource(): CommandItem[] {
       for (const pluginId of enabledPluginIds) {
         const entry = pluginsMap[pluginId];
         const tabLabel = entry?.manifest.contributes?.tab?.label;
-        if (tabLabel) {
+        if (tabLabel && (!isNewChromeEnabled() || (entry.manifest.contributes?.tab?.layout === 'full' && pluginId !== 'canvas'))) {
           items.push({
             id: `nav:plugin:${pluginId}`,
             label: `Go to ${tabLabel}`,
             category: CATEGORY.commands,
             keywords: [pluginId],
-            shortcut: tabShortcut(`plugin:${pluginId}`),
             execute: () => setExplorerTab(`plugin:${pluginId}`, activeProjectId),
           });
         }
@@ -345,7 +335,6 @@ export function useCommandSource(): CommandItem[] {
       id: 'nav:agents',
       label: 'Go to Agents',
       category: CATEGORY.commands,
-      shortcut: tabShortcut('agents'),
       execute: () => { if (activeProjectId) setExplorerTab('agents', activeProjectId); },
     });
     items.push({
@@ -364,7 +353,7 @@ export function useCommandSource(): CommandItem[] {
     });
 
     return items;
-  }, [activeProjectId, pluginsMap, projectEnabled, shortcuts, titleTabs, setExplorerTab, setActiveProject, toggleHelp, openAbout]);
+  }, [activeProjectId, pluginsMap, projectEnabled, shortcuts, setExplorerTab, setActiveProject, toggleHelp, openAbout]);
 
   // Every page the sidebar's settings navigator lists, app and per project, so
   // the two can't drift apart. ⌘, belongs to Open settings, not to one page.

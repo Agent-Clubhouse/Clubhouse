@@ -16,7 +16,7 @@
 import { test, expect, _electron as electron, type Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
-import { addProject, assertActiveProject, assertRunLayout, clickExplorerTab } from './smoke-helpers';
+import { addProject, assertActiveProject, assertRunLayout, clickExplorerTab, openProjectCanvas } from './smoke-helpers';
 import { isNewLayout } from './layout';
 
 const FIXTURE_PROJECT = path.resolve(__dirname, 'fixtures/project-a');
@@ -37,16 +37,16 @@ test.beforeAll(async () => {
   await assertRunLayout(window);
   await expect(window.locator('[data-testid="nav-add-project"]')).toBeVisible({ timeout: 5_000 });
   await addProject(electronApp, window, FIXTURE_PROJECT);
-  // The project's tabs (the title bar's, on the new layout) are for the active project.
+  // The active project chooses the Canvas hub section in Chrome and the explorer tab in Classic.
   await assertActiveProject(window, path.basename(FIXTURE_PROJECT));
   // Classic shows the Canvas tab in the explorer column. The new layout shows
-  // it in the title bar, or in its More menu when the tabs don't all fit, so
-  // it may have no element until clickExplorerTab opens that menu.
+  // Chrome opens the project's board through the Canvas left-nav hub.
   if (!(await isNewLayout(window))) {
     const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
     await expect(canvasTab).toBeVisible({ timeout: 10_000 });
   }
-  await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
+  if (await isNewLayout(window)) await openProjectCanvas(window);
+  else await clickExplorerTab(electronApp, window, 'explorer-tab-plugin:canvas');
   await expect(window.locator('[data-testid="canvas-panel"]')).toBeVisible({ timeout: 10_000 });
 });
 

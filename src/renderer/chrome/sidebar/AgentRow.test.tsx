@@ -287,6 +287,14 @@ describe('AgentRow hover card', () => {
     expect(tip.querySelector('.\\[overflow-wrap\\:anywhere\\]')).not.toBeNull();
   });
 
+  it('omits the retired terminal hover action on quick agents', () => {
+    vi.useFakeTimers();
+    const { row } = setup(durable({ kind: 'quick', status: 'running' }));
+    fireEvent.mouseEnter(row);
+    act(() => { vi.advanceTimersByTime(HOVER_OPEN_MS); });
+    expect(screen.queryByText('Open terminal')).toBeNull();
+  });
+
   it('offers no Open terminal where the project has no Terminal tab', () => {
     vi.useFakeTimers();
     const { row } = setup(durable(), { onOpenTerminal: undefined });

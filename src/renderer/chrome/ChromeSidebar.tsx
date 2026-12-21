@@ -1,4 +1,5 @@
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
+import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { RemoteProjectDialog } from '../features/projects/RemoteProjectDialog';
 import { useSettingsHostStore } from '../features/settings/settingsHostStore';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -29,7 +30,6 @@ import { requestCloseAgentSettings, requestLeaveAgentSettings } from '../feature
 import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
-import { SCOPE_FOLLOWING_TABS } from './scope';
 import type { NeedsAttentionItem } from './sidebar/treeModel';
 import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
@@ -655,10 +655,9 @@ export function ChromeSidebar() {
     reportChromeFeature('project_select');
   }, [setActiveProject, setActiveAgent, setProjectScope, setProjectCollapsed, isProjectTab]);
 
-  // Selecting an agent makes its worktree the scope. On a tab that follows the
-  // scope (Terminal, Files, Git) the tab stays; otherwise the agent opens.
+  // Selecting an agent opens its chat and its own saved panel.
   // An agent on another host switches the host first (a remote Needs you row).
-  const openAgent = useCallback((agent: Agent, keepTab: boolean) => requestLeaveAgentSettings(() => {
+  const openAgent = useCallback((agent: Agent, afterOpen?: () => void) => requestLeaveAgentSettings(() => {
     useChromeStore.getState().closeNewAgent();
     closeDispatcher();
     useQuickAgentStore.getState().selectCompleted(null);
@@ -667,13 +666,13 @@ export function ChromeSidebar() {
     const sameProject = useProjectStore.getState().activeProjectId === agent.projectId;
     if (!sameProject) setActiveProject(agent.projectId);
     // Recording the tab for the project keeps the project-switch effect from restoring another one.
-    const tab = keepTab && sameProject && SCOPE_FOLLOWING_TABS.has(explorerTab) ? explorerTab : 'agents';
-    setExplorerTab(tab, agent.projectId);
+    setExplorerTab('agents', agent.projectId);
     setActiveAgent(agent.id, agent.projectId);
-  }), [setActiveProject, setProjectScope, setExplorerTab, setActiveAgent, explorerTab]);
+    afterOpen?.();
+  }), [setActiveProject, setProjectScope, setExplorerTab, setActiveAgent]);
 
   const selectAgent = useCallback((agent: Agent) => {
-    openAgent(agent, true);
+    openAgent(agent);
     reportChromeFeature('agent_select');
   }, [openAgent]);
 
@@ -719,10 +718,23 @@ export function ChromeSidebar() {
     }
     return enabled;
   }, [terminalProjectKey, remotePluginMatches, satelliteProjects]);
-  // The hover card's Open terminal: the agent, on the Terminal tab (its scope).
+  // Open after the same navigation guard as selecting the agent.
   const openTerminal = useCallback((agent: Agent) => {
-    openAgent(agent, false);
-    useUIStore.getState().setExplorerTab('plugin:terminal', agent.projectId);
+    if (agent.kind !== 'durable') return;
+    openAgent(agent, () => {
+      const remote = parseNamespacedId(agent.projectId);
+      const remoteAgent = parseNamespacedId(agent.id);
+      const fingerprint = remote ? useAnnexClientStore.getState().satellites.find(host => host.id === remote.satelliteId)?.fingerprint : null;
+      if (remote && (!fingerprint || remoteAgent?.satelliteId !== remote.satelliteId)) return;
+      const scope = { hostId: remote ? `remote:${fingerprint!.toLowerCase()}` : 'local',
+        projectId: remote?.agentId ?? agent.projectId, agentId: remoteAgent?.agentId ?? agent.id };
+      const store = useAgentPanelStore.getState();
+      const panel = store.panels[panelScopeKey(scope)] ?? DEFAULT_PANEL;
+      const tabs = panel.innerTabs.terminal;
+      const id = crypto.randomUUID();
+      store.update(scope, { open: true, surface: 'terminal', innerTabs: { ...panel.innerTabs,
+        terminal: tabs?.tabs.length ? tabs : { tabs: [{ id, title: 'Terminal 1' }], activeTab: id } } });
+    });
   }, [openAgent]);
 
   const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
@@ -740,20 +752,20 @@ export function ChromeSidebar() {
         return;
       }
       const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent, false);
+      openAgent(agent);
       reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
     if (reason === 'dispose_request') {
       const remote = hostOf(agent.projectId) !== null;
       useHelperDisposeRequestStore.getState().review(agent.id);
-      openAgent(agent, false);
+      openAgent(agent);
       reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
       return;
     }
     if (reason === 'start_request') {
       const remote = hostOf(agent.projectId) !== null;
-      openAgent(agent, false);
+      openAgent(agent);
       if (Object.values(useHelperStartRequestStore.getState().requests).some((r) => r.orchestratorId === agent.id)) {
         useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
       }
@@ -788,7 +800,7 @@ export function ChromeSidebar() {
       return;
     }
     const remote = hostOf(agent.projectId) !== null;
-    openAgent(agent, false);
+    openAgent(agent);
     reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
   }, [openAgent, satellites, dispatcherHelpers]);
 
