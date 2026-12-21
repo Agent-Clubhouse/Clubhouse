@@ -24,6 +24,44 @@ export type AccessLevel = PermissionLevel;
 
 export const ACCESS_LEVELS: readonly AccessLevel[] = PERMISSION_LEVELS;
 
+/** Legacy helper policy vocabulary. Keep this independent of orchestration policy. */
+export type AgentAccessLevel = 'standard' | 'auto' | 'bypass';
+
+export const HELPER_ACCESS_LEVELS: readonly AgentAccessLevel[] = ['standard', 'auto', 'bypass'];
+
+/** Saved helper requests retain Plan and Auto-accept edits without a lossy legacy round-trip. */
+export type HelperRequestedAccess = AgentAccessLevel | AccessLevel;
+
+export function isHelperAccessLevel(value: unknown): value is AgentAccessLevel {
+  return (HELPER_ACCESS_LEVELS as readonly unknown[]).includes(value);
+}
+
+export function accessFromHelperLevel(level: AgentAccessLevel): AccessLevel {
+  switch (level) {
+    case 'standard': return 'ask';
+    case 'auto': return 'auto';
+    case 'bypass': return 'full_access';
+  }
+}
+
+/** Plan and Auto-accept edits have no helper policy equivalent, so both encode as Standard. */
+export function helperLevelFromAccess(level: AccessLevel): AgentAccessLevel {
+  return level === 'full_access' ? 'bypass' : level === 'auto' ? 'auto' : 'standard';
+}
+
+/** Accept exactly the two vocabularies; unknown or malformed requests stay invalid. */
+export function parseHelperAccessInput(value: unknown): { legacy: AgentAccessLevel; access: AccessLevel } | undefined {
+  if (isAccessLevel(value)) return { legacy: helperLevelFromAccess(value), access: value };
+  if (isHelperAccessLevel(value)) return { legacy: value, access: accessFromHelperLevel(value) };
+  return undefined;
+}
+
+/** Preserve the saved request vocabulary for rollback compatibility. */
+export function helperAccessInputFor(level: AccessLevel): HelperRequestedAccess {
+  if (level === 'plan' || level === 'auto_edit') return level;
+  return helperLevelFromAccess(level);
+}
+
 /** What a new agent starts at when the person never picked a Default access. */
 export const DEFAULT_ACCESS: AccessLevel = 'ask';
 
@@ -46,6 +84,20 @@ export function accessFromLegacy(freeAgentMode: boolean | undefined, permissionM
   return permissionMode === 'skip-all' ? 'full_access' : 'auto';
 }
 
+/** Unlike legacy launches, a helper ceiling with an unknown mode must stay Standard. */
+export function helperLevelFromLegacy(freeAgentMode: boolean | undefined, permissionMode: FreeAgentPermissionMode | undefined): AgentAccessLevel {
+  if (!freeAgentMode) return 'standard';
+  if (permissionMode === 'skip-all') return 'bypass';
+  if (permissionMode === 'auto') return 'auto';
+  return 'standard';
+}
+
+/** A live launch's explicit level wins, unlike saved records reconciled by savedAccess. */
+export function accessFromLaunch(launch: { freeAgentMode?: boolean; permissionMode?: FreeAgentPermissionMode; access?: AccessLevel } | undefined): AccessLevel {
+  if (launch?.access && isAccessLevel(launch.access)) return launch.access;
+  return accessFromLegacy(launch?.freeAgentMode, launch?.permissionMode);
+}
+
 /** The legacy `freeAgentMode` value written beside a level. */
 export function legacyFreeAgentMode(level: AccessLevel): boolean {
   return isLegacyFreeAgent(level);
@@ -62,6 +114,15 @@ export function legacyLaunchFor(level: AccessLevel, offMode: FreeAgentPermission
     case 'full_access': return { freeAgentMode: true, permissionMode: 'skip-all' };
     case 'auto': return { freeAgentMode: true, permissionMode: 'auto' };
     default: return { freeAgentMode: false, permissionMode: offMode };
+  }
+}
+
+/** Pin a helper launch's legacy pair; unknown helper levels have no launch mapping. */
+export function legacyLaunchForHelperLevel(level: AgentAccessLevel): { freeAgentMode: boolean; permissionMode: FreeAgentPermissionMode } {
+  switch (level) {
+    case 'standard':
+    case 'auto':
+    case 'bypass': return legacyLaunchFor(accessFromHelperLevel(level));
   }
 }
 
