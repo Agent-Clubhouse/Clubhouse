@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 const fixture = vi.hoisted(() => ({ home: '', deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
 vi.mock('electron', () => ({ app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
-vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, watch: vi.fn() }; });
+vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, promises: await import('fs/promises'), watch: vi.fn() }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: fixture.deny }));

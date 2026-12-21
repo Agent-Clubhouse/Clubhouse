@@ -12,6 +12,7 @@ const stalled = vi.hoisted(() => new Map<string, Promise<void>>());
 
 vi.mock('fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs')>(),
+  promises: await import('fs/promises'),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
 vi.mock('fs/promises', async (importOriginal) => {

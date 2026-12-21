@@ -1,3 +1,4 @@
+import { replaceFile, type CommitPrecondition } from '../util/atomic-file';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remoteManagementPrecondition } from './remote-management-authority';
@@ -982,28 +983,6 @@ async function writeAgentsToDiskSkippingBackup(projectPath: string, agents: Dura
   await writeAgentsToDiskWithOptions(projectPath, agents, { skipBackup: true });
 }
 
-// A registration reader or Windows scanner may still hold the destination.
-// Keep the staged bytes and atomic replacement, and recheck every commit guard
-// after waiting. Match project-store's bounded Windows sharing-error policy.
-const AGENTS_RENAME_DELAYS_MS = [50, 100, 200, 400];
-const AGENTS_RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-async function renameAgentsFile(from: string, to: string, beforeRename: () => void | Promise<void>, commitCheck?: () => void): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    await beforeRename();
-    assertAgentMutationAuthority();
-    commitCheck?.();
-    try {
-      await fsp.rename(from, to);
-      return;
-    } catch (error) {
-      const delay = AGENTS_RENAME_DELAYS_MS[attempt];
-      if (process.platform !== 'win32' || delay === undefined
-        || !AGENTS_RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? '')) throw error;
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
-
 class AgentConfigBackupGuardError extends Error {
   readonly telemetryName = 'AgentConfigBackupGuardError';
   constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
@@ -1095,26 +1074,22 @@ async function writeAgentsToDiskWithOptions(
     bytes: serializedBuffer.byteLength,
     diskSnapshot: JSON.stringify(agents),
   };
-  const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
+  const primaryPrecondition: CommitPrecondition = {
+    prepare: assertPrimaryStorage,
+    check: () => { assertAgentMutationAuthority(); options.precondition?.check(); },
+  };
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
     await assertPrimaryStorage();
-    try {
-      await fsp.writeFile(tmpPath, serialized, 'utf-8');
-      await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage, options.precondition?.check);
-      const watchedAfterWrite = configWatchers.get(projectPath);
-      if (watchedAfterWrite) watchedAfterWrite.lastSelfWrite = selfWrite;
-      options.committed?.();
-    } catch (error) {
-      if (options.precondition) { try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: cleanup of this guarded write's own staging file cannot reinterpret its failure. */ } }
-      throw error;
-    }
+    await replaceFile(configPath, serialized, undefined, primaryPrecondition);
+    const watchedAfterWrite = configWatchers.get(projectPath);
+    if (watchedAfterWrite) watchedAfterWrite.lastSelfWrite = selfWrite;
+    options.committed?.();
   }));
   // The watcher reports this write, so the backstop check needn't report it again.
   const watched = configWatchers.get(projectPath);
   if (watched) void refreshAgentsFileSignature(watched, projectPath);
 
   if (!skipBackup && previousConfig !== null) {
-    const backupTmpPath = backupPath + '.tmp.' + randomUUID().slice(0, 8);
     const assertBackupStorage = () => {
       try {
         if (scope?.active === false) throw new Error('Durable creation is no longer active');
@@ -1125,8 +1100,10 @@ async function writeAgentsToDiskWithOptions(
     };
     assertBackupStorage();
     try {
-      await fsp.writeFile(backupTmpPath, previousConfig, 'utf-8');
-      await renameAgentsFile(backupTmpPath, backupPath, assertBackupStorage, options.precondition ? assertBackupStorage : undefined);
+      await replaceFile(backupPath, previousConfig, undefined, {
+        prepare: async () => { assertBackupStorage(); },
+        check: () => { assertAgentMutationAuthority(); if (options.precondition) assertBackupStorage(); },
+      });
     } catch (error) {
       if (error instanceof AgentConfigBackupGuardError) throw error;
       assertBackupStorage();

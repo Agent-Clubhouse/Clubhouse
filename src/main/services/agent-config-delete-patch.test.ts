@@ -17,14 +17,18 @@ const config = (root: string) => path.join(root, '.clubhouse', 'agents.json');
 const rootAgent = { id: 'root', name: 'Original root', color: 'blue', createdAt: 'original-root', worktreePath: worktree };
 const localHelper = { id: 'helper', name: 'Original helper', color: 'blue', createdAt: 'original-helper', worktreePath: worktree, parentAgentId: 'root' };
 const foreignHelper = { ...localHelper, id: 'foreign-helper', parentProjectPath: project };
-vi.mock('fs', () => ({ watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async file => { const value = files.get(String(file)); if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); afterRead?.(String(file)); return value; }),
-  writeFile: vi.fn(async (file, data) => { files.set(String(file), String(data)); }),
-  rename: vi.fn(async (from, to) => { files.set(String(to), files.get(String(from))!); files.delete(String(from)); }),
-  stat: vi.fn(async file => ({ dev: 1, ino: String(file), isDirectory: () => true })),
-  mkdir: vi.fn(async () => {}), appendFile: vi.fn(async () => {}), copyFile: vi.fn(async () => {}), rm: vi.fn(async () => {}), readdir: vi.fn(async () => []),
-}));
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'), watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(async file => { const value = files.get(String(file)); if (value === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); afterRead?.(String(file)); return value; }),
+    writeFile: vi.fn(async (file, data) => { files.set(String(file), String(data)); }),
+    rename: vi.fn(async (from, to) => { files.set(String(to), files.get(String(from))!); files.delete(String(from)); }),
+    stat: vi.fn(async file => ({ dev: 1, ino: String(file), isDirectory: () => true })),
+    mkdir: vi.fn(async () => {}), appendFile: vi.fn(async () => {}), copyFile: vi.fn(async () => {}), rm: vi.fn(async () => {}), readdir: vi.fn(async () => []),
+  });
+});
 vi.mock('child_process', () => ({ execFile: vi.fn((_file, _args, _options, callback) => { callback(null, ''); return {}; }) }));
 vi.mock('./free-agent-settings');
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn(async file => files.has(String(file)) || present && [worktree, path.join(worktree, '.git')].includes(String(file))) }));

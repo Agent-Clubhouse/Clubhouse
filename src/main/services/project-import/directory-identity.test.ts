@@ -13,7 +13,7 @@ const temp = vi.hoisted(() => {
   return { root, base: p.join(root, 'app') };
 });
 
-vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>() }));
+vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('fs/promises', async (original) => ({ ...await original<typeof import('fs/promises')>() }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => temp.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));

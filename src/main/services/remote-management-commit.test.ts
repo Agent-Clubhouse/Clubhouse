@@ -1,3 +1,5 @@
+import { spyOnAtomicFileWrites } from '../../../test/atomic-fs-mock';
+
 /** Actual receiver -> tool registry -> appearance handler -> native project writer.
  * Network identity and granted local authority are controlled fixtures; no CLI,
  * socket, approval response or runtime is started. */
@@ -6,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ dir: '', controller: 'sender', paused: false, grantsOff: false }));
+vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>(), promises: await import('fs/promises') }));
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual, writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
@@ -68,9 +71,8 @@ afterEach(async () => { agentConfig.clearAgentConfigCache(); agentRegistry.untra
 it.each(['controller', 'pause'] as const)('refuses a %s change after the real handler staged projects.json', async change => {
   const before = await actual.readFile(store, 'utf8');
   let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('projects.json.tmp.')) {
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) {
       staged = true;
       if (change === 'controller') state.controller = 'replacement'; else state.paused = true;
     }
@@ -93,9 +95,8 @@ it.each(['controller', 'pause'] as const)('refuses a %s change after the real ha
 it.each(['controller', 'pause'] as const)('independent review: remote close_project refuses a %s change before native registry rename', async change => {
   const before = await actual.readFile(store, 'utf8');
   let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('projects.json.tmp.')) {
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) {
       staged = true; if (change === 'controller') state.controller = 'replacement'; else state.paused = true;
     }
   });
@@ -120,9 +121,8 @@ it('independent review: a refused appearance registry commit preserves its still
   const image = path.join(state.dir, 'replacement.png');
   await actual.writeFile(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lJkAAAAASUVORK5CYII=', 'base64'));
   let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('projects.json.tmp.')) { staged = true; state.controller = 'replacement'; }
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) { staged = true; state.controller = 'replacement'; }
   });
   const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'icon-call', cause: { rootId: 'root', depth: 0 }, tool: 'update_project', args: { project: 'p', image_path: image } });
   expect(staged, JSON.stringify(result)).toBe(true); expect(result.isError).toBe(true);
@@ -135,9 +135,8 @@ it('independent review: remote add_project refuses controller replacement before
   const before = await actual.readFile(store, 'utf8');
   const candidate = await actual.mkdtemp(path.join(os.tmpdir(), 'review-add-project-'));
   let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('projects.json.tmp.')) { staged = true; state.controller = 'replacement'; }
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])).startsWith('.projects.json.tmp-')) { staged = true; state.controller = 'replacement'; }
   });
   try {
     const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'add-call', cause: { rootId: 'root', depth: 0 }, tool: 'add_project', args: { path: candidate } });
@@ -159,9 +158,8 @@ it.each(['replace', 'clear', 'emoji'] as const)('a refused agent image %s keeps 
   const before = await actual.readFile(agentsFile, 'utf8');
   const image = path.join(state.dir, 'new.png'); await actual.writeFile(image, png);
   let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('agents.json.tmp.')) { staged = true; state.controller = 'replacement'; }
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])).startsWith('.agents.json.tmp-')) { staged = true; state.controller = 'replacement'; }
   });
   const result = await federationReceiver.receive({ origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'agent-icon-call', cause: { rootId: 'root', depth: 0 }, tool: 'update_agent', args: { agent_id: 'a', ...(action === 'emoji' ? { emoji: '🌲' } : { image_path: action === 'clear' ? '' : image }) } });
   expect(staged, JSON.stringify(result)).toBe(true); expect(result.isError).toBe(true);
@@ -191,22 +189,21 @@ it('a refused close keeps the original icon and a refused reopen keeps the exact
   const primary = JSON.parse(await actual.readFile(store, 'utf8')); primary.projects[0].icon = path.basename(original);
   await actual.writeFile(store, JSON.stringify(primary));
   const before = await actual.readFile(store, 'utf8');
-  const revokeOnRegistryStage = async (...args: Parameters<typeof actual.writeFile>) => {
-    await actual.writeFile(...args);
-    if (path.basename(String(args[0])).startsWith('projects.json.tmp.')) state.controller = 'replacement';
+  const revokeOnRegistryStage = async (file: string) => {
+    if (path.basename(file).startsWith('.projects.json.tmp-')) state.controller = 'replacement';
   };
-  vi.mocked(fsp.writeFile).mockImplementation(revokeOnRegistryStage);
+  const atomicWrite = spyOnAtomicFileWrites(fsp).mockImplementation(revokeOnRegistryStage);
   const request = { origin: { machineId: 'peer', machineName: 'Peer', agentId: 'sender', agentName: 'Sender' }, targetId: 'controller', deliveryId: 'lifecycle-icon-call', cause: { rootId: 'root', depth: 0 } };
   expect((await federationReceiver.receive({ ...request, tool: 'close_project', args: { projectId: 'p' } })).isError).toBe(true);
   expect(await actual.readFile(store, 'utf8')).toBe(before); expect(await actual.readFile(original)).toEqual(png);
-  vi.mocked(fsp.writeFile).mockImplementation(actual.writeFile); state.controller = 'sender';
+  atomicWrite.mockReset(); state.controller = 'sender';
   await projectStore.remove('p');
   const sidecar = (await actual.readdir(state.dir)).find(name => name.startsWith('_preserved_') && name.endsWith('.json'))!;
   const settings = await actual.readFile(path.join(state.dir, sidecar), 'utf8');
   const saved = JSON.parse(settings)._icon;
   expect(await actual.readFile(path.join(icons, saved))).toEqual(png);
   const closed = await actual.readFile(store, 'utf8');
-  vi.mocked(fsp.writeFile).mockImplementation(revokeOnRegistryStage);
+  atomicWrite.mockImplementation(revokeOnRegistryStage);
   expect((await federationReceiver.receive({ ...request, tool: 'add_project', args: { path: primary.projects[0].path } })).isError).toBe(true);
   expect(await actual.readFile(store, 'utf8')).toBe(closed);
   expect(await actual.readFile(path.join(state.dir, sidecar), 'utf8')).toBe(settings);
@@ -256,9 +253,8 @@ it.each(['controller', 'grant'] as const)('MCP Context save refuses a %s retirem
   await actual.mkdir(path.dirname(primary), { recursive: true });
   await actual.writeFile(primary, JSON.stringify([{ id: 'sleeper', name: 'Sleeper', color: 'indigo', createdAt: '2026-12-03', orchestrator: 'copilot-cli', model: 'exact' }]));
   const before = await actual.readFile(primary, 'utf8'); let staged = false;
-  vi.mocked(fsp.writeFile).mockImplementation(async (...args) => {
-    await actual.writeFile(...args);
-    if (String(args[0]).includes('agents.json.tmp.')) {
+  spyOnAtomicFileWrites(fsp).mockImplementation(async (...args) => {
+    if (String(args[0]).includes('.agents.json.tmp-')) {
       staged = true;
       if (change === 'controller') state.controller = 'replacement'; else state.grantsOff = true;
     }

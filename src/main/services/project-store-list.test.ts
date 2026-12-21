@@ -11,6 +11,10 @@ const base = vi.hoisted(() => ({ dir: '' }));
 
 vi.mock('./base-dir', () => ({ getBaseDirPath: () => base.dir }));
 // A copy of the real module, so a test can watch or fail single calls.
+vi.mock('fs', async (original) => ({
+  ...await original<typeof import('fs')>(),
+  promises: await import('fs/promises'),
+}));
 vi.mock('fs/promises', async (importOriginal) => ({ ...await importOriginal<typeof import('fs/promises')>() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./finished-quick-agents-store', () => ({ moveFinishedQuickAgents: vi.fn() }));
@@ -112,11 +116,11 @@ describe('list() after the file changes', () => {
 describe('list() with a file in an older format', () => {
   it('migrates it once', async () => {
     await put(JSON.stringify([one, two]));
-    const write = vi.spyOn(fsp, 'writeFile');
+    const open = vi.spyOn(fsp, 'open');
 
     for (let i = 0; i < 3; i++) await expect(list()).resolves.toEqual([one, two]);
 
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
     await expect(onDisk()).resolves.toEqual({ version: 1, projects: [one, two] });
   });
 

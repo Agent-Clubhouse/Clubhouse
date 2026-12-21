@@ -9,27 +9,31 @@ vi.mock('child_process', () => ({
   exec: vi.fn((_cmd: string, _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, ''); return {}; }),
   execFile: vi.fn((_f: string, _a: string[], _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, ''); return {}; }),
 }));
-vi.mock('fs', () => ({ watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async (p: string) => {
-    const data = files.get(String(p));
-    if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    return data;
-  }),
-  writeFile: vi.fn(async (p: string, data: string) => { files.set(String(p), String(data)); }),
-  rename: vi.fn(async (src: string, dest: string) => {
-    const data = files.get(String(src));
-    if (data !== undefined) files.set(String(dest), data);
-    files.delete(String(src));
-  }),
-  stat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
-  copyFile: vi.fn(async () => undefined),
-  appendFile: vi.fn(async () => undefined),
-  mkdir: vi.fn(async () => undefined),
-  rm: vi.fn(async () => undefined),
-  readdir: vi.fn(async () => []),
-  unlink: vi.fn(async () => undefined),
-}));
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'), watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(async (p: string) => {
+      const data = files.get(String(p));
+      if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return data;
+    }),
+    writeFile: vi.fn(async (p: string, data: string) => { files.set(String(p), String(data)); }),
+    rename: vi.fn(async (src: string, dest: string) => {
+      const data = files.get(String(src));
+      if (data !== undefined) files.set(String(dest), data);
+      files.delete(String(src));
+    }),
+    stat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    copyFile: vi.fn(async () => undefined),
+    appendFile: vi.fn(async () => undefined),
+    mkdir: vi.fn(async () => undefined),
+    rm: vi.fn(async () => undefined),
+    readdir: vi.fn(async () => []),
+    unlink: vi.fn(async () => undefined),
+  });
+});
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn(async (p: string) => files.has(String(p))) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => false) }));

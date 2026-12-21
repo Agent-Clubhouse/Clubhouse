@@ -18,33 +18,37 @@ vi.mock('child_process', () => ({
 }));
 
 vi.mock('./free-agent-settings');
-vi.mock('fs', () => ({
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
 }));
 
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async (p: string) => {
-    const data = files.get(String(p));
-    if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    return data;
-  }),
-  writeFile: vi.fn(async (p: string, data: string) => { files.set(String(p), String(data)); }),
-  rename: vi.fn(async (src: string, dest: string) => {
-    const data = files.get(String(src));
-    if (data !== undefined) files.set(String(dest), data);
-    files.delete(String(src));
-  }),
-  stat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
-  copyFile: vi.fn(async () => undefined),
-  appendFile: vi.fn(async () => undefined),
-  mkdir: vi.fn(async (p: string, opts?: { recursive?: boolean }) => {
-    if (!opts?.recursive && dirs.has(String(p))) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
-    dirs.add(String(p));
-  }),
-  rm: vi.fn(async (p: string) => { dirs.delete(String(p)); }),
-  readdir: vi.fn(async () => []),
-  unlink: vi.fn(async () => undefined),
-}));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(async (p: string) => {
+      const data = files.get(String(p));
+      if (data === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return data;
+    }),
+    writeFile: vi.fn(async (p: string, data: string) => { files.set(String(p), String(data)); }),
+    rename: vi.fn(async (src: string, dest: string) => {
+      const data = files.get(String(src));
+      if (data !== undefined) files.set(String(dest), data);
+      files.delete(String(src));
+    }),
+    stat: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    copyFile: vi.fn(async () => undefined),
+    appendFile: vi.fn(async () => undefined),
+    mkdir: vi.fn(async (p: string, opts?: { recursive?: boolean }) => {
+      if (!opts?.recursive && dirs.has(String(p))) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      dirs.add(String(p));
+    }),
+    rm: vi.fn(async (p: string) => { dirs.delete(String(p)); }),
+    readdir: vi.fn(async () => []),
+    unlink: vi.fn(async () => undefined),
+  });
+});
 
 vi.mock('./fs-utils', () => ({
   pathExists: vi.fn(async (p: string) => files.has(String(p)) || dirs.has(String(p))),
@@ -355,7 +359,7 @@ describe('checkDurableCreation', () => {
 
 describe('startDurableCreation (#2226)', () => {
   const configWrites = () => vi.mocked(fsp.writeFile).mock.calls
-    .filter(([file]) => String(file).startsWith(`${CONFIG_PATH}.tmp.`));
+    .filter(([file]) => path.dirname(String(file)) === path.dirname(CONFIG_PATH) && path.basename(String(file)).startsWith('.agents.json.tmp-'));
 
   it('keeps all four crash-recovery barriers for a worktree creation', async () => {
     vi.mocked(fsp.writeFile).mockClear();

@@ -44,7 +44,7 @@ vi.mock('./agent-system', () => ({
 }));
 vi.mock('fs', async (original) => {
   const actual = await original<typeof import('fs')>();
-  return { ...actual, statSync: vi.fn(actual.statSync), fstatSync: vi.fn(actual.fstatSync), openSync: vi.fn(actual.openSync) };
+  return { ...actual, promises: await import('fs/promises'), statSync: vi.fn(actual.statSync), fstatSync: vi.fn(actual.fstatSync), openSync: vi.fn(actual.openSync) };
 });
 vi.mock('fs/promises', async (original) => {
   const actual = await original<typeof import('fs/promises')>();
@@ -480,7 +480,7 @@ describe('authoritative attachment registration (#3715), direct pinned HTTPS onl
     });
     await agentConfig.updateDurable(project.path, agent.id, { name: 'cannot yet be saved' });
     await expect(agentConfig.flushAgentConfig(project.path)).rejects.toBe(failure);
-    expect(attempts).toBe(5);
+    expect(attempts).toBe(7);
     agentConfig.clearAgentConfigCache(project.path);
     expect(await actual.readFile(primary)).toEqual(original);
   });

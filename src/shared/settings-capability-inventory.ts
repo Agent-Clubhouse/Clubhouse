@@ -458,7 +458,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/chrome/agentPanelStore.ts","sha256":"0541e7d293c40b5bbc2a31b893b7c8610316e87953a0bf96b96a57056359500a"},
     {"file":"src/renderer/chrome/AgentPanelShell.tsx","sha256":"d11618821cad08f7b87210a7c8805d8301c009c2d5b6d1e949004031d4a36e96"},
     {"file":"src/renderer/chrome/AgentPanelRail.tsx","sha256":"0c318826b5ea6b98e412f04f6a612ddb7ba7e06cbe5673396a11f2c23d132651"},
-    {"file":"src/main/services/agent-config.ts","sha256":"58fbe3eed0a57d5ce40a02be30e3120bb66ea2f60a91c4293a75364dcab5fb50"},
+    {"file":"src/main/services/agent-config.ts","sha256":"033ff5678e0c0b2afc8637e5b7f6822c858f65ebfc42f9a5398ccd88af45d915"},
     {"file":"src/main/services/managed-agents/helpers.ts","sha256":"977e4f829685b5da1801d778c8026f5a6f68ea447b0ca7678404ac06be4c1b9e"},
     {"file":"src/main/services/managed-agents/delivery.ts","sha256":"bbb11c1c12d12709d34cad4dcca25a2c269f5b77926e4763c40921a911b419f5"},
     {"file":"src/main/services/managed-agents/projection.ts","sha256":"b64a973bf361dae72ad0daefcf100f5bbf17f8345d3bdde30357384215985876"},

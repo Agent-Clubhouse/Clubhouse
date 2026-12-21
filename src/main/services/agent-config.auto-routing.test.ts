@@ -9,7 +9,8 @@ vi.mock('child_process', () => ({
   exec: vi.fn((_c: string, _o: unknown, cb: (...a: unknown[]) => void) => { cb(null, '', ''); return {}; }),
   execFile: vi.fn((_f: string, _a: string[], _o: unknown, cb: (...a: unknown[]) => void) => { cb(null, '', ''); return {}; }),
 }));
-vi.mock('fs', () => ({
+vi.mock('fs', async () => ({
+  promises: await import('fs/promises'),
   existsSync: vi.fn((p: string) => files.has(p)),
   readFileSync: vi.fn((p: string) => files.get(p) ?? ''),
   writeFileSync: vi.fn((p: string, c: string) => { files.set(p, c); }),
@@ -19,42 +20,36 @@ vi.mock('fs', () => ({
   readdirSync: vi.fn(() => []),
   unlinkSync: vi.fn(),
   watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
-  promises: {
-    readFile: vi.fn(async (p: string) => files.get(p) ?? '{}'),
+}));
+vi.mock('fs/promises', async () => {
+  const { withAtomicFsPromises } = await import('../../../test/atomic-fs-mock');
+  return withAtomicFsPromises({
+    readFile: vi.fn(async (p: string) => {
+      const value = files.get(p);
+      if (value === undefined) {
+        const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return value;
+    }),
     writeFile: vi.fn(async (p: string, c: string) => { files.set(p, c); }),
+    rename: vi.fn(async (from: string, to: string) => {
+      const value = files.get(from);
+      if (value !== undefined) {
+        files.set(to, value);
+        files.delete(from);
+      }
+    }),
+    appendFile: vi.fn(async () => undefined),
     mkdir: vi.fn(async () => undefined),
-    readdir: vi.fn(async () => []),
     rm: vi.fn(async () => undefined),
+    readdir: vi.fn(async () => []),
     unlink: vi.fn(async () => undefined),
-    access: vi.fn(async () => undefined),
-  },
-}));
-vi.mock('fs/promises', () => ({
-  readFile: vi.fn(async (p: string) => {
-    const value = files.get(p);
-    if (value === undefined) {
-      const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
-      err.code = 'ENOENT';
-      throw err;
-    }
-    return value;
-  }),
-  writeFile: vi.fn(async (p: string, c: string) => { files.set(p, c); }),
-  rename: vi.fn(async (from: string, to: string) => {
-    const value = files.get(from);
-    if (value !== undefined) {
-      files.set(to, value);
-      files.delete(from);
-    }
-  }),
-  appendFile: vi.fn(async () => undefined),
-  mkdir: vi.fn(async () => undefined),
-  rm: vi.fn(async () => undefined),
-  readdir: vi.fn(async () => []),
-  unlink: vi.fn(async () => undefined),
-  stat: vi.fn(async () => ({ dev: 1n, ino: 1n, size: 100n, mtimeMs: 1000n })),
-  copyFile: vi.fn(async () => undefined),
-}));
+    stat: vi.fn(async () => ({ dev: 1n, ino: 1n, size: 100n, mtimeMs: 1000n })),
+    copyFile: vi.fn(async () => undefined),
+  });
+});
 vi.mock('./fs-utils', () => ({ pathExists: vi.fn(async (p: string) => files.has(p)) }));
 vi.mock('./git-service', () => ({ isInsideGitRepo: vi.fn(async () => true) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
