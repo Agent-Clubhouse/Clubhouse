@@ -22,7 +22,7 @@ import {
   resolveLaunchOrchestrator, resolveLaunchPlan, resolveRuntimeModePure,
   type LaunchFacts, type LaunchRecord, type LaunchRequest, type LaunchSettings,
 } from './agent-launch-plan';
-import type { ChatRuntimeSettings } from './chat';
+import type { AgentRuntimeMode, ChatRuntimeSettings } from './chat';
 import { resolveHelperAccess } from './orchestration-policy';
 import type { LaunchWrapperConfig } from './types';
 
@@ -54,7 +54,7 @@ function leveled(level: AccessLevel): LaunchRecord {
 }
 
 describe('resolveRuntimeModePure matches resolveRuntimeMode', () => {
-  const overrides = [undefined, 'chat', 'terminal'] as const;
+  const overrides: readonly (AgentRuntimeMode | undefined)[] = [undefined, 'chat', 'terminal'];
   const preferences: ChatRuntimeSettings[] = [
     {},
     ...PROVIDERS.map((id): ChatRuntimeSettings => ({ [id]: { mode: 'terminal' } })),
