@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { HANDOFF_LIMITS } from '../../shared/handoffs';
@@ -47,7 +48,7 @@ export class HandoffCommandStore implements HandoffCommandStorage {
   private readonly disk: SettingsStore<CommandFile>;
   private committed: CommandFile | undefined;
   private loadFailed = false;
-  private lock: Promise<unknown> = Promise.resolve();
+  private readonly lock = serialQueue();
   private readonly claimedAt = new Map<string, number>();
   constructor() {
     this.disk = createSettingsStore('handoff-commands.json', { v: 1, commands: [], notices: [] }, parseFile, {
@@ -85,9 +86,7 @@ export class HandoffCommandStore implements HandoffCommandStorage {
       this.committed = checked;
       if (afterSave) afterSave();
     };
-    const result = this.lock.then(work, work);
-    this.lock = result;
-    return result;
+    return this.lock(work);
   }
   list(): HandoffCancellation[] { return structuredClone(this.snapshot().commands); }
   put(raw: HandoffCancellation): Promise<void> {

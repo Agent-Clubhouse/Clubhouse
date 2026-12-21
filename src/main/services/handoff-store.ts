@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { isDeepStrictEqual } from 'util';
@@ -71,7 +72,7 @@ export class HandoffStore implements HandoffStorage {
   );
   private committed: HandoffFile | undefined;
   private loadFailed = false;
-  private lock: Promise<unknown> = Promise.resolve();
+  private readonly lock = serialQueue();
 
   constructor() {
     this.disk = createSettingsStore<HandoffFile>(
@@ -129,7 +130,7 @@ export class HandoffStore implements HandoffStorage {
       if (updated.records.length === current.records.length) return;
       await this.disk.save(updated, precondition); this.committed = updated;
     };
-    const result = this.lock.then(work, work); this.lock = result; return result;
+    return this.lock(work);
   }
 
   transact(id: string, change: (current: Handoff | undefined) => Promise<Handoff> | Handoff): Promise<Handoff> {
@@ -170,8 +171,6 @@ export class HandoffStore implements HandoffStorage {
       this.committed = updated;
       return structuredClone(next);
     };
-    const result = this.lock.then(work, work);
-    this.lock = result;
-    return result;
+    return this.lock(work);
   }
 }

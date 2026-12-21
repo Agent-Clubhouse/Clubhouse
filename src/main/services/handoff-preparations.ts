@@ -1,3 +1,4 @@
+import { serialQueue } from '../util/serial-queue';
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -48,7 +49,7 @@ class PreparationStore {
   private readonly disk: SettingsStore<Catalog>;
   private committed?: Catalog;
   private unreadable = false;
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly pending = serialQueue();
   constructor() {
     this.disk = createSettingsStore<Catalog>('handoff-preparations.json', { v: 1, entries: [] }, parse, {
       atomic: true, mode: 0o600, rollBackFailedSaves: true,
@@ -64,7 +65,7 @@ class PreparationStore {
   }
   change(update: (entries: Preparation[]) => void): Promise<void> {
     const work = async () => { const entries = this.list(); update(entries); const next = parse({ v: 1, entries }); await this.disk.save(next); this.committed = next; };
-    const result = this.pending.then(work, work); this.pending = result; return result;
+    return this.pending(work);
   }
 }
 let singleton: PreparationStore | undefined;

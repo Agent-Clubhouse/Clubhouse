@@ -1,0 +1,174 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import type { TelemetryMutationToken } from '../telemetry/mutation-lock';
+
+export interface CommitPrecondition {
+  prepare(): Promise<void>;
+  check(): void;
+  /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
+  atomicCommitted?(body: string): void;
+  /** Main-only opt-in. Existing callers retain their ordinary persistence path. */
+  telemetryMutation?: TelemetryMutationToken;
+  logicalCommit?(commit: () => void): void;
+}
+
+/** Persist the new directory entry where directory fsync is supported. */
+function syncRecoveryDirectory(dir: string): void {
+  if (process.platform === 'win32') return;
+  let handle: number | undefined;
+  try {
+    handle = fs.openSync(dir, 'r');
+    fs.fsyncSync(handle);
+  } catch (err) {
+    // telemetry-exempt: these filesystems do not implement directory fsync.
+    if (!['EINVAL', 'ENOTSUP', 'ENOSYS', 'EBADF'].includes((err as NodeJS.ErrnoException)?.code ?? '')) throw err;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
+}
+
+let tempFileCounter = 0;
+
+// Dot-prefixed siblings stay on the same filesystem and out of ordinary file listings.
+const tempPrefix = (filePath: string): string => path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp-`);
+
+/**
+ * Windows can refuse a rename while another process (often a virus scanner or
+ * the search indexer) has the file open. Retry with backoff for about 3 seconds.
+ */
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1500];
+const renameWait = new Int32Array(new SharedArrayBuffer(4));
+function renameRetryDelay(attempt: number, error: unknown): number | undefined {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return process.platform === 'win32' && code && RENAME_RETRY_CODES.has(code) ? RENAME_RETRY_DELAYS_MS[attempt] : undefined;
+}
+function renameOverSync(from: string, to: string): void {
+  for (let attempt = 0; ; ++attempt) {
+    try { fs.renameSync(from, to); return; }
+    catch (error) {
+      const delay = renameRetryDelay(attempt, error);
+      if (delay === undefined) throw error;
+      Atomics.wait(renameWait, 0, 0, delay);
+    }
+  }
+}
+
+
+async function renameOver(from: string, to: string, precondition?: CommitPrecondition): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    if (precondition) { await precondition.prepare(); precondition.check(); }
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (err) {
+      const delay = renameRetryDelay(attempt, err);
+      if (delay === undefined) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+/** The target's permission bits, to carry over to its replacement. */
+async function existingMode(filePath: string): Promise<number | undefined> {
+  try {
+    return (await fs.promises.stat(filePath)).mode & 0o777;
+  } catch {
+    // telemetry-exempt: no file yet, so the new one gets the default permissions
+    return undefined;
+  }
+}
+
+/**
+ * Write `body` to a temp file beside `filePath`, flush it to disk, then rename
+ * it over `filePath`. The flush keeps a power loss from committing the rename
+ * before the data. The replacement gets `mode`, or the old file's permissions.
+ */
+interface ReplacementHandle {
+  writeFile(body: string, encoding: 'utf-8'): void | Promise<void>;
+  sync(): void | Promise<void>;
+  close(): void | Promise<void>;
+}
+const REPLACEMENT_OPEN_FLAGS = 'wx';
+interface ReplacementIO {
+  existingMode(file: string): number | undefined | Promise<number | undefined>;
+  open(file: string, mode: number): ReplacementHandle | Promise<ReplacementHandle>;
+  chmod(file: string, mode: number): void | Promise<void>;
+  rename(from: string, to: string, precondition?: CommitPrecondition): void | Promise<void>;
+  remove(file: string): void | Promise<void>;
+}
+export interface AtomicReplacementOptions {
+  /** Persist the directory entry where supported. */
+  syncDirectory?: boolean;
+  /** Runs immediately after rename, even if a subsequent durability barrier fails. */
+  onRenamed?: () => void;
+}
+
+// Both drivers execute this one plan: naming, modes, write/flush/close ordering,
+// permissions, rename, directory durability and cleanup cannot diverge.
+function* replacementSteps(
+  filePath: string, body: string, mode: number | undefined, io: ReplacementIO,
+  precondition?: CommitPrecondition, options: AtomicReplacementOptions = {},
+): Generator<unknown, void, unknown> {
+  const tmp = `${tempPrefix(filePath)}${process.pid}-${++tempFileCounter}`;
+  const keep = mode ?? (process.platform === 'win32' ? undefined : (yield io.existingMode(filePath)) as number | undefined);
+  let created = false;
+  try {
+    if (precondition) { yield precondition.prepare(); precondition.check(); }
+    const handle = (yield io.open(tmp, keep ?? 0o666)) as ReplacementHandle;
+    created = true;
+    try {
+      yield handle.writeFile(body, 'utf-8');
+      yield handle.sync();
+    } finally { yield handle.close(); }
+    // Private credential files are created private and are never chmodded as
+    // temporary files. Other stores retain the previous permission-bit behavior.
+    if (keep != null && keep !== 0o600 && process.platform !== 'win32') yield io.chmod(tmp, keep);
+    yield io.rename(tmp, filePath, precondition);
+    try { precondition?.atomicCommitted?.(body); } catch { /* telemetry-exempt: a private observer cannot reinterpret an accepted atomic write. */ }
+    options.onRenamed?.();
+    if (options.syncDirectory) syncRecoveryDirectory(path.dirname(filePath));
+  } catch (err) {
+    if (created) { try { yield io.remove(tmp); } catch { /* telemetry-exempt: best-effort cleanup of this write's own temporary file */ } }
+    throw err;
+  }
+}
+
+const asynchronousReplacementIO: ReplacementIO = {
+  existingMode,
+  open: (file, mode) => fs.promises.open(file, REPLACEMENT_OPEN_FLAGS, mode),
+  chmod: (file, mode) => fs.promises.chmod(file, mode),
+  rename: renameOver,
+  remove: (file) => fs.promises.rm(file, { force: true }),
+};
+const synchronousReplacementIO: ReplacementIO = {
+  existingMode: (file) => { try { return fs.statSync(file).mode & 0o777; } catch { return undefined; } },
+  open: (file, mode) => {
+    const fd = fs.openSync(file, REPLACEMENT_OPEN_FLAGS, mode);
+    return { writeFile: (body, encoding) => fs.writeFileSync(fd, body, encoding),
+      sync: () => fs.fsyncSync(fd), close: () => fs.closeSync(fd) };
+  },
+  chmod: (file, mode) => fs.chmodSync(file, mode),
+  rename: renameOverSync,
+  remove: (file) => fs.rmSync(file, { force: true }),
+};
+
+export async function replaceFile(
+  filePath: string, body: string, mode: number | undefined, precondition?: CommitPrecondition,
+): Promise<void> {
+  const steps = replacementSteps(filePath, body, mode, asynchronousReplacementIO, precondition);
+  let step = steps.next();
+  while (!step.done) {
+    let result: unknown;
+    try { result = await step.value; }
+    catch (err) { step = steps.throw(err); continue; }
+    step = steps.next(result);
+  }
+}
+
+/** Same atomic plan, without yielding the main-process trust mutation order. */
+export function replaceFileSync(filePath: string, body: string, mode: number | undefined, options?: AtomicReplacementOptions): void {
+  const steps = replacementSteps(filePath, body, mode, synchronousReplacementIO, undefined, options);
+  let step = steps.next();
+  while (!step.done) step = steps.next(step.value);
+}

@@ -480,7 +480,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/remote-managed-library-source.ts","sha256":"b025e47a52d121002ad35fef9d500db0545dcc5dc0d5f86c145759f813ec9c2e"},
 
     {"file":"src/main/telemetry/control.ts","sha256":"0941dcf8d9598cab5cf73d90137cc5b0fc34beb58ab749b253e8e44ba31a9006"},
-    {"file":"src/main/services/settings-store.ts","sha256":"18a1c4651ec9ec68751bc6134f00aeb3fab9840410825de2d868ce82dedba481"},
+    {"file":"src/main/services/settings-store.ts","sha256":"603efa3adfed22dd152094ebb9c51df1bb1c6bbb99aaefa2dc99bbefad03cd2d"},
     {"file":"src/main/telemetry/secret-store.ts","sha256":"b6d44887ceedcb8f9184d0eec78cc304d6acefde54300846739a644a2d471862"},
     {"file":"src/main/telemetry/settings.ts","sha256":"ff43beac0b443546ee71f432a0ba6f934350f1bc65d1c33759da0f8f512d9728"},
     {"file":"src/main/telemetry/bootstrap.ts","sha256":"198bd0a291183b6d75f4493db28a1ee357b109d30eec0b72379f03980561b2bb"},
