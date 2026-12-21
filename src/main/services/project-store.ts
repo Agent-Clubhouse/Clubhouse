@@ -1,4 +1,5 @@
 import { replaceFile, type CommitPrecondition } from '../util/atomic-file';
+import { readStateFile, readStateFileWithBackup, setAsideStateFile, writeStateFileWithBackup, type StateFileRead } from '../util/state-file-backup';
 import { constants as fsConstants } from 'fs';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority } from './remote-management-authority';
@@ -361,17 +362,15 @@ function migrate(raw: unknown): MigrateResult {
 }
 
 /**
- * Whether the on-disk projects.json is fully valid and therefore safe to
- * rotate into projects.json.bak. An invalid or partially-malformed primary
- * must never replace a (possibly healthy) backup.
+ * Snapshot fully valid projects.json bytes for rotation into projects.json.bak.
+ * Keep the legacy policy of skipping unreadable or partially-malformed primary
+ * bytes, without reading them again after validation.
  */
-async function isRotatableStore(storePath: string): Promise<boolean> {
-  try {
-    const { dropped } = migrate(JSON.parse(await fsp.readFile(storePath, 'utf-8')));
-    return dropped === 0;
-  } catch {
-    return false;
-  }
+async function readRotatableStore(storePath: string): Promise<string | undefined> {
+  const primary = await readStateFile(storePath, {
+    parse: (text) => migrate(JSON.parse(text)).dropped === 0,
+  });
+  return primary.state === 'good' && primary.value ? primary.raw : undefined;
 }
 
 let lastLoggedProjects: string | null = null;
@@ -442,16 +441,19 @@ type Primary =
   | { state: 'damaged'; error: unknown }
   | { state: 'loaded'; text: string; raw: unknown; result: MigrateResult };
 
-/** A file's text, or null when there's no file. Any other failure to read is thrown. */
-async function readIfPresent(file: string): Promise<string | null> {
-  try {
-    return await fsp.readFile(file, 'utf-8');
-  } catch (err) {
-    // telemetry-exempt: no file is an answer; anything else reaches the caller, which logs it
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+function parsePrimary(text: string): { raw: unknown; result: MigrateResult } {
+  const raw: unknown = JSON.parse(text);
+  return { raw, result: migrate(raw) };
+}
+
+function primaryResult(primary: StateFileRead<ReturnType<typeof parsePrimary>>): Primary {
+  if (primary.state === 'good') return { state: 'loaded', text: primary.raw, ...primary.value };
+  if (primary.state === 'io-failed') {
     chatTipProjectReadUncertain = true;
-    throw err;
+    throw primary.error;
   }
+  if (primary.state === 'missing') return { state: 'missing' };
+  return { state: 'damaged', error: primary.error };
 }
 
 /**
@@ -459,15 +461,7 @@ async function readIfPresent(file: string): Promise<string | null> {
  * thrown, so it is never mistaken for one whose content is damaged (#4474).
  */
 async function readPrimary(storePath: string): Promise<Primary> {
-  const text = await readIfPresent(storePath);
-  if (text === null) return { state: 'missing' };
-  try {
-    const raw: unknown = JSON.parse(text);
-    return { state: 'loaded', text, raw, result: migrate(raw) };
-  } catch (error) {
-    // telemetry-exempt: loadStore logs it and records the recovery
-    return { state: 'damaged', error };
-  }
+  return primaryResult(await readStateFile(storePath, { parse: parsePrimary }));
 }
 
 /** Whether a loaded primary has to be written back: duplicates folded, or an older format. */
@@ -498,7 +492,9 @@ async function quarantine(storePath: string, error: unknown): Promise<{ error: u
   try {
     const quarantinePath = await registryMutation(async () => {
       const destination = await getQuarantinePath();
-      await fsp.rename(storePath, destination); return destination;
+      return setAsideStateFile(storePath, {
+        setAsidePath: (attempt) => attempt === 0 ? destination : `${destination}-${attempt}`,
+      });
     });
     persist.recovery('projects', 'quarantined');
     appLog('core:project-store', 'info', 'Corrupt projects.json quarantined', {
@@ -523,7 +519,12 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   const storePath = await getStorePath();
   const backupPath = await getBackupPath();
 
-  const primary = await readPrimary(storePath);
+  const files = await readStateFileWithBackup(storePath, {
+    backupPath, primary: { parse: parsePrimary },
+    // A temporarily unreadable primary must never promote an older backup (#4474).
+    shouldFallback: (primary) => primary.state !== 'io-failed',
+  });
+  const primary = primaryResult(files.primary);
   if (primary.state === 'loaded') {
     const store = acceptPrimary(storePath, primary);
     if (needsRewrite(primary)) {
@@ -557,10 +558,16 @@ async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   // Main file missing or damaged — fall back to backup
   let store: ProjectStoreV1 | null = null;
   let uncertain = primary.state === 'damaged';
-  const backupText = await readIfPresent(backupPath);
-  if (backupText !== null) {
+  const backup = files.backup!;
+  if (backup.state === 'io-failed') {
+    chatTipProjectReadUncertain = true;
+    throw backup.error;
+  }
+  if (backup.state !== 'missing') {
     try {
-      const recovered = migrate(JSON.parse(backupText));
+      if (backup.state !== 'good') throw backup.error;
+      const backupText = backup.raw;
+      const recovered = backup.value.result;
       store = recovered.store;
       uncertain = recovered.dropped > 0;
       if (recovered.merged.length > 0) await settleMergedDuplicates(recovered.merged, backupPath);
@@ -630,14 +637,9 @@ async function writeStoreInner(
   // the last known-good state so that a crash mid-write or corrupt write
   // can be auto-recovered on the next read. Only a fully valid primary is
   // rotated, so invalid data can never clobber a healthy backup.
-  if (await pathExists(storePath) && await isRotatableStore(storePath)) {
-    beforeCommit?.();
-    try {
-      await fsp.copyFile(storePath, backupPath);
-    } catch {
-      // Non-fatal — best-effort backup
-    }
-  }
+  const backupBody = await pathExists(storePath) ? await readRotatableStore(storePath) : undefined;
+  const backupMode = backupBody === undefined ? undefined : (await fsp.stat(storePath)).mode & 0o777;
+  if (backupBody !== undefined) beforeCommit?.();
 
   // Atomic write: write to temp file then rename — prevents partial/corrupt
   // files if the process crashes mid-write.
@@ -654,7 +656,16 @@ async function writeStoreInner(
       // Guarded callers retain their exact evidence through every native rename attempt.
       check: () => { staged?.check(); beforeCommit?.(); },
     } : undefined;
-    await replaceFile(storePath, body, retirement ? 0o600 : undefined, precondition);
+    await writeStateFileWithBackup(storePath, body, {
+      backupPath,
+      backup: backupBody === undefined ? { kind: 'preserve' } : { kind: 'body', body: backupBody },
+      mode: retirement ? 0o600 : undefined,
+      backupMode,
+      precondition,
+      // The backup contains the previous body, not the retirement candidate.
+      // Keep authority checks on both publications; witness only the new primary.
+      backupPrecondition: precondition ? { prepare: async () => {}, check: () => beforeCommit?.() } : undefined,
+    });
     lastGood = { storePath, text: body };
     listed = null;
   });
