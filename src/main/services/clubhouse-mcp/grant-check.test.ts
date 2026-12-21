@@ -187,10 +187,10 @@ describe('grant check parity (#2968)', () => {
     }
   });
 
-  it('declares presentation as controller messaging itself, with the controller-only group gate', () => {
-    const tool = registerAll().find(item => item.kind === 'global' && item.name === 'present_to_dispatcher')!;
+  it('keeps presentation on the existing controller-only tell_user notification grant', () => {
+    const tool = registerAll().find(item => item.kind === 'global' && item.name === 'tell_user')!;
     expect(tool.group).toBe('dispatcher');
-    expect(tool.grant).toEqual({ actions: ['agent.message'], target: 'self' });
+    expect(tool.grant).toEqual({ actions: ['user.notify'], target: 'app' });
     expect(checkToolGrant('dispatcher', tool.grant, {}).ok).toBe(true);
   });
 

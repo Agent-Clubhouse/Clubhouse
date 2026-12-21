@@ -58,11 +58,13 @@ import { deliverNow } from '../clubhouse-mcp/tools/helper-delivery';
 import { agentRegistry } from '../agent-registry';
 import { onPaneCommand, paneState } from '../agent-panel-mcp-bridge';
 import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
+import { registerDispatcherChatTools } from '../clubhouse-mcp/tools/dispatcher-chat-tools';
+import * as toolRegistry from '../clubhouse-mcp/tool-registry';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
 import {
   CHAT_UPDATE_TAG, HAND_OFF_TAG, _resetDispatcherChannelForTesting, deliverToChat, deliverUpdateToChat,
-  handOffToDispatcher, handOffVoiceToDispatcher, presentToDispatcherChat, hasActiveVoiceCallSink, registerActiveVoiceCallSink, setChatDelivery,
+  handOffToDispatcher, handOffVoiceToDispatcher, hasActiveVoiceCallSink, registerActiveVoiceCallSink, setChatDelivery,
   type VoiceChannelDelivery,
 } from './dispatcher-channel';
 import { createGroupChatDelivery, _resetDispatcherNewsForTesting, getNewsStatePath } from './dispatcher-news';
@@ -411,9 +413,15 @@ describe('direct Voice <-> Controller channel routing (#5929)', () => {
 });
 
 
-describe('controller presentation requests (#6002)', () => {
-  beforeEach(() => agentRegistry.register('chat', { projectPath: '/base/dispatcher-chat', cwd: '/base/dispatcher-chat', nonce: 'chat-live', orchestrator: 'codex-cli', runtime: 'chat' }));
-  afterEach(() => agentRegistry.untrack('chat'));
+describe('controller tell_user presentation requests (#6002)', () => {
+  let tellUser: Parameters<typeof toolRegistry.registerGlobalTool>[2];
+  beforeEach(() => {
+    const register = vi.spyOn(toolRegistry, 'registerGlobalTool');
+    registerDispatcherChatTools();
+    tellUser = register.mock.calls.find(call => call[0] === 'tell_user')![2];
+    agentRegistry.register('chat', { projectPath: '/base/dispatcher-chat', cwd: '/base/dispatcher-chat', nonce: 'chat-live', orchestrator: 'codex-cli', runtime: 'chat' });
+  });
+  afterEach(() => { agentRegistry.untrack('chat'); vi.restoreAllMocks(); });
   it('delivers structured target and reason as a Chat message, with no panel event or state change even during voice', async () => {
     h.running.add('chat');
     const changed = vi.fn<(command: unknown) => void>();
@@ -425,7 +433,8 @@ describe('controller presentation requests (#6002)', () => {
     const before = paneState('chat');
     const request = { url: 'https://example.com/plan', artifactPath: path.join(h.base, 'report'), title: 'Project comparison', reason: 'Choose next week priorities' };
     try {
-      expect(await presentToDispatcherChat('coordinator', request)).toEqual({ outcome: 'delivered' });
+      const result = await tellUser('coordinator', { present_url: request.url, present_artifact_path: request.artifactPath, present_title: request.title, message: request.reason });
+      expect(result.isError).not.toBe(true);
       expect(h.delivered).toHaveLength(1);
       const sent = h.delivered[0];
       expect(sent.id).toBe('chat'); expect(sent.text).toMatch(/^\[FROM:Clubhouse\] Controller present request/);
@@ -439,32 +448,41 @@ describe('controller presentation requests (#6002)', () => {
   it('accepts an artifact folder as the sole presentation target', async () => {
     h.running.add('chat');
     const request = { artifactPath: path.join(h.base, 'report'), reason: 'Review the comparison' };
-    expect((await presentToDispatcherChat('coordinator', request)).outcome).toBe('delivered');
+    expect((await tellUser('coordinator', { present_artifact_path: request.artifactPath, message: request.reason })).isError).not.toBe(true);
     expect(JSON.parse(h.delivered[0].text.split('\n\n')[1])).toEqual(request);
   });
   it('wakes sleeping Chat with the presentation message and preserves disabled/stopping refusal', async () => {
-    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('started');
+    expect((await tellUser('coordinator', { present_url: 'https://example.com', message: 'Plan' })).isError).not.toBe(true);
     expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'chat', mission: expect.stringContaining('Controller present request') }));
     h.delivery = 'stopping';
-    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('stopping');
+    const stopping = await tellUser('coordinator', { present_url: 'https://example.com', message: 'Plan' });
+    expect(stopping.isError).toBe(true); expect(stopping.content[0].text).toContain('shutting down');
     h.enabled = false;
-    expect((await presentToDispatcherChat('coordinator', { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('off');
+    const off = await tellUser('coordinator', { present_url: 'https://example.com', message: 'Plan' });
+    expect(off.isError).toBe(true); expect(off.content[0].text).toContain('turned off');
   });
   it.each(['chat', 'ordinary', 'helper'])('refuses %s before delivery', async caller => {
-    expect((await presentToDispatcherChat(caller, { url: 'https://example.com', reason: 'Plan' })).outcome).toBe('refused');
+    expect((await tellUser(caller, { present_url: 'https://example.com', message: 'Plan' })).isError).toBe(true);
     expect(h.delivered).toEqual([]); expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
   const invalid: Record<string, unknown>[] = [
-    {}, { reason: 'No target' }, { url: 'https://example.com' }, { url: 'https://example.com', reason: ' ' },
-    { url: '', reason: 'Empty URL' }, { artifactPath: '', reason: 'Empty path' },
-    { url: 'file:///private/report', reason: 'File URL' }, { url: 'https://user:secret@example.com', reason: 'Credentials' },
-    { artifactPath: 'report', reason: 'Relative' }, { artifactPath: path.join(path.sep, 'tmp') + '/../report', reason: 'Traversal' },
-    { artifactPath: path.join(path.sep, 'tmp', 'report') + String.fromCharCode(0), reason: 'Control' },
-    { url: 'https://example.com', title: '', reason: 'Empty title' },
-    { url: 'https://example.com', reason: 'Plan', agentId: 'foreign' },
+    { present_title: 'Plan', message: 'No target' }, { present_url: undefined, message: 'No target' }, { present_url: 'https://example.com', message: ' ' },
+    { present_url: '', message: 'Empty URL' }, { present_artifact_path: '', message: 'Empty path' },
+    { present_url: 'file:///private/report', message: 'File URL' }, { present_url: 'https://user:secret@example.com', message: 'Credentials' },
+    { present_artifact_path: 'report', message: 'Relative' }, { present_artifact_path: path.join(path.sep, 'tmp') + '/../report', message: 'Traversal' },
+    { present_artifact_path: path.join(path.sep, 'tmp', 'report') + String.fromCharCode(0), message: 'Control' },
+    { present_url: 'https://example.com', present_title: '', message: 'Empty title' },
+    { present_url: 'https://example.com', message: 'Plan', agentId: 'foreign' },
+    { present_url: 'https://example.com', message: 'Control' + String.fromCharCode(0) },
+    { present_url: 'https://example.com/' + 'a'.repeat(8192), message: 'Long URL' },
+    { present_artifact_path: path.sep + 'a'.repeat(4096), message: 'Long path' },
+    { present_url: 'https://example.com', present_title: 'a'.repeat(257), message: 'Long title' },
+    { present_url: 'https://example.com', message: 'a'.repeat(8001) },
   ];
   it.each(invalid)('rejects invalid or foreign presentation envelopes without delivery: %j', async request => {
-    await expect(presentToDispatcherChat('coordinator', request)).rejects.toThrow();
+    const before = paneState('chat');
+    expect((await tellUser('coordinator', request)).isError).toBe(true);
     expect(h.delivered).toEqual([]); expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+    expect(paneState('chat')).toEqual(before);
   });
 });

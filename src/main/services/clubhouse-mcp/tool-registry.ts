@@ -426,7 +426,6 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     pane_open: OPEN_WRITE,
     pane_state: INTERNAL_READ,
     prepare_handoff: INTERNAL_WRITE,
-    present_to_dispatcher: INTERNAL_WRITE,
     preview_agent_setup: INTERNAL_READ,
     preview_close_project: INTERNAL_READ,
     preview_delete_group_project: INTERNAL_READ,

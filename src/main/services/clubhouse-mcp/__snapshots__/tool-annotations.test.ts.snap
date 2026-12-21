@@ -123,7 +123,6 @@ global:pane_close readOnly=false destructive=false openWorld=false
 global:pane_open readOnly=false destructive=false openWorld=true
 global:pane_state readOnly=true destructive=false openWorld=false
 global:prepare_handoff readOnly=false destructive=false openWorld=false
-global:present_to_dispatcher readOnly=false destructive=false openWorld=false
 global:preview_agent_setup readOnly=true destructive=false openWorld=false
 global:preview_close_project readOnly=true destructive=false openWorld=false
 global:preview_delete_group_project readOnly=true destructive=false openWorld=false

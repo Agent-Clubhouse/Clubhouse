@@ -582,7 +582,7 @@ export const ATTR = {
     'list_scribes', 'list_settings', 'message_parent', 'message_remote_dispatcher', 'navigate',
     'notify_user', 'offer_handoff', 'offer_handoff_to_remote_dispatcher', 'open_group_project_directory', 'other',
     'pane_close', 'pane_open', 'pane_state', 'post_bulletin', 'prepare_handoff',
-    'present_to_dispatcher', 'preview_agent_setup', 'preview_close_project', 'preview_delete_group_project', 'preview_group_project_create',
+    'preview_agent_setup', 'preview_close_project', 'preview_delete_group_project', 'preview_group_project_create',
     'preview_group_project_retention', 'preview_group_project_scope', 'preview_provider', 'preview_remote_agent_provider', 'preview_repository_import',
     'probe_capacity', 'propose_mcp_install', 'push_agent_template', 'read_agent_config', 'read_bulletin',
     'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_message', 'read_output',

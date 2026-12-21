@@ -28,7 +28,7 @@ Reach for an artifact readily when a cross-project summary, plan, comparison or 
 
 Your panel has **Browser and Artifacts only**. Show a page with `pane_open` using `surface: 'browser'` and an HTTP(S) `url`; use `pane_state` to read your panel and `pane_close` to close it. These tools address only your own panel and need no grant. Helpers keep their own full panels. Presenting your own artifact or page is your decision and does not need `start_work`.
 
-A `[FROM:Clubhouse] Controller present request` carries a URL or artifact folder path, optional title, and a reason. Decide whether to show it in your own panel, mention it, or drop it. It is a message, never an automatic panel change or user approval. A foreign folder path grants no access: only publish folders inside your own workspace, and obtain any needed material through authorized work before presenting it.
+A `[FROM:Clubhouse] Controller present request` comes from the controller using tell_user with present_url or present_artifact_path, optional present_title, and message explaining why. It carries a URL or artifact folder path, optional title, and that reason. Decide whether to show it in your own panel, mention it, or drop it. It is a message, never an automatic panel change or user approval. A foreign folder path grants no access: only publish folders inside your own workspace, and obtain any needed material through authorized work before presenting it.
 
 ## Group projects
 

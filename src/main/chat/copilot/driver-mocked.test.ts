@@ -485,7 +485,7 @@ const wires = (agent: string) => ['send_message', 'read_output', 'get_status', '
 const extras = (n: number) => Array.from({ length: n }, (_, i) => `extra_tool_${String(i).padStart(3, '0')}`);
 const CORE = [...DISPATCHER_CORE_TOOLS];
 /** Tools the Dispatcher's text names that aren't core, such as list_remote_requests. */
-const MENTIONED = ['list_remote_requests', 'triage_remote_request', 'report_remote_request', 'list_other_dispatchers', 'list_handoffs', 'subscribe', 'update_scribe', 'present_to_dispatcher'];
+const MENTIONED = ['list_remote_requests', 'triage_remote_request', 'report_remote_request', 'list_other_dispatchers', 'list_handoffs', 'subscribe'];
 /** The fake runtime answers at once, so a fit's RPCs settle within a few microtasks. */
 const settleFit = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 
@@ -529,19 +529,15 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
     }
   });
 
-  it('keeps every mentioned tool and hides only unmentioned tools when the protected set fits', () => {
-    // Mentioned tools listed last, where list order alone would hide them first.
-    const crowded = fakeCatalog({ own: COPILOT_EAGER_TOOL_CEILING - CORE.length - MENTIONED.length, clubhouse: [...CORE, ...extras(12), ...MENTIONED] });
+  it('hides tools the Dispatcher\'s text mentions only after every tool it doesn\'t', () => {
+    // Mentioned tools listed last, where list order alone would hide them first; 12 over the ceiling.
+    const crowded = fakeCatalog({ own: COPILOT_EAGER_TOOL_CEILING - CORE.length - 10 - MENTIONED.length + 12, clubhouse: [...CORE, ...extras(10), ...MENTIONED] });
     const { exclude, fits } = copilotCeilingExclusions(crowded.all());
     expect(fits).toBe(true);
-    expect(exclude).toHaveLength(12);
-    expect(exclude.slice().sort()).toEqual(extras(12).map((name) => `clubhouse-${name}`));
-    for (const name of MENTIONED) expect(exclude).not.toContain(`clubhouse-${name}`);
-  });
-
-  it('preserves every mentioned tool for search when the protected set alone exceeds the ceiling', () => {
-    const crowded = fakeCatalog({ own: COPILOT_EAGER_TOOL_CEILING - CORE.length - MENTIONED.length + 1, clubhouse: [...CORE, ...extras(12), ...MENTIONED] });
-    expect(copilotCeilingExclusions(crowded.all())).toEqual({ total: COPILOT_EAGER_TOOL_CEILING + 13, exclude: [], fits: false });
+    expect(exclude).toHaveLength(crowded.all().length - COPILOT_EAGER_TOOL_CEILING);
+    // Every unmentioned tool first, then mentioned ones, most recently listed first.
+    expect(exclude.slice(0, 10).sort()).toEqual(extras(10).map((n) => `clubhouse-${n}`));
+    expect(exclude.slice(10)).toEqual(MENTIONED.slice().reverse().slice(0, exclude.length - 10).map((n) => `clubhouse-${n}`));
   });
 
   it('hides nothing when hiding every non-core Clubhouse tool still wouldn\'t fit', () => {

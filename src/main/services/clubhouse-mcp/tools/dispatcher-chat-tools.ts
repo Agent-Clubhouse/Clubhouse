@@ -85,24 +85,6 @@ function underWay(result: HandOffResult): string {
 }
 
 export function registerDispatcherChatTools(): void {
-  registerGlobalTool('present_to_dispatcher', {
-    description: 'Send the Dispatcher chat a presentation request with a URL or absolute artifact folder path and why it matters. The controller has no view. This sends only a message; the Dispatcher decides whether to show it, mention it, or drop it.',
-    inputSchema: { type: 'object', additionalProperties: false, properties: {
-      url: { type: 'string', minLength: 1, maxLength: 8192 },
-      artifactPath: { type: 'string', minLength: 1, maxLength: 4096 },
-      title: { type: 'string', minLength: 1, maxLength: 256 },
-      reason: { type: 'string', minLength: 1, maxLength: MAX_CHANNEL_TEXT },
-    }, required: ['reason'] },
-  }, async (agentId, args) => {
-    try {
-      const result = await presentToDispatcherChat(agentId, args);
-      return failure(result) ?? text('Presentation request sent to the Dispatcher chat for its decision.');
-    } catch (err) {
-      // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.
-      return text(`Presentation request refused: ${errorText(err)}`, true);
-    }
-  }, { group: 'dispatcher', grant: { actions: ['agent.message'], target: 'self' } });
-
   registerGlobalTool(
     'start_work',
     {
@@ -223,11 +205,14 @@ export function registerDispatcherChatTools(): void {
         'JSON or task ids. `kind` decides when it shows: needs_user now, answer now for one of their requests, ' +
         'routine at the next check-in, check_in only when news is waiting for it. For an agent\'s news, set ' +
         '`from`: the user hears it in your voice with the agent named. Skip news not worth telling, and keep ' +
-        'what passes between you and an agent between you.',
+        'what passes between you and an agent between you. With present_url or present_artifact_path, message explains why to present it; this sends only a presentation request to the Dispatcher chat, which decides whether to show it, mention it, or drop it.',
       inputSchema: {
         type: 'object',
         properties: {
           message: { type: 'string', description: 'One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.' },
+          present_url: { type: 'string', description: 'Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).' },
+          present_artifact_path: { type: 'string', description: 'Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.' },
+          present_title: { type: 'string', description: 'Optional short title for the presentation request (requires present_url or present_artifact_path).' },
           kind: {
             type: 'string',
             enum: [...NEWS_KINDS],
@@ -249,6 +234,16 @@ export function registerDispatcherChatTools(): void {
     async (agentId, args) => {
       const message = readText(args, 'message');
       if (typeof message !== 'string') return message;
+      if (['present_url', 'present_artifact_path', 'present_title'].some(key => Object.prototype.hasOwnProperty.call(args, key))) {
+        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', 'present_url', 'present_artifact_path', 'present_title'].includes(key))) return text('Unknown presentation argument.', true);
+        try {
+          const result = await presentToDispatcherChat(agentId, { url: args.present_url, artifactPath: args.present_artifact_path, title: args.present_title, reason: message });
+          return failure(result) ?? text('Presentation request sent to the Dispatcher chat for its decision.');
+        } catch (err) {
+          // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.
+          return text(`Presentation request refused: ${errorText(err)}`, true);
+        }
+      }
       if (args.kind !== undefined && !isNewsKind(args.kind)) return text(`kind must be one of ${NEWS_KINDS.join(', ')}.`, true);
       const kind: NewsKind | undefined = isNewsKind(args.kind) ? args.kind : undefined;
       const from = optionalString(args, 'from')?.trim();

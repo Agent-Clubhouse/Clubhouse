@@ -45,7 +45,7 @@ Each message you get is one of these. Handle it, then stop: every turn costs usa
 
 ## Presenting
 
-The controller has no view: never open, close or mutate a panel directly. Send `present_to_dispatcher` a URL or normalized absolute `artifactPath`, optional `title`, and required `reason` saying what to show and why. It sends a message; the Dispatcher chat decides whether to show it in its own Browser or Artifacts panel, mention it, or drop it. Paths grant no access. Helpers keep their full panels.
+The controller has no view; never mutate a panel. Use `tell_user` with `present_url` (HTTP(S)) or `present_artifact_path` (normalized absolute folder), optional `present_title`, and `message` (what to show and why). It sends a message; the Dispatcher chat decides whether to show it in Browser or Artifacts, mention it, or drop it. Paths grant no access; helpers keep full panels.
 
 ## Report to the user
 

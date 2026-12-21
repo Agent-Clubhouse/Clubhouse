@@ -145,7 +145,7 @@ export function isDispatcherCoreTool(name: string): boolean {
  * Every word of the Dispatcher's instructions and skills that could be a tool
  * name (#3641): `list_remote_requests`, and one-word tools such as
  * `subscribe`. Over the Copilot ceiling, a hidden tool the text sends the
- * Dispatcher to would be a dead end, so tools it mentions are never excluded.
+ * Dispatcher to would be a dead end, so tools it mentions are hidden last.
  * Derived from the shipped text, so a new mention needs no second list; words
  * that aren't tools match no tool.
  */

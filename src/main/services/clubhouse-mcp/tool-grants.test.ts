@@ -275,7 +275,6 @@ describe('tool grant declarations (#2967)', () => {
       pane_open:
       pane_state:
       prepare_handoff: agent.read on self
-      present_to_dispatcher: agent.message on self
       preview_agent_setup: agent.read on agent_arg
       preview_close_project: project.read on project_arg
       preview_delete_group_project: group_project.admin on group_project_arg
