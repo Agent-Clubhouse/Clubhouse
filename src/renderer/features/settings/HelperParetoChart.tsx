@@ -90,7 +90,7 @@ function benchmarkInput(provider: string, view: ProviderRoutingView): ParetoProv
 }
 
 const UNAVAILABLE = 'Unavailable';
-const REGRESSION_WARNING = 'Higher cost; no measured success gain';
+const regressionWarning = (metricLabel: string) => `Higher cost; no measured ${metricLabel.toLowerCase()} gain`;
 const number = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 5 });
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 5 });
 
@@ -112,7 +112,6 @@ const MISSING_REASON = {
   model_not_in_benchmark: 'The effective model has no match in this benchmark',
   effort_not_benchmarked: 'The effective effort has no match in this benchmark',
   ambiguous_match: 'The model or effort matches more than one possible observation',
-  missing_metric: 'Measured success is unavailable',
   missing_cost: 'Approximate cost is unavailable',
 };
 const COST_BASIS = {
@@ -121,11 +120,15 @@ const COST_BASIS = {
   unavailable: UNAVAILABLE,
 };
 
-function provenance(match: BenchmarkMatchResult, reason?: string): string {
+function missingObservation(reason: 'missing_metric' | 'missing_cost', metricLabel: string): string {
+  return reason === 'missing_metric' ? `Measured ${metricLabel.toLowerCase()} is unavailable` : MISSING_REASON[reason];
+}
+
+function provenance(match: BenchmarkMatchResult, metricLabel: string, reason?: string): string {
   if (reason) return `Unbenchmarked · ${reason}`;
   if (match.kind === 'unbenchmarked') return `Unbenchmarked · ${MISSING_REASON[match.reason]}`;
   const kind = MATCH_KIND[match.kind];
-  return 'unplottableReason' in match ? `${kind} · ${MISSING_REASON[match.unplottableReason]}` : kind;
+  return 'unplottableReason' in match ? `${kind} · ${missingObservation(match.unplottableReason, metricLabel)}` : kind;
 }
 
 function coverageText({ plottable, total, exact, alias, effortDefault, unbenchmarked }: ParetoView['providers'][number]['coverage']): string {
@@ -140,13 +143,13 @@ function pointName({ provider, tier }: PointReference): string {
   return `${providerName(provider)} ${TIERS[tier]}`;
 }
 
-function pointWarnings(point: ParetoPoint, view: ParetoView): string[] {
+function pointWarnings(point: ParetoPoint, view: ParetoView, metricLabel: string): string[] {
   const series = view.providers.find(({ provider }) => provider === point.provider);
   const regressions = (series?.segments ?? []).filter(({ to, regression }) => regression && to.tier === point.tier)
-    .map(({ from, to }) => `${REGRESSION_WARNING} (${TIERS[from.tier]} → ${TIERS[to.tier]}).`);
+    .map(({ from, to }) => `${regressionWarning(metricLabel)} (${TIERS[from.tier]} → ${TIERS[to.tier]}).`);
   const dominations = view.dominations.filter(({ dominated }) => pointKey(dominated) === pointKey(point))
     .map(({ dominating, sameProvider }) =>
-      `Strictly dominated by ${pointName(dominating)} (${sameProvider ? 'same provider' : 'cross-provider'}).`);
+      `Strictly dominated on ${metricLabel.toLowerCase()} and cost by ${pointName(dominating)} (${sameProvider ? 'same provider' : 'cross-provider'}).`);
   return [...regressions, ...dominations];
 }
 
@@ -178,8 +181,9 @@ function pointCoordinates(point: ParetoPoint, x: (cost: number) => number) {
   return { x: x(costUsdPerTask), y: BOTTOM - successRatePct / 100 * (BOTTOM - TOP) };
 }
 
-function Plot({ view, logarithmic, activeTier, inspected, onPointFocus, onInspect, onDismiss }: {
+function Plot({ view, metricLabel, logarithmic, activeTier, inspected, onPointFocus, onInspect, onDismiss }: {
   view: ParetoView;
+  metricLabel: string;
   logarithmic: boolean;
   activeTier: AutoLevel;
   inspected?: ParetoPoint;
@@ -193,7 +197,7 @@ function Plot({ view, logarithmic, activeTier, inspected, onPointFocus, onInspec
   const points = seriesPoints.flat();
   if (!points.length) return (
     <div role="region" aria-label="Helper preset Pareto plot" className={settingsHelp}>
-      No visible tiers have both measured success and a known cost. Show data to review individual tiers.
+      No visible tiers have both a measured {metricLabel.toLowerCase()} and a known cost. Show data to review individual tiers.
     </div>
   );
 
@@ -258,7 +262,7 @@ function Plot({ view, logarithmic, activeTier, inspected, onPointFocus, onInspec
               <text x={tick.x} y={BOTTOM + 19} textAnchor="middle">{formatCost(tick.cost)}</text>
             </g>
           ))}
-          <text x="14" y={(TOP + BOTTOM) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(TOP + BOTTOM) / 2})`}>Success rate</text>
+          <text x="14" y={(TOP + BOTTOM) / 2} textAnchor="middle" transform={`rotate(-90 14 ${(TOP + BOTTOM) / 2})`}>{metricLabel}</text>
           <text x={(LEFT + RIGHT) / 2} y="251" textAnchor="middle">Approximate USD / task ({logarithmic ? 'log' : 'linear'})</text>
         </g>
         {view.providers.flatMap(({ provider, segments }) => segments.map(({ from, to, regression, regressionReason }) => {
@@ -294,7 +298,7 @@ function Plot({ view, logarithmic, activeTier, inspected, onPointFocus, onInspec
               <g
                 key={key} ref={(element) => { if (element) controls.current.set(key, element); else controls.current.delete(key); }}
                 role="button" tabIndex={key === pointKey(tabStop) ? 0 : -1}
-                aria-label={`${pointName(point)}, ${formatSuccess(point.match.entry)}, ${formatCost(costUsdPerTask)} per task${coincident ? `, shared by ${coincident.tiers.map((tier) => TIERS[tier]).join(', ')}` : ''}`}
+                aria-label={`${pointName(point)}, ${metricLabel.toLowerCase()} ${formatSuccess(point.match.entry)}, ${formatCost(costUsdPerTask)} per task${coincident ? `, shared by ${coincident.tiers.map((tier) => TIERS[tier]).join(', ')}` : ''}`}
                 aria-pressed={!!selected}
                 transform={`translate(${coordinates.x} ${coordinates.y})`}
                 className={`group cursor-pointer focus:outline-none ${style.color}`}
@@ -351,26 +355,28 @@ type DataRow = {
   resolvedModel?: string;
 };
 type SortValue = string | number | null;
-const DATA_COLUMNS: ReadonlyArray<{ label: string; value: (row: DataRow) => SortValue }> = [
+const dataColumns = (metricLabel: string): ReadonlyArray<{ label: string; value: (row: DataRow) => SortValue }> => [
   { label: 'Provider', value: ({ point }) => providerName(point.provider) },
   { label: 'Tier', value: ({ point }) => AUTO_LEVELS.indexOf(point.tier) },
   { label: 'Model & Effort', value: ({ point }) => point.effectiveModel === null ? null : `${point.effectiveModel} ${point.effectiveEffort ?? ''}` },
-  { label: 'Success Rate', value: ({ point }) => point.match.entry?.successRatePct ?? null },
+  { label: metricLabel, value: ({ point }) => point.match.entry?.successRatePct ?? null },
   { label: 'Approx. Cost/Task', value: ({ point }) => point.match.entry?.costUsdPerTask ?? null },
   { label: 'Provenance', value: (row) => row.provenance },
   { label: 'Coverage & Warnings', value: ({ coverage }) => coverage.plottable },
 ];
 
-function BenchmarkTable({ id, rows, caption, onInspect, jump }: {
+function BenchmarkTable({ id, rows, metricLabel, caption, onInspect, jump }: {
   id: string;
+  metricLabel: string;
   rows: DataRow[];
   caption: string;
   onInspect: (point: ParetoPoint, trigger: HTMLButtonElement) => void;
   jump: (point: ParetoPoint) => JumpToPreset | undefined;
 }) {
   const [sort, setSort] = useState<{ column: number; descending: boolean }>();
+  const columns = dataColumns(metricLabel);
   const sorted = sort ? [...rows].sort((a, b) => {
-    const value = DATA_COLUMNS[sort.column].value;
+    const value = columns[sort.column].value;
     const left = value(a);
     const right = value(b);
     if (left === null || right === null) return Number(left === null) - Number(right === null);
@@ -383,7 +389,7 @@ function BenchmarkTable({ id, rows, caption, onInspect, jump }: {
         <caption className="py-2 text-left text-ctp-subtext0">{caption}</caption>
         <thead className="bg-surface-0">
           <tr>
-            {DATA_COLUMNS.map(({ label }, column) => (
+            {columns.map(({ label }, column) => (
               <th key={label} scope="col" aria-sort={sort?.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
                 <button
                   type="button" className="focus-ring px-2 py-1.5 text-left"
@@ -445,6 +451,7 @@ export function HelperParetoChart({
   const benchmark = catalog.benchmarks.find(({ id }) => id === benchmarkId) ?? catalog.benchmarks[0];
   // Keep preset rows and previews readable with an empty catalog. An empty entry list cannot produce observations.
   const emptyBenchmark: BenchmarkDataset = { ...BUNDLED_BENCHMARK_CATALOG.benchmarks[0], entries: [] };
+  const metricLabel = benchmark?.metricLabel ?? 'Score';
   const providerViews = new Map(providers);
   const inputs = providers.map(([provider, view]) => benchmarkInput(provider, view));
   const view = buildParetoView({ providers: inputs.filter(({ provider }) => !hiddenProviders.has(provider)), benchmark: benchmark ?? emptyBenchmark, preview });
@@ -459,7 +466,7 @@ export function HelperParetoChart({
     const missing = !providerView?.autoEligible ? 'This provider has no difficulty presets'
       : !providerView.cells[point.tier] ? 'The host did not provide this tier'
         : !benchmark ? 'No benchmark dataset is available' : undefined;
-    return { point, coverage, provenance: provenance(point.match, missing), warnings: pointWarnings(point, view), resolvedModel };
+    return { point, coverage, provenance: provenance(point.match, metricLabel, missing), warnings: pointWarnings(point, view, metricLabel), resolvedModel };
   }));
   const inspected = selection ? rows.find(({ point }) => pointKey(point) === pointKey(selection)) : undefined;
   const group = inspected && view.providers.find(({ provider }) => provider === inspected.point.provider)?.coincidentGroups
@@ -576,7 +583,7 @@ export function HelperParetoChart({
               return (
                 <li key={provider}>
                   {providerName(provider)} · Cost ratio: {costRatio === null ? UNAVAILABLE : `${number.format(costRatio)}×`}
-                  {' · Success delta: '}{successDeltaPp === null ? UNAVAILABLE : `${successDeltaPp > 0 ? '+' : ''}${number.format(successDeltaPp)} pp`}
+                  {` · ${metricLabel} delta: `}{successDeltaPp === null ? UNAVAILABLE : `${successDeltaPp > 0 ? '+' : ''}${number.format(successDeltaPp)} pp`}
                   {' · '}{harness} · {basis}
                 </li>
               );
@@ -584,14 +591,14 @@ export function HelperParetoChart({
           </ul>
         </div>
       )}
-      <Plot view={view} logarithmic={logarithmic} activeTier={activeTier} inspected={inspected?.point}
+      <Plot view={view} metricLabel={metricLabel} logarithmic={logarithmic} activeTier={activeTier} inspected={inspected?.point}
         onPointFocus={setTier}
         onInspect={(point) => { inspectionTrigger.current = document.activeElement; inspect(point); }} onDismiss={() => setSelection(undefined)} />
       {view.providers.some(({ segments }) => segments.some(({ regression }) => regression)) && (
-        <p className="text-ctp-yellow">Dashed segments: {REGRESSION_WARNING}.</p>
+        <p className="text-ctp-yellow">Dashed segments: {regressionWarning(metricLabel)}.</p>
       )}
       {view.dominations.length > 0 && (
-        <p className="text-ctp-red">Dotted rings mark strictly dominated tiers. A comparable tier costs less or succeeds more, without a trade-off.</p>
+        <p className="text-ctp-red">Dotted rings mark strictly dominated tiers. A comparable tier costs less or has a higher {metricLabel.toLowerCase()}, without a trade-off.</p>
       )}
       <div aria-live="polite" aria-atomic="true" role="status" className="text-ctp-subtext0">
         {pending && <p>{pending}</p>}
@@ -611,7 +618,7 @@ export function HelperParetoChart({
             <div key={pointKey(point)} className="space-y-1 border-t border-surface-1 pt-2">
               {related.length > 1 && <h6 className="font-medium">{TIERS[point.tier]}</h6>}
               <PointModel point={point} resolvedModel={resolvedModel} />
-              <p>Success: {formatSuccess(entry)} · Approx. cost/task: {formatCost(entry?.costUsdPerTask)} · Cost basis: {entry ? COST_BASIS[entry.costBasis] : UNAVAILABLE}</p>
+              <p>{metricLabel}: {formatSuccess(entry)} · Approx. cost/task: {formatCost(entry?.costUsdPerTask)} · Cost basis: {entry ? COST_BASIS[entry.costBasis] : UNAVAILABLE}</p>
               <p>Harness: {entry?.harness ?? UNAVAILABLE} · {source}</p>
               {entry && <p>Benchmark run: {entry.canonicalModelId} · {entry.effort} effort · <a href={entry.sourceUrl} target="_blank" rel="noreferrer" className="text-ctp-blue underline">Benchmark source</a></p>}
               <PointWarnings warnings={warnings} />
@@ -623,7 +630,7 @@ export function HelperParetoChart({
       <Button ref={dataToggle} onClick={() => setShowTable((visible) => !visible)} aria-expanded={showTable} aria-controls={showTable ? tableId : undefined}>
         {showTable ? 'Hide data' : 'Show data'}
       </Button>
-      {showTable && <BenchmarkTable id={tableId} rows={rows} jump={jump}
+      {showTable && <BenchmarkTable id={tableId} rows={rows} metricLabel={metricLabel} jump={jump}
         onInspect={(point, trigger) => {
           inspectionTrigger.current = trigger;
           flushSync(() => inspect(point));

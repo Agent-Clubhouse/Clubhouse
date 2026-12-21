@@ -141,7 +141,7 @@ function validateBenchmarkCatalog(raw) {
       errors.push(`${path} must be an object`);
       return;
     }
-    requireText(benchmark, ['id', 'name', 'version', 'metric', 'harnessSummary', 'costDenominator', 'costMethodology', 'attribution'], path, errors);
+    requireText(benchmark, ['id', 'name', 'version', 'metric', 'metricLabel', 'harnessSummary', 'costDenominator', 'costMethodology', 'attribution'], path, errors);
     if (ids.has(benchmark.id)) errors.push(`${path}.id must be unique`);
     ids.add(benchmark.id);
     if (benchmark.metricUnit !== 'percent') errors.push(`${path}.metricUnit must be percent`);
