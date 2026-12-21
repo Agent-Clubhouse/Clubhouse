@@ -6,7 +6,7 @@
  * lazily via dynamic import, bounding list/response sizes, redacting secrets,
  * and sanitizing embedded host paths. Reads never rewrite saved group data.
  */
-import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeDisplayPath, sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
+import { ANNEX_CONFIG_FORMAT_CONTRACTS, sanitizeEmbeddedPaths as sanitizeText } from './annex-config-format';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import {
   GROUP_CREATE_REQUEST_MISSING_MESSAGE,
@@ -49,7 +49,6 @@ import {
   type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
 import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../shared/annex-device-name';
-import { redactSecretValues } from '../telemetry/diag-redaction';
 
 export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
 
