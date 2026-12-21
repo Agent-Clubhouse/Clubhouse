@@ -4126,7 +4126,8 @@ describe('prepared-forward characterization (#5467 Part 2)', () => {
   it.each(['authorization', 'sender epoch', 'receiver epoch'] as const)('preserves unknown after post-transport %s revocation', async change => {
     let allowed = true;
     stop(); stop = startFixture(store, { authorizeQueuedCall: async () => allowed ? { allowed: true } : { allowed: false, reason: 'Revoked after dispatch.' } });
-    respond = (_path, body) => {
+    respond = (urlPath, body) => {
+      if (!urlPath.endsWith('/agent-call')) return { status: 200, body: { directions: [] } };
       if (change === 'authorization') allowed = false;
       if (change === 'sender epoch') state.pairing = 'replacement-self';
       if (change === 'receiver epoch') state.peerPairing = 'replacement-peer';
