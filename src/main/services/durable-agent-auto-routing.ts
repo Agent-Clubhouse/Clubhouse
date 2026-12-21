@@ -1,3 +1,4 @@
+import { autoCandidateProviders, collectAutoCandidates, collectAutoRoutingCandidate, autoQuotaRefusal, probeAutoAvailability } from './auto-routing-candidates';
 /**
  * Main-process bridge for durable-agent opt-in Auto provider routing (#4766, Part of #4763).
  *
@@ -21,7 +22,6 @@ import {
 import { accessLevelsFor } from '../../shared/agent-access';
 import { executionPolicyReason, hasExecutionPolicy } from '../../shared/execution-policy';
 import {
-  AUTO_CANDIDATE_PROVIDERS,
   autoPolicySkip,
   isLastResortProvider,
   type QuotaView,
@@ -103,14 +103,7 @@ function quotaSnapshotForSelection(
 }
 
 async function checkProviderAvailable(provider: string): Promise<boolean> {
-  try {
-    const instance = getProvider(provider as OrchestratorId);
-    if (!instance) return false;
-    return (await instance.checkAvailability()).available;
-  } catch {
-    // telemetry-exempt: treated as unavailable without logging raw provider messages.
-    return false;
-  }
+  return probeAutoAvailability(() => getProvider(provider as OrchestratorId));
 }
 
 export interface ResolveDurableWakeRequest {
@@ -169,7 +162,7 @@ export async function resolveDurableAgentWakeProvider(
     const hasExplicitOrder = Array.isArray(autoConfig.providerOrder) && autoConfig.providerOrder.length > 0;
     const providerIds: OrchestratorId[] = hasExplicitOrder
       ? [...autoConfig.providerOrder!]
-      : AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p));
+      : autoCandidateProviders(getProvider);
 
     if (!hasExplicitOrder && currentProvider && !providerIds.includes(currentProvider)) {
       providerIds.push(currentProvider);
@@ -178,45 +171,52 @@ export async function resolveDurableAgentWakeProvider(
     const access = agentAccess(config, projectPath);
     const hasPolicy = hasExecutionPolicy(config);
 
-    const candidates: DurableAutoCandidateInput[] = await Promise.all(
-      providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
+    const candidates: DurableAutoCandidateInput[] = await collectAutoCandidates(
+      providerIds, async (provider): Promise<DurableAutoCandidateInput> => {
         const enabled = enabledList.length === 0 || enabledList.includes(provider);
         const policySkip = autoPolicySkip(provider, autoAllowed(provider));
         const instance = getProvider(provider as OrchestratorId);
-        const available = enabled && !policySkip ? await checkProviderAvailable(provider) : false;
+        const candidate = await collectAutoRoutingCandidate({
+          provider, enabled, policySkip,
+          availability: () => checkProviderAvailable(provider),
+          inspect: () => {
+            const resolvedRuntime = resolveRuntimeMode(provider, config.runtimeMode);
+            const runtimeKind: 'chat' | 'terminal' = resolvedRuntime.mode === 'chat' ? 'chat' : 'terminal';
+            const compatibleRuntime = runtimeKind === 'chat'
+              ? isChatEnabled() && !!resolveChatDriver(provider, resolvedRuntime.driver)
+              : true;
 
-        const resolvedRuntime = resolveRuntimeMode(provider, config.runtimeMode);
-        const runtimeKind: 'chat' | 'terminal' = resolvedRuntime.mode === 'chat' ? 'chat' : 'terminal';
-        const compatibleRuntime = runtimeKind === 'chat'
-          ? isChatEnabled() && !!resolveChatDriver(provider, resolvedRuntime.driver)
-          : true;
+            const permissionsSupported = instance?.getCapabilities().permissions ?? true;
+            const accessSupported = permissionsSupported && accessLevelsFor(provider, runtimeKind).includes(access);
+            const executionPolicySupported = !hasPolicy || executionPolicyReason(provider, runtimeKind, config, false) === undefined;
+            const compatibleAccess = accessSupported && executionPolicySupported;
 
-        const permissionsSupported = instance?.getCapabilities().permissions ?? true;
-        const accessSupported = permissionsSupported && accessLevelsFor(provider, runtimeKind).includes(access);
-        const executionPolicySupported = !hasPolicy || executionPolicyReason(provider, runtimeKind, config, false) === undefined;
-        const compatibleAccess = accessSupported && executionPolicySupported;
+            const coolingDown = isProviderCoolingDownNow(provider, now);
 
-        const coolingDown = isProviderCoolingDownNow(provider, now);
-
-        let preset: DurableAutoCandidateInput['preset'] = null;
-        let quota: DurableAutoCandidateInput['quota'] = { state: 'unknown', unknownReason: 'not_read' };
-
-        if (enabled && !policySkip && available && compatibleAccess && compatibleRuntime && !coolingDown) {
-          const level = effectiveAutoLevelForProvider(autoConfig, provider);
-          const resolved = await resolveAutoLevel(provider, level);
-          if (resolved.ok) {
-            preset = {
-              level: resolved.level,
-              model: resolved.model,
-              effort: resolved.effort,
-              source: resolved.source,
-              verified: resolved.fallback !== 'model_unverified',
-            };
-            const rawQuota = await readProviderQuota(provider, { model: resolved.model });
-            const effectiveQuota = antigravityAutoQuota(provider, rawQuota, now);
-            quota = quotaSnapshotForSelection(effectiveQuota, resolved.model);
-          }
-        }
+            return { compatibleAccess, compatibleRuntime, coolingDown };
+          },
+          eligibility: (context) => context,
+          resolve: async () => {
+            const level = effectiveAutoLevelForProvider(autoConfig, provider);
+            const resolved = await resolveAutoLevel(provider, level);
+            return resolved.ok ? {
+              level: resolved.level, model: resolved.model, effort: resolved.effort,
+              source: resolved.source, verified: resolved.fallback !== 'model_unverified',
+            } : null;
+          },
+          readQuota: async (preset) => {
+            const rawQuota = await readProviderQuota(provider, { model: preset.model });
+            const quota = antigravityAutoQuota(provider, rawQuota, now);
+            const value = quotaSnapshotForSelection(quota, preset.model);
+            const weekly = value.weeklyUsedPercent;
+            const incomplete = provider === 'antigravity-cli' && (quota.state === 'unknown' || typeof weekly !== 'number' || !Number.isFinite(weekly));
+            return { quota, value, refusalReason: autoQuotaRefusal(quota) ?? (incomplete ? 'quota_incomplete' as const : null) };
+          },
+        });
+        const { available } = candidate;
+        const { compatibleAccess, compatibleRuntime, coolingDown } = candidate.context;
+        const preset = candidate.mapping;
+        const quota: DurableAutoCandidateInput['quota'] = candidate.value ?? { state: 'unknown', unknownReason: 'not_read' };
 
         return {
           provider,
@@ -230,7 +230,7 @@ export async function resolveDurableAgentWakeProvider(
           compatibleRuntime,
           lastResort: isLastResortProvider(provider),
         };
-      }),
+      },
     );
 
     return selectDurableAgentProvider({
