@@ -21,7 +21,11 @@ const state = vi.hoisted(() => ({
   script: null as ((id: string) => void) | null,
 }));
 
-vi.mock('fs/promises', () => ({ mkdir: vi.fn(async () => undefined) }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  const mkdir = vi.fn(async () => undefined);
+  return { ...actual, mkdir, default: { ...actual, mkdir } };
+});
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-paths', () => ({
   getDispatcherPath: () => '/dispatcher',
