@@ -25,6 +25,7 @@ vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: as
 import * as fsp from 'fs/promises';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
+import { _setRenameSleepForTesting, RENAME_RETRY_DELAYS_MS } from '../util/atomic-file';
 import {
   readKey,
   writeKey,
@@ -211,12 +212,22 @@ describe('plugin-storage', () => {
       });
 
       it('warns once and reports no recovery when the rename fails otherwise; the read is still absent', async () => {
-        corruptPrimaryOnly();
-        vi.mocked(fsp.rename).mockRejectedValue(fsError('EACCES'));
-        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
-        expect(fsp.rename).toHaveBeenCalledTimes(1);
-        expect(persist.recovery).not.toHaveBeenCalled();
-        expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('EACCES')]);
+        const restoreSleep = _setRenameSleepForTesting(() => Promise.resolve());
+        try {
+          corruptPrimaryOnly();
+          vi.mocked(fsp.rename).mockRejectedValue(fsError('EACCES'));
+          await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
+          expect(fsp.rename).toHaveBeenCalledTimes(process.platform === 'win32' ? RENAME_RETRY_DELAYS_MS.length + 1 : 1);
+          expect(fsp.open).toHaveBeenCalledTimes(1);
+          const reserved = String(vi.mocked(fsp.open).mock.calls[0][0]);
+          expect(reserved).toMatch(/\.corrupt-/);
+          expect(fsp.unlink).toHaveBeenCalledTimes(1);
+          expect(fsp.unlink).toHaveBeenCalledWith(reserved);
+          expect(persist.recovery).not.toHaveBeenCalled();
+          expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('EACCES')]);
+        } finally {
+          restoreSleep();
+        }
       });
 
       it.each([
