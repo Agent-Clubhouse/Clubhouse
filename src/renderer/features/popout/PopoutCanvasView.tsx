@@ -25,7 +25,6 @@ import type { CanvasPopoutReveal } from '../../../shared/canvas-index-types';
 import { isCanvasTargetView } from '../../../shared/canvas-persistence';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { viewStructure } from '../../plugins/builtin/canvas/canvas-navigation-handoff';
-import { removedPluginFeatureMessage } from '../../../shared/removed-plugin-features';
 
 interface PopoutCanvasViewProps {
   canvasId?: string;
