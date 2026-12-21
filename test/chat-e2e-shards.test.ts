@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as path from 'path';
+import { shardWrapperCases } from './e2e-shard-test-helpers';
 import { CHAT_SHARDS, chatShardProblems, chatShardTestMatch } from '../e2e/chat-shards.mjs';
 
 const E2E_DIR = path.resolve(__dirname, '..', 'e2e');
@@ -35,8 +36,6 @@ describe('Chat E2E shard lists', () => {
   });
 
   it('turn a shard into globs, and refuse one that does not exist or is empty', () => {
-    expect(chatShardTestMatch('1', { 1: ['a.spec.ts'] })).toEqual(['**/a.spec.ts']);
-    expect(() => chatShardTestMatch('4', { 1: ['a.spec.ts'] })).toThrow(/has shards 1/);
-    expect(() => chatShardTestMatch('2', { 1: ['a.spec.ts'], 2: [] })).toThrow(/has no specs/);
+    shardWrapperCases(chatShardTestMatch, '4', '2', /has shards 1/, /has no specs/);
   });
 });

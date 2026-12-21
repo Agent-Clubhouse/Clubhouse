@@ -404,6 +404,16 @@ export function registerManagedAgentsHandlers(): void {
     return project;
   };
 
+  // Governance accepts identity-only arguments; sender identity and execution pins come from the host.
+  ipcMain.handle(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg()],
+    (event, projectPath, agentId) => result(() => s().listPluginMcpGovernance(projectPath, agentId, `renderer:${event.sender.id}`)), IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE));
+  ipcMain.handle(IPC.MANAGED.PROPOSE_PLUGIN_MCP, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg()],
+    (event, projectPath, agentId, pluginId, key) => result(() => s().proposePluginMcp(projectPath, agentId, pluginId, key, `renderer:${event.sender.id}`)), IPC.MANAGED.PROPOSE_PLUGIN_MCP));
+  ipcMain.handle(IPC.MANAGED.REVIEW_PLUGIN_MCP, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg(), stringArg({ maxLength: 64 })],
+    (event, projectPath, agentId, pluginId, key, record, digest) => result(() => s().reviewPluginMcp(projectPath, agentId, pluginId, key, record, digest, `renderer:${event.sender.id}`)), IPC.MANAGED.REVIEW_PLUGIN_MCP));
+  ipcMain.handle(IPC.MANAGED.REVOKE_PLUGIN_MCP, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg(), idArg()],
+    (event, projectPath, agentId, pluginId, key, record) => result(() => s().revokePluginMcp(projectPath, agentId, pluginId, key, record, `renderer:${event.sender.id}`)), IPC.MANAGED.REVOKE_PLUGIN_MCP));
+
   ipcMain.handle(IPC.MANAGED.LIST_PLUGINS, withHostValidatedArgs([], () => result(() => s().listInertParts('plugin')), IPC.MANAGED.LIST_PLUGINS));
 
   ipcMain.handle(IPC.MANAGED.INSPECT_PLUGIN, withHostValidatedArgs([idArg()], (_e, id) => result(async (): Promise<ManagedPluginInspection> => {
@@ -458,7 +468,7 @@ export function registerManagedAgentsHandlers(): void {
           phase1Status: 'inert' as const,
           serverKey: child.payload.serverKey,
           transport: child.payload.transport,
-          exclusionReason: 'Bundled MCP servers are not activated in Phase 1 (installation routes are disabled). Exclude explicitly to enable this plugin\'s skills and always-on rules.',
+          exclusionReason: 'Bundled MCP servers are blocked — installation route disabled. Host-only proposals never activate an MCP. Exclude explicitly to enable this plugin\'s skills and always-on rules.',
         };
       }
       return {
