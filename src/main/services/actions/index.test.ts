@@ -9,6 +9,8 @@ import { remoteSourceRefusal } from './remote-targets';
 import type { SatelliteConnection } from '../annex-client';
 import { publishRemoteAgentEvent } from '../remote-agent-event-feed';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
+import { postNotice } from '../one-time-notices';
+vi.mock('../one-time-notices', () => ({ postNotice: vi.fn() }));
 
 // The Actions service over a real engine and step runner; everything around it is faked.
 const h = vi.hoisted(() => ({
@@ -778,6 +780,10 @@ describe('Clubhouse’s own actions (#3040)', () => {
     const log = vi.mocked(appLog).mock.calls.find((c) => c[2] === 'An action couldn’t run');
     expect(log?.[3]?.meta?.reason).toContain(`<redacted: ${marker.length} chars>`);
     expect(JSON.stringify(log)).not.toContain(marker);
+    expect(postNotice).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringContaining('couldn’t run.'), kind: 'error', once: false,
+      action: { type: 'action', payload: expect.objectContaining({ actionId: action.id, name: action.name, exists: true }) },
+    }));
   });
 
   it('forgets the background mark when the message couldn’t be delivered', async () => {

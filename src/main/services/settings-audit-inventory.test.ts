@@ -29,6 +29,8 @@ function wholeCall(text: string, start: number): string {
 
 /** Not a person's choices: where the app keeps its own place. */
 const NOT_SETTINGS = new Set([
+  // Delivery receipts for notices are operational state, not personal settings.
+  'one-time-notices.json',
   // Actions (#2918): the actions themselves and their run history, kept and shown by Actions.
   'actions.json',
   'action-history.json',

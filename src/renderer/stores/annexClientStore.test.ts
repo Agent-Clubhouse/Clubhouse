@@ -184,6 +184,16 @@ describe('annexClientStore', () => {
       } finally { notify.mockRestore(); }
     });
 
+    it('presents the frozen Action notice wire payload from both old and new hosts', () => {
+      receive({ satelliteId: SATELLITE.id, type: 'host:notice', payload: {
+        channel: 'actions:notice', args: [{ actionId: 'a', name: 'A', message: 'Action could not run', exists: true }],
+        nextAction: 'Open Actions to review the run.',
+      } });
+      expect(useToastStore.getState().toasts).toContainEqual(expect.objectContaining({
+        type: 'error', message: expect.stringContaining('Action could not run. Open the agent or Actions to review.'),
+      }));
+    });
+
     it.each([-3_600_000, 3_600_000])('rebases a host duration despite %s ms clock skew, for snapshots and events', (skew) => {
       const now = Date.now();
       const host = { ...permission, createdAt: now + skew, timeoutMs: 110_000, remainingMs: 42_000 };

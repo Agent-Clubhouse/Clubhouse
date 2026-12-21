@@ -401,13 +401,12 @@ export function createBridgeMock() {
       onOrchestrationSettingsChanged: () => noop,
       getLiveAgentsForUpdate: vi.fn().mockResolvedValue([]),
       getPendingResumes: vi.fn().mockResolvedValue(null),
-      takeRemovedProfilesNotice: vi.fn().mockResolvedValue(null),
-      takeRendererRecoveryNotice: vi.fn().mockResolvedValue(false),
+      takePendingNotices: vi.fn().mockResolvedValue([]),
       resolveWorkingAgent: vi.fn().mockResolvedValue(undefined),
       confirmUpdateRestart: vi.fn().mockResolvedValue(undefined),
       devSimulateUpdateRestart: vi.fn().mockResolvedValue(undefined),
       onDevSimulateUpdateRestart: vi.fn().mockReturnValue(() => {}),
-      onModelCatalogNotice: () => noop,
+      onNotice: () => noop,
       syncActiveTheme: async () => undefined,
       getUsageSummary: async () => undefined,
       isChatTipReadUncertain: async () => undefined,
@@ -1297,7 +1296,6 @@ export function createBridgeMock() {
       history: async () => [],
       usage: async () => [],
       onChanged: () => noop,
-      onNotice: () => noop,
     },
     feedback: {
       getStatus: async () => ({

@@ -13,6 +13,9 @@ import { manifest as groupProjectManifest } from '../../renderer/plugins/builtin
 import { appLog } from './log-service';
 import { discoverCommunityPlugins } from './plugin-discovery';
 import { getGlobalPluginDataDir } from './plugin-storage';
+import { REMOVED_PLUGIN_API_VERSIONS } from '../../shared/marketplace-types';
+import { isRetiredPlugin } from '../../shared/retired-plugins';
+import { notices, postNotice } from './one-time-notices';
 
 /**
  * Server-side (main process) registry for plugin manifests.
@@ -60,6 +63,7 @@ function readExternalPluginsEnabled(): boolean {
   try {
     return JSON.parse(fs.readFileSync(externalPluginsFlagPath, 'utf-8')) === true;
   } catch {
+    // telemetry-exempt: absent or unreadable opt-in flags disable external plugins.
     return false;
   }
 }
@@ -100,6 +104,7 @@ export async function initializeTrustedManifests(): Promise<void> {
 
   if (!readExternalPluginsEnabled()) return;
 
+  const refused = new Map<string, { name: string; api: number }>();
   for (const { manifest: rawManifest, pluginPath } of await discoverCommunityPlugins()) {
     const { manifest, errors } = validateTrustedManifest(rawManifest);
     if (manifest) {
@@ -107,9 +112,23 @@ export async function initializeTrustedManifests(): Promise<void> {
       continue;
     }
 
+    const raw = rawManifest as unknown as { id?: string; name?: string; engine?: { api?: unknown } } | null;
+    const id = raw?.id || pluginPath.replace(/\/+$/, '').split('/').pop() || '';
+    const api = typeof raw?.engine?.api === 'number' ? raw.engine.api : 0;
+    if (id && REMOVED_PLUGIN_API_VERSIONS.includes(api) && !isRetiredPlugin(id) && !notices.isKnown(`removed-plugin-api:${id}`)) {
+      refused.set(id, { name: raw?.name || 'Unknown Plugin', api });
+    }
     appLog('core:plugins', 'warn', 'Skipping invalid community plugin manifest for security policy', {
       meta: { pluginPath, errors },
     });
+  }
+  if (refused.size > 0) {
+    const lead = refused.size === 1
+      ? 'This plugin uses a plugin API version removed in Clubhouse 1.0, so it no longer loads'
+      : 'These plugins use plugin API versions removed in Clubhouse 1.0, so they no longer load';
+    const names = [...refused.values()].map(entry => `${entry.name} (API ${entry.api})`).join(', ');
+    const onceIds = [...refused.keys()].map(id => `removed-plugin-api:${id}`);
+    postNotice({ id: `removed-plugin-api:${JSON.stringify(onceIds)}`, onceIds, text: `${lead}: ${names}. Settings > Plugins has the details.`, kind: 'info', once: true });
   }
 }
 
