@@ -42,8 +42,9 @@ it('refuses legacy Copilot repair at its final native rename', async () => {
   let live = true, staged = false;
   spyOnAtomicFileWrites(fs).mockImplementation(async () => { staged = true; live = false; });
   await expect(withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); }, () => readCopilotHooksConfig(root))).rejects.toThrow('remote revoked');
-  expect(staged).toBe(true); expect(fs.rename).not.toHaveBeenCalled();
+  expect(staged).toBe(true); expect(fs.open).toHaveBeenCalledTimes(1); expect(fs.rename).not.toHaveBeenCalled();
   expect(await actual.readFile(file, 'utf8')).toBe('{"version":1}');
+  expect(await actual.readdir(path.dirname(file))).toEqual(['hooks.json']);
 });
 
 it('restores an accepted config receipt after revocation while preserving user settings', async () => {

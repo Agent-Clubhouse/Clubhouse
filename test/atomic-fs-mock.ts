@@ -25,13 +25,18 @@ export function withAtomicFsPromises<T extends {
   };
 }
 
-/** Observe real handle writes so native commit-fence tests can retire authority after staging. */
+/** Observe handle writes so commit-fence tests can retire authority after staging. */
 export function spyOnAtomicFileWrites(io: Pick<typeof import('fs/promises'), 'open'>) {
   const written = vi.fn(async (_file: string, _body: string): Promise<void> => {});
-  const open = io.open;
+  // spyOn reuses an existing vi.fn. Capture its implementation, not the
+  // mutable mock itself, before installing a wrapper that calls through.
+  const open = vi.isMockFunction(io.open) ? vi.mocked(io.open).getMockImplementation() : io.open;
+  if (!open) throw new Error('Atomic write observer requires an open implementation');
   vi.spyOn(io, 'open').mockImplementation(async (...args) => {
     const handle = await open(...args);
-    const writeFile = handle.writeFile.bind(handle);
+    const delegate = vi.isMockFunction(handle.writeFile) ? vi.mocked(handle.writeFile).getMockImplementation() : handle.writeFile;
+    if (!delegate) throw new Error('Atomic write observer requires a writeFile implementation');
+    const writeFile = delegate.bind(handle);
     vi.spyOn(handle, 'writeFile').mockImplementation(async (...params) => {
       await writeFile(...params);
       await written(String(args[0]), String(params[0]));

@@ -14,14 +14,15 @@ vi.mock('fs/promises', async original => {
   return { ...actual, open: vi.fn(actual.open), readFile: vi.fn(actual.readFile), writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename) };
 });
 
+const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
 const roots: string[] = [];
 async function fixture(content?: string) {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'clubhouse-copilot-hooks-'));
+  const root = await actual.mkdtemp(path.join(os.tmpdir(), 'clubhouse-copilot-hooks-'));
   roots.push(root);
   const file = path.join(root, '.github', 'hooks', 'hooks.json');
   if (content !== undefined) {
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file, content);
+    await actual.mkdir(path.dirname(file), { recursive: true });
+    await actual.writeFile(file, content);
   }
   return { root, file };
 }
@@ -90,7 +91,7 @@ describe('Copilot hook document boundary', () => {
   it('re-reads a changed file before repair without overwriting custom hooks', async () => {
     const { root, file } = await fixture('{"version":1}');
     const custom = { version: 1, hooks: { sessionStart: [{ type: 'prompt', prompt: 'keep' }] } };
-    const read = fsp.readFile;
+    const read = actual.readFile;
     vi.spyOn(fsp, 'readFile').mockImplementationOnce(async (...args) => {
       const original = await read(...args);
       await fsp.writeFile(file, JSON.stringify(custom));
@@ -112,9 +113,9 @@ describe('Copilot hook document boundary', () => {
     const paused = new Promise<void>((resolve) => { resume = resolve; });
     written.mockImplementationOnce(async () => { writing(); await paused; });
     const first = readCopilotHooksConfig(root);
-    await started;
+    await Promise.race([started, first]);
     expect(JSON.parse(await fsp.readFile(file, 'utf8'))).toEqual({ version: 1 });
-    const read = vi.spyOn(fsp, 'readFile');
+    const read = vi.mocked(fsp.readFile).mockClear();
     const second = readCopilotHooksConfig(root).then((value) => value, (error: unknown) => error);
     await Promise.resolve();
     await Promise.resolve();
@@ -122,6 +123,7 @@ describe('Copilot hook document boundary', () => {
     resume();
     expect(await first).toEqual({ version: 1, hooks: {} });
     expect(await second).toEqual({ version: 1, hooks: {} });
+    expect(written).toHaveBeenCalledTimes(1);
     expect(readsDuringRepair).toBe(0);
     expect(await fsp.readdir(path.dirname(file))).toEqual(['hooks.json']);
   });
@@ -140,7 +142,7 @@ describe('Copilot hook document boundary', () => {
     }) as unknown as import('fs/promises').FileHandle);
     vi.spyOn(fsp, 'rename').mockResolvedValue(undefined);
     const first = readCopilotHooksConfig('C:\\Project');
-    await started;
+    await Promise.race([started, first]);
     read.mockClear();
     const second = readCopilotHooksConfig('c:/project');
     await Promise.resolve();
@@ -157,7 +159,7 @@ describe('Copilot hook document boundary', () => {
 
   it('repairs changed formatting after releasing the per-file lock', async () => {
     const { root, file } = await fixture('{"version":1}');
-    const read = fsp.readFile;
+    const read = actual.readFile;
     vi.spyOn(fsp, 'readFile').mockImplementationOnce(async (...args) => {
       const original = await read(...args);
       await fsp.writeFile(file, '{ "version": 1 }');
