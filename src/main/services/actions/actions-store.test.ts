@@ -235,9 +235,9 @@ describe('actions store', () => {
     expect(migrate({ actions: [], state: { ...state, lastUse: 1234 } })).toEqual({ version: 1, actions: [], state: { ...state, lastUse: 1234 } });
   });
 
-  it('preserves quick-source read checks on delayed waits without changing older waits', () => {
+  it('preserves durable project and quick-source read checks without changing legacy waits (#5502)', () => {
     const wait = { actionId: 'review', agentId: 'lead', startedAt: 1, dueAt: 60_001, chain: [], detail: 'A turn finished' };
-    const state = { nextAt: {}, waits: [wait, { ...wait, agentId: 'quick', sourceAgentId: 'quick' }] };
+    const state = { nextAt: {}, waits: [wait, { ...wait, sourceAgentId: 'lead' }, { ...wait, agentId: 'quick', sourceAgentId: 'quick' }] };
     expect(migrations.get('actions.json')!({ actions: [], state })).toEqual({ version: 1, actions: [], state });
   });
 
