@@ -70,7 +70,7 @@ it('opens the hydrated default canvas from an empty saved inventory without addi
   await act(async () => { render(<CanvasHubView />); });
   const section = screen.getByRole('region', { name: 'App canvases' });
   await waitFor(() => expect(section).toHaveAttribute('aria-busy', 'false'));
-  fireEvent.click(await within(section).findByRole('button', { name: 'Open canvas in App canvases', exact: true }));
+  fireEvent.click(await within(section).findByRole('button', { name: 'Open canvas in App canvases' }));
   expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
   act(() => {
     useAppCanvasStore.setState({ loaded: true });
