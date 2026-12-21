@@ -517,7 +517,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     // tool list now, and fit it, before the start returns.
     if (this.opts.loadAllTools) {
       const sdk = this.sdk;
-      await withTimeout(Promise.resolve().then(() => sdk.rpc.tools.initializeAndValidate()), TOOL_FIT_TIMEOUT_MS, 'Initializing tools').catch(() => {
+      await withTimeout(Promise.resolve().then(() => sdk.rpc.tools.initializeAndValidate()), TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Initializing tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
         // telemetry-exempt: the fit below and after each turn retries once tools exist.
       });
       await this.toolsFitted();
@@ -527,7 +527,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** Fits now and waits, bounded: a start never waits on a stuck runtime. */
   private async toolsFitted(): Promise<void> {
     if (!this.opts.loadAllTools) return;
-    await withTimeout(this.fitToolCeiling(), TOOL_FIT_TIMEOUT_MS, 'Fitting tools').catch(() => {
+    await withTimeout(this.fitToolCeiling(), TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Fitting tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
       // telemetry-exempt: the next turn fits again.
     });
   }
@@ -535,7 +535,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** Waits, bounded, for a fit already under way, so a new turn starts on the fitted list. */
   private async fitSettled(): Promise<void> {
     if (!this.opts.loadAllTools) return;
-    await withTimeout(this.ceilingWork, TOOL_FIT_TIMEOUT_MS, 'Fitting tools').catch(() => {
+    await withTimeout(this.ceilingWork, TOOL_FIT_TIMEOUT_MS, () => new CopilotLaunchError(`Fitting tools did not finish within ${TOOL_FIT_TIMEOUT_MS}ms`, 'rpc_timeout')).catch(() => {
       // telemetry-exempt: the message goes ahead; the next turn fits again.
     });
   }
@@ -544,7 +544,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private async loadCommands(): Promise<void> {
     let listed: SlashCommandInfo[];
     try {
-      ({ commands: listed } = await withTimeout(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, 'Listing commands'));
+      ({ commands: listed } = await withTimeout(this.requireSession().rpc.commands.list(), COMMAND_LIST_TIMEOUT_MS, () => new CopilotLaunchError(`Listing commands did not finish within ${COMMAND_LIST_TIMEOUT_MS}ms`, 'rpc_timeout')));
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_commands_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('warn', 'Could not list Copilot commands', { error: err instanceof Error ? err.message : String(err) });
@@ -654,7 +654,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** The model menu. It needs a real login, so it's best-effort and never holds a start up. */
   private async loadModels(): Promise<void> {
     try {
-      this.models = await withTimeout(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, 'Listing models');
+      this.models = await withTimeout(this.client.listModels(), MODEL_LIST_TIMEOUT_MS, () => new CopilotLaunchError(`Listing models did not finish within ${MODEL_LIST_TIMEOUT_MS}ms`, 'rpc_timeout'));
     } catch (err) {
       tel.exception(Object.assign(new Error('copilot_models_read_failed'), { stack: undefined }), { origin: 'main', handled: true });
       this.log('info', 'Could not list Copilot models', { error: err instanceof Error ? err.message : String(err) });
@@ -905,7 +905,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       this.closing = true;
       this.settlePending('agent');
       this.quietFailedWrites();
-      const grace = (work: Promise<unknown>) => withTimeout(work, CLOSE_GRACE_MS, 'Copilot close').catch(() => this.log('warn', 'Copilot did not close cleanly'));
+      const grace = (work: Promise<unknown>) => withTimeout(work, CLOSE_GRACE_MS, () => new CopilotLaunchError(`Copilot close did not finish within ${CLOSE_GRACE_MS}ms`, 'rpc_timeout')).catch(() => this.log('warn', 'Copilot did not close cleanly'));
       if (this.sdk) await grace(this.sdk.disconnect());
       await grace(this.client.stop());
       await this.server.kill();

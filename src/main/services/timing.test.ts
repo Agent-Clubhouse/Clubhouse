@@ -440,3 +440,35 @@ it.each([true, false])('timeout helpers preserve unref=%s', async (unref) => {
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('expires both relative waits when only timeout timers are faked', async () => {
+  vi.useRealTimers();
+  const realNow = Date.now;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    expect(Date.now).toBe(realNow);
+    const rejected = withTimeout(new Promise<never>(() => {}), 100);
+    const assertion = expect(rejected).rejects.toThrow('Timed out after 100ms');
+    const fallback = settleWithin(new Promise<never>(() => {}), 100, 'expired');
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
+    await expect(fallback).resolves.toBe('expired');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('chunks long relative waits and clears a rearmed chunk on settlement', async () => {
+  let finish: () => void = () => {};
+  const operation = new Promise<void>(resolve => { finish = resolve; });
+  const fallback = settleWithin(operation, MAX_TIMEOUT_MS + 50);
+  const rejected = withTimeout(new Promise<never>(() => {}), MAX_TIMEOUT_MS + 50);
+  const assertion = expect(rejected).rejects.toThrow(`Timed out after ${MAX_TIMEOUT_MS + 50}ms`);
+  await vi.advanceTimersByTimeAsync(MAX_TIMEOUT_MS);
+  expect(vi.getTimerCount()).toBe(2);
+  finish();
+  await fallback;
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(50);
+  await assertion;
+  expect(vi.getTimerCount()).toBe(0);
+});
