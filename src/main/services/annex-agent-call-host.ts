@@ -1,3 +1,4 @@
+import { deliverToAgent } from './deliver-to-agent';
 import { formatAgentAddress } from '../../shared/agent-address';
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { callerGrants, decideGrant } from './clubhouse-mcp/grant-check';
@@ -168,11 +169,11 @@ export async function reportAnnexDeliveryFailure(notice: AnnexDeliveryFailure): 
     }
     if (runtime.getState() !== 'idle' || runtime.hasPendingWork?.()) return false;
   }
-  const result = await runtime.sendMessage(`[Clubhouse] ${detail} delivery_id=${notice.callId}. ${notice.state === 'indeterminate' ? 'Inspect the target before sending new work under a new key.' : 'Use get_delivery for the retained state.'}`, {
-    source: 'mcp', taskId: id, clientCommandId: id,
+  const outcome = await deliverToAgent(runtime, `[Clubhouse] ${detail} delivery_id=${notice.callId}. ${notice.state === 'indeterminate' ? 'Inspect the target before sending new work under a new key.' : 'Use get_delivery for the retained state.'}`, {
+    asleep: 'refuse', busy: 'send', options: { source: 'mcp', taskId: id, clientCommandId: id,
     routed: [{ fromClubhouse: true, text: detail }],
-  });
-  return result.delivery !== 'queued';
+  } }, { getRuntime: () => runtime, isStoppingError: () => false });
+  return outcome.outcome === 'sent' && outcome.result.delivery !== 'queued';
 }
 
 /** The identity published by this pinned member, never a model-supplied name or flag. */

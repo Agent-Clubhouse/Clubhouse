@@ -35,14 +35,23 @@ function fixture() {
     version: 1, data, registration, nonce: 'nonce', ready: true, remote: false, stop: vi.fn<() => void>(), theme: vi.fn<() => void>(), observation: undefined as { token: string; anchor: typeof anchor; documentGeneration: string } | undefined };
   const manager = Object.create(AgentArtifactManager.prototype) as AgentArtifactManager;
   Object.assign(manager, { views: new Map([['view', view]]), confirmations: new AgentArtifactConfirmations(), commentStore: () => comments });
-  const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<void>>().mockImplementation(async (_payload, options) => { options.beforeInput(); });
+  const send = vi.fn<(payload: string, options: { source: string; beforeInput(): void }) => Promise<import('../../../shared/chat').RuntimeSendResult>>().mockImplementation(async (_payload, options) => { options.beforeInput(); return { delivery: 'prompt' }; });
   mocks.projects.mockResolvedValue([{ id: 'project', path: '/project' }]);
-  mocks.get.mockReturnValue(registration); mocks.runtime.mockReturnValue({ isRunning: () => true, sendMessage: send }); mocks.image.mockReturnValue(raster);
+  mocks.get.mockReturnValue(registration); mocks.runtime.mockReturnValue({ agentId: 'agent', kind: 'chat', getState: () => 'idle', isRunning: () => true, sendMessage: send }); mocks.image.mockReturnValue(raster);
   return { manager, owner, view, data, comments, raster, capture, sendInput, size, send };
 }
 let f: ReturnType<typeof fixture>;
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); f = fixture(); });
 afterEach(() => { vi.useRealTimers(); });
+it.each(['stopping', 'ordinary'] as const)('retains artifact confirmation failure without recording a comment: %s', async mode => {
+  const error = mode === 'stopping' ? Object.assign(new Error('stopping'), { code: 'agent_stopping' }) : new Error('ordinary');
+  const observation = await f.manager.observe(f.owner, 'view', 15, 25);
+  const preview = await f.manager.preview(f.owner, 'view', { observationToken: observation!.token, comment: 'Reviewed' });
+  f.send.mockRejectedValueOnce(error);
+  await expect(f.manager.confirmations.consume(f.owner.id, preview.token)).rejects.toBe(error);
+  expect(f.comments.reanchor(2, [anchor])).toEqual([]);
+});
+
 describe('artifact host presentation and confirmation boundary', () => {
   it('requires the current nonce and refuses foreign IDs including unpublished snapshots', async () => {
     const snapshot = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);

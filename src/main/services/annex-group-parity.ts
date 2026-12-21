@@ -1,3 +1,4 @@
+import { deliverWithRuntime } from './deliver-with-runtime';
 /**
  * Host handlers for group-project remote parity (#4677).
  *
@@ -52,10 +53,7 @@ import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../s
 
 export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
 
-export interface GroupParityRuntimeHandle {
-  kind: 'pty' | 'structured' | string;
-  sendMessage: (message: string, options?: { source?: string; beforeInput?: () => void }) => Promise<unknown>;
-}
+export type GroupParityRuntimeHandle = import('./deliver-to-agent').DeliveryRuntime;
 
 class GroupParityAuthorizationRevokedError extends Error {
   constructor() {
@@ -607,7 +605,7 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
         await deps.injectPtyText(agentId, message, timing, assertAuthorized);
       } else {
         assertAuthorized();
-        await runtime.sendMessage(message, { source: 'group_project', beforeInput: assertAuthorized });
+        await deliverWithRuntime(runtime, message, { asleep: 'refuse', busy: 'send', options: { source: 'group_project' }, beforeInput: assertAuthorized }, () => new Error('runtime_unsupported'));
       }
     } catch (err) {
       // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
