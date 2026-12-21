@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({ handles: new Map<string, (...args: unknown[]) => unknown>(), calls: { list: vi.fn(), open: vi.fn(), clear: vi.fn(), consume: vi.fn() }, trusted: false }));
+const f = vi.hoisted(() => ({ handles: new Map<string, (...args: unknown[]) => unknown>(), calls: { list: vi.fn(), open: vi.fn(), clear: vi.fn(), frame: vi.fn(), input: vi.fn(), consume: vi.fn() }, trusted: false }));
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => f.handles.set(name, handler) } }));
 vi.mock('../services/agent-artifact/manager', () => ({ agentArtifactManager: () => ({ ...f.calls, confirmations: { consume: f.calls.consume } }) }));
 // The host-sender wrapper has its own native identity suite. Keep this test focused on closed
@@ -8,6 +8,7 @@ vi.mock('./host-sender', () => ({ withHostSender: (handler: (...args: unknown[])
 import { registerAgentArtifactHandlers } from './agent-artifact-handlers';
 beforeEach(() => {
   f.handles.clear(); f.trusted = true;
+  f.calls.frame.mockResolvedValue({ image: '', width: 640, height: 480, dirty: false }); f.calls.input.mockResolvedValue(undefined);
   f.calls.list.mockReturnValue([]); f.calls.open.mockResolvedValue({ view: 'v', documentGeneration: 'd' }); f.calls.clear.mockResolvedValue(undefined); f.calls.consume.mockResolvedValue(undefined);
   registerAgentArtifactHandlers();
 });
@@ -22,6 +23,18 @@ describe('artifact human IPC', () => {
     expect(() => f.handles.get('agent-artifact:open')!(event, '../'.repeat(100), 1)).toThrow();
     expect(() => f.handles.get('agent-artifact:open')!(event, 'artifact', 0)).toThrow();
     expect(() => f.handles.get('agent-artifact:consent')!(event, 'view', 'true')).toThrow();
+  });
+  it('keeps raster and input methods closed, bounded and owned by the trusted sender', async () => {
+    const sender = { id: 7 }, event = { sender };
+    await f.handles.get('agent-artifact:frame')!(event, 'view', 640, 480);
+    expect(f.calls.frame).toHaveBeenCalledWith(sender, 'view', 640, 480);
+    expect(() => f.handles.get('agent-artifact:frame')!(event, 'view', 8192, 480)).toThrow();
+    expect(() => f.handles.get('agent-artifact:input')!(event, 'view', { type: 'execute', code: 'arbitrary' })).toThrow();
+    await f.handles.get('agent-artifact:input')!(event, 'view', { type: 'click', x: 1, y: 2 });
+    expect(f.calls.input).toHaveBeenCalledWith(sender, 'view', { type: 'click', x: 1, y: 2 });
+    f.trusted = false;
+    expect(() => f.handles.get('agent-artifact:frame')!(event, 'view', 640, 480)).toThrow('host-required');
+    expect(() => f.handles.get('agent-artifact:input')!(event, 'view', { type: 'click', x: 1, y: 2 })).toThrow('host-required');
   });
   it('requires a host app document for Clear and confirmation', () => {
     f.trusted = false;

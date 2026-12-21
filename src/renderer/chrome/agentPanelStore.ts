@@ -9,7 +9,7 @@ export const PANEL_SURFACES = ['files', 'changes', 'terminal', 'browser', 'artif
 export type PanelSurface = typeof PANEL_SURFACES[number] | `plugin:${string}`;
 export interface AgentPanelScope { hostId: string; projectId: string; agentId: string }
 export interface ChangedLines { startLine: number; endLine: number }
-export interface PanelTab { id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
+export interface PanelTab { artifactId?: string; version?: number; pendingVersion?: number; id: string; title: string; changed?: boolean; follow?: boolean; changedLines?: ChangedLines[]; revision?: number }
 export type PanelChangesScope = 'uncommitted' | 'branch' | 'turn';
 export interface SurfaceTabs { tabs: PanelTab[]; activeTab: string | null }
 export interface AgentPanelState {
@@ -55,7 +55,10 @@ export function loadAgentPanels(): Record<string, AgentPanelState> {
         const saved = p.innerTabs?.[surface];
         if (!saved || !Array.isArray(saved.tabs)) continue;
         const tabs = saved.tabs.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string')
-          .map(t => ({ id: t.id, title: t.title, changed: t.changed === true, follow: t.follow !== false }));
+          .map(t => ({ id: t.id, title: t.title, changed: t.changed === true, follow: t.follow !== false,
+            ...(surface === 'artifacts' && typeof t.artifactId === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(t.artifactId) ? { artifactId: t.artifactId,
+              ...(Number.isSafeInteger(t.version) && t.version! > 0 ? { version: t.version } : {}),
+              ...(Number.isSafeInteger(t.pendingVersion) && t.pendingVersion! > 0 ? { pendingVersion: t.pendingVersion } : {}) } : {}) }));
         innerTabs[surface] = { tabs, activeTab: tabs.some(t => t.id === saved.activeTab) ? saved.activeTab : tabs[0]?.id ?? null };
       }
       result[key] = { ...DEFAULT_PANEL, open: p.open === true, width: Number.isFinite(p.width) ? Math.max(280, p.width!) : 420,

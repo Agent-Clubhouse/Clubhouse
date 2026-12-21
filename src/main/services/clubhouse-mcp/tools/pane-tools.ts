@@ -7,6 +7,7 @@ export function registerPaneTools(): void {
  inputSchema: { type: 'object', additionalProperties: false, properties: name === 'pane_open' ? {
  surface: { type: 'string', enum: ['files', 'changes', 'terminal', 'browser', 'artifacts'] },
  path: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 },
+ artifactId: { type: 'string', minLength: 1, maxLength: 256 }, version: { type: 'integer', minimum: 1 },
  scope: { type: 'string', enum: ['uncommitted', 'branch', 'turn'] }, url: { type: 'string' },
  } : {}, ...(name === 'pane_open' ? { required: ['surface'] } : {}) },
  }, async (agentId, args) => {

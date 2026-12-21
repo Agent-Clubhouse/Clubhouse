@@ -68,6 +68,10 @@ describe('preload IPC bridge', () => {
     expect(invoke).toHaveBeenLastCalledWith('agent-artifact:open', 'artifact', 2);
     await api.agentArtifact.previewComment('view', 'observation', 'reviewed');
     expect(invoke).toHaveBeenLastCalledWith('agent-artifact:preview-comment', 'view', 'observation', 'reviewed');
+    await api.agentArtifact.frame('view', 640, 480);
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:frame', 'view', 640, 480);
+    await api.agentArtifact.input('view', { type: 'click', x: 10, y: 20 });
+    expect(invoke).toHaveBeenLastCalledWith('agent-artifact:input', 'view', { type: 'click', x: 10, y: 20 });
     await api.agentArtifact.confirm('nonce');
     expect(invoke).toHaveBeenLastCalledWith('agent-artifact:confirm', 'nonce');
     await api.agentArtifact.clear('artifact');

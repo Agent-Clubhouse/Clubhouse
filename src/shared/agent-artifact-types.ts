@@ -28,7 +28,10 @@ export interface AgentArtifactRect { x: number; y: number; width: number; height
 export interface AgentArtifactAnchor { selector: string; textQuote: string; offset: number; rect: AgentArtifactRect }
 export interface AgentArtifactObservation { token: string; anchor: AgentArtifactAnchor; documentGeneration: string }
 export interface AgentArtifactPin { id: string; version: number; anchor: AgentArtifactAnchor; detached: boolean; comment: string }
-export interface AgentArtifactConfirmation { token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
+export const AGENT_ARTIFACT_REMOTE_DISCLOSURE = 'External scripts can read and change this artifact’s saved clubhouse.data, including data shared across versions. Consent applies only to this artifact and version on this viewing desktop.';
+export interface AgentArtifactFrame { image: string; width: number; height: number; dirty: boolean; dataRevision: number; clearGeneration: number; documentGeneration: string }
+export type AgentArtifactInput = { type: 'click'; x: number; y: number } | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number } | { type: 'keyDown' | 'keyUp' | 'char'; keyCode: string; modifiers: Array<'shift' | 'control' | 'alt' | 'meta'> };
+export interface AgentArtifactConfirmation { image?: string; token: string; kind: 'comment' | 'send-changes'; payload: string; expiresAt: number }
 export interface AgentArtifactConsent { enabled: boolean; version: number; disclosure: string }
 export interface AgentArtifactStorageRow extends AgentArtifactIdentity { snapshotBytes: number; dataBytes: number; commentBytes: number; versions: number[]; clearGeneration: number }
 export interface AgentArtifactsCapability { version: 1; snapshot: boolean; data: boolean; subscribe: boolean; caps: typeof AGENT_ARTIFACT_CAPS }
@@ -37,6 +40,8 @@ export interface AgentArtifactApi {
   list(): Promise<AgentArtifactMetadata[]>;
   open(artifactId: string, version: number): Promise<{ view: string; documentGeneration: string }>;
   close(view: string): Promise<void>;
+  frame(view: string, width: number, height: number): Promise<AgentArtifactFrame>;
+  input(view: string, input: AgentArtifactInput): Promise<void>;
   consent(view: string, enabled: boolean): Promise<AgentArtifactConsent>;
   observe(view: string, x: number, y: number): Promise<AgentArtifactObservation | null>;
   previewComment(view: string, observationToken: string, comment: string): Promise<AgentArtifactConfirmation>;

@@ -1400,6 +1400,8 @@ export function createBridgeMock() {
       onCanvasPopoutRevealCanceled: () => noop,
     },
     agentArtifact: {
+      frame: async () => ({ image: '', width: 800, height: 600, dirty: false, dataRevision: 0, clearGeneration: 0, documentGeneration: 'test' }),
+      input: async () => undefined,
       list: async () => [], open: async () => ({ view: 'artifact-test', documentGeneration: 'test' }),
       close: async () => undefined,
       consent: async (_view: string, enabled: boolean) => ({ enabled, version: 1, disclosure: 'External scripts can access saved artifact data.' }),

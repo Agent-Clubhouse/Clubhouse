@@ -1,3 +1,4 @@
+import { ArtifactStorageSection } from './ArtifactStorageSection';
 import { HtmlPreviewPermissions } from './HtmlPreviewPermissions';
 import { useEffect } from 'react';
 import { useEditorSettingsStore } from '../../stores/editorSettingsStore';
@@ -89,6 +90,7 @@ export function EditorSettingsView() {
         </SettingsField>
       </SettingsSection>
       <HtmlPreviewPermissions />
+      <ArtifactStorageSection />
     </SettingsPage>
   );
 }

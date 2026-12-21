@@ -13,6 +13,7 @@ import { registerFederatedRequestTools } from './federated-request-tools';
 import { registerRemoteDispatcherTools } from './remote-dispatcher-tools';
 import { registerAgentConfigTools } from './agent-config-tools';
 import { registerAgentTools } from './agent-tools';
+import { registerArtifactTools } from './index';
 import { registerPaneTools } from './pane-tools';
 import { registerBrowserTools } from './browser-tools';
 import { registerGroupProjectTools } from './group-project-tools';
@@ -67,6 +68,7 @@ export function registerClubhouseMcpTools(): void {
   registerRemoteDispatcherTools();
   registerBrowserTools();
   registerPaneTools();
+  registerArtifactTools();
   registerGroupProjectTools();
   registerGroupProjectDirectoryTools();
   registerNotifyTools();
