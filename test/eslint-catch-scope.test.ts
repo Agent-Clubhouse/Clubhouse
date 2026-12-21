@@ -215,6 +215,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/project-import/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/util/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/renderer/features/command-palette/use-command-source.ts', 'export function probe(run: () => void) { try { run(); } catch { /* ignore read errors for individual projects */ } }'],
     ['src/renderer/features/command-palette/nested/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
   ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
@@ -348,7 +349,7 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/telemetry/__catch_scope_probe.ts',
     'src/renderer/utils/__catch_scope_probe.ts',
     'src/renderer/hooks/__catch_scope_probe.ts',
-    'src/main/util/__catch_scope_probe.ts',
+    'src/main/util/__catch_scope_probe.test.ts',
   ])('preserves existing test, pipeline and unrelated-tree exclusions: %s', async file => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toBeUndefined();
