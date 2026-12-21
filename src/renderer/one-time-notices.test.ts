@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppNotice } from '../shared/one-time-notices';
 import { useToastStore } from './stores/toastStore';
 
-vi.mock('./plugins/plugin-loader', () => ({ pluginSystemReady: Promise.resolve() }));
+vi.mock('./plugins/plugin-loader', () => ({ pluginSystemReady: new Promise<void>(() => {}) }));
 vi.mock('./features/actions/useActions', () => ({ openActionsSettings: vi.fn() }));
 vi.mock('./features/dispatcher/dispatcherNav', () => ({ openAutoSettings: vi.fn() }));
 vi.mock('./plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 import { openActionsSettings } from './features/actions/useActions';
 import { openAutoSettings } from './features/dispatcher/dispatcherNav';
 import { initNoticeListener } from './one-time-notices';
+import { pluginSystemReady } from './plugins/plugin-loader';
 
 let handler: (notice: AppNotice) => void;
 const remove = vi.fn();
@@ -25,6 +26,24 @@ beforeEach(() => {
 });
 
 describe('unified notice listener', () => {
+  it('delivers live and pending notices while plugin readiness never settles', async () => {
+    const pluginReady = vi.fn();
+    void pluginSystemReady.then(pluginReady);
+    let resolvePending!: (notices: AppNotice[]) => void;
+    take.mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve; }));
+    const cleanup = initNoticeListener();
+    expect(take).toHaveBeenCalledOnce();
+    handler({ id: 'live', text: 'Live during startup', kind: 'error', once: false });
+    expect(useToastStore.getState().toasts).toMatchObject([{ message: 'Live during startup', type: 'error' }]);
+    resolvePending([{ id: 'pending', text: 'Pending during startup', kind: 'info', once: true }]);
+    await flush();
+    expect(useToastStore.getState().toasts).toMatchObject([
+      { message: 'Live during startup', type: 'error' },
+      { message: 'Pending during startup', type: 'info' },
+    ]);
+    expect(pluginReady).not.toHaveBeenCalled();
+    cleanup();
+  });
   it('takes pending notices with exact text and kind and handles live pushes', async () => {
     take.mockResolvedValue([{ id: 'initial', text: 'Initial', kind: 'info', once: true }]);
     const cleanup = initNoticeListener();

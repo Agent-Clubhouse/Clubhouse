@@ -205,6 +205,7 @@ export async function postRemovedProfilesNotice(): Promise<void> {
       return { result: undefined };
     });
   } catch (error) {
+    // telemetry-exempt: the migration log still explains the removal; retry the notice next launch.
     appLog('core:agent', 'warn', 'Could not stage the removed provider profiles notice', { meta: { error: String(error) } });
   }
 }
