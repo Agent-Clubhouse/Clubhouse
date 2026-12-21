@@ -5025,7 +5025,7 @@ describe('durable receive characterization (#5467 Part 5)', () => {
     const f = await fixture('held', async () => { entered.resolve(undefined); await release.promise; return ok('receive café'); });
     await f.invoke(); f.wakeHeld(); await entered.promise;
     const result = ok(JSON.stringify({ status: 'held', delivery_id: f.body.callId, message: 'A single delivery attempt is in progress. It will not be submitted twice.' }));
-    expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, result, 'retry_later', 'held_delivery_in_flight'));
+    expect(JSON.stringify(await f.invoke())).toBe(JSON.stringify({ result, delivery: { callId: f.body.callId, state: 'retry_later', reason: 'held_delivery_in_flight', receiptAt: issuedAt } }));
     release.resolve(undefined); await f.settled;
     expect(JSON.stringify(await f.invoke())).toBe(receiptBytes(f.body.callId, ok('receive café'), 'delivered', 'held_message_delivered'));
     expect(f.effectMock).toHaveBeenCalledOnce();
