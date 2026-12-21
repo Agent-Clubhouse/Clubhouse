@@ -116,7 +116,7 @@ describe('annex-server', () => {
       const rolesMod = await import('./group-project-roles');
       const agentRegMod = await import('./agent-registry');
       const runtimeMod = await import('./agent-runtime');
-      const sendMessage = vi.fn(async () => undefined);
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'm1' }));
       const dismissSpy = vi.spyOn(hostMod.groupProjectHost, 'dismissRefusals').mockResolvedValue(undefined);
       const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn({ project: {} as never, seq: 1 }));
       const retentionSpy = vi.spyOn(hostMod.groupProjectHost, 'setRetention').mockResolvedValue(3);
@@ -135,8 +135,8 @@ describe('annex-server', () => {
         orchestrator: 'claude-code', runtime: 'structured',
       } as never);
       const rtSpy = vi.spyOn(runtimeMod, 'getAgentRuntime').mockReturnValue({
-        kind: 'structured', sendMessage,
-      } as never);
+        agentId: 'agent_1', kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage,
+      } as unknown as import('../../shared/chat').AgentRuntime);
       try {
         const { port } = await startAndPair();
         const writes: Array<[string, Record<string, unknown>]> = [
