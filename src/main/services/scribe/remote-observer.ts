@@ -23,6 +23,8 @@ import {
 } from '../agent-runtime/pending-interaction-summary';
 import { forwardAgentCall, forwardDispatcherRead } from '../annex-agent-calls';
 import { getSatellite, getSatellites, onSatelliteSnapshot, type SatelliteConnection } from '../annex-client';
+import { subscribe, type RemoteAgentFeedEvent } from '../remote-agent-event-feed';
+import { appLog } from '../log-service';
 import { getDispatcherAgentId } from '../dispatcher/dispatcher-service';
 import { remoteFederationController } from '../dispatcher-federation';
 import type {
@@ -72,6 +74,7 @@ export interface RemoteObservedEvent {
 }
 
 export interface ScribeRemoteObserverDeps {
+  onRemoteAgentEvent?(listener: (event: RemoteAgentFeedEvent) => void): () => void;
   now(): number;
   localMachineId(): string;
   onSatelliteSnapshot(listener: (machine: string) => void): () => void;
@@ -258,6 +261,7 @@ function extractSnapshotRows(sat: SatelliteConnection): SnapshotAgentRow[] {
 
 export function createDefaultRemoteObserverDeps(localMachineId: () => string): ScribeRemoteObserverDeps {
   return {
+    onRemoteAgentEvent: subscribe,
     now: () => Date.now(),
     localMachineId,
     onSatelliteSnapshot: (listener) => {
@@ -330,6 +334,8 @@ export class ScribeRemoteObserver {
   private registrations: ScribeTargetRegistration[] = [];
   private stopSnapshotListener: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private stopFeedListener: (() => void) | null = null;
+  private feedTimer: ReturnType<typeof setTimeout> | null = null;
   private polling = false;
   private pollCursor = 0;
 
@@ -394,6 +400,27 @@ export class ScribeRemoteObserver {
         this.processSatelliteSnapshot(sat, true);
       }
     });
+    this.stopFeedListener = this.deps.onRemoteAgentEvent?.((event) => {
+      const sat = this.deps.getSatellite(event.machineId);
+      if (!sat || sat.state !== 'connected' || !sat.snapshot) return;
+      // Snapshots remain the catalog/lifecycle authority. Legacy frames omit
+      // runtime and pending summaries, so agent events invalidate the read cache
+      // rather than manufacturing incomplete Scribe events from their payloads.
+      if (event.kind === 'snapshot') return;
+      if (!event.agentId || !extractSnapshotRows(sat).some(row => row.agentId === event.agentId && row.status === 'running' && this.matchRemote({
+        machineId: event.machineId, agentId: row.agentId, parentAgentId: row.parentAgentId,
+        projectId: row.projectId, includeParentMatch: false,
+      }).length > 0)) return;
+      // Coalesce hook bursts; retain the existing bounded, fair read cycle.
+      if (this.feedTimer) return;
+      this.feedTimer = setTimeout(() => {
+        this.feedTimer = null;
+        void this.pollNow().catch(() => {
+          appLog('core:annex-client', 'warn', 'Remote observation refresh failed');
+        });
+      }, 250);
+      this.feedTimer.unref?.();
+    }) ?? null;
     this.pollTimer = setInterval(() => {
       void this.pollNow();
     }, this.pollIntervalMs);
@@ -401,6 +428,10 @@ export class ScribeRemoteObserver {
   }
 
   private stop(): void {
+    this.stopFeedListener?.();
+    this.stopFeedListener = null;
+    if (this.feedTimer) clearTimeout(this.feedTimer);
+    this.feedTimer = null;
     this.stopSnapshotListener?.();
     this.stopSnapshotListener = null;
     if (this.pollTimer) {

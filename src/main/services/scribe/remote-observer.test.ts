@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SatelliteConnection, SatelliteSnapshot } from '../annex-client';
+import type { RemoteAgentFeedEvent } from '../remote-agent-event-feed';
 import type { AppEvent } from '../app-event-bus';
 import {
   DEFAULT_REMOTE_POLL_INTERVAL_MS,
@@ -47,6 +48,50 @@ describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('coalesces feed invalidations, retains legacy polls, ignores quick agents and cleans up', async () => {
+    const listeners = new Set<(event: RemoteAgentFeedEvent) => void>();
+    const sat = makeSatellite('peer', makeSnapshot({ 'rproj-1': [{ id: 'a', status: 'running' }] }));
+    let turnState: 'running' | 'waiting_input' | 'idle' = 'running';
+    const read = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: true, status: {
+      running: true, runtime: 'chat', turnState, pendingQuestions: [], pendingPermissions: [],
+    } }));
+    const events: string[] = [];
+    const observer = new ScribeRemoteObserver({
+      now: () => Date.now(), localMachineId: () => 'local',
+      onRemoteAgentEvent: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      onSatelliteSnapshot: () => () => {}, getSatellites: () => [sat], getSatellite: () => sat,
+      readRemoteStatus: read, inspectRemoteHelper: read,
+    }, event => { events.push(event.type); });
+    const send = (agentId: string): void => {
+      for (const listener of listeners) listener({ machineId: 'peer', kind: 'hook:event', agentId });
+    };
+    observer.syncTargets([{ id: 's', kind: 'scribe', targets: [{ kind: 'machine', machineId: 'peer' }] }]);
+    send('quick');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(read).not.toHaveBeenCalled();
+    send('a'); send('a');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['turn.started']);
+    turnState = 'waiting_input';
+    send('a');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(events).toEqual(['turn.started', 'agent.waiting']);
+    sat.state = 'disconnected';
+    send('a');
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS);
+    expect(read).toHaveBeenCalledTimes(2);
+    sat.state = 'connected';
+    turnState = 'idle';
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
+    expect(read).toHaveBeenCalledTimes(4);
+    send('a');
+    observer.reset();
+    expect(listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 2);
+    expect(read).toHaveBeenCalledTimes(4);
   });
 
   it('does zero remote polling and attaches zero satellite listeners when no remote targets are registered', async () => {
