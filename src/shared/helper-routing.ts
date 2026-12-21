@@ -705,7 +705,7 @@ export function antigravityGroupForModel(
   else if (normalized.includes('gemini') || /(?:^|[-_/:.\s(])(?:orchestrator|antigravity|agy)(?:$|[-_/:.\s)])/.test(normalized)) tokens.push('gemini');
   else {
     const prefix = normalized.split(/[-_/:.\s]/)[0];
-    if (prefix && prefix.length >= 3) tokens.push(prefix);
+    if (prefix && prefix.length >= 3 && !generic.test(prefix)) tokens.push(prefix);
   }
   if (tokens.length === 0) return undefined;
   const matches = groups.filter((g) => {

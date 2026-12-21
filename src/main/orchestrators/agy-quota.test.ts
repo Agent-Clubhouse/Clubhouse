@@ -129,9 +129,17 @@ it('caps membership at 32 sanitized unique names', () => {
 
 it('excludes private paths and prose even after the membership prefix', () => {
   const raw = fixture([['weekly']]);
-  raw.command.data.groups[0].description = 'Models within this group: projects/private-account-123, internal customer project, Gemini Helium, Gemini/private, Claude:private, GPT@private';
+  raw.command.data.groups[0].description = 'Models within this group: projects/private-account-123, internal customer project, Gemini Helium, Gemini/private, Claude:private, GPT@private, Gemini internal customer project, Claude private-account-123, Gemini /etc/passwd, Claude user@example.com, Gemini: secret';
   const reading = parseAgyUsage(raw, Date.now());
   if (reading.kind !== 'windows') throw new Error('expected windows');
   expect(reading.windows[0].models).toEqual(['Gemini Helium']);
   expect(JSON.stringify(reading)).not.toMatch(/private|internal customer project/);
+});
+
+it.each(['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Claude Opus 5.5', 'Claude Sonnet 5.5', 'Gemini Argon', 'Gemini 3 Pro', 'GPT-5.4', 'o3-mini', 'gemini-helium-high'])('accepts public display labels and slugs: %s', (model) => {
+  const raw = fixture([['weekly']]);
+  raw.command.data.groups[0].description = `Models within this group: ${model}`;
+  const reading = parseAgyUsage(raw, Date.now());
+  if (reading.kind !== 'windows') throw new Error('expected windows');
+  expect(reading.windows[0].models).toEqual([model]);
 });

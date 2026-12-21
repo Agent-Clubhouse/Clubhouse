@@ -172,7 +172,8 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
     const seenModels = new Set<string>();
     const models = description ? description[1].split(',').map((entry) => entry.trim()).filter((entry) => {
       const key = entry.toLowerCase();
-      if ((entry.length > 64 || !/^(?:gemini|orchestrator|claude|gpt|openai|codex|antigravity|o\d)(?:[\s_-][a-z0-9.()_-]{1,24}){0,4}$/i.test(entry)) || seenModels.has(key)) return false;
+      if ((entry.length > 48 || !(/^(?:Gemini|Orchestrator|Claude|GPT|OpenAI|Codex|Antigravity|o\d)(?:[\s-](?:[A-Z][a-zA-Z0-9]{0,15}|\d+(?:\.\d+)*|\([A-Z][a-zA-Z0-9.]{0,15}\))){1,3}$/.test(entry)
+        || /^(?:gemini|orchestrator|claude|gpt|openai|codex|antigravity|o\d)(?:-[a-z0-9.]{1,16}){1,4}$/.test(entry))) || seenModels.has(key)) return false;
       seenModels.add(key);
       return true;
     }).slice(0, 32) : [];
