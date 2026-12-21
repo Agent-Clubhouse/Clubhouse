@@ -16,13 +16,13 @@ beforeEach(() => {
  resetPaneAppliedSequencesForTesting();
  localStorage.clear();
  useAgentPanelStore.setState({ panels: {}, activeScope: null });
- vi.mocked(window.clubhouse.agentPanel.sync).mockResolvedValue([]);
- vi.mocked(window.clubhouse.agentPanel.publish).mockResolvedValue(undefined);
- vi.mocked(window.clubhouse.agentPanel.onCommand).mockReturnValue(() => {});
- vi.mocked(window.clubhouse.panelBrowser.listState).mockResolvedValue([]);
- vi.mocked(window.clubhouse.panelBrowser.onStateChanged).mockReturnValue(() => {});
- vi.mocked(window.clubhouse.panelBrowser.unregisterAgent).mockResolvedValue(undefined);
- vi.mocked(window.clubhouse.panelBrowser.unregisterTab).mockResolvedValue(undefined);
+ window.clubhouse.agentPanel.sync = vi.fn().mockResolvedValue([]);
+ window.clubhouse.agentPanel.publish = vi.fn().mockResolvedValue(undefined);
+ window.clubhouse.agentPanel.onCommand = vi.fn().mockReturnValue(() => {});
+ window.clubhouse.panelBrowser.listState = vi.fn().mockResolvedValue([]);
+ window.clubhouse.panelBrowser.onStateChanged = vi.fn().mockReturnValue(() => {});
+ window.clubhouse.panelBrowser.unregisterAgent = vi.fn().mockResolvedValue(undefined);
+ window.clubhouse.panelBrowser.unregisterTab = vi.fn().mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 it.each([true, false])('hydrates queued browser opening against saved Follow=%s and creates a real Browser guest', async follow => {

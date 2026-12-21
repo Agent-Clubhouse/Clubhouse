@@ -4,13 +4,29 @@ const states = new Map<string, PaneState>();
 const pending = new Map<string, QueuedPaneCommand[]>();
 let nextSeq = 0;
 const listeners = new Set<(command: PaneCommand) => void>();
-agentRegistry.onAuthChange(agentId => { states.delete(agentId); pending.delete(agentId); });
+let started = false;
+let stopAuth: (() => void) | undefined;
+function startAgentPanelBridge(): void {
+ if (started || typeof agentRegistry.onAuthChange !== 'function') return;
+ stopAuth = agentRegistry.onAuthChange(agentId => { states.delete(agentId); pending.delete(agentId); });
+ started = true;
+}
+export function resetAgentPanelBridgeForTesting(): void {
+ stopAuth?.();
+ stopAuth = undefined;
+ started = false;
+ states.clear();
+ pending.clear();
+ listeners.clear();
+ nextSeq = 0;
+}
 /** Reads never consume commands: only a publication acknowledging application removes them. */
 export function syncPaneState(agentId: string, current: PaneState): QueuedPaneCommand[] {
  publishPaneState(agentId, current);
  return JSON.parse(JSON.stringify(pending.get(agentId) ?? [])) as QueuedPaneCommand[];
 }
 export function publishPaneState(agentId: string, state: PaneState, ackedSeq = 0): void {
+ startAgentPanelBridge();
  if (!agentRegistry.get(agentId)) throw new Error('Unknown panel owner');
  if (!Number.isSafeInteger(ackedSeq) || ackedSeq < 0 || ackedSeq > nextSeq) throw new Error('Invalid panel acknowledgement');
  const remaining = (pending.get(agentId) ?? []).filter(command => command.seq > ackedSeq);
@@ -20,6 +36,7 @@ export function publishPaneState(agentId: string, state: PaneState, ackedSeq = 0
  states.set(agentId, JSON.parse(JSON.stringify(latest)) as PaneState);
 }
 export function paneState(agentId: string): PaneState {
+ startAgentPanelBridge();
  if (!agentRegistry.get(agentId)) throw new Error('Unknown authenticated panel owner');
  return JSON.parse(JSON.stringify(states.get(agentId) ?? emptyPane())) as PaneState;
 }
@@ -36,6 +53,7 @@ export function commandPane(agentId: string, request: PaneOpen | null): PaneStat
  return state;
 }
 export function onPaneCommand(listener: (command: PaneCommand) => void): () => void {
+ startAgentPanelBridge();
  listeners.add(listener);
  return () => { listeners.delete(listener); };
 }

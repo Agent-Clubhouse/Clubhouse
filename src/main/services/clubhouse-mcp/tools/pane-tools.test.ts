@@ -17,7 +17,7 @@ describe('pane tools', () => {
  it('registers three own-panel tools with zero grant requirements', () => {
   expect(mocks.register).toHaveBeenCalledTimes(3);
   for (const call of mocks.register.mock.calls) {
-   expect(call[3]).toEqual({ grant: [] });
+   expect(call[3]).toEqual({ grant: [], group: 'agentPanel' });
    expect(call[1].description).toContain('calling agent');
   }
  });

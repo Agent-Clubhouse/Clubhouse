@@ -18,5 +18,5 @@ export function registerPaneTools(): void {
  // telemetry-exempt: structured refusal returned directly to authenticated caller.
  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'PANE_REQUEST_REFUSED', message: error instanceof Error ? error.message : String(error) }) }] };
  }
- }, { grant: [] });
+ }, { grant: [], group: 'agentPanel' });
 }

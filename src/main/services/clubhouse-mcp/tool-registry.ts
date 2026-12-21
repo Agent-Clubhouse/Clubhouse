@@ -139,7 +139,7 @@ function matchesJsonSchemaType(value: unknown, schemaType: string): boolean {
  *
  * A tool may name several groups; it is available when any of them is on.
  */
-export type ToolGroup = 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
+export type ToolGroup = 'agentPanel' | 'agentConfiguration' | 'orchestration' | 'crossProject' | 'dispatcher' | 'dispatcherChat' | 'fixedToolList' | 'actions' | 'groupProjects' | 'connections' | 'connectionReads' | 'dispatcherConnected' | 'handoffs' | 'annexPeerFetch' | 'agentDelivery' | 'agentMoveHandoff';
 
 /**
  * Whether an agent has its wire to the Dispatcher. Set by the agent card tools
@@ -164,6 +164,10 @@ interface ToolGroupGate {
 }
 
 const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
+  agentPanel: {
+    isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
+    refusal: 'This caller does not have an agent panel.',
+  },
   agentDelivery: {
     isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
     refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',

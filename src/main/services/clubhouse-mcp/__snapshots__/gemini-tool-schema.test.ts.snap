@@ -183,6 +183,17 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:open_group_project_directory": [
     "$.properties: empty object",
   ],
+  "global:pane_close": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
+  "global:pane_open": [
+    "$.additionalProperties: unsupported keyword",
+  ],
+  "global:pane_state": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
   "global:prepare_handoff": [
     "$.include.additionalProperties: unsupported keyword",
   ],

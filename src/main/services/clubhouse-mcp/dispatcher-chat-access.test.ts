@@ -289,3 +289,33 @@ describe('a relayed merge or release go-ahead (#3578)', () => {
     expect((await callTool('chat', 'clubhouse__release_lead__send_message', { message: relay })).isError).toBe(true);
   });
 });
+
+
+describe('own-panel tools require a caller with an agent panel', () => {
+  it('excludes scribes and Dispatcher chat from listings and stale calls while retaining zero-grant normal access', async () => {
+    const paneTools = ['pane_state', 'pane_open', 'pane_close'];
+    setMcpCaller('panel-scribe', PROJECT, { scribe: true });
+    setMcpCaller('panel-normal', PROJECT, {});
+    for (const id of ['panel-scribe', 'panel-normal']) {
+      agentRegistry.register(id, { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+    }
+    try {
+      for (const name of paneTools) {
+        expect(names('panel-scribe')).not.toContain(name);
+        expect(names('chat')).not.toContain(name);
+        expect(names('panel-normal')).toContain(name);
+        expect(listToolGrants().find(tool => tool.kind === 'global' && tool.name === name)?.grant).toEqual([]);
+        for (const id of ['panel-scribe', 'chat']) {
+          const result = await callTool(id, name, name === 'pane_open' ? { surface: 'terminal' } : {});
+          expect(result.isError).toBe(true);
+          expect(result.content[0].text).toContain('This caller does not have an agent panel.');
+        }
+        const result = await callTool('panel-normal', name, name === 'pane_open' ? { surface: 'terminal' } : {});
+        expect(result.isError).not.toBe(true);
+      }
+    } finally {
+      agentRegistry.untrack('panel-scribe');
+      agentRegistry.untrack('panel-normal');
+    }
+  });
+});

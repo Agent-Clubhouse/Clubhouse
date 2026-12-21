@@ -2,8 +2,12 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { emptyPane, applyPaneRequest } from '../../shared/agent-panel-mcp';
 const mocks = vi.hoisted(() => ({ get: vi.fn(), auth: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: mocks.get, onAuthChange: mocks.auth } }));
-import { paneState, publishPaneState, commandPane, onPaneCommand, syncPaneState } from './agent-panel-mcp-bridge';
+import { agentRegistry } from './agent-registry';
+import { paneState, publishPaneState, commandPane, onPaneCommand, syncPaneState, resetAgentPanelBridgeForTesting } from './agent-panel-mcp-bridge';
 beforeEach(() => {
+ resetAgentPanelBridgeForTesting();
+ mocks.auth.mockReturnValue(() => {});
+ mocks.auth.mockClear();
  mocks.get.mockImplementation((id: string) => id === 'caller' || id === 'victim' ? {} : undefined);
  for (const id of ['caller', 'victim']) {
   const commands = syncPaneState(id, emptyPane());
@@ -61,4 +65,35 @@ it('acknowledges only the applied prefix and retains commands queued after a rea
  expect(remaining[0].request).toMatchObject({ surface: 'browser' });
  expect(() => publishPaneState('caller', applied, -1)).toThrow();
  expect(() => publishPaneState('caller', applied, Number.MAX_SAFE_INTEGER)).toThrow();
+});
+
+it('initializes auth cleanup lazily once and resets its subscription', () => {
+ expect(mocks.auth).toHaveBeenCalledTimes(1);
+ commandPane('caller', { surface: 'terminal' });
+ syncPaneState('caller', emptyPane());
+ expect(mocks.auth).toHaveBeenCalledTimes(1);
+ const stop = vi.fn();
+ resetAgentPanelBridgeForTesting();
+ mocks.auth.mockReturnValue(stop);
+ paneState('caller');
+ expect(mocks.auth).toHaveBeenCalledTimes(2);
+ resetAgentPanelBridgeForTesting();
+ expect(stop).toHaveBeenCalledTimes(1);
+});
+
+it('permits a partial registry mock without an auth subscription and initializes once it becomes available', () => {
+ resetAgentPanelBridgeForTesting();
+ const original = agentRegistry.onAuthChange;
+ try {
+  agentRegistry.onAuthChange = undefined as unknown as typeof original;
+  expect(paneState('caller')).toEqual(emptyPane());
+  agentRegistry.onAuthChange = original;
+  mocks.auth.mockClear();
+  paneState('caller');
+  paneState('caller');
+  expect(mocks.auth).toHaveBeenCalledTimes(1);
+ } finally {
+  agentRegistry.onAuthChange = original;
+  resetAgentPanelBridgeForTesting();
+ }
 });
