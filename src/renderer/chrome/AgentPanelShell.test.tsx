@@ -8,6 +8,8 @@ import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, PANEL_SURFACES, toggleActiveA
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { Modal } from '../components/Modal';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
+const OriginalFilesSurface = filesSurface.AgentPanelFilesSurface;
+const OriginalChangesSurface = changesSurface.AgentPanelChangesSurface;
 const lifecycle = vi.hoisted(() => ({ mount: vi.fn<(surface: string) => void>(), unmount: vi.fn<(surface: string) => void>() }));
 vi.mock('./pluginTabSurfaces', () => ({ useLegacyPluginTabs: vi.fn() }));
 vi.mock('./LegacyPluginSurface', () => ({ LegacyPluginSurface: ({ tab }: { tab: { id: string } }) => <div data-testid={`legacy-plugin-surface-${tab.id}`} /> }));
@@ -29,8 +31,8 @@ beforeEach(() => {
   vi.mocked(useLegacyPluginTabs).mockImplementation(vi.fn(() => []));
   lifecycle.mount.mockImplementation(vi.fn<(surface: string) => void>());
   lifecycle.unmount.mockImplementation(vi.fn<(surface: string) => void>());
-  vi.spyOn(filesSurface, 'AgentPanelFilesSurface').mockImplementation(vi.fn(filesSurface.AgentPanelFilesSurface));
-  vi.spyOn(changesSurface, 'AgentPanelChangesSurface').mockImplementation(vi.fn(changesSurface.AgentPanelChangesSurface));
+  vi.spyOn(filesSurface, 'AgentPanelFilesSurface').mockImplementation(OriginalFilesSurface);
+  vi.spyOn(changesSurface, 'AgentPanelChangesSurface').mockImplementation(OriginalChangesSurface);
   localStorage.clear();
   available = 1000;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => available);

@@ -117,7 +117,8 @@ describe.skipIf(process.platform === 'win32')('Dispatcher Chat artifact workspac
     fs.mkdirSync(path.join(root, 'foreign'));
     fs.writeFileSync(path.join(root, 'foreign/index.html'), 'Foreign project');
     mocks.projects.mockImplementation(vi.fn(async () => []));
-    mocks.get.mockImplementation(vi.fn(() => ({ nonce: 'chat-live', projectPath: workspace, cwd: workspace })));
+    const registration = { nonce: 'chat-live', projectPath: workspace, cwd: workspace };
+    mocks.get.mockReturnValue(registration);
     Object.assign(f.manager, { host: 'host', snapshots: new AgentArtifactSnapshotStore(path.join(root, 'private')) });
   });
   afterEach(() => { mocks.base = 'unused'; removeTestTempDirSync(root); });
