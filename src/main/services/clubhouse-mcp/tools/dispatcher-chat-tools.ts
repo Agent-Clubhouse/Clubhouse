@@ -201,11 +201,10 @@ export function registerDispatcherChatTools(): void {
     'tell_user',
     {
       description:
-        'Tell the user something in their conversation with you: one or two plain sentences, no tool output, ' +
-        'JSON or task ids. `kind` decides when it shows: needs_user now, answer now for one of their requests, ' +
-        'routine at the next check-in, check_in only when news is waiting for it. For an agent\'s news, set ' +
-        '`from`: the user hears it in your voice with the agent named. Skip news not worth telling, and keep ' +
-        'what passes between you and an agent between you. With present_url or present_artifact_path, message explains why to present it; this sends only a presentation request to the Dispatcher chat, which decides whether to show it, mention it, or drop it.',
+        'Tell the user something in one or two plain sentences, without tool output, JSON or task ids. ' +
+        '`kind`: needs_user now; answer now for their request; routine at the next check-in; check_in only when news is waiting. ' +
+        'For an agent\'s news, set `from` and name the agent in your own voice. Skip low-value news and keep agent discussions private. ' +
+        'With present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
       inputSchema: {
         type: 'object',
         properties: {
