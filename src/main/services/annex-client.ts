@@ -1969,6 +1969,7 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
     }
 
     case 'session:paused': {
+      stream.snapshotAccepted = false; // Only a newly accepted snapshot can resume observation/read admission.
       sat.snapshotReceipt = undefined;
       publishRemoteAgentEvent(sat.fingerprint, 'connection');
       broadcastSatelliteEvent(sat.id, type, msg.payload);

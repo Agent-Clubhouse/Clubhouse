@@ -5283,7 +5283,11 @@ describe('annex-client', () => {
           expect(current().snapshot?.agents.project).toEqual([{ id: 'durable', status: 'running' }]);
           send(0, 'session:paused', {}); observe(9);
           expect(delivered()).toHaveLength(1);
+          expect(current().snapshotReceipt).toBeUndefined();
           expect(events[events.length - 1].kind).toBe('connection');
+          send(0, 'session:resumed', {}); observe(9);
+          expect(delivered()).toHaveLength(1);
+          expect(current().snapshot?.agentObservation?.lastSeq).toBe(8);
           send(0, 'snapshot', baseline(9)); observe(10);
           expect(delivered()).toHaveLength(2);
           annexClient._receiveSatelliteDisconnectForTesting(FP); observe(11);

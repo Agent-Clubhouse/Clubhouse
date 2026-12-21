@@ -2200,7 +2200,7 @@ function snapshotFrame({ payload: built, icons, iconRefs, observations }: BuiltS
   // Shape 2 is the only implemented encoder. Widen support only with explicit adapters.
   formPayload.protocolVersion = version;
   const observation = socket && observations?.get(socket);
-  if (observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
+  if (socket && canObserveAgentState(socket) && observation?.current()) formPayload.agentObservation = { version: REMOTE_AGENT_OBSERVATION_VERSION, lastSeq: eventReplay.getLastSeq(), states: observation.states };
   const refCount = iconRefs ? Object.keys(iconRefs.agents).length + Object.keys(iconRefs.projects).length : 0;
   const sentIcons = form === 'refs' ? { iconCount: refCount, iconBytes: 0, iconsLeftOut: 0 } : icons;
   let frame = JSON.stringify({ type: 'snapshot', payload: formPayload });
@@ -2464,20 +2464,36 @@ function readObservationTranscript(runtime: AgentRuntime, current: () => boolean
   if (previous) {
     // Never reuse a read captured for another audience or pending-card revision.
     // A new capture reads afresh after the earlier disk operation completes.
-    return previous.read.then(() => !current() || observationReads.get(runtime) === previous
+    return previous.read.then((): Promise<ChatEvent[] | null> | null => !current() || observationReads.get(runtime) === previous
       ? null : readObservationTranscript(runtime, current));
   }
-  const source = runtime.readTranscript().then(slice => slice.events ?? [], () => {
+  const source = runtime.readTranscript().then((slice): ChatEvent[] => slice.events ?? [], (): null => {
     appLog('core:annex', 'warn', 'Remote observation transcript unavailable');
     return null;
   });
   const read = new Promise<ChatEvent[] | null>(resolve => {
     const timer = setTimeout(() => { resolve(null); }, 5000);
     timer.unref?.();
-    void source.then(events => { clearTimeout(timer); observationReads.delete(runtime); resolve(events); });
+    void source.then((events): void => { clearTimeout(timer); observationReads.delete(runtime); resolve(events); });
   });
   observationReads.set(runtime, { read });
   return read;
+}
+
+/** Observation is a desktop read surface. Client query/telemetry hints are never authority. */
+function canObserveAgentState(ws: WebSocket): boolean {
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const peer = fingerprint ? findPairedPeer(fingerprint) : undefined;
+  return ws.readyState === WebSocket.OPEN && wsAuthTypes.get(ws) === 'mtls' && !!fingerprint
+    && !!peer && peer.kind === 'desktop' && !peer.networkPending && !mobileSessionPeers.has(fingerprint)
+    && annexPeers.controlsThisMachine(peer) && controlStillAllowed(ws);
+}
+
+function hasObservationAudience(supplied?: LiveAudience): boolean {
+  for (const ws of wss?.clients ?? []) {
+    if (canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true)) return true;
+  }
+  return false;
 }
 
 function observationDurablePath(agentId: string): string | undefined {
@@ -2490,7 +2506,7 @@ function observationDurablePath(agentId: string): string | undefined {
 type CapturedObservation = { audience: LiveAudience; state: RemoteAgentState; current: () => boolean };
 async function captureAgentObservation(agentId: string, supplied?: LiveAudience, turn?: ChatSessionState): Promise<CapturedObservation | null> {
   const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
-  if (!server || !tlsServer || trackedQuickAgents.has(agentId)) return null;
+  if (!server || !tlsServer || !hasObservationAudience(supplied) || trackedQuickAgents.has(agentId)) return null;
   const registration = agentRegistry.get(agentId), runtime = getAgentRuntime(agentId);
   const projectPath = registration?.projectPath ?? observationProjectPaths.get(agentId);
   if (!projectPath) return null;
@@ -2505,7 +2521,7 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
   if (running && kind === 'chat' && !runtimeCurrent?.()) return null;
   if (running && (!nonce || runtime?.kind === 'chat' && !runtime.isRunning())) return null;
   const revision = observationRevisions.get(agentId);
-  const current = () => {
+  const current = (): boolean => {
     const now = projectStore.projectRegistryMutationState();
     const config = agentConfig.peekCachedDurableConfig(projectPath, agentId);
     return wss === server && !!tlsServer && serverGeneration === generation && mobileCommands.epoch === epoch
@@ -2521,11 +2537,11 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
   const audience = new Map<WebSocket, () => boolean>();
   for (const ws of server.clients) {
     const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
-    if (!fingerprint || !incarnation || supplied && !supplied.has(ws)) continue;
+    if (!fingerprint || !incarnation || !canObserveAgentState(ws) || supplied && !supplied.has(ws)) continue;
     const pairing = humanPairings.capture(fingerprint);
-    const allowed = () => current() && server.clients.has(ws) && ws.readyState === WebSocket.OPEN
+    const allowed = (): boolean => current() && server.clients.has(ws) && ws.readyState === WebSocket.OPEN
       && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && statusConnections.get(ws) === connection && pairing.current() && controlStillAllowed(ws) && (!supplied || supplied.get(ws)?.() === true);
+      && statusConnections.get(ws) === connection && pairing.current() && canObserveAgentState(ws) && (!supplied || supplied.get(ws)?.() === true);
     if (allowed()) audience.set(ws, allowed);
   }
   if (!audience.size) return null;
@@ -2552,17 +2568,18 @@ async function captureAgentObservation(agentId: string, supplied?: LiveAudience,
 }
 
 function pushAgentObservation(agentId: string, audience?: LiveAudience, turn?: ChatSessionState): void {
-  if (!observationDurablePath(agentId)) return;
+  if (!hasObservationAudience(audience) || !observationDurablePath(agentId)) return;
   observationEpoch++;
   observationRevisions.set(agentId, (observationRevisions.get(agentId) ?? 0) + 1);
-  void captureAgentObservation(agentId, audience, turn).then(captured => {
-    if (captured?.current()) broadcastAndBuffer('agent:observation', { agentId, state: captured.state }, undefined, captured.audience);
-    else if (wss) broadcastSnapshotRefresh(); // Failed completeness must restore the receiver's poll fallback.
-  }).catch(() => { appLog('core:annex', 'warn', 'Remote observation publication failed'); if (wss) broadcastSnapshotRefresh(); });
+  void captureAgentObservation(agentId, audience, turn).then((captured): void => {
+    if (captured?.current() && hasObservationAudience(captured.audience)) broadcastAndBuffer('agent:observation', { agentId, state: captured.state }, undefined, captured.audience);
+    else if (hasObservationAudience()) broadcastSnapshotRefresh(); // Failed completeness must restore the receiver's poll fallback.
+  }).catch((): void => { appLog('core:annex', 'warn', 'Remote observation publication failed'); if (hasObservationAudience()) broadcastSnapshotRefresh(); });
 }
 
 async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> {
-  const captures = await Promise.all(Object.values(built.payload.agents).flat().map(async value => {
+  if (!hasObservationAudience()) return; // Phones/bearer sockets do not read observation-only runtime stores.
+  const captures = await Promise.all(Object.values(built.payload.agents).flat().map(async (value): Promise<readonly [string, CapturedObservation | null] | null> => {
     const agentId = (value as { id?: string }).id;
     if (agentId) observePtyAgent(agentId);
     return agentId ? [agentId, await captureAgentObservation(agentId)] as const : null;
@@ -2572,12 +2589,12 @@ async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> 
     const states: Record<string, RemoteAgentState> = {}, checks: Array<() => boolean> = [];
     const server = wss, generation = serverGeneration, epoch = mobileCommands.epoch;
     const fingerprint = wsPeerFingerprints.get(ws), incarnation = wsPeerIncarnations.get(ws), connection = statusConnections.get(ws);
-    if (!fingerprint || !incarnation) continue;
+    if (!fingerprint || !incarnation || !canObserveAgentState(ws)) continue;
     const pairing = humanPairings.capture(fingerprint);
     checks.push(() => wss === server && serverGeneration === generation && mobileCommands.epoch === epoch
       && !!tlsServer && !!server?.clients.has(ws) && ws.readyState === WebSocket.OPEN && pairing.current()
       && wsPeerFingerprints.get(ws) === fingerprint && wsPeerIncarnations.get(ws) === incarnation
-      && statusConnections.get(ws) === connection && controlStillAllowed(ws));
+      && statusConnections.get(ws) === connection && canObserveAgentState(ws));
     let complete = true;
     for (const entry of captures) {
       if (!entry || !entry[1]?.audience.has(ws)) { complete = false; break; }
@@ -2589,7 +2606,7 @@ async function prepareSnapshotObservations(built: BuiltSnapshot): Promise<void> 
 }
 
 function observePtyAgent(agentId: string): void {
-  if (ptyObservationListeners.has(agentId) || !observationDurablePath(agentId)) return;
+  if (!hasObservationAudience() || ptyObservationListeners.has(agentId) || !observationDurablePath(agentId)) return;
   const runtime = getAgentRuntime(agentId);
   if (runtime?.kind !== 'pty') return;
   ptyObservationListeners.set(agentId, runtime.onStateChange(() => pushAgentObservation(agentId)));
@@ -2658,6 +2675,7 @@ function publishAnnexChat(event: ChatEvent, audience?: LiveAudience): void {
 
 /** Broadcast a message and push it to the replay buffer. */
 function broadcastAndBuffer(type: string, payload: unknown, context?: string, audience?: LiveAudience): void {
+  if (type === 'agent:observation' && (!audience || !hasObservationAudience(audience))) return;
   if (audience && ![...audience.values()].some(current => current())) {
     if (wss) eventReplay.pushEvent('chat:event', null);
     return;
@@ -13320,7 +13338,7 @@ function startServer(strict = false): Promise<void> {
     }
   });
   const offObservationAuth = agentRegistry.onAuthChange(agentId => {
-    if (observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
+    if (hasObservationAudience() && observationDurablePath(agentId)) { observePtyAgent(agentId); pushAgentObservation(agentId); broadcastSnapshotRefresh(); }
   });
   offObservationSources = () => { offObservationEvents(); offObservationAuth(); };
 
@@ -14012,13 +14030,13 @@ function startSnapshotBuild(): void {
   refreshWanted = false;
   const cursor = eventReplay.getLastSeq();
   const updateStateBefore = appUpdateStateKey(getAppUpdateStatus());
-  const observationBefore = observationEpoch;
   const generation = refreshGeneration;
   let raced = false;
   readSnapshotSources().then(async (sources) => {
     if (generation !== refreshGeneration) return;
     const built = assembleSnapshot(sources);
-    await prepareSnapshotObservations(built);
+    const observationBefore = observationEpoch; // Live state above already includes changes during disk reads.
+    if (hasObservationAudience()) await prepareSnapshotObservations(built);
     if (generation !== refreshGeneration) return;
     raced = observationEpoch !== observationBefore || snapshotStateChangedSince(cursor, updateStateBefore);
     if (raced) built.payload.lastSeq = cursor;

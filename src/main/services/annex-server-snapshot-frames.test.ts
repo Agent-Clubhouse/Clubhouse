@@ -1569,6 +1569,7 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(sent(live).some((f) => f.type === 'snapshot')).toBe(true));
       const refresh = sent(live).find((f) => f.type === 'snapshot');
       expect(refresh.payload.agentRunStateVersion).toBe(1);
+      expect(refresh.payload).not.toHaveProperty('agentObservation'); // Bearer/mobile refresh keeps the legacy cursor.
       expect(refresh.payload.lastSeq).toBe(seqOfEvent);
       expect(refresh.payload.agents.p[0].status).toBe('running');
     });

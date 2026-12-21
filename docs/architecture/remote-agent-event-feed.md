@@ -6,7 +6,7 @@ Snapshot protocol version 2 and the existing legacy frames remain supported.
 
 ## Capability boundary
 
-An accepted snapshot may contain:
+An accepted snapshot for an authorized paired desktop controller/member may contain:
 
 ```ts
 agentObservation: {
@@ -41,7 +41,12 @@ additive frame keeps enriched summaries
 under their own captured audience; it does not widen the audiences of existing
 hook, approval, quick-agent or status frames. Older clients ignore the new field
 and frame and keep their existing status/read behavior. Older servers omit the
-field and continue to work with current clients.
+field and continue to work with current clients. Phones, mobile session peers,
+bearer sockets and unknown device kinds never receive the observation field or
+companion frames. Their snapshots and replay cursors retain the mobile contract;
+with no eligible desktop audience, observation-only store reads and replay-gap
+allocation are skipped. Device kind comes from trusted pairing metadata, never
+query parameters or telemetry hints.
 
 Scribe requires a fresh main-process snapshot receipt for the current owned,
 pinned stream, the complete schema and a connected, unpaused peer. It applies
@@ -49,8 +54,8 @@ these states directly, with no periodic 30-second status timer or status reads
 for that peer. Its existing turn/waiting normalizer is shared with the poll path. Annex-client
 retains each accepted observation for already-cataloged identities, so a later
 observer and a restored fallback see the latest accepted lifecycle state.
-Observation revisions count as snapshot races even though replay carries only a
-gap; accepted observation sequence numbers prevent an older snapshot from
+Observation revisions after live snapshot assembly count as snapshot races even
+though replay carries only a gap; accepted observation sequence numbers prevent an older snapshot from
 overwriting that newer state. The observation baseline cursor also prevents
 held/redundant older observations from replaying over the initial sampled state.
 When another peer needs fallback, the shared poll timer skips complete peers.
@@ -101,7 +106,7 @@ runtime, binding the private live driver session, generation and installation
 ownership callback. This works when Annex starts after the runtime. Missing or
 stale witnesses withhold completeness; they never imply ordinary/fresh ownership.
 Revoked, replaced, retired and newly connected viewers cannot inherit an older
-read. Every socket's snapshot is encoded against its own captured lease,
+read. Every eligible desktop socket's snapshot is encoded against its own captured lease,
 including reverse virtual sockets; no enriched state is shared between viewers.
 
 Enriched frames use only a replay gap in the shared buffer. The observation
@@ -122,7 +127,10 @@ also checks a nonce-less older-shaped producer cannot claim complete coverage
 while the existing v2 status read remains usable. Stacked review regressions cover
 Annex starting after a pending installation question, ownership lost mid-read,
 new target registration without a snapshot, invalid sequence/cursor rejection,
-and reverse end/auth-loss followed by a fresh lifecycle baseline.
+reverse end/auth-loss followed by a fresh lifecycle baseline, and desktop-only
+observation isolation from phone/bearer snapshots and replay cursors. Pause
+withdraws the stream admission flag as well as its receipt; resume alone cannot
+restore observation without a fresh snapshot.
 
 Test execution, compiler/typecheck, lint, build/Electron/Playwright, hosted CI,
 independent review of the stacked fixes and live paired-platform acceptance are

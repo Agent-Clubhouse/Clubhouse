@@ -1,4 +1,3 @@
-import { parseRemoteAgentState } from '../../src/main/services/remote-agent-event-feed';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -110,6 +109,8 @@ describe('#4012 mixed advertised ranges with the representative full-server harn
   });
 
   it.each(['A', 'B'] as const)('%s: a v2 peer with no complete observation witness retains legacy state/read interoperability', async who => {
+    // Import after the full-server fixture installs its isolated Electron/store mocks.
+    const { parseRemoteAgentState } = await import('../../src/main/services/remote-agent-event-feed');
     // This two-desktop harness intentionally registers its runtime without a launch nonce.
     // A current executable must not advertise complete push coverage for that older-shaped producer.
     const snapshot = (await status(who)).snapshot;

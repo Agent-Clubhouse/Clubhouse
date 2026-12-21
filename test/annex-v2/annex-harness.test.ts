@@ -234,6 +234,7 @@ describe('Annex harness', () => {
     const { frames } = await connect();
     const snapshot = await firstFrame(frames);
     expect(snapshot.type).toBe('snapshot');
+    expect(snapshot.payload).not.toHaveProperty('agentObservation'); // This paired phone needs no desktop runtime witnesses.
     expect(snapshot.payload.projects).toHaveLength(H.projects);
     expect(snapshot.payload.lastSeq).toBe(eventReplay.getLastSeq());
 

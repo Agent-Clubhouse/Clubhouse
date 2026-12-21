@@ -53,8 +53,8 @@ function gate() {
   return { wait, release };
 }
 
-function viewer(fingerprint: string, role: AnnexPeer['role'] = 'controller') {
-  const peer = freshSavedPairing({ ...TEST_CONTROLLER, fingerprint, role, kind: 'phone' as const });
+function viewer(fingerprint: string, role: AnnexPeer['role'] = 'controller', kind: 'desktop' | 'phone' = 'phone') {
+  const peer = freshSavedPairing({ ...TEST_CONTROLLER, fingerprint, role, kind });
   paired.set(fingerprint, peer);
   const frames: string[] = [];
   const send = vi.fn((frame: string) => { frames.push(frame); });
@@ -583,10 +583,57 @@ describe('installation chat output at the Annex boundary', () => {
 });
 
 
+const desktopViewer = (fingerprint: string, role: AnnexPeer['role'] = 'controller'): ReturnType<typeof viewer> => viewer(fingerprint, role, 'desktop');
+
 describe('complete remote observation contract', () => {
   const emitter = () => runtime as unknown as { emit(draft: ChatEventDraft): Promise<void> };
   const observations = (frames: string[]) => frames.map(frame => JSON.parse(frame) as { type: string; payload: { state?: { turnState: string; pendingQuestions: unknown[]; pendingPermissions: unknown[] } } })
     .filter(frame => frame.type === 'agent:observation').map(frame => frame.payload.state!);
+
+  it('leaves phone snapshots and replay cursors unchanged without touching observation-only stores', async () => {
+    const phone = viewer('phone-reader');
+    const read = vi.spyOn(runtime, 'readTranscript');
+    const witness = vi.spyOn(runtime, 'captureObservationWitness');
+    const before = replay.getLastSeq();
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    try {
+      await _testing.prepareSnapshotObservations(built);
+      _testing.pushAgentObservation(agentId);
+      await Promise.resolve();
+      const frame = _testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], phone.ws);
+      expect(JSON.parse(frame).payload).not.toHaveProperty('agentObservation');
+      expect(phone.count('agent:observation')).toBe(0);
+      expect(replay.getLastSeq()).toBe(before);
+      expect(read).not.toHaveBeenCalled();
+      expect(witness).not.toHaveBeenCalled();
+    } finally { witness.mockRestore(); read.mockRestore(); }
+  });
+
+  it('sends observation state only to authorized desktops in a mixed desktop/phone audience', async () => {
+    const desktop = desktopViewer('desktop-reader'), phone = viewer('phone-reader');
+    const before = replay.getLastSeq();
+    _testing.pushAgentObservation(agentId);
+    await vi.waitFor(() => expect(desktop.count('agent:observation')).toBe(1));
+    expect(phone.count('agent:observation')).toBe(0);
+    expect(replay.getLastSeq()).toBe(before + 1);
+    const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
+      payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
+      icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
+    };
+    await _testing.prepareSnapshotObservations(built);
+    const encode = (ws: WebSocket): Record<string, unknown> => JSON.parse(_testing.snapshotFrame(built, 'connect', 'inline', undefined, 2, [], ws)).payload;
+    expect(encode(desktop.ws)).toHaveProperty('agentObservation');
+    expect(encode(phone.ws)).not.toHaveProperty('agentObservation');
+    paired.get('desktop-reader')!.kind = 'phone';
+    const retired = replay.getLastSeq();
+    _testing.pushAgentObservation(agentId);
+    await Promise.resolve();
+    expect(replay.getLastSeq()).toBe(retired);
+    expect(encode(desktop.ws)).not.toHaveProperty('agentObservation');
+  });
 
   it.each([false, true])('uses a direct runtime witness when Annex starts after the pending installation question (revoke=%s)', async revoke => {
     stop(); // No Annex capture listener exists while this runtime produces its pending question.
@@ -597,7 +644,7 @@ describe('complete remote observation contract', () => {
     }] } });
     const transcript = await runtime.readTranscript();
     start();
-    const client = viewer('reader');
+    const client = desktopViewer('reader');
     const registration = agentRegistry.get(agentId), session = runtime.getSessionId();
     const held = gate(), entered = gate();
     const read = vi.spyOn(runtime, 'readTranscript').mockImplementationOnce(async () => {
@@ -629,7 +676,7 @@ describe('complete remote observation contract', () => {
   });
 
   it('withholds completeness when the runtime cannot supply an observation witness', async () => {
-    viewer('reader');
+    desktopViewer('reader');
     const witness = vi.spyOn(runtime, 'captureObservationWitness').mockReturnValue(undefined);
     const read = vi.spyOn(runtime, 'readTranscript');
     try {
@@ -639,7 +686,7 @@ describe('complete remote observation contract', () => {
   });
 
   it('publishes pending-question changes despite identical chat detailed status, only to the captured live audience', async () => {
-    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
     driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
     await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
     await runtime.readTranscript();
@@ -656,7 +703,7 @@ describe('complete remote observation contract', () => {
   });
 
   it('publishes changed permission summaries without raw approval inputs or detailed-status changes', async () => {
-    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
     driver.last.emit({ type: 'session_state', data: { state: 'waiting_permission' } });
     await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_permission'));
     await runtime.readTranscript();
@@ -674,7 +721,7 @@ describe('complete remote observation contract', () => {
   });
 
   it.each(['pairing', 'runtime', 'nonce', 'session', 'installation', 'socket', 'project'] as const)('rechecks %s after an asynchronous summary read, with no late-audience delivery', async change => {
-    const original = viewer('original');
+    const original = desktopViewer('original');
     driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
     await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
     await runtime.readTranscript();
@@ -686,7 +733,7 @@ describe('complete remote observation contract', () => {
     });
     const pending = _testing.captureAgentObservation(agentId);
     await new Promise<void>(resolve => setImmediate(resolve));
-    const late = viewer('late');
+    const late = desktopViewer('late');
     if (change === 'pairing') paired.delete('original');
     if (change === 'runtime') clearChatRuntimes();
     if (change === 'nonce') agentRegistry.get(agentId)!.nonce = 'replacement';
@@ -703,7 +750,7 @@ describe('complete remote observation contract', () => {
   });
 
   it('orders newer pending summaries after earlier reads and discards the superseded result', async () => {
-    const allowed = viewer('reader');
+    const allowed = desktopViewer('reader');
     driver.last.emit({ type: 'session_state', data: { state: 'waiting_input' } });
     await vi.waitFor(() => expect(runtime.getState()).toBe('waiting_input'));
     await runtime.readTranscript();
@@ -727,7 +774,7 @@ describe('complete remote observation contract', () => {
   });
 
   it('includes complete state only in the authorized socket snapshot; old snapshot encoding remains valid', async () => {
-    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const allowed = desktopViewer('reader'), denied = desktopViewer('excluded', 'satellite');
     const built: Parameters<typeof _testing.prepareSnapshotObservations>[0] = {
       payload: { protocolVersion: 2, projects: [], agents: { project: [{ id: agentId, status: 'running' }] } },
       icons: { iconCount: 0, iconBytes: 0, iconsLeftOut: 0 }, iconRefs: { agents: {}, projects: {} },
