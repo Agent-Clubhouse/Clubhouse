@@ -1,4 +1,5 @@
 import { replaceFile, type CommitPrecondition } from '../util/atomic-file';
+import { readStateFile, readStateFileWithBackup, writeStateFileWithBackup } from '../util/state-file-backup';
 import { sameExactFileIdentity } from '../util/exact-file-identity';
 import { captureIconCleanup } from './icon-cleanup';
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remoteManagementPrecondition } from './remote-management-authority';
@@ -767,15 +768,14 @@ async function readConfigFileIfPresent(filePath: string, uncertain?: () => void)
     }
     return null;
   }
-  try {
-    return await fsp.readFile(filePath, 'utf-8');
-  } catch (err) {
-    if (isMissingFileError(err)) { uncertain?.(); return null; }
-    appLog('core:agent-config', 'error', 'Failed to read agent config file', {
-      meta: { filePath, error: err instanceof Error ? err.message : String(err) },
-    });
-    throw err;
-  }
+  const result = await readStateFile(filePath, { parse: raw => raw, isMissing: isMissingFileError });
+  if (result.state === 'good') return result.value;
+  if (result.state === 'missing') { uncertain?.(); return null; }
+  const err = result.error;
+  appLog('core:agent-config', 'error', 'Failed to read agent config file', {
+    meta: { filePath, error: err instanceof Error ? err.message : String(err) },
+  });
+  throw err;
 }
 
 // Retain accepted read uncertainty for this process: the tip may still hold
@@ -1056,12 +1056,10 @@ async function writeAgentsToDiskWithOptions(
 
   let previousConfig: string | null = null;
   if (!skipBackup && await pathExists(configPath)) {
-    try {
-      previousConfig = await fsp.readFile(configPath, 'utf-8');
-    } catch {
-      // Non-fatal — if the current config is unreadable, we still write the
-      // new config and leave the backup untouched rather than clobbering it.
-    }
+    const previous = await readStateFile(configPath, { parse: raw => raw });
+    if (previous.state === 'good') previousConfig = previous.value;
+    // Non-fatal — if the current config is unreadable, we still write the
+    // new config and leave the backup untouched rather than clobbering it.
   }
 
   // Atomic write: write to temp file then rename — prevents partial/corrupt
@@ -1080,7 +1078,11 @@ async function writeAgentsToDiskWithOptions(
   };
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
     await assertPrimaryStorage();
-    await replaceFile(configPath, serialized, undefined, primaryPrecondition);
+    // This store refreshes its backup AFTER the primary commits. Preserve it
+    // here so failed primary writes and retired backup authority keep .bak intact.
+    await writeStateFileWithBackup(configPath, serialized, {
+      backupPath, backup: { kind: 'preserve' }, precondition: primaryPrecondition,
+    });
     const watchedAfterWrite = configWatchers.get(projectPath);
     if (watchedAfterWrite) watchedAfterWrite.lastSelfWrite = selfWrite;
     options.committed?.();
@@ -1925,30 +1927,22 @@ export async function getBackupInfo(projectPath: string): Promise<{ backupAgents
   await projectInitializations.get(projectPath)?.catch(() => {});
   const cached = configCache.get(projectPath);
   if (cached?.dirty || cached?.pendingFlush) return null;
-  let current: DurableAgentConfig[] | undefined;
-  let primaryMissing = false;
-  try {
-    const parsed: unknown = JSON.parse(await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'));
-    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Invalid saved agent records');
-    for (const agent of parsed) validateStoredExecutionPolicy(agent);
-    if (new Set(parsed.map((a) => a.id)).size !== parsed.length) throw new Error('Duplicate saved agent records');
-    current = parsed;
-  } catch (err) {
-    // telemetry-exempt: return uncertainty, never repair it from a passive read.
-    primaryMissing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
-  }
-  let backupAgents: DurableAgentConfig[] = [];
-  let backupMissing = false;
-  try {
-    const parsed: unknown = JSON.parse(await fsp.readFile(agentsBackupPath(projectPath), 'utf-8'));
-    if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Invalid backup agent records');
-    for (const agent of parsed) validateStoredExecutionPolicy(agent);
-    if (new Set(parsed.map((a) => a.id)).size !== parsed.length) throw new Error('Duplicate backup agent records');
-    backupAgents = parsed;
-  } catch (err) {
-    // telemetry-exempt: unusable backup is reported without offering a restore.
-    backupMissing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
-  }
+  const readSavedAgents = (file: string, label: 'saved' | 'backup') => readStateFile(file, {
+    parse: (raw): DurableAgentConfig[] => {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error(`Invalid ${label} agent records`);
+      for (const agent of parsed) validateStoredExecutionPolicy(agent);
+      if (new Set(parsed.map((a) => a.id)).size !== parsed.length) throw new Error(`Duplicate ${label} agent records`);
+      return parsed;
+    },
+  });
+  // Inspect both independently: even a healthy primary may have fewer records.
+  const primary = await readSavedAgents(agentsConfigPath(projectPath), 'saved');
+  const backup = await readSavedAgents(agentsBackupPath(projectPath), 'backup');
+  const current = primary.state === 'good' ? primary.value : undefined;
+  const primaryMissing = primary.state === 'missing';
+  const backupAgents = backup.state === 'good' ? backup.value : [];
+  const backupMissing = backup.state === 'missing';
   if (!current && !(primaryMissing && backupMissing)) return { backupAgents, currentCount: 0, recoveryRequired: true };
   if (current && backupAgents.length > current.length) return { backupAgents, currentCount: current.length };
   return null;
@@ -1977,8 +1971,9 @@ export async function restoreFromBackup(projectPath: string): Promise<{ restored
     return { restoredCount: 0, agents: [...await peekDurableConfigs(projectPath)] };
   }
 
-  const raw = await fsp.readFile(backupPath, 'utf-8');
-  const parsed: unknown = JSON.parse(raw);
+  const backup = await readStateFile<unknown>(backupPath, { parse: raw => JSON.parse(raw) });
+  if (backup.state !== 'good') throw backup.error;
+  const parsed = backup.value;
   const backupAgents = Array.isArray(parsed) ? parsed.filter(isAgentRecord) : [];
   if (backupAgents.length === 0) {
     return { restoredCount: 0, agents: await readAgents(projectPath) };
@@ -2022,7 +2017,10 @@ export async function getDurableConfig(projectPath: string, agentId: string, opt
       if (agent) validateStoredExecutionPolicy(agent);
       return agent;
     }
-    const parsed: unknown = JSON.parse(await fsp.readFile(agentsConfigPath(projectPath), 'utf-8'));
+    // Strict policy verification reads only the primary; never use passive fallback.
+    const primary = await readStateFile<unknown>(agentsConfigPath(projectPath), { parse: raw => JSON.parse(raw) });
+    if (primary.state !== 'good') throw primary.error;
+    const parsed = primary.value;
     if (!Array.isArray(parsed) || !parsed.every(isAgentRecord)) throw new Error('Cannot read the saved agent records for launch');
     const matches = parsed.filter((record): record is DurableAgentConfig => isAgentRecord(record) && record.id === agentId);
     if (matches.length === 0) return null;
@@ -2353,19 +2351,30 @@ export async function readDurableRegistrationLease(
 export async function peekDurableConfigs(projectPath: string): Promise<readonly DurableAgentConfig[]> {
   const entry = configCache.get(projectPath);
   if (entry) return entry.agents;
-  for (const file of [agentsConfigPath(projectPath), agentsBackupPath(projectPath)]) {
-    try {
-      const raw = await readConfigFileIfPresent(file);
-      if (raw === null) continue;
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) { chatTipUncertainProjects.add(projectPath); continue; }
-      const valid = parsed.filter(isAgentRecord);
-      if (valid.length !== parsed.length || file === agentsBackupPath(projectPath)) chatTipUncertainProjects.add(projectPath);
-      if (valid.length > 0 || parsed.length === 0) return valid;
-    } catch {
-      // telemetry-exempt: report uncertainty in memory, without repairing files.
-      chatTipUncertainProjects.add(projectPath);
+  const { primary, backup } = await readStateFileWithBackup<{ agents: DurableAgentConfig[]; droppedInvalid: boolean }>(agentsConfigPath(projectPath), {
+    backupPath: agentsBackupPath(projectPath),
+    primary: {
+      read: async file => {
+        const raw = await readConfigFileIfPresent(file);
+        if (raw === null) throw Object.assign(new Error('Agent config file is missing'), { code: 'ENOENT' });
+        return raw;
+      },
+      parse: raw => {
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error('Invalid agent records');
+        const valid = parsed.filter(isAgentRecord);
+        if (!valid.length && parsed.length) throw new Error('No valid agent records');
+        return { agents: valid, droppedInvalid: valid.length !== parsed.length };
+      },
+    },
+  });
+  for (const result of [primary, backup]) {
+    if (!result) continue;
+    if (result.state === 'good') {
+      if (result.value.droppedInvalid || result === backup) chatTipUncertainProjects.add(projectPath);
+      return result.value.agents;
     }
+    if (result.state !== 'missing') chatTipUncertainProjects.add(projectPath);
   }
   return [];
 }
