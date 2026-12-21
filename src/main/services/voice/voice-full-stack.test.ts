@@ -243,6 +243,8 @@ beforeEach(async () => {
   registry.runtimes.set('dispatcher-chat', {
     kind: 'chat',
     agentId: 'dispatcher-chat',
+    isRunning: () => true,
+    getState: () => 'idle',
     sendMessage: chatSendMessage,
     listPendingPermissions: () => [],
     getPendingSnapshot: () => ({ pendingPermissionIds: [], pendingQuestionIds: [], hasActiveTurn: false }),

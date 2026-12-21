@@ -67,6 +67,7 @@ import {
   type DispatcherDeliveryRequest,
 } from './dispatcher-delivery';
 import { clearAgentMessages, findInInbox } from '../../dispatcher/dispatcher-news-inbox';
+import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 import { ChatAgentRuntime, ChatInputOutcomeUnknownError } from '../../agent-runtime/chat-runtime';
 import { FakeChatDriver } from '../../agent-runtime/fake-chat-driver';
 import { captureFederationInputs, captureKnownFederationTurnInputs, prepareFederationInput, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput } from '../../dispatcher-federation-context';
@@ -74,7 +75,7 @@ import { publishChatEvent } from '../../agent-runtime/chat-event-bus';
 import { CHAT_CONTRACT_VERSION } from '../../../../shared/chat';
 import * as localCausalWork from '../../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
-import type { ContentBlock, MessageDelivery } from '../../../../shared/chat';
+import type { ContentBlock, MessageDelivery, RuntimeSendOptions } from '../../../../shared/chat';
 import { ActionsEngine, type StepContext } from '../../actions/engine';
 
 const DISPATCHER_PATH = '/home/.clubhouse/dispatcher';
@@ -107,8 +108,8 @@ describe('messages to the Dispatcher (#3037)', () => {
     system.waitForAgentStopped.mockResolvedValue(true);
     system.spawnAgent.mockImplementation(async () => { running = true; });
     mocks.registryGet.mockImplementation((id: string) => (id === 'sender' ? mocks.senderRegistration : id === 'disp' && running ? { projectPath: DISPATCHER_PATH, runtime: 'chat' } : undefined));
-    mocks.sendMessage.mockResolvedValue(undefined);
-    mocks.getAgentRuntime.mockReturnValue({ kind: 'chat', sendMessage: mocks.sendMessage, isRunning: () => true, getState: () => 'idle', hasPendingWork: () => false, hasReceivedInput: () => false });
+    mocks.sendMessage.mockResolvedValue({ delivery: 'prompt' });
+    mocks.getAgentRuntime.mockReturnValue({ agentId: 'disp', kind: 'chat', sendMessage: mocks.sendMessage, isRunning: () => true, getState: () => 'idle', hasPendingWork: () => false, hasReceivedInput: () => false });
     mocks.deliverNow.mockResolvedValue('delivered');
     mocks.listProjects.mockResolvedValue([]);
     mocks.getDurableConfig.mockImplementation(async (dir: string, id: string) => (dir === DISPATCHER_PATH && id === 'disp'
@@ -164,7 +165,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       running = true;
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
-      vi.mocked(mocks.sendMessage).mockImplementationOnce(() => held);
+      vi.mocked(mocks.sendMessage).mockImplementationOnce(() => held.then(() => ({ delivery: 'prompt' as const })));
       const first = deliverToDispatcher(request({ text: 'first delivery' }));
       await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
       const action = await pendingAction(source);
@@ -271,7 +272,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       const capture = vi.spyOn(localCausalWork, 'localCausalInputs').mockImplementation(async () => { const read = captureKnownFederationTurnInputs('sender'); await Promise.resolve(); return read(); });
       let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
       const hold = holdDispatcherDeliveries('disp', () => gate); const origins: string[][] = [];
-      mocks.sendMessage.mockImplementation(async () => { origins.push(captureFederationInputs().map(input => input.id)); });
+      mocks.sendMessage.mockImplementation(async () => { origins.push(captureFederationInputs().map(input => input.id)); return { delivery: 'prompt' }; });
       system.spawnAgent.mockImplementation(async () => { origins.push(captureFederationInputs().map(input => input.id)); running = true; });
       try {
         const sent = localCausalWork.withLocalCausalCall('sender', {}, () => kind === 'message' ? deliverToDispatcher(request()) : wakeDispatcher({ callerId: 'sender', targetId: 'disp', targetName: 'Dispatcher', mission: 'synthetic wake mission', taskId: 'synthetic-wake' }));
@@ -342,7 +343,7 @@ describe('messages to the Dispatcher (#3037)', () => {
       running = true;
       let settleOld!: () => void;
       const gate = new Promise<void>((resolve) => { settleOld = resolve; });
-      mocks.sendMessage.mockImplementationOnce(() => gate);
+      mocks.sendMessage.mockImplementationOnce(() => gate.then(() => ({ delivery: 'prompt' as const })));
       const first = deliverToDispatcher(request({ text: 'old in flight' }));
       await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
       let release!: () => void;
@@ -374,26 +375,26 @@ describe('messages to the Dispatcher (#3037)', () => {
     it('a message sent during the hold waits for it, and is delivered once it ends', async () => {
       running = true;
       const order: string[] = [];
-      mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); });
+      mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); return { delivery: 'prompt' }; });
       const { hold, release } = held(order, 'resolve');
       const delivery = deliverToDispatcher(request());
       for (let i = 0; i < 16; i++) await Promise.resolve();
       expect(mocks.sendMessage).not.toHaveBeenCalled();
       release();
       await expect(hold).resolves.toBe('stopped');
-      await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
+      await expect(delivery).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
       expect(order).toEqual(['hold', 'release', 'delivered']);
     });
 
     it('a hold that throws rejects to its caller, and the waiting message is still delivered after it', async () => {
       running = true;
       const order: string[] = [];
-      mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); });
+      mocks.sendMessage.mockImplementation(async () => { order.push('delivered'); return { delivery: 'prompt' }; });
       const { hold, release } = held(order, 'throw');
       const delivery = deliverToDispatcher(request());
       release();
       await expect(hold).rejects.toThrow('stop failed');
-      await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
+      await expect(delivery).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
       expect(order).toEqual(['hold', 'release', 'delivered']);
     });
 
@@ -422,7 +423,7 @@ describe('messages to the Dispatcher (#3037)', () => {
 
   it('refuses a waiting producer promptly when Restart becomes needed, without refusing already submitted input', async () => {
     running = true; let finish!: () => void;
-    mocks.sendMessage.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    mocks.sendMessage.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }).then(() => ({ delivery: 'prompt' as const })));
     const submitted = deliverToDispatcher(request({ text: 'synthetic submitted' }));
     await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
     const waiting = deliverToDispatcher(request({ text: 'synthetic waiting' }));
@@ -473,7 +474,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
 
     vi.mocked(prepareWorkAfterInactivity).mockRejectedValueOnce(new Error('Transient rollover error'));
-    await expect(deliverToDispatcher(request({ text: 'still delivered after skipped rollover' }))).resolves.toEqual({ delivered: true, woke: false });
+    await expect(deliverToDispatcher(request({ text: 'still delivered after skipped rollover' }))).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
 
     vi.mocked(prepareWorkAfterInactivity).mockImplementationOnce(async () => {
@@ -500,10 +501,92 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  describe.each([false, true])('shared runtime delivery (wakeBeforeSend: %s)', (wakeBeforeSend) => {
+    function directRequest(overrides: Partial<DispatcherDeliveryRequest> = {}) {
+      running = !wakeBeforeSend;
+      return request({ ...(wakeBeforeSend && { wakeBeforeSend: true }), ...overrides });
+    }
+
+    it('preserves runtime options, result metadata and the retained input admission fence', async () => {
+      let allowed = true;
+      const admission = vi.fn(() => allowed);
+      const stillAllowed = vi.fn();
+      const actionQueue = { actionId: 'shared-action', latestOnly: true, maxWaitMs: 1000, onSettled: vi.fn() };
+      const req = directRequest({ fromAction: true, admission, submit: false,
+        messageOptions: { source: 'voice', delivery: 'auto', actionQueue, stillAllowed, clientQueue: true, restartQueue: true },
+      });
+      mocks.sendMessage.mockImplementationOnce(async (_text: string, options: RuntimeSendOptions) => {
+        options.beforeInput?.();
+        return { delivery: 'queued', messageId: 'shared-message' };
+      });
+      await expect(deliverToDispatcher(req)).resolves.toEqual({
+        delivered: true, woke: wakeBeforeSend, delivery: 'queued', messageId: 'shared-message',
+      });
+      expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(req.text, {
+        taskId: req.taskId, submit: false, routed: req.routed, source: 'voice', delivery: 'auto',
+        actionQueue, stillAllowed, clientQueue: true, restartQueue: true, beforeInput: expect.any(Function),
+      });
+      expect(admission).toHaveBeenCalled();
+      allowed = false;
+      const beforeInput = mocks.sendMessage.mock.calls[0][1].beforeInput as () => void;
+      expect(beforeInput).toThrow('The controller connection was revoked before delivery.');
+      expect(system.spawnAgent).toHaveBeenCalledTimes(wakeBeforeSend ? 1 : 0);
+      if (wakeBeforeSend) expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ mission: undefined }));
+    });
+
+    it('keeps ordinary Actions without an admission callback free of an input fence', async () => {
+      const req = directRequest({ fromAction: true });
+      await expect(deliverToDispatcher(req)).resolves.toEqual({ delivered: true, woke: wakeBeforeSend, delivery: 'prompt' });
+      expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(req.text, {
+        taskId: req.taskId, submit: req.submit, routed: req.routed, source: 'mcp',
+      });
+    });
+
+    it('propagates stopping to the existing caller boundary and leaves the next admission usable', async () => {
+      const req = directRequest();
+      mocks.sendMessage.mockRejectedValueOnce(new AgentStoppingError('disp'));
+      await expect(deliverToDispatcher(req)).rejects.toMatchObject({
+        name: 'AgentStoppingError', code: 'agent_stopping', agentId: 'disp',
+        message: 'The agent is shutting down, so the message was not delivered.',
+      });
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+      expect(system.waitForAgentStopped).not.toHaveBeenCalled();
+      expect(findInInbox('sender')).toBeNull();
+      await expect(deliverToDispatcher(request())).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
+      expect(system.spawnAgent).toHaveBeenCalledTimes(wakeBeforeSend ? 1 : 0);
+    });
+
+    it('refuses a selected runtime that stopped after the registry check without sending or retrying', async () => {
+      const req = directRequest();
+      const isRunning = vi.fn(() => false);
+      mocks.getAgentRuntime.mockReturnValue({ agentId: 'disp', kind: 'chat', isRunning,
+        getState: () => 'idle', sendMessage: mocks.sendMessage,
+      });
+      await expect(deliverToDispatcher(req)).resolves.toEqual({ delivered: false, text: "Dispatcher's runtime does not support input." });
+      expect(isRunning).toHaveBeenCalledTimes(1);
+      expect(mocks.getAgentRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.sendMessage).not.toHaveBeenCalled();
+      expect(system.waitForAgentStopped).not.toHaveBeenCalled();
+      expect(system.spawnAgent).toHaveBeenCalledTimes(wakeBeforeSend ? 1 : 0);
+      expect(findInInbox('sender')).toBeNull();
+    });
+
+    it('propagates an ordinary send error unchanged and lets the next delivery continue', async () => {
+      const req = directRequest();
+      const error = new Error('shared-runtime pipe closed');
+      mocks.sendMessage.mockRejectedValueOnce(error);
+      await expect(deliverToDispatcher(req)).rejects.toBe(error);
+      expect(findInInbox('sender')).toBeNull();
+      await expect(deliverToDispatcher(request())).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('delivers to a running Dispatcher without waking it', async () => {
     running = true;
     const req = request({ submit: false });
-    await expect(deliverToDispatcher(req)).resolves.toEqual({ delivered: true, woke: false });
+    await expect(deliverToDispatcher(req)).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(mocks.sendMessage).toHaveBeenCalledWith(req.text, { source: 'mcp', taskId: 't1', submit: false, routed: req.routed, beforeInput: expect.any(Function) });
     expect(system.spawnAgent).not.toHaveBeenCalled();
     expect(mocks.decideGrant).toHaveBeenCalledWith('sender', 'agent.message', expect.anything());
@@ -525,7 +608,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(system.spawnAgent).not.toHaveBeenCalled();
     running = true;
     mocks.bindings = [{ targetId: 'disp' }]; mocks.decideGrant.mockReturnValue({ outcome: 'allow' });
-    await expect(deliverToDispatcher(request({ text: 'synthetic next' }))).resolves.toEqual({ delivered: true, woke: false });
+    await expect(deliverToDispatcher(request({ text: 'synthetic next' }))).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith('synthetic next', expect.anything());
   });
 
@@ -654,7 +737,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(system.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ projectPath: DISPATCHER_PATH, mission: undefined }));
     finish();
     expect((await waking).isError).toBeFalsy();
-    await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
+    await expect(delivery).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(mocks.sendMessage).toHaveBeenCalledWith(request().text, expect.objectContaining({ routed: request().routed }));
     expect(system.spawnAgent).toHaveBeenCalledTimes(1);
   });
@@ -733,7 +816,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
     finishStop();
     await refresh;
-    await expect(delivery).resolves.toEqual({ delivered: true, woke: false });
+    await expect(delivery).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(registration?.runtime).toBe('chat');
     expect(system.spawnAgent).toHaveBeenCalledTimes(2);
     expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(request().text, expect.objectContaining({ routed: request().routed }));
@@ -903,7 +986,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     await vi.waitFor(() => expect(system.spawnAgent).toHaveBeenCalled());
     finishSpawn();
     await expect(first).resolves.toEqual({ delivered: true, woke: true });
-    await expect(second).resolves.toEqual({ delivered: true, woke: false });
+    await expect(second).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
     expect(system.spawnAgent).toHaveBeenCalledTimes(1);
     expect(mocks.sendMessage).toHaveBeenCalledWith('second', expect.objectContaining({ taskId: 't2' }));
   });
@@ -912,7 +995,7 @@ describe('messages to the Dispatcher (#3037)', () => {
     running = true;
     mocks.sendMessage.mockRejectedValueOnce(new Error('pipe closed'));
     await expect(deliverToDispatcher(request())).rejects.toThrow('pipe closed');
-    await expect(deliverToDispatcher(request())).resolves.toEqual({ delivered: true, woke: false });
+    await expect(deliverToDispatcher(request())).resolves.toEqual({ delivered: true, woke: false, delivery: 'prompt' });
   });
 
   it('get_status tells each sender what a message would do', () => {

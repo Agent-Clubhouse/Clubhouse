@@ -25,6 +25,8 @@ vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: (fn: (event: unk
 vi.mock('./agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
 vi.mock('./agent-runtime/chat-runtime', () => ({ ChatAgentRuntime: class {
   kind = 'chat';
+  isRunning() { return true; }
+  getState() { return 'idle'; }
   requests: unknown[] = [];
   questions: string[] = [];
   respond = vi.fn();
