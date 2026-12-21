@@ -25,7 +25,7 @@ vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => id ==
 vi.mock('./agent-runtime', async () => {
   const { prepareFederationInput } = await import('./dispatcher-federation-context');
   return { getAgentRuntime: () => state.running ? {
-  kind: state.runtime, sendMessage: async (...args: unknown[]) => {
+  kind: state.runtime, isRunning: () => state.running, sendMessage: async (...args: unknown[]) => {
     const context = prepareFederationInput('controller');
     const sent = await state.send(...args); context?.accepted(sent?.delivery); return sent;
   }, getState: () => state.inputState ?? (state.busy ? 'running' : 'idle'), hasPendingWork: () => state.pendingWork,

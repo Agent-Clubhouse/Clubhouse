@@ -83,6 +83,14 @@ const remoteWakeAdmission = vi.hoisted(() => ({ capture: vi.fn<() => (() => bool
 const remoteCaller = vi.hoisted(() => ({ value: undefined as undefined | { name: string; machineName: string; projectName?: string; targetName?: string } }));
 vi.mock('../../annex-agent-calls', async (original) => ({ ...await original<typeof import('../../annex-agent-calls')>(), currentRemoteCaller: () => remoteCaller.value, captureRemoteCallAdmission: remoteWakeAdmission.capture, captureHeldMessageInput: remoteHeldInput.capture }));
 
+const directTurn = vi.hoisted(() => ({ enabled: false, accepted: vi.fn(), notSubmitted: vi.fn() }));
+vi.mock('../../remote-turn-provenance', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../remote-turn-provenance')>();
+  return { ...actual, prepareDirectRemoteWireInput: (...args: Parameters<typeof actual.prepareDirectRemoteWireInput>) =>
+    directTurn.enabled ? { accepted: directTurn.accepted, notSubmitted: directTurn.notSubmitted } : actual.prepareDirectRemoteWireInput(...args) };
+});
+
+import { appLog } from '../../log-service';
 import { stopMessageFileCleanup } from './message-file-store';
 import { registerAgentTools, writeChunkedBracketedPaste, waitForBufferQuiescence } from './agent-tools';
 import { getScopedToolList, callTool, refusalReasonOf, buildToolName, invalidateToolListCache, runAgentToolForRemoteCaller, _resetForTesting as resetTools } from '../tool-registry';
@@ -174,6 +182,69 @@ describe('AgentTools', () => {
   afterEach(async () => {
     await stopMessageFileCleanup();
     vi.useRealTimers();
+  });
+
+  describe('shared direct delivery', () => {
+    const receive = vi.fn(async (_text: unknown, _options: import('../../../../shared/chat').RuntimeSendOptions) => ({ delivery: 'prompt' as 'prompt' | 'queued' }));
+    let running = true;
+    beforeEach(() => {
+      running = true;
+      receive.mockReset().mockResolvedValue({ delivery: 'prompt' });
+      directTurn.enabled = true;
+      directTurn.accepted.mockClear(); directTurn.notSubmitted.mockClear();
+      vi.mocked(appLog).mockClear();
+      registerChatRuntime({ agentId: 'agent-2', kind: 'chat', isRunning: () => running, getState: () => 'idle', sendMessage: receive } as AgentRuntime);
+    });
+    afterEach(() => {
+      unregisterChatRuntime('agent-2'); directTurn.enabled = false;
+      remoteCaller.value = undefined; remoteHeldInput.capture.mockReset();
+    });
+    const remote = () => { remoteCaller.value = { name: 'Scout', machineName: 'Studio' }; };
+    const invoke = (tool: 'send_message' | 'send_file') => remoteCaller.value
+      ? runAgentToolForRemoteCaller(tool, 'agent-2', 'sender@peer', { message: 'private payload', content: 'file body', task_id: 'direct' })
+      : callTool('agent-1', agentToolName(sourceBinding, tool), { message: 'private payload', content: 'file body', task_id: 'direct' });
+
+    it.each(['send_message', 'send_file'] as const)('sends local %s with its routed metadata', async tool => {
+      expect((await invoke(tool)).isError).toBeFalsy();
+      expect(receive).toHaveBeenCalledOnce();
+      expect(receive).toHaveBeenCalledWith(expect.stringContaining('[TASK:direct] [FROM:mega-camel@myapp]'), expect.objectContaining({ source: 'mcp', taskId: 'direct', routed: [expect.objectContaining({ sender: { agentId: 'agent-1', name: 'mega-camel' } })] }));
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+    });
+    it('preserves remote queue, input fence, receipt and turn acceptance', async () => {
+      remote(); const fence = vi.fn(); remoteHeldInput.capture.mockReturnValue(fence);
+      receive.mockImplementationOnce(async (_text, options) => { options.beforeInput?.(); return { delivery: 'queued' }; });
+      expect(await invoke('send_message')).toMatchObject({ annexDelivery: { state: 'delivered', reason: 'runtime_queued' } });
+      expect(receive).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ delivery: 'queued', beforeInput: fence, submit: true }));
+      expect(fence).toHaveBeenCalledOnce(); expect(directTurn.accepted).toHaveBeenCalledExactlyOnceWith('queued');
+      expect(directTurn.notSubmitted).not.toHaveBeenCalled();
+    });
+    it.each(['send_message', 'send_file'] as const)('reports stopping %s and releases the remote turn', async tool => {
+      remote(); receive.mockRejectedValueOnce(Object.assign(new Error('stopping'), { code: 'agent_stopping' }));
+      expect(await invoke(tool)).toMatchObject({ isError: true, content: [{ type: 'text', text: `agent-2 is shutting down, so the ${tool === 'send_message' ? 'message' : 'file notice'} was not delivered.` }] });
+      expect(appLog).toHaveBeenCalledWith('core:mcp', 'info', `${tool}: target is shutting down`, { meta: { sourceAgent: 'sender@peer', targetAgent: 'agent-2', taskId: 'direct' } });
+      expect(directTurn.notSubmitted).toHaveBeenCalledOnce(); expect(directTurn.accepted).not.toHaveBeenCalled();
+    });
+    it.each(['send_message', 'send_file'] as const)('refuses %s when the selected runtime stopped running', async tool => {
+      remote(); running = false;
+      lifecycle.agentInputReadiness.mockReturnValueOnce('running').mockReturnValue('sleeping');
+      const result = await invoke(tool);
+      expect(result.isError).toBe(true); expect(result.content[0].text).toContain('is sleeping');
+      expect(result).toMatchObject({ annexDelivery: { state: 'refused', reason: 'target_sleeping' } });
+      expect(receive).not.toHaveBeenCalled(); expect(directTurn.notSubmitted).toHaveBeenCalledOnce();
+      expect(directTurn.accepted).not.toHaveBeenCalled();
+    });
+    it('keeps uncertain message submission accepted without retrying', async () => {
+      remote(); receive.mockRejectedValueOnce(Object.assign(new Error('uncertain'), { code: 'chat_input_outcome_unknown' }));
+      expect(await invoke('send_message')).toMatchObject({ isError: true, annexDelivery: { state: 'indeterminate', reason: 'runtime_restarted' } });
+      expect(directTurn.accepted).toHaveBeenCalledExactlyOnceWith('prompt');
+      expect(directTurn.notSubmitted).not.toHaveBeenCalled(); expect(receive).toHaveBeenCalledOnce();
+    });
+    it('redacts ordinary message errors in logs and releases the remote turn', async () => {
+      remote(); receive.mockRejectedValueOnce(new Error('failed private payload'));
+      expect(await invoke('send_message')).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Failed to send message: failed private payload' }] });
+      expect(appLog).toHaveBeenCalledWith('core:mcp', 'error', 'Failed to send message to agent', expect.objectContaining({ meta: expect.objectContaining({ error: expect.not.stringContaining('private payload') }) }));
+      expect(directTurn.notSubmitted).toHaveBeenCalledOnce(); expect(directTurn.accepted).not.toHaveBeenCalled();
+    });
   });
 
   describe('tool registration', () => {
@@ -1885,8 +1956,8 @@ describe('AgentTools', () => {
     });
 
     it('preserves the physical sender id in chat message and file metadata', async () => {
-      const receive = vi.fn().mockResolvedValue(undefined);
-      registerChatRuntime({ agentId: 'orch-1', kind: 'chat', sendMessage: receive } as AgentRuntime);
+      const receive = vi.fn().mockResolvedValue({ delivery: 'prompt' });
+      registerChatRuntime({ agentId: 'orch-1', kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: receive } as AgentRuntime);
       try {
         expect((await callTool('dispatcher-1', agentToolName(toOrchestrator, 'send_message'), { message: 'hi', task_id: 'chat-message' })).isError).toBeFalsy();
         expect(receive).toHaveBeenLastCalledWith(expect.stringContaining('[FROM:Dispatcher] hi'), expect.objectContaining({
