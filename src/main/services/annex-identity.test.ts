@@ -28,7 +28,7 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
-import { getOrCreateIdentity, getIdentity, getPublicIdentity, computeFingerprint, resetForTests, deleteIdentity } from './annex-identity';
+import { getOrCreateIdentity, getIdentity, getPublicIdentity, computeFingerprint, resetForTests, deleteIdentity, peekStatusFingerprint, publishAnnexConfig } from './annex-identity';
 import { setProducingRuntime } from '../telemetry/__test-utils__/producing-runtime';
 import type { TelemetryRuntime } from '../telemetry/types';
 import { appLog } from './log-service';
@@ -45,6 +45,7 @@ describe('annex-identity', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -91,7 +92,7 @@ describe('annex-identity', () => {
       }
     });
 
-    it('should log corruption and preserve a .bak file when the identity is invalid', () => {
+    it('should log corruption and keep a valid backup of the replacement when no valid copy remains', () => {
       const filePath = path.join(tmpDir, 'annex-identity.json');
       fs.writeFileSync(filePath, '{not valid json', 'utf-8');
 
@@ -99,7 +100,7 @@ describe('annex-identity', () => {
 
       expect(identity.publicKey).toBeTruthy();
       expect(fs.existsSync(`${filePath}.bak`)).toBe(true);
-      expect(fs.readFileSync(`${filePath}.bak`, 'utf-8')).toBe('{not valid json');
+      expect(JSON.parse(fs.readFileSync(`${filePath}.bak`, 'utf-8'))).toEqual(identity);
       expect(appLog).toHaveBeenCalledWith(
         'core:annex',
         'error',
@@ -125,6 +126,7 @@ describe('annex-identity', () => {
         deleteIdentity();
         getOrCreateIdentity();
         resetForTests();
+        fs.rmSync(`${filePath}.bak`);
         fs.writeFileSync(filePath, '{not valid json', 'utf-8');
         getOrCreateIdentity();
         expect(event.mock.calls.map((c) => c[1][0].value)).toEqual(['reset', 'corrupt']);
@@ -150,6 +152,110 @@ describe('annex-identity', () => {
         && typeof msg === 'string'
         && msg.includes('re-pair your devices')
       )).toBe(false);
+    });
+  });
+
+  describe('durable publication and recovery', () => {
+    it('flushes both complete first-run files and leaves no temporary files', () => {
+      const sync = vi.spyOn(fs, 'fsyncSync');
+      const identity = getOrCreateIdentity();
+      expect(sync).toHaveBeenCalled();
+      expect(fs.readdirSync(tmpDir).sort()).toEqual(['annex-identity.json', 'annex-identity.json.bak']);
+      for (const name of fs.readdirSync(tmpDir)) {
+        expect(JSON.parse(fs.readFileSync(path.join(tmpDir, name), 'utf8'))).toEqual(identity);
+      }
+    });
+
+    it('loads a legacy primary with no backup without rewriting it or changing its mode', () => {
+      const expected = getOrCreateIdentity();
+      const file = path.join(tmpDir, 'annex-identity.json');
+      fs.unlinkSync(`${file}.bak`);
+      resetForTests();
+      const write = vi.spyOn(fs, 'writeFileSync');
+      expect(getOrCreateIdentity()).toEqual(expected);
+      expect(write).not.toHaveBeenCalled();
+      expect(fs.existsSync(`${file}.bak`)).toBe(false);
+    });
+
+    it.each(['writeFileSync', 'fsyncSync', 'renameSync'] as const)('keeps the live identity and cache when %s fails', (operation) => {
+      const expected = getOrCreateIdentity();
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const original = fs.readFileSync(file, 'utf8');
+      vi.spyOn(fs, operation).mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => publishAnnexConfig(file, '{replacement}')).toThrow('interrupted');
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+      expect(getOrCreateIdentity()).toBe(expected);
+      expect(fs.readdirSync(tmpDir).some(name => name.includes('.tmp.'))).toBe(false);
+    });
+
+    it('does not cache a generated identity whose initial publication failed', () => {
+      vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => getOrCreateIdentity()).toThrow('interrupted');
+      expect(peekStatusFingerprint()).toBeNull();
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      const saved = getOrCreateIdentity();
+      expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'annex-identity.json'), 'utf8'))).toEqual(saved);
+    });
+
+    it('recovers the committed backup after interruption between backup and primary publication', () => {
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const rename = fs.renameSync;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (to === file) throw new Error('primary interrupted');
+        rename(from, to);
+      });
+      expect(() => getOrCreateIdentity()).toThrow('primary interrupted');
+      expect(peekStatusFingerprint()).toBeNull();
+      expect(fs.existsSync(file)).toBe(false);
+      const backup = JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8'));
+      expect(fs.readdirSync(tmpDir)).toEqual(['annex-identity.json.bak']);
+      vi.restoreAllMocks();
+      expect(getOrCreateIdentity()).toEqual(backup);
+    });
+
+    it('preserves an existing primary mode when restoring its last valid copy', () => {
+      const expected = getOrCreateIdentity();
+      const file = path.join(tmpDir, 'annex-identity.json');
+      fs.writeFileSync(file, '{broken');
+      if (process.platform !== 'win32') fs.chmodSync(file, 0o640);
+      resetForTests();
+      expect(getOrCreateIdentity()).toEqual(expected);
+      if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    });
+
+    it.each(['truncated', 'schema', 'keypair', 'missing', 'unreadable'])('recovers the exact earlier backup for a %s primary', (damage) => {
+      const expected = getOrCreateIdentity();
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const backup = fs.readFileSync(`${file}.bak`, 'utf8');
+      resetForTests();
+      if (damage === 'missing') fs.unlinkSync(file);
+      else if (damage === 'keypair') fs.writeFileSync(file, JSON.stringify({ ...expected, privateKey: 'invalid' }));
+      else fs.writeFileSync(file, damage === 'schema' ? '{}' : '{truncated');
+      if (damage === 'unreadable') {
+        const read = fs.readFileSync;
+        vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+          if (args[0] === file) throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+          return read(...args);
+        });
+      }
+      expect(getOrCreateIdentity()).toEqual(expected);
+      vi.restoreAllMocks();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(expected);
+      expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+    });
+
+    it('preserves the backup and keeps cache empty if restoring the primary fails', () => {
+      getOrCreateIdentity();
+      const file = path.join(tmpDir, 'annex-identity.json');
+      const backup = fs.readFileSync(`${file}.bak`, 'utf8');
+      fs.writeFileSync(file, '{broken');
+      resetForTests();
+      vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('interrupted'); });
+      expect(() => getOrCreateIdentity()).toThrow('interrupted');
+      expect(peekStatusFingerprint()).toBeNull();
+      expect(fs.readFileSync(`${file}.bak`, 'utf8')).toBe(backup);
+      expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+      expect(fs.readdirSync(tmpDir).some(name => name.includes('.tmp.'))).toBe(false);
     });
   });
 
