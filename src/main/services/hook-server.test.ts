@@ -672,6 +672,7 @@ describe('hook-server', () => {
       const events: AppEvent[] = [];
       const off = onAppEvent(event => events.push(event));
       try {
+        mockAppLog.mockClear();
         const response = await postToServerWithBody(port, '/hook/agent-1', {
           hook_event_name: 'PermissionRequest', tool_input: { command: canary },
         }, { 'X-Clubhouse-Nonce': VALID_NONCE });
