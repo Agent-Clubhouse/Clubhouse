@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../plugin-manifest-registry', () => ({ getManifest: vi.fn(() => ({ permissions: ['mcp.tools'] })) }));
 vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
@@ -23,10 +23,14 @@ vi.mock('../agent-config', async (original) => ({
   isSameProject: async (a: string, b: string) => a === b,
 }));
 // start_work's one effect: filing the request with the Dispatcher (#3578).
+const panelArtifacts = vi.hoisted(() => ({ publish: vi.fn(), list: vi.fn(), agentData: vi.fn(), present: vi.fn(), report: vi.fn() }));
+vi.mock('../agent-artifact/manager', () => ({ agentArtifactManager: () => panelArtifacts }));
 const handOff = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ outcome: 'delivered', requestId: 'req_1' })));
 vi.mock('../dispatcher/dispatcher-channel', async (original) => ({
   ...await original<typeof import('../dispatcher/dispatcher-channel')>(),
   handOffToDispatcher: handOff,
+  presentToDispatcherChat: panelArtifacts.present,
+  deliverToChat: panelArtifacts.report,
 }));
 
 const reports = vi.hoisted(() => ({ fetch: vi.fn(), cache: vi.fn(), granted: false, configure: false }));
@@ -40,6 +44,7 @@ vi.mock('../agent-grants-store', async (original) => {
     : actual.getAgentGrantChanges(id) };
 });
 
+import { paneState, resetAgentPanelBridgeForTesting, onPaneCommand } from '../agent-panel-mcp-bridge';
 import { callTool, getScopedToolList, listToolGrants, _resetForTesting } from './tool-registry';
 import { toolGrantDeclarations } from './tool-grants';
 import { mcpAdapter } from './mcp-adapter';
@@ -52,7 +57,7 @@ import {
 import { callerGrants } from './grant-check';
 import * as durableConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
-import { DISPATCHER_CHAT_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
+import { DISPATCHER_CHAT_INSTRUCTIONS, DISPATCHER_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
 import { DISPATCHER_CORE_TOOLS, DISPATCHER_MENTIONED_TOOLS, isDispatcherCoreTool } from '../dispatcher/dispatcher-internal-tools';
 import { COPILOT_EAGER_TOOL_CEILING, copilotCeilingExclusions } from '../../chat/copilot/driver';
 import { bindingManager } from './binding-manager';
@@ -80,21 +85,31 @@ beforeEach(() => {
   setMcpCaller('dispatcher', PROJECT, {});
   setDispatcherChatAgent('chat', true);
   setDispatcherAgent('dispatcher', true);
-  handOff.mockClear();
+  handOff.mockImplementation(vi.fn(async () => ({ outcome: 'delivered', requestId: 'req_1' })));
+  resetAgentPanelBridgeForTesting();
+  panelArtifacts.publish.mockImplementation(vi.fn(async () => ({ artifactId: 'summary', version: 1, title: 'Plan' })));
+  panelArtifacts.list.mockImplementation(vi.fn(() => [{ agentId: 'chat', artifactId: 'summary' }, { agentId: 'foreign', artifactId: 'secret' }]));
+  panelArtifacts.agentData.mockImplementation(vi.fn(() => ({ untrusted: true, content: 'saved' })));
+  panelArtifacts.present.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
+  panelArtifacts.report.mockImplementation(vi.fn(async () => ({ outcome: 'delivered' })));
   reports.granted = false; reports.configure = false; reports.fetch.mockReset(); reports.cache.mockReset();
   reports.cache.mockReturnValue(null); reports.fetch.mockResolvedValue({ label: 'reported by Mini at time', fetchedAt: 'time' });
 });
 
 describe('the Dispatcher\'s chat', () => {
+  it('teaches artifact creation and the Dispatcher decision on controller presentation messages', () => {
+    for (const phrase of ['cross-project summary', 'interactive planning worksheet', 'artifact_show', 'pane_open', 'Browser and Artifacts only', 'mention it, or drop it']) expect(DISPATCHER_CHAT_INSTRUCTIONS).toContain(phrase);
+    for (const phrase of ['controller has no view', 'tell_user', 'present_url', 'present_artifact_path', '`message` (what to show and why)', 'It sends a message', 'mention it, or drop it']) expect(DISPATCHER_INSTRUCTIONS).toContain(phrase);
+  });
   it('cannot cancel delivery through a stale tool list', async () => {
     const result = await callTool('chat', 'cancel_delivery', { delivery_id: 'another-delivery' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Dispatcher chat reads delivery status only');
   });
-  it('is offered reading tools and start_work, and nothing that acts', () => {
+  it('is offered reading, own-panel tools and start_work, and nothing that acts on other agents', () => {
     // update_agent and update_project name their target in the arguments, so a listing can't
     // check it; the call is refused (below: the chat holds no agent.display or project.display).
-    expect(names('chat')).toEqual(['get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project', 'voice_offer_floor']);
+    expect(names('chat')).toEqual(['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer', 'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_delivery', 'get_telemetry_export', 'get_voice_settings', 'inspect_helper', 'list_abilities', 'list_agents', 'list_annex_discovered', 'list_annex_links', 'list_annex_peers', 'list_group_projects', 'list_other_dispatchers', 'list_projects', 'list_settings', 'pane_close', 'pane_open', 'pane_state', 'read_agent_config', 'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_provider_usage', 'read_settings', 'search_memory', 'start_work', 'update_agent', 'update_project', 'voice_offer_floor']);
     expect(names('dispatcher')).toContain('voice_call_context');
     expect(names('chat')).not.toContain('fetch_annex_peer_report');
     expect(names('chat')).not.toContain('update_telemetry_export');
@@ -243,9 +258,15 @@ describe('the Dispatcher', () => {
     const catalog = [...own, ...offered.map((tool) => ({ name: `clubhouse-${tool}`, mcpServerName: 'clubhouse', mcpToolName: tool }))];
     const { total, exclude, fits } = copilotCeilingExclusions(catalog);
     expect(total).toBeGreaterThan(COPILOT_EAGER_TOOL_CEILING);
+    const protectedTools = offered.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool) || isDispatcherCoreTool(tool));
     expect(fits).toBe(true);
+    expect(own.length + protectedTools.length).toBeLessThanOrEqual(COPILOT_EAGER_TOOL_CEILING);
     const hidden = exclude.map((name) => name.replace(/^clubhouse-/, ''));
     expect(hidden.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool) || isDispatcherCoreTool(tool))).toEqual([]);
+    for (const tool of ['tell_user', 'update_scribe']) {
+      expect(protectedTools).toContain(tool);
+      expect(hidden).not.toContain(tool);
+    }
     // What the text names is a real part of the list, not an accident of matching.
     expect(offered.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool)).length).toBeGreaterThan(20);
   });
@@ -291,32 +312,111 @@ describe('a relayed merge or release go-ahead (#3578)', () => {
 });
 
 
-describe('own-panel tools require a caller with an agent panel', () => {
-  it('excludes scribes and Dispatcher chat from listings and stale calls while retaining zero-grant normal access', async () => {
-    const paneTools = ['pane_state', 'pane_open', 'pane_close', 'artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set'];
-    setMcpCaller('panel-scribe', PROJECT, { scribe: true });
-    setMcpCaller('panel-normal', PROJECT, {});
-    for (const id of ['panel-scribe', 'panel-normal']) {
-      agentRegistry.register(id, { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+describe('own-panel authority for Dispatcher Chat, controller, scribes and helpers', () => {
+  const paneTools = ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state'];
+  beforeEach(() => {
+    for (const id of ['chat', 'dispatcher', 'panel-scribe', 'panel-normal', 'dispatcher-helper']) {
+      setMcpCaller(id, PROJECT, id === 'panel-scribe' ? { scribe: true } : {});
+      agentRegistry.register(id, { projectPath: PROJECT, cwd: PROJECT, nonce: 'live', orchestrator: 'claude-code', runtime: 'chat' });
     }
+  });
+  afterEach(() => { for (const id of ['chat', 'dispatcher', 'panel-scribe', 'panel-normal', 'dispatcher-helper']) agentRegistry.untrack(id); });
+  it('excludes controller and scribes from listings and stale calls before any panel/artifact access', async () => {
+    const changed = vi.fn<(command: unknown) => void>();
+    const stop = onPaneCommand(changed);
     try {
       for (const name of paneTools) {
-        expect(names('panel-scribe')).not.toContain(name);
-        expect(names('chat')).not.toContain(name);
+        expect(names('chat')).toContain(name);
         expect(names('panel-normal')).toContain(name);
+        expect(names('dispatcher-helper')).toContain(name);
         expect(listToolGrants().find(tool => tool.kind === 'global' && tool.name === name)?.grant).toEqual([]);
-        for (const id of ['panel-scribe', 'chat']) {
-          const result = await callTool(id, name, name === 'pane_open' ? { surface: 'terminal' } : {});
+        for (const id of ['panel-scribe', 'dispatcher']) {
+          expect(names(id)).not.toContain(name);
+          const result = await callTool(id, name, name === 'pane_open' ? { surface: 'browser', url: 'https://example.com' } : {});
           expect(result.isError).toBe(true);
           expect(result.content[0].text).toContain('This caller does not have an agent panel.');
         }
-        if (name.startsWith('artifact_')) continue; // Full authenticated operation coverage lives in artifact-tools.test.ts.
-        const result = await callTool('panel-normal', name, name === 'pane_open' ? { surface: 'terminal' } : {});
-        expect(result.isError).not.toBe(true);
       }
-    } finally {
-      agentRegistry.untrack('panel-scribe');
-      agentRegistry.untrack('panel-normal');
+      expect(changed).not.toHaveBeenCalled();
+      expect(panelArtifacts.publish).not.toHaveBeenCalled();
+      expect(panelArtifacts.list).not.toHaveBeenCalled();
+      expect(panelArtifacts.agentData).not.toHaveBeenCalled();
+    } finally { stop(); }
+  });
+  it('allows zero-grant Chat state/open/close only for Browser and Artifacts, without targeting others', async () => {
+    const untouched = paneState('panel-normal');
+    expect((await callTool('chat', 'pane_state', {})).isError).not.toBe(true);
+    for (const args of [{ surface: 'browser', url: 'https://example.com' }, { surface: 'artifacts', artifactId: 'summary', version: 1 }]) {
+      const result = await callTool('chat', 'pane_open', args);
+      expect(result.isError, result.content[0]?.text).not.toBe(true);
+      expect(paneState('chat')).toMatchObject({ open: true, surface: args.surface });
     }
+    for (const version of [0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+      const before = paneState('chat');
+      const result = await callTool('chat', 'pane_open', { surface: 'artifacts', artifactId: 'summary', version });
+      expect(result.isError).toBe(true);
+      expect(paneState('chat')).toEqual(before);
+    }
+    for (const surface of ['files', 'changes', 'terminal']) {
+      const before = paneState('chat');
+      const result = await callTool('chat', 'pane_open', { surface, ...(surface === 'files' && { path: 'index.html' }) });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('PANE_REQUEST_REFUSED');
+      expect(paneState('chat')).toEqual(before);
+    }
+    expect((await callTool('chat', 'pane_open', { surface: 'browser', agentId: 'panel-normal' })).isError).toBe(true);
+    expect((await callTool('chat', 'pane_close', {})).isError).not.toBe(true);
+    expect(paneState('chat').open).toBe(false);
+    expect(paneState('panel-normal')).toEqual(untouched);
+    for (const id of ['panel-normal', 'dispatcher-helper']) for (const surface of ['files', 'changes', 'terminal', 'browser', 'artifacts']) {
+      expect((await callTool(id, 'pane_open', { surface, ...(surface === 'files' && { path: 'index.html' }) })).isError).not.toBe(true);
+      expect(paneState(id).surface).toBe(surface);
+    }
+  });
+  it('allows every artifact operation on Chat own identity with no grant', async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['artifact_show', { path: 'report', title: 'Plan' }], ['artifact_list', {}],
+      ['artifact_data_list', { artifactId: 'summary' }], ['artifact_data_get', { artifactId: 'summary', key: 'plan' }],
+      ['artifact_data_set', { artifactId: 'summary', key: 'plan', valueJson: 'true' }],
+    ];
+    for (const [name, args] of cases) expect((await callTool('chat', name, args)).isError).not.toBe(true);
+    expect(panelArtifacts.publish).toHaveBeenCalledWith('chat', 'live', 'report', 'Plan', undefined);
+    expect(panelArtifacts.agentData.mock.calls.every(call => call[0] === 'chat' && call[1] === 'live')).toBe(true);
+    expect(paneState('chat')).toMatchObject({ open: true, surface: 'artifacts' });
+    const listed = await callTool('chat', 'artifact_list', {});
+    expect(JSON.parse(listed.content[0].text)).toEqual([{ agentId: 'chat', artifactId: 'summary' }]);
+    expect((await callTool('chat', 'artifact_show', { path: 'report', title: 'Plan', agentId: 'foreign' })).isError).toBe(true);
+  });
+  it('offers controller-only tell_user presentation as a message and never commands a panel', async () => {
+    const request = { url: 'https://example.com', artifactPath: '/controller/report', title: 'Plan', reason: 'Compare projects' };
+    const args = { present_url: request.url, present_artifact_path: request.artifactPath, present_title: request.title, message: request.reason };
+    const changed = vi.fn<(command: unknown) => void>();
+    const stop = onPaneCommand(changed);
+    const before = paneState('chat');
+    try {
+      expect(names('dispatcher')).toContain('tell_user');
+      for (const id of ['chat', 'panel-scribe', 'panel-normal', 'dispatcher-helper']) {
+        expect(names(id)).not.toContain('tell_user');
+        expect((await callTool(id, 'tell_user', args)).isError).toBe(true);
+      }
+      expect((await callTool('dispatcher', 'tell_user', args)).isError).not.toBe(true);
+      expect(panelArtifacts.present).toHaveBeenCalledExactlyOnceWith('dispatcher', request);
+      expect(panelArtifacts.report).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled(); expect(paneState('chat')).toEqual(before);
+      setMcpCaller('dispatcher', PROJECT, { scribe: true });
+      expect(names('dispatcher')).not.toContain('tell_user');
+      expect((await callTool('dispatcher', 'tell_user', args)).isError).toBe(true);
+      expect(panelArtifacts.present).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+  it('keeps ordinary tell_user reports on the existing news channel', async () => {
+    expect((await callTool('dispatcher', 'tell_user', { message: 'The plan is complete.', kind: 'answer', from: 'worker' })).isError).not.toBe(true);
+    expect(panelArtifacts.report).toHaveBeenCalledExactlyOnceWith('dispatcher', { message: 'The plan is complete.', kind: 'answer', from: 'worker' });
+    expect(panelArtifacts.present).not.toHaveBeenCalled();
+  });
+  it.each([{ present_url: 1, message: 'Plan' }, { present_title: false, message: 'Plan' }, { present_url: 'https://example.com' }, { present_url: 'https://example.com', message: ' ' }])('refuses malformed presentation fields before channel delivery: %j', async args => {
+    expect((await callTool('dispatcher', 'tell_user', args)).isError).toBe(true);
+    expect(panelArtifacts.present).not.toHaveBeenCalled();
+    expect(panelArtifacts.report).not.toHaveBeenCalled();
   });
 });

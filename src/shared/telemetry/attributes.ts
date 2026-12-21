@@ -557,86 +557,51 @@ export const ATTR = {
    * Clubhouse MCP tool as the app does and keeps this list in sync (#3200).
    */
   mcpTool: enumAttr('clubhouse.mcp.tool', [
-    // agent
-    'send_message', 'get_status', 'read_output', 'check_connectivity', 'send_file', 'clear_agent', 'compact_agent',
-    // browser
-    'navigate', 'screenshot', 'get_console', 'click', 'type', 'evaluate', 'get_page_content', 'get_accessibility_tree',
-    // group project
-    'list_members', 'post_bulletin', 'read_bulletin', 'read_topic', 'read_message', 'get_project_info',
-    'set_project_info', 'wake_agent', 'sleep_agent',
-    'subscribe_topic', 'clear_topic', 'delete_messages',
-    // global
-    'notify_user',
-    'artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show',
-    'pane_close', 'pane_open', 'pane_state',
-    // orchestration: hand off and dispose (#2229)
-    'hand_off', 'dispose_helper',
-    // helpers (#2227, #5888, #5937)
-    'start_helper', 'list_helpers', 'sleep_helper', 'wake_helper', 'message_parent', 'write_helper_closeout', 'transfer_helper', 'call_wire_tool',
-    // helpers in other projects (#2515)
-    'list_projects',
-    // models per CLI (#2569)
-    'list_models',
-    'read_provider_usage',
-    // helper questions (#2366)
-    'answer_helper_question',
-    // the Dispatcher (#2536)
-    'list_agents', 'inspect_helper',
-    // the Dispatcher's two agents (#3036)
-    'start_work', 'read_memory', 'write_memory', 'tell_user', 'voice_call_context',
-    // a Dispatcher offers the floor on a group voice call (#5640 D2 hand-off)
-    'voice_offer_floor',
-    // what the Dispatcher can do, from its grants (#3048)
-    'list_abilities',
-    // search over the Dispatcher's memory and transcripts (#3039)
-    'search_memory',
-    // agent cards for the Dispatcher (#3041)
-    'update_my_card',
-    // appearance (#2597)
-    'update_project', 'update_agent',
-    // adding a project folder (#3239)
-    'add_project', 'preview_close_project', 'close_project',
-    'list_project_links', 'link_projects', 'unlink_project', 'keep_projects_separate',
-    'preview_repository_import', 'import_repository', 'get_repository_import', 'cancel_repository_import',
-    // settings reads (#2653)
-    'list_settings', 'read_settings', 'read_helper_auto_rules',
-    'read_helper_presets', 'set_helper_presets', 'list_pending_approvals', 'request_grant',
-    'probe_capacity', 'list_devices', 'rename_device', 'reconnect_device', 'remove_device', 'start_adding_device',
-    'check_app_update', 'request_app_update',
-    'check_handoff', 'prepare_handoff', 'offer_handoff', 'respond_to_handoff', 'get_handoff', 'list_handoffs', 'cancel_handoff', 'send_file_to_computer',
-    'hand_off_request', 'list_remote_requests', 'triage_remote_request', 'report_remote_request',
-    'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider', 'offer_handoff_to_remote_dispatcher',
-    'fetch_annex_peer_report', 'get_annex_peer_report_cached',
-    'get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered',
-    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme', 'get_voice_settings', 'update_voice_settings', 'get_telemetry_export', 'update_telemetry_export',
-    // Dispatcher controls: helper settings and links between agents (#2661, #3248)
-    'set_orchestrator_helpers', 'connect_orchestrators', 'disconnect_orchestrators', 'list_orchestrator_controls', 'list_other_dispatchers', 'set_connection_tools',
-    // orchestration: connection tools (#2230)
-    'preview_group_project_create', 'get_group_project_management', 'update_group_project', 'preview_group_project_scope', 'set_group_project_scope', 'add_group_project_member', 'exclude_group_project_member', 'set_group_project_automatic_membership', 'answer_group_project_auto_join_offer', 'confirm_group_project_unlinked_members', 'set_group_project_role', 'set_group_project_own_grant', 'set_group_project_default_tools', 'set_group_project_member_settings', 'set_group_project_topic_protection', 'preview_group_project_retention', 'set_group_project_retention', 'clear_group_project_board', 'dismiss_group_project_refusals', 'preview_delete_group_project', 'delete_group_project',
-    'create_group_project', 'add_to_group_project', 'remove_from_group_project', 'list_group_projects', 'open_group_project_directory', 'connect_agents', 'disconnect_agents', 'list_connections', 'join_group_project', 'leave_group_project',
-    // actions (#2952), the permission model's action.* (#2921)
-    'create_action', 'list_actions', 'update_action', 'delete_action', 'run_action', 'action_history', 'subscribe',
-    // provider changes (#2845, #5886)
-    'preview_provider', 'change_provider', 'set_agent_context_window', 'write_move_handoff',
-    // managed agents: parts, setup, templates and restart (#2900)
-    'list_agent_parts', 'get_agent_part', 'create_agent_part', 'update_agent_part', 'fork_agent_part', 'delete_agent_part',
-    'discover_agent_assets', 'import_agent_asset',
-    'get_agent_setup', 'read_agent_config', 'get_agent_activation', 'set_agent_setup', 'switch_agent_to_managed', 'preview_agent_setup',
-    'list_mcp_installations', 'get_mcp_install_status', 'propose_mcp_install', 'apply_mcp_install',
-    'check_mcp_install_loaded', 'verify_mcp_install', 'disconnect_mcp_install', 'reload_mcp_install',
-    'list_agent_templates', 'save_agent_template', 'push_agent_template', 'delete_agent_template', 'create_managed_agent',
-    'restart_agent',
-    // deleting an agent with its helpers (#3182)
-    'delete_agent',
-    'delete_agents',
-    // Scribe storage and on-demand search (#4754)
-    'scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding',
-    'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings',
-    // Scribe runtime lifecycle tools (#4755)
-    'start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes',
-    // Scribe Tier 2 calibration, synthesis judge, and shadow comparison (#4758)
-    'scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow',
-    'other',
+    // Closed tool inventory, alphabetized for review.
+    'action_history', 'add_group_project_member', 'add_project', 'add_to_group_project', 'answer_group_project_auto_join_offer',
+    'answer_helper_question', 'apply_mcp_install', 'artifact_data_get', 'artifact_data_list', 'artifact_data_set',
+    'artifact_list', 'artifact_show', 'call_wire_tool', 'cancel_delivery', 'cancel_handoff',
+    'cancel_repository_import', 'change_provider', 'change_remote_agent_provider', 'check_app_update', 'check_connectivity',
+    'check_handoff', 'check_mcp_install_loaded', 'clear_agent', 'clear_group_project_board', 'clear_topic',
+    'click', 'close_project', 'compact_agent', 'confirm_group_project_unlinked_members', 'connect_agents',
+    'connect_orchestrators', 'create_action', 'create_agent_part', 'create_group_project', 'create_managed_agent',
+    'delete_action', 'delete_agent', 'delete_agent_part', 'delete_agent_template', 'delete_agents',
+    'delete_group_project', 'delete_messages', 'disconnect_agents', 'disconnect_mcp_install', 'disconnect_orchestrators',
+    'discover_agent_assets', 'dismiss_group_project_refusals', 'dispose_helper', 'evaluate', 'exclude_group_project_member',
+    'extend_scribe', 'fetch_annex_peer_report', 'fork_agent_part', 'get_accessibility_tree', 'get_agent_activation',
+    'get_agent_part', 'get_agent_setup', 'get_annex_link_health', 'get_annex_network_settings', 'get_annex_peer',
+    'get_annex_peer_report_cached', 'get_annex_status', 'get_annex_versions', 'get_console', 'get_delivery',
+    'get_group_project_management', 'get_handoff', 'get_mcp_install_status', 'get_page_content', 'get_project_info',
+    'get_repository_import', 'get_status', 'get_telemetry_export', 'get_voice_settings', 'hand_off',
+    'hand_off_request', 'import_agent_asset', 'import_repository', 'inspect_helper', 'join_group_project',
+    'keep_projects_separate', 'leave_group_project', 'link_projects', 'list_abilities', 'list_actions',
+    'list_agent_parts', 'list_agent_templates', 'list_agents', 'list_annex_discovered', 'list_annex_links',
+    'list_annex_peers', 'list_connections', 'list_devices', 'list_group_projects', 'list_handoffs',
+    'list_helpers', 'list_mcp_installations', 'list_members', 'list_models', 'list_orchestrator_controls',
+    'list_other_dispatchers', 'list_pending_approvals', 'list_project_links', 'list_projects', 'list_remote_requests',
+    'list_scribes', 'list_settings', 'message_parent', 'message_remote_dispatcher', 'navigate',
+    'notify_user', 'offer_handoff', 'offer_handoff_to_remote_dispatcher', 'open_group_project_directory', 'other',
+    'pane_close', 'pane_open', 'pane_state', 'post_bulletin', 'prepare_handoff',
+    'preview_agent_setup', 'preview_close_project', 'preview_delete_group_project', 'preview_group_project_create',
+    'preview_group_project_retention', 'preview_group_project_scope', 'preview_provider', 'preview_remote_agent_provider', 'preview_repository_import',
+    'probe_capacity', 'propose_mcp_install', 'push_agent_template', 'read_agent_config', 'read_bulletin',
+    'read_helper_auto_rules', 'read_helper_presets', 'read_memory', 'read_message', 'read_output',
+    'read_provider_usage', 'read_settings', 'read_topic', 'reconnect_device', 'reload_mcp_install',
+    'remove_device', 'remove_from_group_project', 'rename_device', 'report_remote_request', 'request_app_update',
+    'request_grant', 'respond_to_handoff', 'restart_agent', 'run_action', 'save_agent_template',
+    'screenshot', 'scribe_calibration_summary', 'scribe_emit_finding', 'scribe_list_findings', 'scribe_read_episodes',
+    'scribe_read_raw', 'scribe_record_episode', 'scribe_run_shadow', 'scribe_run_synthesis', 'scribe_search',
+    'scribe_update_finding', 'search_memory', 'send_file', 'send_file_to_computer', 'send_file_to_remote_dispatcher',
+    'send_message', 'set_agent_context_window', 'set_agent_setup', 'set_connection_tools', 'set_group_project_automatic_membership',
+    'set_group_project_default_tools', 'set_group_project_member_settings', 'set_group_project_own_grant', 'set_group_project_retention', 'set_group_project_role',
+    'set_group_project_scope', 'set_group_project_topic_protection', 'set_helper_presets', 'set_orchestrator_helpers', 'set_project_info',
+    'set_theme', 'sleep_agent', 'sleep_helper', 'sleep_remote_agent', 'start_adding_device',
+    'start_helper', 'start_scribe', 'start_work', 'stop_scribe', 'subscribe',
+    'subscribe_topic', 'switch_agent_to_managed', 'tell_user', 'transfer_helper', 'triage_remote_request',
+    'type', 'unlink_project', 'update_action', 'update_agent', 'update_agent_part',
+    'update_annex_network_settings', 'update_group_project', 'update_my_card', 'update_project', 'update_scribe',
+    'update_telemetry_export', 'update_voice_settings', 'verify_mcp_install', 'voice_call_context', 'voice_offer_floor',
+    'wake_agent', 'wake_helper', 'write_helper_closeout', 'write_memory', 'write_move_handoff',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),
   /**

@@ -25,7 +25,7 @@ describe('MCP tool annotations (#3367)', () => {
     }
     expect(tools.map(({ kind, name, annotations }) => (
       `${kind}:${name} readOnly=${annotations?.readOnlyHint} destructive=${annotations?.destructiveHint} openWorld=${annotations?.openWorldHint}`
-    )).join('\n')).toMatchSnapshot();
+    )).sort().join('\n')).toMatchSnapshot();
   });
 
   it('classifies the rule listing as read-only and keeps all writes in the existing settings tool', () => {

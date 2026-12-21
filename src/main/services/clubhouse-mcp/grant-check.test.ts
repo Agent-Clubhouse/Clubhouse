@@ -178,13 +178,20 @@ function allArgs(grant: ToolGrant | undefined): Record<string, unknown> {
 
 describe('grant check parity (#2968)', () => {
   beforeEach(setupCallers);
-  it('keeps all five own-agent artifact tools zero-grant', () => {
+  it('keeps all eight own-panel tools zero-grant', () => {
     const tools = registerAll();
-    for (const name of ['artifact_show', 'artifact_list', 'artifact_data_list', 'artifact_data_get', 'artifact_data_set']) {
+    for (const name of ['artifact_data_get', 'artifact_data_list', 'artifact_data_set', 'artifact_list', 'artifact_show', 'pane_close', 'pane_open', 'pane_state']) {
       const tool = tools.find(item => item.kind === 'global' && item.name === name)!;
       expect(tool.grant).toEqual([]);
       expect(checkToolGrant('plain', tool.grant, {}).ok).toBe(true);
     }
+  });
+
+  it('keeps presentation on the existing controller-only tell_user notification grant', () => {
+    const tool = registerAll().find(item => item.kind === 'global' && item.name === 'tell_user')!;
+    expect(tool.group).toBe('dispatcher');
+    expect(tool.grant).toEqual({ actions: ['user.notify'], target: 'app' });
+    expect(checkToolGrant('dispatcher', tool.grant, {}).ok).toBe(true);
   });
 
   it('agent wire tools: only a helper reading or resetting its parent, and resetting the Dispatcher, change', () => {

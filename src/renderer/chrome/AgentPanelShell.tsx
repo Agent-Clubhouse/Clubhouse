@@ -5,7 +5,7 @@ import { LegacyPluginSurface } from './LegacyPluginSurface';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { hasOpenModal, isInLayerPortal, isTopModal, pushModal, removeModal } from '../components/layers';
 import { AgentPanelRail, SURFACE_LABELS } from './AgentPanelRail';
-import { DEFAULT_PANEL, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
+import { DEFAULT_PANEL, clampPanelSurface, panelSurfaceAllowed, panelScopeKey, setAgentPanelSheetToken, useAgentPanelStore, type AgentPanelScope, type AgentPanelState, type PanelSurface } from './agentPanelStore';
 import { AgentPanelFilesSurface } from './AgentPanelFilesSurface';
 import { AgentPanelTerminalSurface } from './AgentPanelTerminalSurface';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
@@ -33,14 +33,20 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
   useAgentPanelEditBridge(scope);
   useAgentPanelMcpSync(scope);
   const projectId = useProjectStore(s => s.activeProjectId);
-  const pluginTabs = useLegacyPluginTabs(projectId).filter(tab => tab.layout === 'sidebar-content');
+  const pluginTabs = useLegacyPluginTabs(projectId).filter(tab => !scope?.allowedSurfaces && tab.layout === 'sidebar-content');
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sheetToken = useRef<symbol | null>(null);
   const [available, setAvailable] = useState(0);
   const [mountedSurfaces, setMountedSurfaces] = useState<{ key: string; scope: AgentPanelScope; surface: PanelSurface }[]>([]);
   const key = scope ? panelScopeKey(scope) : null;
-  const state = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
+  const savedState = useAgentPanelStore(s => key ? s.panels[key] ?? DEFAULT_PANEL : DEFAULT_PANEL);
+  // Clamp during render as well as in the store: persisted/queued state must never mount a forbidden surface.
+  const surface = clampPanelSurface(scope, savedState.surface);
+  const state = surface === savedState.surface ? savedState : { ...savedState, surface };
+  useLayoutEffect(() => {
+    if (scope && surface !== savedState.surface) useAgentPanelStore.getState().update(scope, { surface });
+  }, [scope, surface, savedState.surface]);
   const pluginTab = pluginTabs.find(tab => state.surface === `plugin:${tab.id}`);
   useEffect(() => {
     if (scope && state.surface.startsWith('plugin:') && !pluginTab) useAgentPanelStore.getState().update(scope, { surface: 'files' });
@@ -202,18 +208,18 @@ export function AgentPanelShell({ scope, children, pluginSlot, renderSurface }: 
       </div>
       <div id="agent-panel-inner-content" role={tabs?.activeTab ? 'tabpanel' : undefined} aria-labelledby={tabs?.activeTab ? `agent-panel-tab-${tabs.activeTab}` : undefined} className="flex-1 min-h-0 overflow-auto" data-testid={`agent-panel-surface-${state.surface}`}>
         {pluginTab && <LegacyPluginSurface key={`${key}:${pluginTab.id}`} tab={pluginTab} />}
-        {renderSurface ? mountedSurfaces.map(entry => <div key={`${entry.key}:${entry.surface}`}
+        {renderSurface ? mountedSurfaces.filter(entry => panelSurfaceAllowed(scope, entry.surface)).map(entry => <div key={`${entry.key}:${entry.surface}`}
           hidden={entry.key !== key || entry.surface !== state.surface} inert={entry.key !== key || entry.surface !== state.surface ? true : undefined} className="h-full">
           {renderSurface(entry.surface, entry.scope)}
         </div>) : scope ? <>
-          <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>
-          <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>
+          {panelSurfaceAllowed(scope, 'files') && <div hidden={state.surface !== 'files'} inert={state.surface !== 'files' ? true : undefined} className="h-full"><AgentPanelFilesSurface key={`files:${key}`} scope={scope} /></div>}
+          {panelSurfaceAllowed(scope, 'changes') && <div hidden={state.surface !== 'changes'} inert={state.surface !== 'changes' ? true : undefined} className="h-full"><AgentPanelChangesSurface key={`changes:${key}`} scope={scope} /></div>}
           <div hidden={state.surface !== 'artifacts'} inert={state.surface !== 'artifacts' ? true : undefined} className="h-full"><AgentPanelArtifactsSurface key={`artifacts:${key}`} scope={scope} active={visible && state.surface === 'artifacts'} /></div>
-          <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>
+          {panelSurfaceAllowed(scope, 'terminal') && <div hidden={state.surface !== 'terminal'} className="h-full"><AgentPanelTerminalSurface key={`terminal:${key}`} scope={scope} /></div>}
           <div hidden={state.surface !== 'browser'} className="h-full"><AgentPanelBrowserSurface key={`browser:${key}`} scope={scope} /></div>
         </> : null}
       </div>
     </section>
-    {scope && <AgentPanelRail state={state} pluginTabs={pluginTabs} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
+    {scope && <AgentPanelRail state={state} allowedSurfaces={scope.allowedSurfaces} pluginTabs={pluginTabs} pluginSlot={pluginSlot} onToggle={surface => useAgentPanelStore.getState().toggle(scope, surface)} />}
   </div>;
 }

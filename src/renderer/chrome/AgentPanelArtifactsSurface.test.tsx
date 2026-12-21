@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentArtifactApi, AgentArtifactConsent, AgentArtifactFrame, AgentArtifactMetadata } from '../../shared/agent-artifact-types';
+import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { AgentPanelArtifactsSurface } from './AgentPanelArtifactsSurface';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 const scope = { hostId: 'local', projectId: 'project', agentId: 'owner' };
 const artifact: AgentArtifactMetadata = { hostId: 'host', pairingIncarnation: 'local', projectId: 'project', agentId: 'owner', artifactId: 'report', title: 'Report', versions: [1, 2], latestVersion: 2 };
 const pixels: AgentArtifactFrame = { image: 'data:image/png;base64,aGVsbG8=', width: 800, height: 600, dirty: false, dataRevision: 1, clearGeneration: 0, documentGeneration: 'document' };
@@ -34,6 +35,19 @@ beforeEach(() => {
 });
 afterEach(async () => { cleanup(); await settle(); vi.useRealTimers(); vi.restoreAllMocks(); window.clubhouse.agentArtifact = original; });
 describe('trusted artifact surface', () => {
+  it('shows Dispatcher Chat artifacts in its synthetic project and refuses foreign project material', async () => {
+    const dispatcherScope = { hostId: 'local', projectId: DISPATCHER_PROJECT_ID, agentId: 'chat', allowedSurfaces: DISPATCHER_PANEL_SURFACES };
+    const own = { ...artifact, projectId: DISPATCHER_PROJECT_ID, agentId: 'chat' };
+    vi.mocked(api.list).mockResolvedValue([own, { ...artifact, artifactId: 'foreign' }]);
+    useAgentPanelStore.getState().update(dispatcherScope, { open: true, surface: 'artifacts', innerTabs: { artifacts: {
+      tabs: [{ id: 'report', artifactId: 'report', version: 1, title: 'Plan' }], activeTab: 'report',
+    } } });
+    render(<AgentPanelArtifactsSurface scope={dispatcherScope} />); await settle(); await capture();
+    expect(api.open).toHaveBeenCalledExactlyOnceWith('report', 1);
+    expect(screen.getByText('Version 1')).toBeInTheDocument();
+    expect(api.frame).toHaveBeenCalled();
+    expect(api.open).not.toHaveBeenCalledWith('foreign', expect.anything());
+  });
   it('shows an empty state without opening another agent or project artifact', async () => {
     vi.mocked(api.list).mockResolvedValue([{ ...artifact, agentId: 'foreign' }, { ...artifact, projectId: 'foreign' }]);
     render(<AgentPanelArtifactsSurface scope={scope} />); await settle();

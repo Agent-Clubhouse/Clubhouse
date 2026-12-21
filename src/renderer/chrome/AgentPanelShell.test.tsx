@@ -1,12 +1,16 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect } from 'react';
+import * as filesSurface from './AgentPanelFilesSurface';
+import * as changesSurface from './AgentPanelChangesSurface';
 import { AgentPanelShell, panelGeometry } from './AgentPanelShell';
-import { DEFAULT_PANEL, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
+import { DEFAULT_PANEL, DISPATCHER_PANEL_SURFACES, PANEL_SURFACES, toggleActiveAgentPanel, panelScopeKey, useAgentPanelStore } from './agentPanelStore';
 import { useLegacyPluginTabs } from './pluginTabSurfaces';
 import { Modal } from '../components/Modal';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
-const lifecycle = vi.hoisted(() => ({ mount: vi.fn(), unmount: vi.fn() }));
+const OriginalFilesSurface = filesSurface.AgentPanelFilesSurface;
+const OriginalChangesSurface = changesSurface.AgentPanelChangesSurface;
+const lifecycle = vi.hoisted(() => ({ mount: vi.fn<(surface: string) => void>(), unmount: vi.fn<(surface: string) => void>() }));
 vi.mock('./pluginTabSurfaces', () => ({ useLegacyPluginTabs: vi.fn() }));
 vi.mock('./LegacyPluginSurface', () => ({ LegacyPluginSurface: ({ tab }: { tab: { id: string } }) => <div data-testid={`legacy-plugin-surface-${tab.id}`} /> }));
 vi.mock('./AgentPanelTerminalSurface', () => ({ AgentPanelTerminalSurface: () => {
@@ -24,9 +28,11 @@ vi.mock('./AgentPanelArtifactsSurface', () => ({ AgentPanelArtifactsSurface: () 
 const scope = { hostId: 'local', projectId: 'project', agentId: 'agent' };
 let available = 1000;
 beforeEach(() => {
-  vi.mocked(useLegacyPluginTabs).mockReturnValue([]);
-  lifecycle.mount.mockClear();
-  lifecycle.unmount.mockClear();
+  vi.mocked(useLegacyPluginTabs).mockImplementation(vi.fn(() => []));
+  lifecycle.mount.mockImplementation(vi.fn<(surface: string) => void>());
+  lifecycle.unmount.mockImplementation(vi.fn<(surface: string) => void>());
+  vi.spyOn(filesSurface, 'AgentPanelFilesSurface').mockImplementation(OriginalFilesSurface);
+  vi.spyOn(changesSurface, 'AgentPanelChangesSurface').mockImplementation(OriginalChangesSurface);
   localStorage.clear();
   available = 1000;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => available);
@@ -35,6 +41,60 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const shell = (child = <textarea aria-label="Chat draft" defaultValue="unsent" />) => <AgentPanelShell scope={scope}>{child}</AgentPanelShell>;
 describe('agent panel shell', () => {
+  it('restricts Dispatcher mounts and rail, clamps saved state, and restores the full helper panel', () => {
+    vi.mocked(useLegacyPluginTabs).mockReturnValue([{ id: 'canvas', label: 'Canvas', layout: 'sidebar-content' } as never]);
+    const dispatcherScope = { hostId: 'local', projectId: 'dispatcher', agentId: 'chat', allowedSurfaces: DISPATCHER_PANEL_SURFACES };
+    useAgentPanelStore.setState({ panels: { [panelScopeKey(dispatcherScope)]: { ...DEFAULT_PANEL, open: true, surface: 'plugin:canvas' } } });
+    const view = render(<AgentPanelShell scope={dispatcherScope} pluginSlot={<button>Plugin extra</button>}>Chat</AgentPanelShell>);
+    expect(within(screen.getByRole('toolbar')).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Browser', 'Artifacts']);
+    expect(screen.queryByRole('button', { name: 'Canvas' })).toBeNull();
+    expect(screen.queryByText('Plugin extra')).toBeNull();
+    expect(screen.queryByTestId('legacy-plugin-surface-canvas')).toBeNull();
+    expect(screen.queryByTestId('persistent-terminal')).toBeNull();
+    expect(filesSurface.AgentPanelFilesSurface).not.toHaveBeenCalled();
+    expect(changesSurface.AgentPanelChangesSurface).not.toHaveBeenCalled();
+    expect(lifecycle.mount.mock.calls.map(call => call[0])).toEqual(['artifacts', 'browser']);
+    expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
+    const browser = screen.getByTestId('persistent-browser');
+    const artifacts = screen.getByTestId('persistent-artifacts');
+    fireEvent.click(screen.getByRole('button', { name: /^Browser$/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'New browser tab' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Artifacts$/ }));
+    expect(screen.getByTestId('persistent-browser')).toBe(browser);
+    expect(screen.getByTestId('persistent-artifacts')).toBe(artifacts);
+    expect(lifecycle.unmount).not.toHaveBeenCalled();
+    for (const surface of ['files', 'changes', 'terminal', 'plugin:canvas'] as const) {
+      act(() => useAgentPanelStore.getState().update(dispatcherScope, { surface }));
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(dispatcherScope)].surface).toBe('artifacts');
+      act(() => toggleActiveAgentPanel(surface));
+      expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
+    }
+    view.rerender(<AgentPanelShell scope={scope}>Helper chat</AgentPanelShell>);
+    for (const label of ['Files', 'Changes', 'Terminal', 'Browser', 'Artifacts', 'Canvas']) expect(screen.getByRole('button', { name: new RegExp('^' + label + '$') })).toBeVisible();
+    for (const surface of PANEL_SURFACES) {
+      act(() => toggleActiveAgentPanel(surface));
+      expect(useAgentPanelStore.getState().panels[panelScopeKey(scope)].surface).toBe(surface);
+    }
+    view.rerender(<AgentPanelShell scope={dispatcherScope}>Chat</AgentPanelShell>);
+    expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Files$/ })).toBeNull();
+  });
+  it('navigates only the two Dispatcher rail buttons while preserving fixed shortcut slots', () => {
+    const dispatcherScope = { ...scope, agentId: 'chat', allowedSurfaces: DISPATCHER_PANEL_SURFACES };
+    render(<AgentPanelShell scope={dispatcherScope}>Chat</AgentPanelShell>);
+    const browser = screen.getByRole('button', { name: /^Browser$/ });
+    const artifacts = screen.getByRole('button', { name: /^Artifacts$/ });
+    browser.focus();
+    fireEvent.keyDown(browser, { key: 'ArrowDown' }); expect(artifacts).toHaveFocus();
+    fireEvent.keyDown(artifacts, { key: 'ArrowDown' }); expect(browser).toHaveFocus();
+    fireEvent.keyDown(browser, { key: 'ArrowUp' }); expect(artifacts).toHaveFocus();
+    fireEvent.keyDown(artifacts, { key: 'Home' }); expect(browser).toHaveFocus();
+    fireEvent.keyDown(browser, { key: 'End' }); expect(artifacts).toHaveFocus();
+    act(() => toggleActiveAgentPanel(PANEL_SURFACES[3]));
+    expect(screen.getByTestId('agent-panel-surface-browser')).toBeVisible();
+    act(() => toggleActiveAgentPanel(PANEL_SURFACES[4]));
+    expect(screen.getByTestId('agent-panel-surface-artifacts')).toBeVisible();
+  });
   it('keeps a 40px toolbar, fixed slots and plugin slot while toggling surfaces open and closed', () => {
     render(shell());
     expect(screen.getByRole('toolbar')).toHaveClass('w-[40px]');
@@ -59,7 +119,7 @@ describe('agent panel shell', () => {
     expect(screen.getByTestId('agent-panel')).not.toBeVisible();
   });
   it('expands and restores the same chat DOM and width without losing drafts or active tabs', () => {
-    const unmount = vi.fn();
+    const unmount = vi.fn<() => void>();
     function Chat() { useEffect(() => unmount, []); return <textarea aria-label="Chat draft" defaultValue="unsent" />; }
     render(shell(<Chat />));
     const draft = screen.getByRole('textbox');
@@ -83,7 +143,7 @@ describe('agent panel shell', () => {
     expect(screen.getByRole('dialog', { name: 'Files panel' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Pin panel beside chat' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Pin panel beside chat' })).toHaveAttribute('title', expect.stringContaining('Widen'));
-    const nestedClose = vi.fn();
+    const nestedClose = vi.fn<() => void>();
     const nested = render(<Modal open onClose={nestedClose} title="Nested">Nested</Modal>);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(nestedClose).toHaveBeenCalledOnce();
@@ -106,7 +166,7 @@ describe('agent panel shell', () => {
     available = initialMode === 'sheet' ? 600 : 1000;
     render(shell());
     fireEvent.click(screen.getByRole('button', { name: /^Files$/ }));
-    const nestedClose = vi.fn();
+    const nestedClose = vi.fn<() => void>();
     const nested = render(<Modal open onClose={nestedClose} title="Nested resize dialog">
       <button type="button">Nested first</button><button type="button">Nested last</button>
     </Modal>);
@@ -176,7 +236,7 @@ describe('agent panel shell', () => {
     expect(screen.getByRole('tab', { name: 'Terminal 1' })).toHaveAttribute('aria-selected', 'true');
   });
   it('keeps visited surface sessions mounted across close, other surfaces, and Settings', () => {
-    const unmount = vi.fn();
+    const unmount = vi.fn<(name: string) => void>();
     function Surface({ name }: { name: string }) { useEffect(() => () => unmount(name), [name]); return <input aria-label={`${name} session`} defaultValue="session" />; }
     const renderSurface = (name: string) => <Surface name={name} />;
     const view = render(<AgentPanelShell scope={scope} renderSurface={renderSurface}><div>Chat</div></AgentPanelShell>);

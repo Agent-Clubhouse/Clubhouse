@@ -24,7 +24,7 @@
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { appLog } from '../../log-service';
-import { deliverToChat, handOffToDispatcher, type ChannelResult, type HandOffResult } from '../../dispatcher/dispatcher-channel';
+import { deliverToChat, handOffToDispatcher, presentToDispatcherChat, type ChannelResult, type HandOffResult } from '../../dispatcher/dispatcher-channel';
 import { MemoryReadError, readDispatcherMemory } from '../../dispatcher/dispatcher-memory-reader';
 import { writeDispatcherMemory } from '../../dispatcher/dispatcher-memory-writer';
 import { optionalString, requireString } from './validation';
@@ -201,15 +201,17 @@ export function registerDispatcherChatTools(): void {
     'tell_user',
     {
       description:
-        'Tell the user something in their conversation with you: one or two plain sentences, no tool output, ' +
-        'JSON or task ids. `kind` decides when it shows: needs_user now, answer now for one of their requests, ' +
-        'routine at the next check-in, check_in only when news is waiting for it. For an agent\'s news, set ' +
-        '`from`: the user hears it in your voice with the agent named. Skip news not worth telling, and keep ' +
-        'what passes between you and an agent between you.',
+        'Tell the user something in one or two plain sentences, without tool output, JSON or task ids. ' +
+        '`kind`: needs_user now; answer now for their request; routine at the next check-in; check_in only when news is waiting. ' +
+        'For an agent\'s news, set `from` and name the agent in your own voice. Skip low-value news and keep agent discussions private. ' +
+        'With present_url or present_artifact_path, message explains why; the Dispatcher chat decides whether to show it in its panel, mention it, or drop it.',
       inputSchema: {
         type: 'object',
         properties: {
           message: { type: 'string', description: 'One or two plain sentences. With `from`, the facts from that agent the user needs. For a check-in, what changed overall.' },
+          present_url: { type: 'string', description: 'Optional HTTP(S) URL to ask the Dispatcher chat to present in its panel (no credentials).' },
+          present_artifact_path: { type: 'string', description: 'Optional normalized absolute artifact folder path to ask the Dispatcher chat to present in its panel.' },
+          present_title: { type: 'string', description: 'Optional short title for the presentation request (requires present_url or present_artifact_path).' },
           kind: {
             type: 'string',
             enum: [...NEWS_KINDS],
@@ -231,6 +233,16 @@ export function registerDispatcherChatTools(): void {
     async (agentId, args) => {
       const message = readText(args, 'message');
       if (typeof message !== 'string') return message;
+      if (['present_url', 'present_artifact_path', 'present_title'].some(key => Object.prototype.hasOwnProperty.call(args, key))) {
+        if (Object.keys(args).some(key => !['message', 'kind', 'from', 'request_id', 'done', 'present_url', 'present_artifact_path', 'present_title'].includes(key))) return text('Unknown presentation argument.', true);
+        try {
+          const result = await presentToDispatcherChat(agentId, { url: args.present_url, artifactPath: args.present_artifact_path, title: args.present_title, reason: message });
+          return failure(result) ?? text('Presentation request sent to the Dispatcher chat for its decision.');
+        } catch (err) {
+          // telemetry-exempt: validation/delivery failure returned directly; no presentation target is logged.
+          return text(`Presentation request refused: ${errorText(err)}`, true);
+        }
+      }
       if (args.kind !== undefined && !isNewsKind(args.kind)) return text(`kind must be one of ${NEWS_KINDS.join(', ')}.`, true);
       const kind: NewsKind | undefined = isNewsKind(args.kind) ? args.kind : undefined;
       const from = optionalString(args, 'from')?.trim();
