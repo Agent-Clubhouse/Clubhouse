@@ -20,9 +20,17 @@ function sourceFiles(dir: string): string[] {
 function directSends(text: string): number {
   const source = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true);
   let calls = 0;
+  function unwrap(expression: ts.Expression): ts.Expression {
+    while (ts.isParenthesizedExpression(expression)) expression = expression.expression;
+    return expression;
+  }
   function visit(node: ts.Node): void {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-      && node.expression.name.text === 'sendMessage') calls++;
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      const key = ts.isElementAccessExpression(callee) ? unwrap(callee.argumentExpression) : undefined;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'sendMessage'
+        || key && (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key)) && key.text === 'sendMessage') calls++;
+    }
     ts.forEachChild(node, visit);
   }
   visit(source);
@@ -44,6 +52,10 @@ describe('shared agent delivery guard (#5466)', () => {
       const template = \`runtime.sendMessage('template')\`;
       interface Runtime { sendMessage(text: string): void }
       runtime.sendMessage('a'); runtime\n.sendMessage\n('b'); runtime?.sendMessage('c');
-    `)).toBe(3);
+      runtime['sendMessage']('d'); runtime?.['sendMessage']('e');
+      runtime[\`sendMessage\`]('f'); (runtime[('sendMessage')])('g');
+      // runtime['sendMessage']('comment');
+      const elementProse = "runtime?.['sendMessage']('string')";
+    `)).toBe(7);
   });
 });
