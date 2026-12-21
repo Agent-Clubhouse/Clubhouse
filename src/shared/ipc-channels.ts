@@ -1,6 +1,12 @@
-/** #5998 proof-only local sandbox foundation; no product/startup/remote registration. */
+/** Agent Artifacts: native guest data bridge and separate trusted host UI operations. */
 export const AGENT_ARTIFACT_IPC = {
   DOCUMENT: 'agent-artifact:document', DATA: 'agent-artifact:data', DELTA: 'agent-artifact:delta',
+  LIST: 'agent-artifact:list', OPEN: 'agent-artifact:open', CLOSE: 'agent-artifact:close',
+  CONSENT: 'agent-artifact:consent', OBSERVE: 'agent-artifact:observe',
+  PREVIEW_COMMENT: 'agent-artifact:preview-comment', PREVIEW_CHANGES: 'agent-artifact:preview-changes',
+  PINS: 'agent-artifact:pins',
+  CONFIRM: 'agent-artifact:confirm', STORAGE: 'agent-artifact:storage', CLEAR: 'agent-artifact:clear',
+  DELETE_SNAPSHOTS: 'agent-artifact:delete-snapshots',
 } as const;
 
 export const IPC = {
