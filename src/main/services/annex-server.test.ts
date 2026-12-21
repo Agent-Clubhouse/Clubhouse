@@ -30,7 +30,7 @@ import {
   setupArtifactPreviewFixture,
   setupHostPickFixture,
 } from './__fixtures__/annex-server-host-setup';
-import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type AgentRuntime } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
 // Real child processes. A test may hold one `git show` answer while it changes the files underneath.
@@ -150,6 +150,10 @@ import { AgentWorkClosedError } from './launch-gate';
 import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
+import * as runtimeModule from './agent-runtime';
+import * as deliveryModule from './deliver-to-agent';
+import * as ptyInputModule from './agent-runtime/pty-input';
+import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { HostAvailabilityService } from './host-availability';
 import { recordStartupChoice, markStartupReady } from './startup-status';
 import * as relationshipSources from './connection-sources';
@@ -6743,6 +6747,46 @@ describe('annex-server', () => {
       expect(JSON.parse(invalid.body)).toEqual({ error: 'agentId and message are required' });
       expect(lookup).not.toHaveBeenCalled();
     });
+
+    it.each(['sent', 'stopped', 'stopping', 'error', 'revoked', 'pty'] as const)(
+      'preserves legacy inject-message delivery: %s', async (mode) => {
+        const { port } = await startAndPair();
+        const registration = vi.spyOn(agentRegistry, 'get').mockReturnValue({ agentId: 'a' } as unknown as ReturnType<typeof agentRegistry.get>);
+        const failure = mode === 'stopping' ? new AgentStoppingError('a') : new Error('fixture send failure');
+        const sendMessage = vi.fn(async (_content: unknown, options: { stillAllowed?: () => void }) => {
+          if (mode === 'revoked') { asUnpaired(); options.stillAllowed?.(); }
+          if (mode === 'stopping' || mode === 'error') throw failure;
+          return { delivery: 'prompt' as const, messageId: 'm1' };
+        });
+        const runtime = { agentId: 'a', kind: mode === 'pty' ? 'pty' : 'chat',
+          isRunning: () => mode !== 'stopped', getState: () => 'idle', sendMessage,
+        } as unknown as AgentRuntime;
+        const lookup = vi.spyOn(runtimeModule, 'getAgentRuntime').mockReturnValue(runtime);
+        const delivery = vi.spyOn(deliveryModule, 'deliverToAgent');
+        const inject = vi.spyOn(ptyInputModule, 'injectPtyText').mockResolvedValue(undefined);
+        try {
+          const answer = await request(port, 'POST', '/api/v1/inject-message', { agentId: 'a', message: 'fixture' });
+          const error = mode === 'stopped' ? 'Chat session for a is not running'
+            : mode === 'revoked' ? 'authorization_revoked'
+            : mode === 'stopping' || mode === 'error' ? failure.message : undefined;
+          expect(answer.status).toBe(error ? 500 : 200);
+          expect(JSON.parse(answer.body)).toEqual(error ? { error } : { ok: true });
+          if (mode === 'pty') {
+            expect(inject).toHaveBeenCalledWith('a', 'fixture', expect.any(Object));
+            expect(delivery).not.toHaveBeenCalled();
+          } else {
+            expect(delivery).toHaveBeenCalledWith(runtime, 'fixture', {
+              asleep: 'refuse', busy: 'send', options: { source: 'annex', stillAllowed: expect.any(Function) },
+            }, expect.any(Object));
+            if (mode === 'stopped') expect(sendMessage).not.toHaveBeenCalled();
+            else {
+              const policy = delivery.mock.calls[0][2];
+              expect(sendMessage).toHaveBeenCalledWith('fixture', { source: 'annex', stillAllowed: policy.options.stillAllowed });
+              expect(sendMessage.mock.calls[0][1].stillAllowed).toBe(policy.options.stillAllowed);
+            }
+          }
+        } finally { registration.mockRestore(); lookup.mockRestore(); delivery.mockRestore(); inject.mockRestore(); }
+      });
 
     it('answers a body read rejection with structured 400 and preserves read diagnostics', async () => {
       const { port } = await startAndPair();

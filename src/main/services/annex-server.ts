@@ -262,6 +262,7 @@ import { heldAgentIdentityKey } from './held-agent-identity';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState, type AgentRuntime } from '../../shared/chat';
+import { deliverWithRuntime } from './deliver-with-runtime';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
@@ -8853,7 +8854,9 @@ async function handleGroupProjectInjectRoute(ctx: AnnexRouteContext): Promise<vo
         const timing = getProvider(reg.orchestrator)?.getPasteSubmitTiming() ?? { initialDelayMs: 350, retryDelayMs: 300, finalCheckDelayMs: 250, chunkSize: 512, chunkDelayMs: 30 };
         await injectPtyText(agentId, message, timing);
       } else if (runtime) {
-        await runtime.sendMessage(message, { source: 'annex', stillAllowed });
+        await deliverWithRuntime(runtime, message, {
+          asleep: 'refuse', busy: 'send', options: { source: 'annex', stillAllowed },
+        }, () => new Error(`Chat session for ${agentId} is not running`));
       }
       sendJson(ctx.res, 200, { ok: true });
     } catch (err) {
