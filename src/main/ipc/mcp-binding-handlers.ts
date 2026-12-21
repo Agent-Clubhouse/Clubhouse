@@ -616,6 +616,7 @@ export function restorePersistedBindings(): Promise<void> {
       onDeliveryFailure: reportAnnexDeliveryFailure,
     });
     stopFederatedRequests = startFederatedRequests();
+    const computerMembers = () => annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter(isNetworkComputer);
     const replicaOptions: ReplicaNetworkOptions = {
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
@@ -623,7 +624,7 @@ export function restorePersistedBindings(): Promise<void> {
         onConnected: (listener) => annexClient.onMachineReachable(listener),
       },
       isMember: (machine) => networkEnabled() && isNetworkComputer(machine),
-      members: () => networkEnabled() ? annexPeers.listPeers().map((p) => p.fingerprint.toLowerCase()).filter((machine) => isNetworkComputer(machine)) : [],
+      members: () => networkEnabled() ? computerMembers() : [],
       pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
     };
@@ -632,6 +633,9 @@ export function restorePersistedBindings(): Promise<void> {
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
     stopFederationControllerNetwork = startFederationControllerNetwork({
       ...replicaOptions,
+      // Pausing direction sync still allows a paired desktop to exchange Dispatcher presence.
+      isMember: isNetworkComputer,
+      members: computerMembers,
       pairing: (machine) => {
         const peer = annexPeers.getPeer(machine);
         return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId, savedPairingIncarnation(peer)]);

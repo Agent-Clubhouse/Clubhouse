@@ -126,6 +126,20 @@ describe('controller-only pinned desktop replica', () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it.each([spec.capabilitiesPath, spec.syncPath])('does not treat authorization refusal at %s as legacy support', async refusedPath => {
+    const a = desktop(A, B), b = desktop(B, A), ab = options(a, b), synced = vi.fn();
+    const post = ab.value.transport.post;
+    ab.value.transport.post = async (machine, path, body) => path === refusedPath
+      ? { status: 403, body: { error: 'not_a_computer' } }
+      : post(machine, path, body);
+    const fallback = vi.fn(async () => {});
+    ab.value.onLegacyPeer = fallback;
+    ab.value.onSynced = synced;
+    stops.push(startFederationControllerNetwork(ab.value));
+    await vi.waitFor(() => expect(synced).toHaveBeenCalledWith(B, false));
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
   it.each(['sender', 'receiver'] as const)('refuses an earlier %s pairing without learning or activating', async key => {
     const a = desktop(A, B), b = desktop(B, A), epoch = { ...b.owner.publication(A).epoch, [key]: 'earlier' };
     await expect(receiveFederationController(B, { version: 1, records: [{ machine: B, controller: b.owner.local() }], epoch }, () => true, a.owner)).rejects.toThrow('epoch mismatch');

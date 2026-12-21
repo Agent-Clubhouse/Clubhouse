@@ -236,7 +236,7 @@ vi.mock('../services/group-project-membership', async (importOriginal) => ({
 }));
 
 import { app, ipcMain, BrowserWindow } from 'electron';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTestTempDir } from '../../../test/temp-dir';
@@ -245,6 +245,8 @@ import { dispatcherRoleDisplayName } from '../../shared/dispatcher-name';
 import { captureControllerPublication, receiveDirections, startAgentCalls, syncDirectionsWith } from '../services/annex-agent-calls';
 import * as annexIdentity from '../services/annex-identity';
 import * as annexPeers from '../services/annex-peers';
+import { encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from '../services/annex-pairing-incarnation';
+import { capturePairing } from '../services/pairing-bindings';
 import * as annexMembership from '../services/annex-network-membership';
 import * as annexSettings from '../services/annex-settings';
 import { createAnnexDeliveryStore } from '../services/annex-delivery-store';
@@ -992,10 +994,12 @@ describe('restorePersistedBindings (#1544)', () => {
 
 describe('Dispatcher presence transport', () => {
   it.each([
-    { desktop: 'modern', modern: true, directions: true },
-    { desktop: 'legacy', modern: false, directions: false },
-    { desktop: 'directions-only', modern: false, directions: true },
-  ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions }) => {
+    { desktop: 'modern', modern: true, directions: true, pausedHere: false },
+    { desktop: 'modern with directions paused here', modern: true, directions: true, pausedHere: true },
+    { desktop: 'legacy', modern: false, directions: false, pausedHere: false },
+    { desktop: 'legacy with directions paused here', modern: false, directions: false, pausedHere: true },
+    { desktop: 'directions-only', modern: false, directions: true, pausedHere: false },
+  ])('uses the negotiated presence route and restores bindings without echo for a $desktop peer', async ({ modern, directions, pausedHere }) => {
     const actualCalls = await vi.importActual<typeof import('../services/annex-agent-calls')>('../services/annex-agent-calls');
     const actualReplica = await vi.importActual<typeof import('../services/dispatcher-federation-network')>('../services/dispatcher-federation-network');
     const root = mkdtempSync(join(tmpdir(), 'mcp-federation-'));
@@ -1003,21 +1007,28 @@ describe('Dispatcher presence transport', () => {
     const member: AnnexPeer = {
       fingerprint: peer, alias: 'Studio', publicKey: 'peer', role: 'member', kind: 'desktop',
       icon: '', color: '', lastSeen: '', pairedAt: '2026-01-01T00:00:00.000Z', pairingId: 'peer-pairing',
+      tlsCertificateFingerprint: '11:22:33', tlsCertificatePem: 'fixture certificate',
     };
     const epoch = { sender: 'peer-pairing', receiver: 'legacy' };
     const legacyPath = '/api/v1/network/connections';
     let local: FederationController = { agentId: 'local', name: 'Dispatcher controller', enabled: true, state: 'online' };
     const remote: FederationController = { agentId: 'remote', name: 'Dispatcher controller', enabled: true, state: 'working' };
     const changes = new Set<() => void>();
+    const reconnect = new Set<(machine: string) => void>();
+    let reachable = true;
+    let supportsControllerReplica = modern;
+    let legacyReply: FederationController = { ...remote, state: 'online' };
     const synced = vi.fn(), legacySynced = vi.fn();
     const spies = [
       vi.spyOn(app, 'getPath').mockReturnValue(root),
       vi.spyOn(annexIdentity, 'getIdentity').mockReturnValue({ fingerprint: self, publicKey: '', privateKey: '', createdAt: '' }),
-      vi.spyOn(annexPeers, 'listPeers').mockReturnValue([member]),
-      vi.spyOn(annexPeers, 'getPeer').mockReturnValue(member),
       vi.spyOn(annexMembership, 'ownPairing').mockReturnValue(undefined),
-      vi.spyOn(annexSettings, 'networkEnabled').mockReturnValue(true),
-      vi.spyOn(annexClient, 'canReachMachine').mockReturnValue(true),
+      vi.spyOn(annexSettings, 'networkEnabled').mockReturnValue(!pausedHere),
+      vi.spyOn(annexClient, 'canReachMachine').mockImplementation(() => reachable),
+      vi.spyOn(annexClient, 'onMachineReachable').mockImplementation(listener => {
+        reconnect.add(listener);
+        return () => { reconnect.delete(listener); };
+      }),
       vi.spyOn(dispatcherService, 'onDispatcherChanged').mockImplementation(listener => {
         const notify = () => listener(dispatcherService.getDispatcherState());
         changes.add(notify);
@@ -1025,17 +1036,24 @@ describe('Dispatcher presence transport', () => {
       }),
     ];
     const post = vi.spyOn(annexClient, 'postToMachine').mockImplementation(async (_machine, path, body) => {
-      if (path === controllerReplica.capabilitiesPath) return { status: modern ? 200 : 404, body: federationControllerCapabilities() };
+      if (path === controllerReplica.capabilitiesPath) return { status: supportsControllerReplica ? 200 : 404, body: federationControllerCapabilities() };
       if (path === directionReplica.capabilitiesPath) return { status: directions ? 200 : 404, body: connectionDirectionsCapabilities() };
+      if (path === controllerReplica.syncPath && body.read !== false) {
+        return { status: 200, body: { version: 1, epoch, records: [{ machine: peer, controller: legacyReply }] } };
+      }
       if (path === directionReplica.syncPath || path === controllerReplica.syncPath) {
         return { status: 200, body: { version: 1, epoch, ...(body.read !== false && { records: [] }) } };
       }
-      if (path === legacyPath) return { status: 200, body: { directions: [], epoch } };
+      if (path === legacyPath) return { status: 200, body: { directions: [], epoch, controller: legacyReply } };
       throw new Error(`Unexpected transport path ${path}`);
     });
     let stopCalls = () => {};
     try {
       resetAllSettingsStoresForTests();
+      annexPeers.resetForTests();
+      writeFileSync(join(root, 'annex-peers.json'), encodeSavedPairings([freshSavedPairing(member)]), { mode: 0o600 });
+      expect(savedPairingIncarnation(annexPeers.getPeer(peer)!)).toBeDefined();
+      expect(capturePairing(peer)()).toBe(true);
       vi.mocked(startAgentCalls).mockImplementationOnce(({ transport, runTool, describeLocalAgent, federation }) => {
         stopCalls = actualCalls.startAgentCalls({
           transport, runTool, describeLocalAgent, deliveryStore: createAnnexDeliveryStore(), listDirections: () => [],
@@ -1053,26 +1071,30 @@ describe('Dispatcher presence transport', () => {
       }));
       await restorePersistedBindings();
       await vi.waitFor(() => {
-        expect(post.mock.calls.map(([, path]) => path)).toContain(directionReplica.capabilitiesPath);
+        expect(post.mock.calls.map(([, path]) => path)).toContain(pausedHere ? legacyPath : directionReplica.capabilitiesPath);
         if (modern) expect(synced).toHaveBeenCalledWith(peer, true);
         else expect(legacySynced).toHaveBeenCalledWith(peer);
-      });
-      expect(await syncDirectionsWith(peer)).toBe(true);
+      }, { timeout: 10_000 });
+      expect(await syncDirectionsWith(peer)).toBe(!pausedHere);
       post.mockClear();
       synced.mockClear();
       legacySynced.mockClear();
 
       local = { ...local, state: 'working' };
+      if (!modern) legacyReply = { ...remote, state: 'online', displayName: 'Learned from the legacy response' };
       for (const change of changes) change();
       await vi.waitFor(() => {
         if (modern) expect(synced).toHaveBeenCalledWith(peer, true);
         else expect(legacySynced).toHaveBeenCalledWith(peer);
-      });
+      }, { timeout: 10_000 });
       expect(post.mock.calls.map(([, path]) => path)).toEqual(modern
         ? [controllerReplica.syncPath, controllerReplica.syncPath]
         : [legacyPath]);
       expect(post.mock.calls[0][0]).toBe(peer);
-      expect(post.mock.calls[0][2]).toMatchObject(modern ? { records: [{ machine: self, controller: local }] } : { controller: local });
+      expect(post.mock.calls[0][2]).toMatchObject(modern
+        ? { records: [{ machine: self, controller: local }] }
+        : { directions: [], controller: local });
+      if (!modern) expect(remoteFederationController(peer)).toMatchObject(legacyReply);
 
       post.mockClear();
       vi.mocked(rebuildPersistedBindings).mockClear();
@@ -1085,11 +1107,33 @@ describe('Dispatcher presence transport', () => {
       expect(rebuildPersistedBindings).toHaveBeenCalledTimes(1);
       await new Promise<void>(resolve => { setImmediate(resolve); });
       expect(post).not.toHaveBeenCalled();
+
+      reachable = false;
+      local = { ...local, state: 'asleep' };
+      for (const change of changes) change();
+      expect(post).not.toHaveBeenCalled();
+      supportsControllerReplica = true;
+      legacyReply = { ...remote, state: 'online', displayName: 'Learned after reconnect' };
+      synced.mockClear();
+      reachable = true;
+      for (const listener of reconnect) listener(peer);
+      await vi.waitFor(() => {
+        expect(synced).toHaveBeenCalledWith(peer, true);
+        expect(remoteFederationController(peer)).toMatchObject(legacyReply);
+        expect(post.mock.calls.map(([, path]) => path)).toContain(controllerReplica.capabilitiesPath);
+        expect(post.mock.calls).toContainEqual([
+          peer, controllerReplica.syncPath,
+          expect.objectContaining({ read: false, records: [{ machine: self, controller: local }] }),
+          expect.anything(),
+        ]);
+      }, { timeout: 10_000 });
+      await syncDirectionsWith(peer);
     } finally {
       _resetHandlersForTesting();
       stopCalls();
       post.mockRestore();
       for (const spy of spies) spy.mockRestore();
+      annexPeers.resetForTests();
       resetAllSettingsStoresForTests();
       await removeTestTempDir(root);
     }

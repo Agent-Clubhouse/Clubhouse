@@ -9178,6 +9178,7 @@ interface NetworkReplicaRoute {
   refused: string;
   logRefused: string;
   paused?: string;
+  allowWhenDirectionsPaused?: boolean;
 }
 const PROJECT_LINKS_ROUTE: NetworkReplicaRoute = {
   capabilities: () => projectLinksCapabilities(), receive: (machine, body, current) => receiveProjectLinks(machine, body, current),
@@ -9192,6 +9193,7 @@ const FEDERATION_CONTROLLER_ROUTE: NetworkReplicaRoute = {
   captureCurrent: captureFederationControllerReplicaCurrent,
   receive: (machine, body, current) => receiveFederationController(machine, body, current),
   refused: 'federation_controller_refused', logRefused: 'Federation controller request refused',
+  allowWhenDirectionsPaused: true,
 };
 
 const CONNECTION_DIRECTIONS_ROUTE: NetworkReplicaRoute = {
@@ -9207,7 +9209,8 @@ async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: Networ
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const machine = agentCallPeer(ctx);
   if (!machine) { ctx.req.resume(); sendJson(ctx.res, 403, { error: 'not_a_computer' }); return; }
-  if (!annexSettings.networkEnabled()) {
+  const enabled = () => replica.allowWhenDirectionsPaused === true || annexSettings.networkEnabled();
+  if (!enabled()) {
     ctx.req.resume(); sendJson(ctx.res, 403, { error: replica.paused ?? 'not_a_computer' }); return;
   }
   if (capabilities && !replica.validateCapabilities) { ctx.req.resume(); sendJson(ctx.res, 200, replica.capabilities()); return; }
@@ -9216,8 +9219,8 @@ async function handleReplicaNetworkRoute(ctx: AnnexRouteContext, replica: Networ
   const pairing = JSON.stringify([pin?.tlsCertificateFingerprint, pin?.pairingId]);
   const samePeer = () => agentCallPeer(ctx) === machine
     && JSON.stringify([annexPeers.getPeer(machine)?.tlsCertificateFingerprint, annexPeers.getPeer(machine)?.pairingId]) === pairing;
-  const current = () => (!replicaCurrent || replicaCurrent()) && samePeer() && annexSettings.networkEnabled();
-  const paused = () => replica.paused && samePeer() && !annexSettings.networkEnabled() ? replica.paused : undefined;
+  const current = () => (!replicaCurrent || replicaCurrent()) && samePeer() && enabled();
+  const paused = () => replica.paused && samePeer() && !enabled() ? replica.paused : undefined;
   const body = await readAgentCallBody(ctx);
   if (body === undefined || ctx.requireMtls()) return;
   if (!current()) { sendJson(ctx.res, 403, { error: paused() ?? 'not_a_computer' }); return; }
