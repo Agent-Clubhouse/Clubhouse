@@ -217,7 +217,7 @@ function setMode(action: GrantAction, target: GrantTarget, mode: Mode): void {
 }
 
 type Layer = 'handler' | 'caller' | 'tool-group' | 'tool-catalog' | 'wire-ownership' | 'wire-grant-check'
-  | 'connection-switch' | 'grant-evaluator' | 'grant-ask';
+  | 'grant-evaluator' | 'grant-ask';
 interface Expected { listed: boolean; layer: Layer; reason?: ReturnType<typeof refusalReasonOf>; message?: string }
 const allowed = (listed = true): Expected => ({ listed, layer: 'handler' });
 const callerRefusal: Expected = { listed: false, layer: 'caller', reason: 'caller_unknown', message: MCP_CALLER_UNKNOWN_MESSAGE };
@@ -400,7 +400,7 @@ describe('connection switches, target state and stale lists', () => {
     const controller = caller.name === 'dispatcher';
     const scribe = caller.name === 'scribe' || caller.name === 'scribe-judge';
     const expected: Expected = caller.closed ? callerRefusal : !wakeOn && !controller
-      ? { listed: false, layer: 'connection-switch', reason: 'tool_denied',
+      ? { listed: false, layer: 'grant-evaluator', reason: 'tool_denied',
         message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' }
       : grantExpected(scribe ? 'off' : mode, 'agent.wake', 'an agent you are connected to');
     // Sleeping-target filtering affects only listing. The handler decides whether
@@ -424,7 +424,7 @@ describe('connection switches, target state and stale lists', () => {
     await connectionStore.setConnectionTools(from, to, [tool], []);
     expect(binding.disabledTools).toContain(tool);
     await assertParity(name, {}, { listed: false,
-      layer: tool === 'wake_agent' ? 'connection-switch' : 'wire-grant-check', reason: 'tool_denied',
+      layer: tool === 'wake_agent' ? 'grant-evaluator' : 'wire-grant-check', reason: 'tool_denied',
       message: tool === 'wake_agent'
         ? 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.'
         : `${tool} is turned off on this connection.` }, handler);
@@ -450,7 +450,7 @@ describe('connection switches, target state and stale lists', () => {
     const on = state === 'source-on' || state === 'saved-on';
     expect(connectionStore.localConnectionWakeOn(CALLER, PEER)).toBe(on);
     await assertParity(buildToolName(binding, 'wake_agent'), {}, on ? allowed()
-      : { listed: false, layer: 'connection-switch', reason: 'tool_denied',
+      : { listed: false, layer: 'grant-evaluator', reason: 'tool_denied',
         message: 'wake_agent isn’t turned on for this connection. The user can turn on Wake it in the Connections card.' }, handler);
   });
 
