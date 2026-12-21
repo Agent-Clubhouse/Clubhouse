@@ -609,6 +609,17 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     expect(await shownName()).toBe('after-error');
   });
 
+  it('reopens a failed watcher on the next check, with no read or write', async () => {
+    expect(await shownName()).toBe('first');
+    await settle();
+    watchers[0].emitter.emit('error', new Error('watch failed'));
+
+    vi.advanceTimersByTime(AGENTS_FILE_CHECK_INTERVAL_MS);
+    expect(watchers).toHaveLength(2);
+    expect(watchers[1].close).not.toHaveBeenCalled();
+    await settle();
+  });
+
   it('opens a new watcher on the next read after a failure, even with no edit', async () => {
     expect(await shownName()).toBe('first');
     watchers[0].emitter.emit('error', new Error('watch failed'));

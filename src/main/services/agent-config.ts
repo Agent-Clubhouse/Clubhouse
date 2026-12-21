@@ -7,7 +7,6 @@ import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../sh
 import { validateDurableAgentAutoRouting } from '../../shared/agent-auto-routing';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
-import { watch, type FSWatcher } from 'fs';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
@@ -80,6 +79,7 @@ import { projectRegistryMutationState } from './project-store';
 import { getBaseDirPath } from './base-dir';
 import { agentRegistry } from './agent-registry';
 import { AgentNotFoundError, ManagedAgentClubhouseFeaturesError } from './agent-errors';
+import { watchWithBackstop, type BackstopWatch } from './watch-with-backstop';
 export { AgentNotFoundError, ManagedAgentClubhouseFeaturesError };
 
 interface DurableCreationGit {
@@ -472,15 +472,13 @@ function invalidateColdWrites(projectPath?: string): void {
  * A project's agents.json watcher. It stays open across its own events and
  * cache clears (#2729): macOS can deliver events late or drop them when a
  * watcher in the process opens or closes, so reopening on every event made
- * later hand edits easy to miss. `check` is the backstop for a lost event.
+ * later hand edits easy to miss. Its periodic check is the backstop for a lost event.
  */
 interface ConfigWatch {
-  /** Null once it has failed: the check keeps running until a read or write opens a new one. */
-  watcher: FSWatcher | null;
-  check: ReturnType<typeof setInterval>;
+  /** A failed watcher is reopened by the next read, write or check. */
+  watch: BackstopWatch;
   /** agents.json as last seen: inode, size and mtime, 'missing', or null before the first look. */
   signature: string | null;
-  checking: boolean;
   /** Content fingerprint of the app's most recent write to agents.json (#4781). */
   lastSelfWrite: { hash: string; bytes: number; diskSnapshot: string } | null;
 }
@@ -1195,50 +1193,56 @@ function mergeExternalAgents(
 
 function ensureConfigWatcher(projectPath: string): void {
   const previous = configWatchers.get(projectPath);
-  if (previous?.watcher) return;
-  let watcher: FSWatcher;
-  try {
-    watcher = watch(clubhouseDir(projectPath), (_eventType, filename) => {
-      if (String(filename) !== 'agents.json') return;
-      onAgentsFileChanged(projectPath);
-      const watched = configWatchers.get(projectPath);
-      if (watched?.watcher === watcher) void refreshAgentsFileSignature(watched, projectPath);
-    });
-    watcher.on('error', (err) => {
-      appLog('core:agent-config', 'warn', 'Failed to watch agents.json for external changes', {
-        meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
-      });
-      const watched = configWatchers.get(projectPath);
-      if (watched?.watcher === watcher) onConfigWatcherFailed(projectPath, watched);
-    });
-  } catch (err) {
+  if (previous) {
+    // The check kept what it last saw, so a change in between is still found.
+    if (!previous.watch.isArmed() && previous.watch.arm() && previous.signature === null) {
+      void refreshAgentsFileSignature(previous, projectPath);
+    }
+    return;
+  }
+  const warnWatchFailed = (err: unknown): void => {
     appLog('core:agent-config', 'warn', 'Failed to watch agents.json for external changes', {
       meta: { projectPath, error: err instanceof Error ? err.message : String(err) },
     });
+  };
+  // This project's entry, while it is still the one for this watch.
+  const current = (): ConfigWatch | undefined => {
+    const watched = configWatchers.get(projectPath);
+    return watched?.watch === handle ? watched : undefined;
+  };
+  const handle: BackstopWatch = watchWithBackstop(clubhouseDir(projectPath), () => {
+    onAgentsFileChanged(projectPath);
+    const watched = current();
+    if (watched) void refreshAgentsFileSignature(watched, projectPath);
+  }, {
+    intervalMs: AGENTS_FILE_CHECK_INTERVAL_MS,
+    filter: (filename) => filename === 'agents.json',
+    onBackstop: () => {
+      const watched = current();
+      return watched && checkAgentsFile(projectPath, watched);
+    },
+    onArmError: warnWatchFailed,
+    onWatchError: (err) => {
+      warnWatchFailed(err);
+      if (current()) onConfigWatcherFailed(projectPath);
+    },
+  });
+  // No folder to watch yet: the next read or write tries again.
+  if (!handle.isArmed()) {
+    handle.stop();
     return;
   }
-  // A failed watcher's check hands over what it last saw, so a change in between is still found.
-  if (previous) closeConfigWatch(projectPath, previous);
-  const watched: ConfigWatch = {
-    watcher,
-    check: setInterval(() => { void checkAgentsFile(projectPath, watched); }, AGENTS_FILE_CHECK_INTERVAL_MS),
-    signature: previous?.signature ?? null,
-    checking: false,
-    lastSelfWrite: previous?.lastSelfWrite ?? null,
-  };
-  watched.check.unref?.();
+  const watched: ConfigWatch = { watch: handle, signature: null, lastSelfWrite: null };
   configWatchers.set(projectPath, watched);
-  if (watched.signature === null) void refreshAgentsFileSignature(watched, projectPath);
+  void refreshAgentsFileSignature(watched, projectPath);
 }
 
 /**
- * A watcher that errored reports nothing more. Close it but keep its check, so
- * an idle project still sees hand edits, and drop a clean cache entry, so the
- * next read opens a new watcher.
+ * A watcher that errored reports nothing more. Its check keeps running, so an
+ * idle project still sees hand edits, and reopens the watcher; drop a clean
+ * cache entry, so the next read loads the file again.
  */
-function onConfigWatcherFailed(projectPath: string, watched: ConfigWatch): void {
-  watched.watcher?.close();
-  watched.watcher = null;
+function onConfigWatcherFailed(projectPath: string): void {
   const entry = configCache.get(projectPath);
   if (entry && !entry.dirty && !entry.pendingFlush) dropCacheEntry(projectPath, entry);
 }
@@ -1310,13 +1314,7 @@ function refreshAgentsFileSignature(watched: ConfigWatch, projectPath: string): 
 
 /** The backstop: a change the watcher didn't report, found by looking at the file. */
 function checkAgentsFile(projectPath: string, watched: ConfigWatch): Promise<void> {
-  if (watched.checking) return Promise.resolve();
-  return trackLookup(checkAgentsFileNow(projectPath, watched));
-}
-
-async function checkAgentsFileNow(projectPath: string, watched: ConfigWatch): Promise<void> {
-  watched.checking = true;
-  try {
+  return trackLookup((async () => {
     const signature = await agentsFileSignature(projectPath);
     if (signature === null || configWatchers.get(projectPath) !== watched) return;
     const previous = watched.signature;
@@ -1324,14 +1322,11 @@ async function checkAgentsFileNow(projectPath: string, watched: ConfigWatch): Pr
     if (previous === null || previous === signature) return;
     appLog('core:agent-config', 'debug', 'agents.json changed without a watcher event', { meta: { projectPath } });
     onAgentsFileChanged(projectPath);
-  } finally {
-    watched.checking = false;
-  }
+  })());
 }
 
 function closeConfigWatch(projectPath: string, watched: ConfigWatch): void {
-  clearInterval(watched.check);
-  watched.watcher?.close();
+  watched.watch.stop();
   if (configWatchers.get(projectPath) === watched) configWatchers.delete(projectPath);
 }
 

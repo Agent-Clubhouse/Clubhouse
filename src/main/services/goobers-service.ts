@@ -15,7 +15,6 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { watch, type FSWatcher } from 'fs';
 import { app, BrowserWindow } from 'electron';
 import { GOOBERS_SETTINGS } from '../../shared/settings-definitions';
 import { createManagedSettings, ManagedSettings } from './managed-settings';
@@ -28,6 +27,7 @@ import { startDaemon, stopDaemon, isLifecycleBusy, type StartResult, type StopRe
 import { httpGetJson, parseJsonBody, destroyAllRequests } from './goobers-http';
 import { startEventStream, type EventStreamHandle, type StreamTerminalReason } from './goobers-event-stream';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { watchWithBackstop, type BackstopWatch } from './watch-with-backstop';
 import { IPC } from '../../shared/ipc-channels';
 import { API_VERSION, type RunList, type ModelInvalidation } from '../../shared/goobers-api-types';
 import type { GoobersSettings } from '../../shared/types';
@@ -238,9 +238,7 @@ export class GoobersService {
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollIntervalMs = POLL_INTERVAL_MS;
-  private addressWatcher: FSWatcher | null = null;
-  private addressCheckTimer: ReturnType<typeof setInterval> | null = null;
-  private addressCheckInFlight = false;
+  private addressWatcher: BackstopWatch | null = null;
   private focusListenerRegistered = false;
   private teardownRegistered = false;
   private eventStreamHandle: EventStreamHandle | null = null;
@@ -590,41 +588,27 @@ export class GoobersService {
     // root), we fall back to polling on the next subscribe/focus resume
     // rather than watching, since there is nothing to attach a watcher to.
     const schedulerDir = path.join(root, 'scheduler');
-    try {
-      const watcher = watch(schedulerDir, (_eventType, filename) => {
-        if (String(filename) !== 'api.address') return;
-        void this.onAddressFileChanged();
-      });
-      watcher.on('error', () => {
-        // e.g. the scheduler dir doesn't exist yet — nothing to watch until
-        // the daemon (or its first start) creates it.
-      });
-      this.addressWatcher = watcher;
-      this.startAddressFileCheck(schedulerDir, watcher);
-    } catch {
-      // Same as above — the directory may not exist yet.
-    }
-  }
-
-  /**
-   * macOS can deliver an fs.watch event many seconds late or not at all, and
-   * nothing else re-probes a `not-running` daemon, so a lost event would leave
-   * the panel stuck there while the daemon is up. Checking for the file is the
-   * backstop: the watcher stays the fast path, and this bounds how late it can
-   * be. Also covers the file appearing between the last probe and the watch.
-   */
-  private startAddressFileCheck(schedulerDir: string, watcher: FSWatcher): void {
     const addressFile = path.join(schedulerDir, 'api.address');
-    this.addressCheckTimer = setInterval(() => {
-      if (this.addressCheckInFlight || !this.canPollNow()) return;
-      this.addressCheckInFlight = true;
-      void this.checkAddressFile(addressFile, watcher).finally(() => {
-        this.addressCheckInFlight = false;
-      });
-    }, POLL_INTERVAL_MS);
+    // macOS can deliver an fs.watch event many seconds late or not at all, and
+    // nothing else re-probes a `not-running` daemon, so a lost event would leave
+    // the panel stuck there while the daemon is up. Checking for the file is the
+    // backstop: the watcher stays the fast path, and this bounds how late it can
+    // be. Also covers the file appearing between the last probe and the watch.
+    const watcher: BackstopWatch = watchWithBackstop(schedulerDir, () => { void this.onAddressFileChanged(); }, {
+      intervalMs: POLL_INTERVAL_MS,
+      unref: false,
+      filter: (filename) => filename === 'api.address',
+      onBackstop: () => (this.canPollNow() ? this.checkAddressFile(addressFile, watcher) : undefined),
+    });
+    // The directory may not exist yet: the next resume tries again.
+    if (!watcher.isArmed()) {
+      watcher.stop();
+      return;
+    }
+    this.addressWatcher = watcher;
   }
 
-  private async checkAddressFile(addressFile: string, watcher: FSWatcher): Promise<void> {
+  private async checkAddressFile(addressFile: string, watcher: BackstopWatch): Promise<void> {
     try {
       await fs.promises.access(addressFile);
     } catch {
@@ -634,14 +618,8 @@ export class GoobersService {
   }
 
   private closeAddressWatcher(): void {
-    if (this.addressCheckTimer) {
-      clearInterval(this.addressCheckTimer);
-      this.addressCheckTimer = null;
-    }
-    if (this.addressWatcher) {
-      this.addressWatcher.close();
-      this.addressWatcher = null;
-    }
+    this.addressWatcher?.stop();
+    this.addressWatcher = null;
   }
 
   /** Closes the SSE handle if one is open and clears the terminal flag, so
