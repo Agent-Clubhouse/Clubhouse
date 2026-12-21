@@ -1,4 +1,6 @@
 import * as path from 'node:path';
+import { canonicalHash } from '../asset-catalog/canonical-hash';
+import type { ExecutionFence } from './execution-plan';
 import { readTemplatePrimary } from '../managed-template-files';
 import { getBaseDirPath } from '../base-dir';
 import { assetCatalogDir } from '../asset-catalog/store';
@@ -8,7 +10,7 @@ import { isCatalogEntry } from '../asset-catalog/structure';
 import type { CatalogIndex } from '../../../shared/asset-catalog-types';
 
 /** Native synchronous witnesses are checked again immediately before index publication. */
-export async function pluginConsumerFence(projects: () => Promise<{ readable: boolean; projects: Array<{ path: string }> }>): Promise<() => void> {
+export async function pluginConsumerFence(projects: () => Promise<{ readable: boolean; projects: Array<{ path: string }> }>): Promise<ExecutionFence> {
   const registry = readTemplatePrimary(path.join(getBaseDirPath(), 'projects.json'), true);
   const registered = await projects();
   if (!registered.readable) throw new ManagedError('failed', 'Plugin consumer registry is unavailable.');
@@ -18,10 +20,12 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
   if (catalog && (typeof catalog !== 'object' || Array.isArray(catalog) || ![2, 3].includes(catalog.version)
     || !catalog.assets || typeof catalog.assets !== 'object' || Array.isArray(catalog.assets)
     || !Object.entries(catalog.assets).every(([id, entry]) => isCatalogEntry(id, entry)))) throw new ManagedError('failed', 'Plugin catalog evidence is invalid.');
+  const policyRecords: typeof records = [registry];
   const { app } = await import('electron');
   for (const filename of ['free-agent-settings.json', 'chat-runtime-settings.json', 'experimental-settings.json', 'orchestrator-settings.json', 'agent-grants.json']) {
-    records.push(readTemplatePrimary(path.join(app.getPath('userData'), filename), true));
-    records.push(readTemplatePrimary(path.join(app.getPath('userData'), `${filename}.bak`), true));
+    const primary = readTemplatePrimary(path.join(app.getPath('userData'), filename), true);
+    const backup = readTemplatePrimary(path.join(app.getPath('userData'), `${filename}.bak`), true);
+    records.push(primary, backup); policyRecords.push(primary, backup);
   }
   const fs = await import('node:fs');
   const revisions: Array<() => void> = [];
@@ -55,7 +59,8 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
   };
   for (const project of registered.projects) {
     records.push(readTemplatePrimary(path.join(project.path, '.clubhouse', 'agents.json'), true));
-    records.push(readTemplatePrimary(path.join(project.path, '.clubhouse', 'settings.json'), true));
+    const settings = readTemplatePrimary(path.join(project.path, '.clubhouse', 'settings.json'), true);
+    records.push(settings); policyRecords.push(settings);
   }
   // Immutable payloads are verified as well as the mutable index: an illicit disk edit must invalidate consent.
   for (const entry of Object.values(catalog?.assets ?? {})) {
@@ -72,5 +77,5 @@ export async function pluginConsumerFence(projects: () => Promise<{ readable: bo
     }
   };
   check();
-  return check;
+  return Object.assign(check, { executionGeneration: canonicalHash(policyRecords.map(record => record.value)) });
 }

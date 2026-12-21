@@ -1014,6 +1014,7 @@ export const ATTR = {
    */
   ipcChannel: enumAttr('clubhouse.ipc.channel', [...ipcChannelNames(), 'other']),
   annexRoute: enumAttr('clubhouse.annex.route', [
+    'POST /api/v1/projects/:id/agents/:id/managed-hooks',
     'POST /api/v1/agents/:id/agent-artifacts/:id/capabilities',
     'POST /api/v1/agents/:id/agent-artifacts/:id/manifest',
     'POST /api/v1/agents/:id/agent-artifacts/:id/chunk',

@@ -1,3 +1,5 @@
+import { isManagedHookRequest } from '../../shared/remote-managed-hooks';
+import type { ManagedHookRequest } from '../../shared/managed-hook-types';
 import { remoteManaged } from '../services/remote-managed';
 /**
  * IPC for Clubhouse-managed agents (#2819). Every call returns a
@@ -405,6 +407,10 @@ export function registerManagedAgentsHandlers(): void {
   };
 
   // Governance accepts identity-only arguments; sender identity and execution pins come from the host.
+  ipcMain.handle(IPC.MANAGED.LIST_PLUGIN_HOOKS, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg()],
+    (_event, projectPath, agentId) => result(() => s().listPluginHooks(projectPath, agentId)), IPC.MANAGED.LIST_PLUGIN_HOOKS));
+  ipcMain.handle(IPC.MANAGED.PLUGIN_HOOK_ACTION, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg(), objectArg<ManagedHookRequest>({ validate: isManagedHookRequest })],
+    (event, projectPath, agentId, request) => result(() => s().pluginHookAction(projectPath, agentId, request, `renderer:${event.sender.id}`)), IPC.MANAGED.PLUGIN_HOOK_ACTION));
   ipcMain.handle(IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg()],
     (event, projectPath, agentId) => result(() => s().listPluginMcpGovernance(projectPath, agentId, `renderer:${event.sender.id}`)), IPC.MANAGED.LIST_PLUGIN_MCP_GOVERNANCE));
   ipcMain.handle(IPC.MANAGED.PROPOSE_PLUGIN_MCP, withHostValidatedArgs([stringArg({ maxLength: 4096 }), idArg(), idArg(), idArg()],

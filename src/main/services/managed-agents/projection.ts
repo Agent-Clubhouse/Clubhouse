@@ -1,3 +1,4 @@
+import type { ManagedHookFinalPlan } from '../../../shared/managed-hook-types';
 /**
  * Canonical Managed Plugin projection planner (#6004 Phase 1B-1).
  *
@@ -27,7 +28,6 @@ import type {
   SkillAssetPayload,
 } from '../../../shared/asset-catalog-types';
 import {
-  executionPlanDigest,
   skillFolderClashMessage,
   type AntigravityByteBudgetContribution,
   type AntigravityByteBudgetPreview,
@@ -44,6 +44,8 @@ import {
 } from '../../../shared/managed-agents-types';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { BUILTIN_PROVIDER_IDS } from '../../../shared/providers/descriptors';
+import { canonicalExecutionPlan, canonicalInventory, inventoryBytes, hookExecutionSemantics, finalPlanReviewSnapshot, reviewInventory, reviewText, type ExecutionAdmissionBinding } from './execution-plan';
+import { nativeHookEvent, protectedCompositionContract } from '../../orchestrators/managed-hook-contract';
 import { canonicalHash } from '../asset-catalog/canonical-hash';
 import { composeInstructions } from '../asset-catalog/composer';
 import {
@@ -135,12 +137,16 @@ export interface CanonicalProjectionInput {
     conventions?: { instructionsFile: string; skillsRoot: string };
   };
   projectId?: string;
+  admissionBinding?: ExecutionAdmissionBinding;
   extraSkillFolders?: readonly string[];
   renderInstructions?: (rawText: string) => string;
   estimatedBudget?: boolean;
 }
 
 export interface CanonicalProjectionPlan {
+  hookReviewPlan: ManagedHookFinalPlan;
+  /** Host-only untrusted source text; never serialized into the review DTO. */
+  hookReviewSourceTexts: string[];
   summary: ManagedPluginProjectionSummary;
   blocks: ProjectedBlock[];
   skills: ProjectedSkill[];
@@ -162,6 +168,14 @@ function isValidSkillFolder(skillName: string): boolean {
   if (!skillName || skillName === '.' || skillName === '..') return false;
   if (skillName.startsWith('.') || skillName.includes('/') || skillName.includes('\\')) return false;
   return !RESERVED_SKILL_FOLDERS.has(skillName.toLowerCase());
+}
+
+/** Extract source values individually, without generated hash fields or serialized host metadata. */
+function sourceTextValues(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(sourceTextValues);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(sourceTextValues);
+  return [];
 }
 
 /**
@@ -512,9 +526,9 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
       }
 
       if (child.kind === 'hook') {
-        // Hooks stay strictly INERT in Phase 1B. ZERO execution, ZERO staging.
+        // No production execution tuple is admitted by a status-hook adapter.
         const reasonCode: ManagedPluginProjectionReasonCode = 'hook_execution_disabled';
-        const message = `Plugin "${loaded.name}" hook "${constituent.key}" (${child.payload.sourceEvent}) is strictly inert in Phase 1B. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
+        const message = `Plugin "${loaded.name}" hook "${constituent.key}" (${child.payload.sourceEvent}) requires host Needs you review and verified provider/confinement evidence. Execution is unsupported for this tuple. Exclude "${constituent.key}" explicitly to enable this plugin's skills and always-on rules.`;
         const reason: ManagedPluginProjectionReason = { code: reasonCode, message, affectedItems: [itemRef] };
         inertConstituents.push({
           pluginId: loaded.id,
@@ -598,17 +612,15 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     });
     pluginDigestInputs.push({
       id: loaded.id,
-      revision: loaded.revision,
-      bundleSha256: payload.bundleSha256,
-      enabled: selection.enabled,
-      excludedConstituents: [...selection.excludedConstituents],
-      constituents: payload.constituents.map((c) => ({
-        key: c.key,
-        kind: c.kind,
-        assetId: c.assetId,
-        revision: c.revision,
-        sha256: c.sha256,
-      })),
+      scope: payload.scope,
+      // Cosmetic library labels/provenance and revision counters confer no execution authority.
+      // Copies have distinct stable IDs and cannot inherit an admission.
+      inventory: canonicalInventory(payload.inventoryFiles).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+      constituents: payload.constituents.map(c => {
+        const child = childByKey.get(c.key);
+        return { key: c.key, kind: c.kind, assetId: c.assetId, sha256: c.sha256,
+          semantics: child && !('corrupt' in child) ? child.kind === 'hook' ? hookExecutionSemantics(child.payload) : child.payload : null };
+      }),
     });
   }
 
@@ -641,18 +653,21 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
   }
 
   const blocked = reasons.length > 0;
-  const digest = executionPlanDigest(canonicalHash({
-    schema: 'managed-plugin-projection-plan-v1',
+  const digest = canonicalExecutionPlan({
     target,
-    standaloneBlocks: input.standaloneBlocks.map((b) => ({ id: b.id, revision: b.revision })),
-    standaloneSkills: input.standaloneSkills.map((s) => ({ id: s.id, revision: s.revision, skillName: s.content.skillName })),
-    standaloneMcps: input.standaloneMcps.map((m) => ({ id: m.id, revision: m.revision, serverKey: m.content.serverKey })),
+    selections: input.selections,
     plugins: pluginDigestInputs,
-    projectedBlockIds: blocks.map((b) => b.id),
-    projectedSkills: skills.map((s) => ({ id: s.id, skillName: s.content.skillName, revision: s.revision })),
-    inertConstituents: inertConstituents.map((i) => ({ pluginId: i.pluginId, key: i.constituentKey, excluded: i.excluded, reason: i.reason })),
-    renderedInstructionsSha256: canonicalHash(renderedInstructions),
-  }));
+    standalone: { blocks: input.standaloneBlocks, skills: input.standaloneSkills, mcps: input.standaloneMcps },
+    projection: {
+      instructionsFile, skillsRoot, renderedInstructions, blocks, skills, mcps,
+      handlerOrder: constituentReceipts.filter(c => c.constituentKind === 'hook').map(c => `${c.pluginId}:${c.constituentKey}`),
+      inertConstituents, blocked,
+    },
+    composition: protectedCompositionContract(target.provider),
+    nativeIsolation: { version: 1, strategy: 'isolate-or-refuse', reload: 'recheck-every-launch-resume-dispatch',
+      effectiveRuntime: target.runtime, witness: input.admissionBinding?.nativeIsolation ?? null },
+    admissionBinding: input.admissionBinding ?? null,
+  });
 
   const summary: ManagedPluginProjectionSummary = {
     target,
@@ -664,9 +679,85 @@ export function planManagedPluginProjection(input: CanonicalProjectionInput): Ca
     inertConstituents,
     antigravityBudget,
     instructionOrder: blocks.map((block) => block.id),
+    hooks: constituentReceipts.filter(c => c.constituentKind === 'hook').map(c => ({
+      pluginId: c.pluginId, constituentKey: c.constituentKey, executionPlanDigest: digest,
+      state: 'unapproved', registration: 'not_registered', lastInvocation: 'never', capability: 'unsupported',
+      reason: 'provider_confinement_evidence_unavailable', reviewId: null as string | null, expiresAt: null as number | null,
+    })),
   };
 
+  const reviewPlugins: ManagedHookFinalPlan['plugins'] = [];
+  const provenance: ManagedHookFinalPlan['provenance'] = [];
+  const reviewMcps: ManagedHookFinalPlan['projection']['mcps'] = mcps.map(mcp => ({ id: mcp.id, revision: mcp.revision,
+    origin: 'standalone', serverKey: mcp.content.serverKey, transport: mcp.content.transport ?? 'stdio',
+    definitionSha256: canonicalHash(mcp.content), envNames: [...new Set([...Object.keys(mcp.content.env ?? {}), ...(mcp.content.envVars ?? [])])].sort(),
+    selected: true, excluded: false, route: 'ordinary' }));
+  const handlerOrder: ManagedHookFinalPlan['projection']['handlerOrder'] = [];
+  for (const selection of input.selections) {
+    const loaded = input.loadedPlugins.get(selection.id);
+    if (!loaded || 'missing' in loaded || 'corrupt' in loaded) {
+      reviewPlugins.push({ id: selection.id, revision: null, scope: null, integrity: loaded && 'corrupt' in loaded ? 'corrupt' : 'missing', constituents: [], inventory: [] });
+      continue;
+    }
+    reviewPlugins.push({ id: loaded.id, revision: loaded.revision, scope: loaded.payload.scope.kind,
+      integrity: loaded.children.some(child => 'corrupt' in child) ? 'corrupt' : 'verified',
+      constituents: loaded.payload.constituents.map(child => ({ ...child })), inventory: reviewInventory(loaded.payload.inventoryFiles) });
+    const source = loaded.payload.provenance;
+    provenance.push({ pluginId: loaded.id, format: source.format, importerVersion: source.importerVersion,
+      manifestSha256: source.manifestSha256, sourceSnapshotSha256: source.sourceSnapshotSha256,
+      repositoryUrl: source.repositoryUrl ?? null, commit: source.commit ?? null });
+    for (const constituent of loaded.payload.constituents) {
+      const child = loaded.children.find(item => item.constituent.key === constituent.key);
+      if (!child || 'corrupt' in child) continue;
+      const excluded = selection.excludedConstituents.includes(constituent.key), selected = selection.enabled && !excluded;
+      if (child.kind === 'mcp') reviewMcps.push({ id: `${loaded.id}:${constituent.key}`, revision: constituent.revision, origin: 'bundled',
+        serverKey: child.payload.serverKey, transport: child.payload.transport, definitionSha256: canonicalHash(child.payload),
+        envNames: [...new Set([...Object.keys(child.payload.env ?? {}), ...(child.payload.envVars ?? [])])].sort(),
+        selected, excluded, route: 'installation_route_disabled' });
+      if (child.kind === 'hook') handlerOrder.push({ pluginId: loaded.id, constituentKey: constituent.key, event: child.payload.event,
+        nativeMapping: nativeHookEvent(target.provider, child.payload.event), sourceContract: child.payload.sourceContract,
+        commandSha256: canonicalHash(child.payload.command ?? null), argsSha256: canonicalHash(child.payload.args ?? []),
+        contractSha256: canonicalHash(hookExecutionSemantics(child.payload)), matcher: child.payload.matcher ?? { language: 'all' },
+        timeoutSeconds: child.payload.timeoutSeconds ?? 30, asynchronous: child.payload.async === true,
+        cwd: child.payload.cwdPolicy ?? 'bundle-root', envNames: child.payload.envVars ?? [], selected, excluded });
+    }
+  }
+  const hookReviewPlan = finalPlanReviewSnapshot({ target, provenance,
+    selections: input.selections.map(selection => ({ id: selection.id, enabled: selection.enabled, excludedConstituents: [...selection.excludedConstituents] })),
+    plugins: reviewPlugins,
+    projection: { instructions: { destination: instructionsFile, ...reviewText(renderedInstructions),
+      order: blocks.map(block => ({ id: block.id, revision: block.revision, ...reviewText(block.content) })) },
+      skills: skills.map(skill => ({ id: skill.id, revision: skill.revision, destination: `${skillsRoot}/${skill.content.skillName}`, files: reviewInventory(skill.content.files) })),
+      mcps: reviewMcps, handlerOrder, blocked, reasonCodes: reasons.map(reason => reason.code) },
+    protectedComposition: protectedCompositionContract(target.provider),
+    nativeIsolation: { version: 1, strategy: 'isolate-or-refuse', reload: 'recheck-every-launch-resume-dispatch',
+      effectiveRuntime: target.runtime, hostWitness: 'required-host-only' },
+  }, digest);
+
+  const hookReviewSourceTexts = [renderedInstructions, ...input.standaloneBlocks.flatMap(sourceTextValues),
+    ...input.standaloneMcps.flatMap(mcp => sourceTextValues(mcp.content)),
+    ...input.standaloneSkills.flatMap(skill => [skill.name, skill.content.skillName,
+      ...skill.content.files.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')])])];
+  for (const selection of input.selections) {
+    const loaded = input.loadedPlugins.get(selection.id);
+    if (!loaded || 'missing' in loaded || 'corrupt' in loaded) continue;
+    const source = loaded.payload.provenance;
+    hookReviewSourceTexts.push(loaded.name, loaded.payload.description, ...sourceTextValues(loaded.payload.sourceIntent),
+      ...sourceTextValues(loaded.payload.upstreamVersion), ...sourceTextValues([source.sourceKey, source.repositoryUrl, source.commit]),
+      ...loaded.payload.inventoryFiles.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')]));
+    for (const child of loaded.children) {
+      if ('corrupt' in child) continue;
+      hookReviewSourceTexts.push(child.name);
+      if (child.kind === 'hook' || child.kind === 'skill') {
+        const { files, ...metadata } = child.payload;
+        hookReviewSourceTexts.push(...sourceTextValues(metadata), ...files.flatMap(file => [file.path, inventoryBytes(file).toString('utf8')]));
+      } else hookReviewSourceTexts.push(...sourceTextValues(child.payload));
+    }
+  }
+
   return {
+    hookReviewPlan,
+    hookReviewSourceTexts,
     summary,
     blocks,
     skills,

@@ -31,7 +31,6 @@ vi.mock('electron', async (importOriginal) => {
 // Mock agent-registry functions (hook-server imports from agent-registry, not agent-system)
 const mockGetAgentProjectPath = vi.fn<(id: string) => string | undefined>();
 const mockGetAgentOrchestrator = vi.fn<(id: string) => string | undefined>();
-const mockGetAgentNonce = vi.fn<(id: string) => string | undefined>();
 const mockResolveOrchestrator = vi.fn();
 
 // The real registry, so the spawn cap is enforced as in the app; only the lookups the server uses are stubbed.
@@ -40,7 +39,6 @@ vi.mock('./agent-registry', async (importActual) => {
   return {
     getAgentProjectPath: (id: string) => mockGetAgentProjectPath(id),
     getAgentOrchestrator: (id: string) => mockGetAgentOrchestrator(id),
-    getAgentNonce: (id: string) => mockGetAgentNonce(id),
     resolveOrchestrator: (...args: unknown[]) => mockResolveOrchestrator(...args),
     agentRegistry: actual.agentRegistry,
   };
@@ -76,7 +74,7 @@ vi.mock('./annex-event-bus', () => ({
   emitHookEvent: (...args: unknown[]) => mockEmitHookEvent(...args),
 }));
 
-import { start, stop, getPort, waitReady, setEnabled, isEnabled, HOOK_SUMMARY_IDLE_MS } from './hook-server';
+import { start, stop, getPort, waitReady, setEnabled, isEnabled, managedHookChannelGeneration, HOOK_SUMMARY_IDLE_MS } from './hook-server';
 
 // The real response is a completion barrier: non-permission processing and
 // refusal happen before handleRequest ends it. No post-response sleep needed.
@@ -165,6 +163,8 @@ describe('hook-server', () => {
   afterEach(() => {
     stop();
     terminalPromptState.clear('agent-1');
+    realRegistry.untrack('agent-1');
+    realRegistry.untrack('agent-2');
   });
 
   describe('the CLI routes (#2598)', () => {
@@ -181,6 +181,19 @@ describe('hook-server', () => {
     it('leaves other routes as they were', async () => {
       expect((await postToServerWithBody(port, '/other', {})).status).toBe(404);
     });
+  });
+
+  it('tracks registry nonce rotation without a named nonce export or credential exposure', () => {
+    realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: 'first-private-callback' });
+    const before = managedHookChannelGeneration('agent-1');
+    expect(managedHookChannelGeneration('agent-1')).toBe(before);
+    realRegistry.setNonce('agent-1', 'rotated-private-callback');
+    const after = managedHookChannelGeneration('agent-1');
+    expect(after).not.toBe(before);
+    expect(before).not.toContain('first-private-callback');
+    expect(after).not.toContain('rotated-private-callback');
+    realRegistry.untrack('agent-1');
+    expect(managedHookChannelGeneration('agent-1')).not.toBe(after);
   });
 
   describe('start/stop/getPort', () => {
@@ -235,7 +248,7 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockResolveOrchestrator.mockResolvedValue({
         parseHookEvent: vi.fn(() => mockNormalized),
         toolVerb: vi.fn((name: string) => name === 'Bash' ? 'Running command' : undefined),
@@ -287,7 +300,7 @@ describe('hook-server', () => {
       const access = () => realRegistry.get('agent-1')?.launchAccess;
 
       beforeEach(() => {
-        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       });
       afterEach(() => realRegistry.untrack('agent-1'));
 
@@ -313,7 +326,7 @@ describe('hook-server', () => {
       });
 
       it('leaves a chat agent\'s level to its driver events', async () => {
-        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'chat' });
+        realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'chat', nonce: VALID_NONCE });
         realRegistry.setLaunchCap('agent-1', { freeAgentMode: true, permissionMode: 'skip-all' });
         await hook('plan');
         expect(accessLevelOf(access())).toBe('bypass');
@@ -472,7 +485,7 @@ describe('hook-server', () => {
     });
 
     it('rejects events when agent has no nonce registered', async () => {
-      mockGetAgentNonce.mockReturnValue(undefined);
+      delete realRegistry.get('agent-1')!.nonce;
       const status = await postToServer(port, '/hook/agent-1', {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
@@ -586,7 +599,7 @@ describe('hook-server', () => {
       const VALID_NONCE = 'parse-error-nonce';
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockResolveOrchestrator.mockResolvedValue({
         parseHookEvent: vi.fn(() => { throw new Error('Parse error'); }),
         toolVerb: vi.fn(),
@@ -605,7 +618,6 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
       realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
     });
 
@@ -626,13 +638,13 @@ describe('hook-server', () => {
       const off = onAppEvent(event => events.push(event));
       const admission = vi.spyOn(installationDelivery, 'require');
       try {
-        if (change === 'absent') realRegistry.untrack('agent-1');
         if (change === 'unknown') admission.mockImplementation(() => { throw new Error(canary); });
         mockResolveOrchestrator.mockImplementationOnce(async () => {
           await Promise.resolve();
+          if (change === 'absent') realRegistry.untrack('agent-1');
           if (change === 'replaced') realRegistry.register('agent-1', { ...realRegistry.get('agent-1')! });
           if (change === 'nonce') realRegistry.get('agent-1')!.nonce = 'new';
-          if (change === 'missing nonce') mockGetAgentNonce.mockReturnValue(undefined);
+          if (change === 'missing nonce') delete realRegistry.get('agent-1')!.nonce;
           if (change === 'runtime change') realRegistry.setRuntime('agent-1', 'pty');
           return { id: 'claude-code', parseHookEvent: () => ({ kind: 'permission_request', toolName: canary, message: canary }) };
         });
@@ -642,6 +654,38 @@ describe('hook-server', () => {
         expect([telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission].map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
         expect(events).toEqual([]);
         expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
+      } finally {
+        off();
+        admission.mockRestore();
+        telemetry.mockRestore();
+        decisions.mockRestore();
+      }
+    });
+
+    it.each(['pty', 'headless'] as const)('rejects a %s agent untracked before the POST before resolving its provider', async runtime => {
+      realRegistry.setRuntime('agent-1', runtime);
+      realRegistry.untrack('agent-1');
+      const canary = 'synthetic-untracked-hook-prompt';
+      const telemetry = vi.spyOn(signals, 'recordHookEvent');
+      const decisions = vi.spyOn(signals, 'recordPermission');
+      const admission = vi.spyOn(installationDelivery, 'require');
+      const events: AppEvent[] = [];
+      const off = onAppEvent(event => events.push(event));
+      try {
+        mockAppLog.mockClear();
+        const response = await postToServerWithBody(port, '/hook/agent-1', {
+          hook_event_name: 'PermissionRequest', tool_input: { command: canary },
+        }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        // The native hook transport acknowledges ignored requests; nonce refusal has no decision body.
+        expect(response).toEqual({ status: 200, body: '' });
+        expect([mockResolveOrchestrator, admission, telemetry, decisions, mockSend, mockEmitHookEvent, mockCreatePermission]
+          .map(fn => fn.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+        expect(events).toEqual([]);
+        expect(mockAppLog.mock.calls).toEqual([[
+          'core:hook-server', 'warn', 'Rejected hook event — no nonce registered for agent', { meta: { agentId: 'agent-1' } },
+        ]]);
+        expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(canary);
+        expect(JSON.stringify(mockAppLog.mock.calls)).not.toContain(VALID_NONCE);
       } finally {
         off();
         admission.mockRestore();
@@ -1126,7 +1170,7 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
     });
 
     it('returns 200 but does not broadcast when parseHookEvent returns null', async () => {
@@ -1175,7 +1219,6 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
       realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
     });
 
@@ -1328,7 +1371,7 @@ describe('hook-server', () => {
       kind = 'pre_tool';
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockResolveOrchestrator.mockResolvedValue({
         id: 'claude-code',
         parseHookEvent: vi.fn(() => ({ kind, toolName: 'Bash', toolInput: { command: 'cat secret.txt' }, message: 'a hook body' })),
@@ -1343,11 +1386,12 @@ describe('hook-server', () => {
 
     async function send(k: string, agentId = 'agent-1'): Promise<void> {
       kind = k;
+      if (!realRegistry.get(agentId)) realRegistry.register(agentId, { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       await postToServer(port, `/hook/${agentId}`, { hook_event_name: 'X', tool_input: { command: 'cat secret.txt' } }, { 'X-Clubhouse-Nonce': VALID_NONCE });
     }
 
     it('writes one INFO line with counts by kind when the run ends, then forgets the agent', async () => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       await send('pre_tool');
       await send('post_tool');
       await send('pre_tool');
@@ -1373,7 +1417,7 @@ describe('hook-server', () => {
       expect(JSON.stringify(opts)).not.toContain('a hook body');
 
       // State was cleared: a second end-of-run writes nothing more.
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       realRegistry.untrack('agent-1');
       expect(summaryCalls()).toHaveLength(1);
     });
@@ -1420,7 +1464,7 @@ describe('hook-server', () => {
     });
 
     it('bounds the distinct kinds it counts per agent', async () => {
-      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       for (let i = 0; i < 20; i++) await send(`kind-${i}`);
       realRegistry.untrack('agent-1');
       const meta = summaryCalls()[0][3].meta;
@@ -1442,7 +1486,7 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
       mockResolveOrchestrator.mockResolvedValue({
         id: 'claude-code',
         parseHookEvent: vi.fn(() => ({ kind: 'pre_tool', toolName: 'Bash' })),
@@ -1514,7 +1558,7 @@ describe('hook-server', () => {
     beforeEach(() => {
       mockGetAgentProjectPath.mockReturnValue('/my/project');
       mockGetAgentOrchestrator.mockReturnValue('claude-code');
-      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty', nonce: VALID_NONCE });
     });
 
     it('emits hook event to annex event bus', async () => {

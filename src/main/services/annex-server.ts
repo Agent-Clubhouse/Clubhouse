@@ -1,3 +1,5 @@
+import { PluginHookRemote } from './managed-agents/plugin-hook-remote';
+import { isRemoteHookRequest, HOOK_REMOTE_LIMITS } from '../../shared/remote-managed-hooks';
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
 import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
@@ -7805,6 +7807,37 @@ function managedWriteRoute(
   }, { privateRead: true as const });
 }
 
+const managedHookRemote = new PluginHookRemote();
+const handleManagedHooksRoute = managedWriteRoute(async (ctx, match, body, authorized, principal) => {
+  if (!isRemoteHookRequest(body)) return { status: 400, body: { error: 'managed_hooks_invalid' } };
+  const project = await findProjectById(decodeURIComponent(match[1]));
+  const agentId = decodeURIComponent(match[2]);
+  if (!project || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(agentId)) return { status: 404, body: { error: 'managed_hooks_unavailable' } };
+  const current = () => {
+    if (!authorized() || ctx.signal?.aborted) throw new Error('managed_hooks_authorization_revoked');
+    ctx.assertRecoveryCurrent?.();
+  };
+  current();
+  const { managedAgents } = await import('./managed-agents');
+  const host = managedAgents(), server = tlsServer, generation = serverGeneration, pairing = humanPairings.capture(principal);
+  const authority = () => {
+    const peer = findPairedPeer(principal);
+    if (!server || server !== tlsServer || generation !== serverGeneration || !pairing.current() || !peer
+      || !annexPeers.controlsThisMachine(peer) || !stillAuthorized(ctx.principal, authorizerDeps)) throw new Error('managed_hooks_authorization_revoked');
+  };
+  try {
+    const result = await managedHookRemote.request(principal, `${project.id}:${agentId}`, body, {
+      status: () => host.listPluginHooks(project.path, agentId),
+      action: request => host.pluginHookAction(project.path, agentId, request, `annex:${principal}`, current),
+    }, current, authority);
+    current();
+    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > HOOK_REMOTE_LIMITS.replyBytes) return { status: 409, body: { error: 'managed_hooks_unavailable' } };
+    return { status: 200, body: result };
+  } catch { // telemetry-exempt: no script, native path, binding or backend error enters Annex metadata/logs
+    current(); return { status: 409, body: { error: 'managed_hooks_stale_or_unsupported' } };
+  }
+}, 'managed_hooks_unavailable', HOOK_REMOTE_LIMITS.requestBytes);
+
 const handleManagedPartCreateRoute = managedWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexManagedWrites()).createPart(body, authorized),
   'managed_part_create_failed',
@@ -11625,6 +11658,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/templates\/([^/?]+)\/keep$/, handler: handleManagedProjectTemplateKeepRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/agents$/, handler: handleManagedAgentCreateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed-hooks$/, handler: handleManagedHooksRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/unmanage$/, handler: handleManagedAgentUnmanageRoute },

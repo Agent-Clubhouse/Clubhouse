@@ -1,3 +1,4 @@
+import { protectedMandatoryHandlers } from './managed-hook-contract';
 import { tel } from '../telemetry/facade';
 import { assertRemoteManagementAuthority } from '../services/remote-management-authority';
 import { readCopilotHooksConfig } from './copilot-hooks-config';
@@ -314,7 +315,7 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       errorOccurred: [{ type: 'command', bash: makeCurl('errorOccurred'), timeoutSec: 5 }],
       agentStop: [{ type: 'command', bash: makeCurl('agentStop'), timeoutSec: 5 }],
       // PermissionRequest uses a long timeout to allow for remote approval via Annex
-      permissionRequest: [{ type: 'command', bash: makeCurl('permissionRequest'), timeoutSec: PERMISSION_HOOK_TIMEOUT_SEC }],
+      permissionRequest: protectedMandatoryHandlers(this.id, 'permissionRequest', [{ type: 'command', bash: makeCurl('permissionRequest'), timeoutSec: PERMISSION_HOOK_TIMEOUT_SEC }]),
       sessionStart: [{ type: 'command', bash: makeCurl('sessionStart'), timeoutSec: 5 }],
       sessionEnd: [{ type: 'command', bash: makeCurl('sessionEnd'), timeoutSec: 5 }],
       userPromptSubmitted: [{ type: 'command', bash: makeCurl('userPromptSubmitted'), timeoutSec: 5 }],

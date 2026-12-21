@@ -13,6 +13,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import { annexEphemeralSession } from './annex-network-profile';
 import { appLog } from './log-service';
+import { renameSyncWithRetry } from './atomic-rename-retry';
 import { recordIdentityRegenerated } from '../telemetry/annex-telemetry';
 
 /** Set when deleteIdentity removed a real identity, so the next one counts as a regeneration. */
@@ -86,84 +87,107 @@ function generateIdentity(): AnnexIdentity {
   };
 }
 
-/**
- * Save identity to disk. Sets 0600 permissions on the file to protect the
- * private key (best-effort on platforms that support it).
+/** Publish a complete Annex JSON bundle, preserving the destination's mode on replace.
+ * The backup is committed before the primary; recovery never rotates corrupt bytes
+ * over that last-valid copy. Shared with the TLS bundle (cert and key together).
  */
+export function publishAnnexConfig(filePath: string, body: string, requireDirectorySync = false): void {
+  const tmp = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
+  let created = false;
+  try {
+    const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode & 0o777 : 0o600;
+    const fd = fs.openSync(tmp, 'wx', mode);
+    created = true;
+    try {
+      fs.writeFileSync(fd, body, 'utf-8');
+      // Preserve existing permissions, including when umask is more restrictive.
+      if (process.platform !== 'win32') fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    renameSyncWithRetry(tmp, filePath);
+    created = false;
+  } finally {
+    if (created) {
+      try { fs.unlinkSync(tmp); }
+      catch (error) {
+        // telemetry-exempt: best-effort cleanup; the publication error still propagates.
+        appLog('core:annex', 'warn', 'Failed to clean up Annex temporary file', { meta: { filePath: tmp, error: String(error) } });
+      }
+    }
+  }
+  // Rename committed the bytes. A directory-sync error must not make callers
+  // believe the old value is still live; report reduced crash durability instead.
+  if (process.platform !== 'win32') {
+    try {
+      const fd = fs.openSync(path.dirname(filePath), 'r');
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    } catch (error) {
+      if (requireDirectorySync && !['EINVAL', 'ENOTSUP', 'ENOSYS', 'EBADF'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      // telemetry-exempt: publication succeeded; report directory durability failure without cache rollback.
+      appLog('core:annex', 'warn', 'Failed to sync Annex configuration directory', { meta: { filePath, error: String(error) } });
+    }
+  }
+}
+
+export function readAnnexConfig<T>(filePath: string, valid: (value: unknown) => value is T): T | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (valid(parsed)) return parsed;
+    appLog('core:annex', 'warn', 'Annex configuration is invalid', { meta: { filePath } });
+  } catch (error) {
+    // telemetry-exempt: missing is normal; unreadable/corrupt state is logged here and recovery is attempted by the caller.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      appLog('core:annex', 'error', 'Annex configuration is corrupted or unreadable', { meta: { filePath, error: String(error) } });
+    }
+  }
+  return null;
+}
+
 function saveIdentity(identity: AnnexIdentity): void {
   const filePath = getIdentityPath();
-  fs.writeFileSync(filePath, JSON.stringify(identity, null, 2), {
-    encoding: 'utf-8',
-    mode: 0o600,
-  });
+  const prior = readAnnexConfig(filePath, isValidAnnexIdentity);
+  publishAnnexConfig(`${filePath}.bak`, JSON.stringify(prior ?? identity, null, 2), true);
+  publishAnnexConfig(filePath, JSON.stringify(identity, null, 2));
   recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
-
-  // Restrict permissions to owner-only (ignore errors on Windows)
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // Windows doesn't support Unix permissions
-  }
 }
 
 function isValidAnnexIdentity(value: unknown): value is AnnexIdentity {
   if (!value || typeof value !== 'object') return false;
 
   const identity = value as Record<string, unknown>;
-  return typeof identity.publicKey === 'string'
+  if (!(typeof identity.publicKey === 'string'
     && typeof identity.privateKey === 'string'
     && typeof identity.fingerprint === 'string'
-    && typeof identity.createdAt === 'string';
-}
-
-function backupCorruptedIdentity(filePath: string): void {
-  const backupPath = `${filePath}.bak`;
+    && typeof identity.createdAt === 'string')) return false;
   try {
-    fs.copyFileSync(filePath, backupPath);
-  } catch (error) {
-    appLog('core:annex', 'warn', 'Failed to back up corrupted Annex identity file', {
-      meta: {
-        filePath,
-        backupPath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    });
+    const key = crypto.createPrivateKey({ key: Buffer.from(identity.privateKey, 'base64'), format: 'der', type: 'pkcs8' });
+    const publicKey = crypto.createPublicKey(key).export({ format: 'der', type: 'spki' }).toString('base64');
+    return key.asymmetricKeyType === 'ed25519' && publicKey === identity.publicKey
+      && computeFingerprint(publicKey) === identity.fingerprint;
+  } catch {
+    // telemetry-exempt: invalid stored key material is logged by readAnnexConfig.
+    return false;
   }
 }
 
-/**
- * Load identity from disk, or return its status so corruption can be handled
- * separately from first-run initialization.
- */
+/** Restore the exact saved identity before making it visible to caches. */
 function loadIdentity(): { status: 'missing' | 'corrupt' | 'valid'; identity: AnnexIdentity | null } {
   const filePath = getIdentityPath();
-
-  try {
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw);
-
-    if (!isValidAnnexIdentity(parsed)) {
-      appLog('core:annex', 'error', 'Annex identity file is corrupted or incomplete; regenerating a new identity', {
-        meta: { filePath, reason: 'missing-required-fields' },
-      });
-      return { status: 'corrupt', identity: null };
+  let identity = readAnnexConfig(filePath, isValidAnnexIdentity);
+  if (!identity) {
+    identity = readAnnexConfig(`${filePath}.bak`, isValidAnnexIdentity);
+    if (identity) {
+      publishAnnexConfig(filePath, JSON.stringify(identity, null, 2));
+      appLog('core:annex', 'warn', 'Recovered Annex identity from last-valid backup');
     }
-
-    recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
-    return { status: 'valid', identity: parsed };
-  } catch (error) {
-    if (!fs.existsSync(filePath)) {
-      return { status: 'missing', identity: null };
-    }
-
-    appLog('core:annex', 'error', 'Annex identity file is corrupted or unreadable; regenerating a new identity', {
-      meta: {
-        filePath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    });
-    return { status: 'corrupt', identity: null };
   }
+  if (identity) {
+    recordDisplayIdentityOrigin(boundedIdentityOrigin('disk', filePath));
+    return { status: 'valid', identity };
+  }
+  return { status: fs.existsSync(filePath) || fs.existsSync(`${filePath}.bak`) ? 'corrupt' : 'missing', identity: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -195,11 +219,12 @@ export function getOrCreateIdentity(): AnnexIdentity {
     return cachedIdentity;
   }
 
-  // A corrupt file indicates the trust anchor was lost; preserve a backup and
-  // notify the user so paired devices can be re-established.
+  const generated = generateIdentity();
+  saveIdentity(generated);
+  cachedIdentity = generated;
+
+  // Report regeneration only after the replacement has actually committed.
   if (loadResult.status === 'corrupt') {
-    const filePath = getIdentityPath();
-    backupCorruptedIdentity(filePath);
     appLog('core:annex', 'error', 'Your device identity was reset - re-pair your devices');
     recordIdentityRegenerated('corrupt');
   } else if (identityWasReset) {
@@ -207,9 +232,6 @@ export function getOrCreateIdentity(): AnnexIdentity {
   }
   identityWasReset = false;
 
-  // Generate new identity
-  cachedIdentity = generateIdentity();
-  saveIdentity(cachedIdentity);
   appLog('core:annex', 'info', 'Generated new Annex identity', {
     meta: { fingerprint: cachedIdentity.fingerprint },
   });
@@ -253,11 +275,12 @@ export function deleteIdentity(): void {
   recordDisplayIdentityOrigin(undefined);
   if (ephemeral) return;
   try {
+    fs.rmSync(`${getIdentityPath()}.bak`, { force: true });
     fs.unlinkSync(getIdentityPath());
     identityWasReset = true;
     appLog('core:annex', 'info', 'Annex identity deleted');
   } catch {
-    // File may not exist
+    // telemetry-exempt: deletion is best-effort; a missing identity is expected.
   }
 }
 
@@ -283,7 +306,7 @@ function currentIdentityDisplayOrigin(): string | undefined {
   // The memory-only session has no identity file and must never look up the profile path.
   if (process.env.CLUBHOUSE_ANNEX_EPHEMERAL === '1') return boundedIdentityOrigin('ephemeral', 'memory');
   try { return boundedIdentityOrigin('disk', getIdentityPath()); }
-  catch { return undefined; }
+  catch { /* telemetry-exempt: display-only path lookup is unavailable. */ return undefined; }
 }
 function loadedDisplayFingerprint(): string | undefined {
   const value = cachedIdentity?.fingerprint;

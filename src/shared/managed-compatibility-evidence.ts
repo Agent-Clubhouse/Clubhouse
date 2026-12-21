@@ -1,3 +1,4 @@
+import { isHookStatus } from './remote-managed-hooks';
 /** Strict safe metadata readers for itemized compatibility returned by a target host. */
 import type { ManagedCompatibilityReceipt, ManagedPluginCarryOverDiff, ManagedPluginConstituentReceipt, ProjectionPlanSummary } from './managed-agents-types';
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -23,13 +24,14 @@ function constituent(value: unknown): value is ManagedPluginConstituentReceipt {
     && ['confirmed', 'not_in_report', 'awaiting_report', 'not_confirmed'].includes(String(value.providerLoaded));
 }
 export function isProjectionPlanSummary(value: unknown): value is ProjectionPlanSummary {
-  if (!record(value) || !closed(value, ['target', 'executionPlanDigest', 'blocked', 'reasons', 'plugins', 'constituents', 'inertConstituents', 'antigravityBudget', 'instructionOrder']) || !target(value.target) || !record(value.executionPlanDigest) || !closed(value.executionPlanDigest, ['version', 'algorithm', 'sha256']) || value.executionPlanDigest.version !== 1
+  if (!record(value) || !closed(value, ['target', 'executionPlanDigest', 'blocked', 'reasons', 'plugins', 'constituents', 'inertConstituents', 'antigravityBudget', 'instructionOrder', 'hooks']) || !target(value.target) || !record(value.executionPlanDigest) || !closed(value.executionPlanDigest, ['version', 'algorithm', 'sha256']) || value.executionPlanDigest.version !== 1
     || value.executionPlanDigest.algorithm !== 'sha256' || !hash(value.executionPlanDigest.sha256) || typeof value.blocked !== 'boolean'
     || !list(value.reasons, reason) || !list(value.constituents, constituent)
     || !list(value.plugins, item => record(item) && closed(item, ['id', 'name', 'revision', 'bundleSha256', 'enabled', 'excludedConstituents', 'blocked']) && text(item.id) && text(item.name) && integer(item.revision) && item.revision >= 0
       && (item.bundleSha256 === '' || hash(item.bundleSha256)) && typeof item.enabled === 'boolean' && typeof item.blocked === 'boolean' && list(item.excludedConstituents, text))
     || !list(value.inertConstituents, item => record(item) && closed(item, ['pluginId', 'constituentKey', 'kind', 'excluded', 'reason', 'message']) && text(item.pluginId) && text(item.constituentKey)
       && ['rule', 'mcp', 'hook'].includes(String(item.kind)) && typeof item.excluded === 'boolean' && text(item.reason) && text(item.message))
+    || value.hooks !== undefined && !list(value.hooks, isHookStatus)
     || value.instructionOrder !== undefined && !list(value.instructionOrder, text)) return false;
   if (value.antigravityBudget !== undefined) {
     const budget = value.antigravityBudget;
