@@ -1,3 +1,4 @@
+import { isChatAgentMidTurn } from './chat-busy';
 import { PendingChatRequestError } from '../../../shared/chat';
 import { activateLocalCausalInput, withLocalCausalInput } from '../dispatcher-federation-local-work';
 /**
@@ -2064,7 +2065,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         && (retainedCausalInput || federationInputs.length > 0);
     // While the queue drains, the state still reads idle; a prompt now would race the drained one.
     const running = this.draining
-      || this.state === 'running' || this.state === 'waiting_permission' || this.state === 'waiting_input';
+      || isChatAgentMidTurn(this.state);
     const caps = this.capabilities ?? session.capabilities;
     // Keep Action messages removable even when the driver normally queues natively.
     // A session a failed close kept is not assumed live: its input waits in the client queue (#5187).

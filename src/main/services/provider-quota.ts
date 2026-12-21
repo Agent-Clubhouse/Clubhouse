@@ -1,3 +1,4 @@
+import { isChatAgentBusy } from './agent-runtime/chat-busy';
 import { randomUUID } from 'crypto';
 import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../shared/helper-burn-pressure';
 /**
@@ -841,8 +842,8 @@ function startBackgroundQuotaSampler(setActivityListener: (listener: ChatEventLi
           // Unknown/missing turn state alone never proves terminal activity.
           if (screen && (hookAt === undefined || screen.timestamp >= hookAt)) {
             if (screen.state === 'idle') continue;
-          } else if (state !== 'running' && state !== 'starting' && state !== 'waiting_permission' && state !== 'waiting_input') continue;
-        } else if (state !== 'running' && state !== 'starting' && state !== 'waiting_permission' && state !== 'waiting_input') continue;
+          } else if (!isChatAgentBusy(state)) continue;
+        } else if (!isChatAgentBusy(state)) continue;
         const known = sources.knownAgent(id);
         const config = configs.peekCachedDurableConfig(reg.projectPath, id);
         let liveModel: string | null | undefined;

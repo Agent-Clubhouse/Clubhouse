@@ -468,11 +468,11 @@ function assertRestartConfig(projectPath: string, agentId: string, pinned: Durab
 /** A synchronous "is it mid-turn" check, as the wait for a turn end judges it. */
 async function turnBusyCheck(): Promise<(agentId: string) => boolean> {
   const { getAgentRuntime } = await import('../agent-runtime');
-  const { BUSY_STATES } = await import('../agent-runtime/checkpoint-tracker');
+  const { isChatAgentBusy } = await import('../agent-runtime/chat-busy');
   const ptyManager = await import('../pty-manager');
   return (agentId) => {
     const runtime = getAgentRuntime(agentId);
-    if (runtime?.kind === 'chat') return BUSY_STATES.has(runtime.getState());
+    if (runtime?.kind === 'chat') return isChatAgentBusy(runtime.getState());
     const last = ptyManager.getLastActivity(agentId);
     return last !== null && Date.now() - last < 5000;
   };

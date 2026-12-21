@@ -1,3 +1,4 @@
+import { isChatAgentMidTurn } from './agent-runtime/chat-busy';
 import { app } from 'electron';
 import { isAccessLevel } from '../../shared/agent-access';
 import * as fsp from 'fs/promises';
@@ -266,9 +267,6 @@ function resumeStrategyFor(orchestrator: string): ResumeStrategy {
   return supportsAutoResumeAfterUpdate(provider) ? 'auto' : 'manual';
 }
 
-/** Chat states with a turn in progress. */
-const CHAT_WORKING_STATES = new Set(['running', 'waiting_permission', 'waiting_input']);
-
 /**
  * Every live agent the update restart stops (#2053): terminals, chat sessions
  * and headless runs. Chat agents resume like terminals; a headless run ends
@@ -300,7 +298,7 @@ export function getLiveAgentsForUpdate(options: {
       const heldQueue = agentWorkOpen();
       const queued = options.includePendingWork && (runtime.hasPendingWork?.({ heldQueue })
         ?? (heldQueue && !!runtime.getQueueState?.().queuedMessageIds.length));
-      const isWorking = !!pendingWork || !!queued || CHAT_WORKING_STATES.has(runtime.getState());
+      const isWorking = !!pendingWork || !!queued || isChatAgentMidTurn(runtime.getState());
       if (isWorking && options.onWorkingChatDiagnostic) {
         try {
           const diag = runtime.getPendingWorkDiagnostic?.();

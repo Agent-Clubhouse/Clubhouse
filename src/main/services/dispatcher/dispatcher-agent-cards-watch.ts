@@ -1,3 +1,5 @@
+import { toCardDelivery } from '../agent-delivery-receipt';
+import { isChatAgentBusy } from '../agent-runtime/chat-busy';
 /**
  * Agent cards (#3041) wired to the app: the live services behind
  * dispatcher-agent-cards, and what makes it look again.
@@ -12,7 +14,7 @@
 
 import * as path from 'path';
 import { app } from 'electron';
-import type { ChatSessionState, RoutedMessagePart } from '../../../shared/chat';
+import type { RoutedMessagePart } from '../../../shared/chat';
 import { getBaseDirPath } from '../base-dir';
 import * as projectStore from '../project-store';
 import { listDurable, onAgentConfigChanged } from '../agent-config';
@@ -33,7 +35,6 @@ import { notifyAgentCardChanged, setAgentCardSource, type AgentCardSource } from
 
 const NS = 'core:dispatcher';
 
-const BUSY: ReadonlySet<ChatSessionState> = new Set(['starting', 'running', 'waiting_permission', 'waiting_input']);
 
 /** Where what was asked and answered is kept: beside the Dispatcher's folder, not in it. */
 export function getAgentCardStorePath(): string {
@@ -63,17 +64,17 @@ export function testCardRequestsDisabled(): boolean {
 
 /** Put the text in front of a running agent. A busy chat agent gets it queued for its next turn. */
 async function send(agentId: string, text: string, routed: RoutedMessagePart[]): Promise<CardDelivery> {
-  if (testCardRequestsDisabled()) return 'not_running';
+  if (testCardRequestsDisabled()) return toCardDelivery({ boundary: 'local', status: 'not_running' });
   const runtime = getAgentRuntime(agentId);
-  if (!runtime?.isRunning()) return 'not_running';
-  const busy = runtime.kind === 'chat' && BUSY.has(runtime.getState());
+  if (!runtime?.isRunning()) return toCardDelivery({ boundary: 'local', status: 'not_running' });
+  const busy = runtime.kind === 'chat' && isChatAgentBusy(runtime.getState());
   try {
     await runtime.sendMessage(text, { source: 'mcp', routed, taskId: `card_${Date.now().toString(36)}`, ...(busy && { delivery: 'queued' }) });
   } catch (err) {
-    if (isAgentStoppingError(err)) return 'stopping';
+    if (isAgentStoppingError(err)) return toCardDelivery({ boundary: 'local', status: 'stopping' });
     throw err;
   }
-  return 'delivered';
+  return toCardDelivery({ boundary: 'local', status: 'delivered' });
 }
 
 /** Each one reads its service when called, not when this module loads. */
